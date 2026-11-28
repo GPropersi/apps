@@ -10,6 +10,8 @@
 #   1. apps/<name>/internal/platform/ must hold the same file set as the template's, every file byte-identical;
 #      a mismatch lists the differing files, with the fix (copy the template's directory over the app's);
 #   2. the template's helper directory must not contain the placeholder app name.
+# Also, the member picker web/src/Combobox.tsx and Combobox.test.tsx, when both the template and the app track them, must
+# be byte-identical.
 # Compares git index entries (mode and blob hash), so a symlink or an executable-bit difference is drift too. Reads only
 # git-tracked files, so a file that is not `git add`ed is not seen. With no go-react app the lint passes trivially.
 set -uo pipefail
@@ -26,6 +28,7 @@ done
 
 placeholder="tmpl""goreact"
 helper="templates/go-react/internal/platform"
+web_files=(web/src/Combobox.tsx web/src/Combobox.test.tsx)
 fix="copy the template's directory over the app's: rm -r apps/<name>/internal/platform && cp -R $helper apps/<name>/internal/platform"
 
 problems=0
@@ -95,6 +98,15 @@ while IFS= read -r yaml; do
   if [ -n "$differ" ]; then
     problem "$dir/internal/platform" "differs from $helper:$differ ($fix)"
   fi
+  # 3. a copied web file (the member picker) the app carries equals the template's. An app without the file is not
+  # flagged: the picker is optional.
+  for wf in "${web_files[@]}"; do
+    [ -n "$(entry templates/go-react "$wf")" ] || continue
+    [ -n "$(entry "$dir" "$wf")" ] || continue
+    if [ "$(entry templates/go-react "$wf")" != "$(entry "$dir" "$wf")" ]; then
+      problem "$dir/$wf" "differs from templates/go-react/$wf (copy the template's file over the app's)"
+    fi
+  done
 done <<< "$tracked"
 
 if [ "$problems" -ne 0 ]; then
