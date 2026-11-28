@@ -13,7 +13,7 @@ import {
 } from "./api";
 import type { Birthday, CalendarZoom, ColorScheme, Destination, Failure, ListView, Settings, StartTab } from "./api";
 import { noDestination } from "./format";
-import { failureText } from "./messages";
+import { failureText, goneText } from "./messages";
 import { ConfirmPrompt } from "./parts";
 import type { NewSecret } from "./Secrets";
 import { TimingPicker } from "./TimingPicker";
@@ -350,6 +350,29 @@ export function SettingsTab({
     }
   }
 
+  // A destination that no longer exists: drop its row everywhere and close a remove confirm opened for it (the
+  // functional updater matters: the closure's confirm is stale after an await).
+  function dropGoneRow(id: number) {
+    removedRef.current.add(id);
+    addedRef.current = addedRef.current.filter((a) => a.id !== id);
+    setDests((all) => (all === null ? all : all.filter((x) => x.id !== id)));
+    setConfirm((c) => (c !== null && c.k === "remove" && c.id === id ? null : c));
+  }
+
+  // Counters after a row vanished without a settings body. The row removal, copy and focus are already done, so a
+  // non-session failure leaves them in place.
+  async function refreshCounters() {
+    const me = await getMe();
+    if (!live.current) {
+      return;
+    }
+    if (me.kind === "ok") {
+      applyCounters(me.data.settings);
+    } else {
+      onSessionFailure(me);
+    }
+  }
+
   async function runTest(target: "ntfy" | Destination) {
     const id = target === "ntfy" ? null : target.id;
     const name = target === "ntfy" ? "your phone" : target.label;
@@ -371,11 +394,10 @@ export function SettingsTab({
       return;
     }
     if (id !== null && res.kind === "not_found") {
-      removedRef.current.add(id);
-      addedRef.current = addedRef.current.filter((a) => a.id !== id);
-      setDests((d) => (d === null ? d : d.filter((x) => x.id !== id)));
-      sayTest("That destination is already gone.", "err");
+      dropGoneRow(id);
+      sayTest(goneText(name), "err");
       destH.current?.focus();
+      await refreshCounters();
       return;
     }
     if (id !== null && res.kind === "destination_stale") {
@@ -417,6 +439,16 @@ export function SettingsTab({
       return;
     }
     setChecking(null);
+    if (res.kind === "not_found") {
+      const already = removedRef.current.has(d.id);
+      dropGoneRow(d.id);
+      if (!already) {
+        sayTest(goneText(d.label), "err");
+        destH.current?.focus();
+      }
+      await refreshCounters();
+      return;
+    }
     if (res.kind !== "ok") {
       if (!onSessionFailure(res)) {
         say(failureText(res.kind));
@@ -424,6 +456,15 @@ export function SettingsTab({
       return;
     }
     const fresh = res.data.destination;
+    if (res.data.gone === true) {
+      const already = removedRef.current.has(fresh.id);
+      dropGoneRow(fresh.id);
+      if (!already) {
+        sayTest(goneText(fresh.label), "err");
+        destH.current?.focus();
+      }
+      return;
+    }
     if (!fresh.stale) {
       pendingFocus.current = fresh.id;
     }

@@ -38,5 +38,10 @@ export function failureText(kind: Failure["kind"]): string {
   return BY_KIND[kind];
 }
 
+// Shown when a reminder destination no longer exists (a destination-specific string, not a server code).
+export function goneText(label: string): string {
+  return `${label} no longer exists, so it was removed. Add it again below.`;
+}
+
 export const RELOAD_WITH_DRAFT = "Reload to sign in again. Your birthday details are still here.";
 export const RELOAD_PLAIN = "Reload to sign in again.";

@@ -20,6 +20,7 @@ import {
   postShare,
   putBirthday,
   putReminders,
+  validateDestinationChecked,
 } from "./api";
 
 const HTML = { "Content-Type": "text/html; charset=utf-8" };
@@ -286,6 +287,40 @@ describe("api payloads", () => {
     expect(await deleteShare(1, "b@example.com")).toEqual({ kind: "ok" });
     respond(null, 204, {});
     expect(await deleteGift(3)).toEqual({ kind: "ok" });
+  });
+});
+
+describe("validateDestinationChecked", () => {
+  const dest = { id: 6, kind: "webhook", label: "old-server", hint: "Webhook ending …x9Z", stale: true };
+  const settingsBody = {
+    auto_remind: false,
+    default_offsets: [7, 1],
+    start_tab: "auto",
+    list_view: "upcoming",
+    calendar_zoom: "month",
+    color_scheme: "confetti",
+    ntfy: false,
+    destinations: 0,
+    stale_destinations: 0,
+  };
+
+  it("accepts gone: true and returns it", () => {
+    const out = validateDestinationChecked({ destination: dest, gone: true, settings: settingsBody });
+    expect(out).not.toBeNull();
+    expect(out?.gone).toBe(true);
+  });
+
+  it("leaves the gone key absent on a normal body and on gone: false", () => {
+    const normal = validateDestinationChecked({ destination: dest, settings: settingsBody });
+    expect(normal).not.toBeNull();
+    expect(normal).not.toHaveProperty("gone");
+    expect(validateDestinationChecked({ destination: dest, gone: false, settings: settingsBody })).not.toHaveProperty("gone");
+  });
+
+  it("rejects a non-boolean gone", () => {
+    expect(validateDestinationChecked({ destination: dest, gone: "yes", settings: settingsBody })).toBeNull();
+    expect(validateDestinationChecked({ destination: dest, gone: 1, settings: settingsBody })).toBeNull();
+    expect(validateDestinationChecked({ destination: dest, gone: null, settings: settingsBody })).toBeNull();
   });
 });
 
