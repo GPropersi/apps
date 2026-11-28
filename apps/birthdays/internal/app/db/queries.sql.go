@@ -921,6 +921,52 @@ func (q *Queries) LockUserNtfy(ctx context.Context, userID int64) error {
 	return err
 }
 
+const searchUsersByEmailPrefix = `-- name: SearchUsersByEmailPrefix :many
+SELECT u.email FROM users u
+WHERE u.email ~>=~ $1::text
+  AND u.email ~<~ $2::text
+  AND u.id <> $3::bigint
+  AND NOT EXISTS (SELECT 1 FROM birthday_shares s WHERE s.birthday_id = $4::bigint AND s.email = u.email)
+ORDER BY u.email COLLATE "C"
+LIMIT $5
+`
+
+type SearchUsersByEmailPrefixParams struct {
+	Prefix     string
+	Upper      string
+	ViewerID   int64
+	BirthdayID int64
+	MaxRows    int32
+}
+
+// Prefix search as a range (the ~>=~ / ~<~ operators use the text_pattern_ops index users_email_prefix_idx under any
+// collation; there is no LIKE, so no escaping). COLLATE "C" keeps that index in the plan and gives byte order.
+func (q *Queries) SearchUsersByEmailPrefix(ctx context.Context, arg SearchUsersByEmailPrefixParams) ([]string, error) {
+	rows, err := q.db.Query(ctx, searchUsersByEmailPrefix,
+		arg.Prefix,
+		arg.Upper,
+		arg.ViewerID,
+		arg.BirthdayID,
+		arg.MaxRows,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []string
+	for rows.Next() {
+		var email string
+		if err := rows.Scan(&email); err != nil {
+			return nil, err
+		}
+		items = append(items, email)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const setNtfyUser = `-- name: SetNtfyUser :exec
 UPDATE users SET ntfy_user_id = $1 WHERE id = $2
 `

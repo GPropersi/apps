@@ -294,6 +294,7 @@ dbq() { db -c "$1" < /dev/null; }
 gen_query() {
   local n="$1" sql
   shift
+  shopt -u patsub_replacement 2> /dev/null || true # bash 5.2: an & in a replacement would expand to the match (a% upper bound)
   sql="$(awk -v n="$n" '$0 ~ "^const " n " = `" { f = 1; next } f && /^`$/ { exit } f { print }' "$here/internal/app/db/queries.sql.go")"
   [ -n "$sql" ] || { echo "FAIL: cannot read $n from db/queries.sql.go"; exit 1; }
   local i=1 v
@@ -612,6 +613,38 @@ else
   _fail "the second session got the advisory lock only after the first finished" "first=$a_commit second=$b_got $(cat "$lockA" "$lockB")"
 fi
 expect_eq "no advisory lock is left held" "$(advisory)" "0,0"
+
+# ---- the share-suggestion prefix search: the shipped SearchUsersByEmailPrefix against the real Postgres ----
+# prepare_explain <const name> <PREPARE parameter types> <EXECUTE arguments>: one psql session that forces a generic
+# plan over the shipped statement text with its $1..$n intact, then prints the EXPLAIN EXECUTE plan (gen_query's literals
+# cannot prove a generic plan).
+prepare_explain() {
+  local sql
+  sql="$(gen_query "$1")"
+  printf 'SET enable_seqscan = off;\nSET plan_cache_mode = force_generic_plan;\nPREPARE stmt (%s) AS %s;\nEXPLAIN EXECUTE stmt(%s);\n' "$2" "$sql" "$3" \
+    | db
+}
+bs=$'\\'
+expect_eq "the prefix index migration ran" \
+  "$(dbq "select count(*) from pg_indexes where schemaname = 'public' and tablename = 'users' and indexname = 'users_email_prefix_idx'")" 1
+dml "INSERT INTO users (email) VALUES ('sq_x@t.test'), ('sq%x@t.test'), ('sq${bs}x@t.test'), ('sqab@t.test'), ('sqac@t.test'), ('sqviewer@t.test'), ('sqshared@t.test')"
+sq_viewer="$(dbq "SELECT id FROM users WHERE email = 'sqviewer@t.test'")"
+sq_bid="$(dbq "INSERT INTO birthdays (owner_id, name, month, day) VALUES ($owner_id, 'SQ', 1, 1) RETURNING id" | head -n 1)"
+[[ "$sq_viewer" =~ ^[0-9]+$ && "$sq_bid" =~ ^[0-9]+$ ]] || { echo "FAIL: search fixture ids ($sq_viewer/$sq_bid)"; exit 1; }
+dml "INSERT INTO birthday_shares (birthday_id, email) VALUES ($sq_bid, 'sqshared@t.test'), ($sq_bid, 'sqghost@t.test')"
+search_users() { # <prefix> <upper> <viewer id> <max rows>
+  db -c "$(gen_query searchUsersByEmailPrefix "'$1'" "'$2'" "$3" "$sq_bid" "$4")" < /dev/null | paste -sd ',' -
+}
+expect_eq "search sq_ matches only the literal sq_ (not sqab)" "$(search_users 'sq_' 'sq`' 0 8)" "sq_x@t.test"
+expect_eq "search sq% matches only the literal sq%" "$(search_users 'sq%' 'sq&' 0 8)" "sq%x@t.test"
+expect_eq "search sq\\ matches only the literal backslash" "$(search_users "sq${bs}" 'sq]' 0 8)" "sq${bs}x@t.test"
+expect_eq "search sq: byte order, the viewer and the already shared person excluded, a never-signed-in share not listed" \
+  "$(search_users sq sr "$sq_viewer" 8)" "sq%x@t.test,sq${bs}x@t.test,sq_x@t.test,sqab@t.test,sqac@t.test"
+dml "INSERT INTO users (email) SELECT 'scp' || lpad(g::text, 2, '0') || '@t.test' FROM generate_series(1, 12) g"
+expect_eq "the 8-row cap holds" "$(search_users scp scq 0 8 | tr ',' '\n' | wc -l | tr -d ' ')" 8
+expect_eq "the capped rows are the first eight in order" "$(search_users scp scq 0 8 | cut -d ',' -f 1,8)" "scp01@t.test,scp08@t.test"
+sq_plan="$(prepare_explain searchUsersByEmailPrefix 'text, text, bigint, bigint, int' "'sqa', 'sqb', 0, $sq_bid, 8")"
+if grep -q users_email_prefix_idx <<< "$sq_plan"; then _pass; else _fail "the prepared SearchUsersByEmailPrefix (generic plan) uses users_email_prefix_idx" "$sq_plan"; fi
 
 # ---- reminder jobs against the real database and Redis ----
 # The container's clock cannot be injected, so every seed date derives from the real Los Angeles date in SQL: a birthday

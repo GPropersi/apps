@@ -304,6 +304,44 @@ func (s *fakeStore) ListOwnedShares(_ context.Context, a db.ListOwnedSharesParam
 	return out, nil
 }
 
+// SearchUsersByEmailPrefix mirrors the SQL: a byte-order prefix range over the users, the viewer and the people already
+// shared with excluded, sorted in byte order (COLLATE "C"), capped at MaxRows.
+func (s *fakeStore) SearchUsersByEmailPrefix(_ context.Context, a db.SearchUsersByEmailPrefixParams) ([]string, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.searchUserCalls++
+	if s.failSearchUsers != nil {
+		return nil, s.failSearchUsers
+	}
+	var out []string
+	for email, u := range s.users {
+		if email >= a.Prefix && email < a.Upper && u.ID != a.ViewerID && !s.shared(a.BirthdayID, email) {
+			out = append(out, email)
+		}
+	}
+	slices.Sort(out)
+	if int32(len(out)) > a.MaxRows {
+		out = out[:a.MaxRows]
+	}
+	return out, nil
+}
+
+// searchCalls is the number of SearchUsersByEmailPrefix calls so far.
+func (s *fakeStore) searchCalls() int {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.searchUserCalls
+}
+
+// seedUsers adds users rows directly (as if each had signed in).
+func (s *fakeStore) seedUsers(emails ...string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for _, e := range emails {
+		s.users[e] = db.User{ID: int64(len(s.users) + 1), Email: e}
+	}
+}
+
 func (s *fakeStore) InsertOwnedShare(_ context.Context, a db.InsertOwnedShareParams) (int64, error) {
 	b, ok := s.birthdayByID(a.BirthdayID)
 	if !ok || b.OwnerID != a.OwnerID || s.shared(b.ID, a.Email) {

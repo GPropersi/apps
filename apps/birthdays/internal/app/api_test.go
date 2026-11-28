@@ -143,7 +143,7 @@ func TestEveryRealWriteRouteHasTheWriteGuard(t *testing.T) {
 func TestEveryNewRouteIs401WithoutIdentity(t *testing.T) {
 	hn := newHarness(t)
 	routes := append([]struct{ method, path string }{
-		{"GET", "/api/me"}, {"GET", "/api/birthdays"}, {"GET", "/api/birthdays/1"}, {"GET", "/api/notify/destinations"}}, realWrites...)
+		{"GET", "/api/me"}, {"GET", "/api/birthdays"}, {"GET", "/api/birthdays/1"}, {"GET", "/api/notify/destinations"}, {"GET", "/api/members?q=ab&birthday=1"}}, realWrites...)
 	for _, rt := range routes {
 		rec := hn.do(req{method: rt.method, path: rt.path, noAuth: true, json: true, body: `{}`})
 		if rec.Code != 401 {
