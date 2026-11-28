@@ -106,6 +106,13 @@ fieldset { border: 0; padding: 0; margin: 0; display: grid; gap: 0.5rem; min-wid
 .check input { width: 1.25rem; height: 1.25rem; flex: none; accent-color: var(--accent); }
 .hint { font-size: 0.875rem; color: var(--muted); margin: 0; overflow-wrap: anywhere; }
 .hint.pull { margin-top: -0.5rem; }
+/* Member combobox: the listbox and the no-match hint overlay the content below, so opening or closing them never reflows the form. */
+.combobox { position: relative; display: grid; gap: 0.25rem; }
+.combobox input { width: 100%; box-sizing: border-box; }
+.combobox .hint { position: absolute; top: 100%; left: 0; right: 0; z-index: 10; background: var(--surface); }
+.combobox-list { position: absolute; top: 100%; left: 0; right: 0; z-index: 10; margin: 0.25rem 0 0; padding: 0.25rem 0; list-style: none; background: var(--surface); border: 1px solid var(--border); border-radius: 0.75rem; box-shadow: var(--shadow); max-height: 14rem; overflow-y: auto; }
+.combobox-option { display: flex; align-items: center; min-height: 2.75rem; padding: 0 0.75rem; color: var(--text); cursor: pointer; overflow-wrap: anywhere; }
+.combobox-option[aria-selected="true"] { background: var(--accent-soft); color: var(--text); box-shadow: inset 3px 0 0 var(--focus); }
 .hint.notice a, .banner a { color: var(--text); font-weight: 700; }
 .banner { margin-bottom: 0.75rem; border-radius: 0.75rem; background: var(--accent-soft); padding: 0.5rem 0.875rem; }
 .banner .hint { color: var(--text); }

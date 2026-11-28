@@ -399,6 +399,152 @@ describe("sharing and confirms", () => {
   });
 });
 
+describe("share box member suggestions", () => {
+  const MA = "GET /api/members?q=ma&birthday=2";
+  const ADA_DETAIL: Routes = {
+    "GET /api/birthdays/2": () => json({ birthday: ADA, shares: [], gifts: [] }),
+    "POST /api/birthdays/2/shares": (init) => {
+      const email = (JSON.parse(String(init?.body)) as { email: string }).email;
+      return email === EMAIL ? json({ error: "self_share" }, 400) : json({ email }, 201);
+    },
+  };
+  const MEMBERS = () => json({ members: ["maya@example.com", "max@example.com"] });
+
+  async function shareBox() {
+    const input = await screen.findByLabelText(/^Share with/);
+    await waitFor(() => expect(input).toBeEnabled());
+    return input;
+  }
+
+  it("suggests after two letters; ArrowDown plus Enter fills without submitting; Share posts the chosen email", async () => {
+    go("#/b/2");
+    const { user } = mount({ ...ADA_DETAIL, [MA]: MEMBERS });
+    const input = await shareBox();
+    await user.type(input, "ma");
+    expect(await screen.findByRole("option", { name: "maya@example.com" })).toBeInTheDocument();
+    await user.keyboard("{ArrowDown}{Enter}");
+    expect(input).toHaveValue("maya@example.com");
+    expect(screen.queryByRole("listbox")).not.toBeInTheDocument();
+    expect(count("POST /api/birthdays/2/shares")).toBe(0);
+    await user.click(screen.getByRole("button", { name: "Share" }));
+    expect(await screen.findByRole("button", { name: "Stop sharing with maya@example.com" })).toBeInTheDocument();
+    expect(bodyOf("POST /api/birthdays/2/shares")).toEqual({ email: "maya@example.com" });
+    expect(count(MA)).toBe(1);
+  });
+
+  it("posts a typed full email that is not suggested, on Enter", async () => {
+    go("#/b/2");
+    const { user } = mount({ ...ADA_DETAIL, "GET /api/members?q=zoe%40example.com&birthday=2": () => json({ members: [] }) });
+    const input = await shareBox();
+    await user.type(input, "zoe@example.com{Enter}");
+    expect(await screen.findByRole("button", { name: "Stop sharing with zoe@example.com" })).toBeInTheDocument();
+    expect(bodyOf("POST /api/birthdays/2/shares")).toEqual({ email: "zoe@example.com" });
+  });
+
+  it.each([
+    ["a 404 html page", () => html(404)],
+    ["a 429", () => json({ error: "rate_limited" }, 429)],
+    ["not_found", () => json({ error: "not_found" }, 404)],
+    ["not_owner", () => json({ error: "not_owner" }, 403)],
+    ["a network error", () => Promise.reject(new TypeError("offline")) as unknown as Response],
+  ])("swallows a suggestion fetch that fails with %s", async (_label, handler) => {
+    go("#/b/2");
+    const { user } = mount({ ...ADA_DETAIL, [MA]: handler });
+    const input = await shareBox();
+    await user.type(input, "ma");
+    await waitFor(() => expect(count(MA)).toBe(1));
+    await new Promise((r) => setTimeout(r, 30));
+    expect(screen.queryByRole("listbox")).not.toBeInTheDocument();
+    expect(document.querySelector(".status.err, .fielderr:not(:empty)")).toBeNull();
+    expect(input).toBeEnabled();
+    expect(input).not.toHaveAttribute("aria-invalid");
+    expect(input).toHaveAccessibleDescription("");
+    await user.type(input, "ya@example.com");
+    await user.click(screen.getByRole("button", { name: "Share" }));
+    expect(await screen.findByRole("button", { name: "Stop sharing with maya@example.com" })).toBeInTheDocument();
+  });
+
+  it("a session-expired member search shows the same banner as the other Detail calls and opens no list", async () => {
+    go("#/b/2");
+    const { user } = mount({ ...ADA_DETAIL, [MA]: () => html(200) });
+    const input = await shareBox();
+    await user.type(input, "ma");
+    expect(await screen.findByText(/Your sign-in has expired/)).toBeInTheDocument();
+    expect(screen.queryByRole("listbox")).not.toBeInTheDocument();
+  });
+
+  it("clears the box and leaves no list after a share, and a search still in flight does not reopen or announce", async () => {
+    go("#/b/2");
+    const d = deferred();
+    const { user } = mount({ ...ADA_DETAIL, "GET /api/members?q=sam%40example.com&birthday=2": () => d.promise });
+    const input = await shareBox();
+    await user.type(input, "sam@example.com");
+    await waitFor(() => expect(count("GET /api/members?q=sam%40example.com&birthday=2")).toBe(1));
+    await user.click(screen.getByRole("button", { name: "Share" }));
+    await screen.findByRole("button", { name: "Stop sharing with sam@example.com" });
+    expect(input).toHaveValue("");
+    await waitFor(() => expect(input).toHaveFocus());
+    d.resolve(json({ members: ["sam@example.com", "samuel@example.com"] }));
+    await new Promise((r) => setTimeout(r, 50));
+    expect(screen.queryByRole("listbox")).not.toBeInTheDocument();
+    expect(live()).toHaveTextContent("Shared with sam@example.com.");
+    expect(live()).not.toHaveTextContent("suggestions available");
+  });
+
+  it("a confirmed unshare leaves no suggestion list open", async () => {
+    go("#/b/1");
+    const { user } = mount({
+      ...OWNER_DETAIL,
+      "GET /api/members?q=ma&birthday=1": MEMBERS,
+      "DELETE /api/birthdays/1/shares": noContent,
+    });
+    const input = await shareBox();
+    await user.type(input, "ma");
+    await screen.findByRole("listbox");
+    await user.click(screen.getByRole("button", { name: "Stop sharing with pat@example.com" }));
+    expect(screen.queryByRole("listbox")).not.toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: "Yes, stop sharing" }));
+    await waitFor(() => expect(count("DELETE /api/birthdays/1/shares")).toBe(1));
+    await new Promise((r) => setTimeout(r, 30));
+    expect(screen.queryByRole("listbox")).not.toBeInTheDocument();
+  });
+
+  it("Escape closes only the list, while Escape with a confirm prompt open still closes the prompt", async () => {
+    go("#/b/1");
+    const { user } = mount({ ...OWNER_DETAIL, "GET /api/members?q=ma&birthday=1": MEMBERS });
+    const input = await shareBox();
+    await user.type(input, "ma");
+    await screen.findByRole("listbox");
+    await user.click(screen.getByRole("button", { name: "Stop sharing with pat@example.com" }));
+    expect(confirms()).toHaveLength(1);
+    await user.keyboard("{Escape}");
+    expect(confirms()).toHaveLength(0);
+    await user.type(input, "{Backspace}a");
+    await screen.findByRole("listbox");
+    await user.keyboard("{Escape}");
+    expect(screen.queryByRole("listbox")).not.toBeInTheDocument();
+    expect(input).toHaveValue("ma");
+    expect(confirms()).toHaveLength(0);
+  });
+
+  it("keeps the label and error description, and selecting a suggestion after a self-share error clears aria-invalid", async () => {
+    go("#/b/2");
+    const { user } = mount({ ...ADA_DETAIL, [MA]: MEMBERS });
+    const input = await shareBox();
+    expect(input).toHaveAccessibleName("Share with (email they sign in with)");
+    await user.type(input, EMAIL);
+    await user.click(screen.getByRole("button", { name: "Share" }));
+    await waitFor(() => expect(input).toHaveAttribute("aria-invalid", "true"));
+    expect(input).toHaveAccessibleDescription("You already have this birthday.");
+    await user.clear(input);
+    await user.type(input, "ma");
+    await user.click(await screen.findByRole("option", { name: "max@example.com" }));
+    expect(input).toHaveValue("max@example.com");
+    expect(input).not.toHaveAttribute("aria-invalid");
+    expect(input).toHaveAccessibleDescription("");
+  });
+});
+
 describe("owner edit form", () => {
   it("validates with the Add copy, focuses the first invalid field, then saves and updates the header", async () => {
     go("#/b/1");

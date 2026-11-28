@@ -1,7 +1,8 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { FormEvent, MouseEvent } from "react";
-import { deleteBirthday, deleteShare, getBirthday, postShare } from "./api";
+import { deleteBirthday, deleteShare, getBirthday, postShare, searchMembers } from "./api";
 import type { Birthday, BirthdayDetail, Failure, Gift, Settings } from "./api";
+import { Combobox } from "./Combobox";
 import { longDate, turning } from "./dates";
 import type { EditDraft } from "./draft";
 import { EditForm } from "./EditForm";
@@ -407,20 +408,21 @@ export function Detail({
           <div role="alert">{shareAlert !== "" && <p className="status err">{shareAlert}</p>}</div>
           <form className="detailform" onSubmit={(e) => void onShare(e)} noValidate aria-label="Share this birthday">
             <div className="field name">
-              <label htmlFor="share-email">Share with (email they sign in with)</label>
-              <input
+              <Combobox
                 id="share-email"
-                type="email"
-                autoComplete="off"
-                ref={shareInput}
+                label="Share with (email they sign in with)"
+                inputRef={shareInput}
                 value={shareEmail}
                 disabled={disabled}
-                aria-invalid={shareErr !== "" ? "true" : undefined}
-                aria-describedby="share-email-err"
-                onChange={(e) => {
-                  setShareEmail(e.target.value);
+                invalid={shareErr !== ""}
+                describedBy="share-email-err"
+                onChange={(v) => {
+                  setShareEmail(v);
                   setShareErr("");
                 }}
+                search={(q) => searchMembers(b.id, q)}
+                announce={say}
+                onSessionFailure={onSessionFailure}
               />
               <p className="fielderr" id="share-email-err">
                 {shareErr}

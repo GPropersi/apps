@@ -190,6 +190,11 @@ export const validateOffsets: Validate<{ offsets: number[] }> = (b) =>
 export const validateEmail: Validate<{ email: string }> = (b) =>
   isRecord(b) && typeof b.email === "string" ? { email: b.email } : null;
 
+export const validateMembers: Validate<string[]> = (b) =>
+  isRecord(b) && Array.isArray(b.members) && b.members.every((m) => typeof m === "string")
+    ? (b.members as string[])
+    : null;
+
 export type NtfyResult = { user_id: string; setup_url: string; password: string | null; settings: Settings };
 export const validateNtfy: Validate<NtfyResult> = (b) => {
   if (!isRecord(b) || typeof b.user_id !== "string" || typeof b.setup_url !== "string") {
@@ -359,6 +364,10 @@ export function deleteBirthday(id: number): Promise<ApiResult<undefined>> {
 
 export function putReminders(id: number, offsets: number[]): Promise<ApiResult<{ offsets: number[] }>> {
   return send("PUT", `/api/birthdays/${id}/reminders`, { offsets }, validateOffsets);
+}
+
+export function searchMembers(birthdayId: number, q: string): Promise<ApiResult<string[]>> {
+  return get(`/api/members?q=${encodeURIComponent(q)}&birthday=${birthdayId}`, validateMembers);
 }
 
 export function postShare(id: number, email: string): Promise<ApiResult<{ email: string }>> {
