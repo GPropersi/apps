@@ -27,7 +27,7 @@ type Notifier interface {
 	ResetPassword(ctx context.Context, email string) (PasswordReset, error)
 	CreatePersonalDestination(ctx context.Context, email string, in PersonalDestinationInput) (int64, error)
 	DeletePersonalDestination(ctx context.Context, email string, id int64) error
-	LookupPersonalDestinations(ctx context.Context, email string, ids []int64) (map[int64]bool, error)
+	LookupPersonalDestinations(ctx context.Context, email string, ids []int64) (map[int64]DestinationState, error)
 	Send(ctx context.Context, m Message) (Result, error)
 	EnsurePublisher(ctx context.Context) error
 }

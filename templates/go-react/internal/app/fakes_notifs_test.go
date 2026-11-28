@@ -31,6 +31,7 @@ type fakeNotifs struct {
 	ensureCalls        int
 	ensurePublisherErr error
 	lookups            map[int64]bool
+	gone               map[int64]bool // ids the lookup reports as DestGone (wins over lookups)
 	lookupErr          error
 	createdID          int64
 	createErr          error
@@ -101,7 +102,7 @@ func (f *fakeNotifs) DeletePersonalDestination(_ context.Context, _ string, id i
 	return f.deleteErr
 }
 
-func (f *fakeNotifs) LookupPersonalDestinations(_ context.Context, _ string, ids []int64) (map[int64]bool, error) {
+func (f *fakeNotifs) LookupPersonalDestinations(_ context.Context, _ string, ids []int64) (map[int64]platform.DestinationState, error) {
 	f.mu.Lock()
 	hook := f.onLookup
 	f.mu.Unlock()
@@ -113,9 +114,15 @@ func (f *fakeNotifs) LookupPersonalDestinations(_ context.Context, _ string, ids
 	if f.lookupErr != nil {
 		return nil, f.lookupErr
 	}
-	out := map[int64]bool{}
+	out := map[int64]platform.DestinationState{}
 	for _, id := range ids {
-		out[id] = f.lookups[id]
+		if f.gone[id] {
+			out[id] = platform.DestGone
+		} else if f.lookups[id] {
+			out[id] = platform.DestDeliverable
+		} else {
+			out[id] = platform.DestUndeliverable
+		}
 	}
 	return out, nil
 }

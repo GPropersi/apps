@@ -523,6 +523,13 @@ export function PhoneNotifications({
         say(failureText(res.kind));
         return;
       }
+      if (res.data.gone === true) {
+        // The server deleted the row: it no longer exists in notifications. Converge like a 404.
+        if (isCurrent(mine)) {
+          convergeNotFound();
+        }
+        return;
+      }
       const fresh = res.data.destination;
       if (isCurrent(mine)) {
         if (!fresh.stale) {
