@@ -890,7 +890,7 @@ func TestSendReconcileWarning(t *testing.T) {
 	})
 	t.Run("a failing stale or delete rolls the whole reconcile back", func(t *testing.T) {
 		for name, set := range map[string]func(*fakeStore){
-			"stale fails":  func(s *fakeStore) { s.failStaleDest = errors.New("stale boom") },
+			"stale fails": func(s *fakeStore) { s.failStaleDest = errors.New("stale boom") },
 			// Deletes run before stales, so this case proves only that a delete error surfaces and leaves rows intact;
 			// atomicity (an applied delete undone by a later failure) is proven by "stale fails".
 			"delete fails": func(s *fakeStore) { s.failDeleteDest = errors.New("delete boom") },

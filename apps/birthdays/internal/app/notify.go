@@ -344,6 +344,25 @@ func (s *Server) handleCheckDestination(w http.ResponseWriter, r *http.Request) 
 			s.notifyUnavailable(w, r, "check destination", err)
 			return
 		}
+		// Absent from a successful lookup: deleted in notifications, so drop the local row. Nothing is called on notifs.
+		if ok[d.NotifsID] == platform.DestGone {
+			n, err := s.Store.DeleteOwnDestination(ctx, db.DeleteOwnDestinationParams{DestinationID: id, UserID: v.user.ID})
+			if err != nil {
+				s.internal(w, r, "delete gone destination", err)
+				return
+			}
+			if n == 0 { // deleted concurrently
+				writeError(w, http.StatusNotFound, "not_found")
+				return
+			}
+			set, err := s.settingsFor(ctx, v.user)
+			if err != nil {
+				s.internal(w, r, "settings", err)
+				return
+			}
+			writeJSON(w, http.StatusOK, map[string]any{"destination": destJSON(d.ID, d.Kind, d.Label, d.Hint, d.Stale), "gone": true, "settings": set})
+			return
+		}
 		// Only a deliverable id (enabled and opted in) clears the flag; opt-in is never changed here.
 		if ok[d.NotifsID] == platform.DestDeliverable {
 			n, err := s.Store.SetOwnDestinationStale(ctx, db.SetOwnDestinationStaleParams{Stale: false, DestinationID: id, UserID: v.user.ID})

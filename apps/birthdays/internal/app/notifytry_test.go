@@ -1,6 +1,7 @@
 package app
 
 import (
+	"errors"
 	"fmt"
 	"net/http"
 	"strings"
@@ -255,9 +256,43 @@ func TestDestinationTestSendErrorMapping(t *testing.T) {
 func TestDestinationTestPersonalUnavailable(t *testing.T) {
 	unavailable := nerr(422, platform.MsgNoPersonalDst)
 
+	t.Run("lookup says gone removes the row", func(t *testing.T) {
+		hn := newHarness(t)
+		d := hn.addDest(alice, "webhook", webhookURL)
+		hn.notifs.sendErrs = []error{unavailable} // no state entry: the lookup omits the id
+		hn.wantStatus(hn.as(alice, "POST", destTestPath(d.Destination.ID), `{}`), 404, "not_found")
+		if len(hn.store.dests) != 0 || hn.notifs.deletes != 0 {
+			t.Fatalf("dests=%d remote deletes=%d", len(hn.store.dests), hn.notifs.deletes)
+		}
+		var list struct {
+			Destinations []struct{} `json:"destinations"`
+		}
+		decode(t, hn.as(alice, "GET", "/api/notify/destinations", "").Body.String(), &list)
+		if len(list.Destinations) != 0 {
+			t.Fatalf("list = %+v", list)
+		}
+	})
+	t.Run("lookup says gone and the store fails", func(t *testing.T) {
+		hn := newHarness(t)
+		d := hn.addDest(alice, "webhook", webhookURL)
+		hn.store.failDeleteDest = errors.New("delete boom")
+		hn.notifs.sendErrs = []error{unavailable}
+		hn.wantStatus(hn.as(alice, "POST", destTestPath(d.Destination.ID), `{}`), 500, "internal")
+		if len(hn.store.dests) != 1 {
+			t.Fatal("the row was removed despite the store error")
+		}
+	})
+	t.Run("lookup says gone and the row was deleted first", func(t *testing.T) {
+		hn := newHarness(t)
+		d := hn.addDest(alice, "webhook", webhookURL)
+		hn.store.deleteReportsZero = true
+		hn.notifs.sendErrs = []error{unavailable}
+		hn.wantStatus(hn.as(alice, "POST", destTestPath(d.Destination.ID), `{}`), 404, "not_found")
+	})
 	t.Run("confirmed undeliverable marks it stale", func(t *testing.T) {
 		hn := newHarness(t)
 		d := hn.addDest(alice, "webhook", webhookURL)
+		hn.notifs.state = map[int64]platform.DestinationState{901: platform.DestUndeliverable}
 		hn.notifs.sendErrs = []error{unavailable}
 		hn.wantStatus(hn.as(alice, "POST", destTestPath(d.Destination.ID), `{}`), 409, "destination_stale")
 		if !hn.store.dests[0].Stale || len(hn.notifs.sends) != 1 || hn.notifs.lookedUp[0][0] != 901 {
