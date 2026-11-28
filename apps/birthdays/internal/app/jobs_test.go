@@ -780,6 +780,8 @@ func TestSendReconcileWarning(t *testing.T) {
 	})
 	t.Run("undeliverable, no survivors: row stays stale, check line", func(t *testing.T) {
 		f := newSendFx(t)
+		var buf strings.Builder
+		f.j.Logger = slog.New(slog.NewTextHandler(&buf, nil))
 		f.addKindDest(501, "discord")
 		f.n.sendResults = []error{errNoPersonalDst, nil}
 		f.n.state = map[int64]platform.DestinationState{501: platform.DestUndeliverable}
@@ -789,6 +791,19 @@ func TestSendReconcileWarning(t *testing.T) {
 		}
 		if got, want := f.n.sent[1].Body, f.n.sent[0].Body+"\nDiscord not delivered, check it in Settings."; got != want {
 			t.Fatalf("body = %q, want %q", got, want)
+		}
+		if logs := buf.String(); !strings.Contains(logs, "destinations staled") || !strings.Contains(logs, "count=1") {
+			t.Fatalf("log missing the staled line:\n%s", logs)
+		}
+	})
+	t.Run("unknown destination state fails closed: staled, never deleted", func(t *testing.T) {
+		f := newSendFx(t)
+		f.addKindDest(501, "discord")
+		f.n.sendResults = []error{errNoPersonalDst, nil}
+		f.n.state = map[int64]platform.DestinationState{501: platform.DestinationState(99)}
+		f.mustRun()
+		if len(f.store.dests) != 1 || !f.store.dests[0].Stale {
+			t.Fatalf("dests = %+v, want the row staled not deleted", f.store.dests)
 		}
 	})
 	t.Run("gone plus survivor: deleted, survivor sent both, body unchanged", func(t *testing.T) {
@@ -826,6 +841,8 @@ func TestSendReconcileWarning(t *testing.T) {
 	})
 	t.Run("gone and no ntfy: row deleted, nothing recorded, no send", func(t *testing.T) {
 		f := newSendFx(t)
+		var buf strings.Builder
+		f.j.Logger = slog.New(slog.NewTextHandler(&buf, nil))
 		f.setNtfy(false)
 		f.addKindDest(501, "discord")
 		f.n.sendResults = []error{errNoPersonalDst}
@@ -834,6 +851,9 @@ func TestSendReconcileWarning(t *testing.T) {
 		f.wantRows()
 		if len(f.store.dests) != 0 {
 			t.Fatalf("dests = %+v", f.store.dests)
+		}
+		if logs := buf.String(); !strings.Contains(logs, "nowhere_to_send") || !strings.Contains(logs, "removed=1") || !strings.Contains(logs, "staled=0") {
+			t.Fatalf("log missing nowhere_to_send removed=1 staled=0:\n%s", logs)
 		}
 	})
 	t.Run("lookup error: nothing deleted or staled, error returned", func(t *testing.T) {

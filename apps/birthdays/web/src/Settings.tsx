@@ -359,6 +359,16 @@ export function SettingsTab({
     setConfirm((c) => (c !== null && c.k === "remove" && c.id === id ? null : c));
   }
 
+  // Drop a gone row; announce it and move focus only the first time (a concurrent path may have already done so).
+  function reportGoneRow(id: number, label: string) {
+    const already = removedRef.current.has(id);
+    dropGoneRow(id);
+    if (!already) {
+      sayTest(goneText(label), "err");
+      destH.current?.focus();
+    }
+  }
+
   // Counters after a row vanished without a settings body. The row removal, copy and focus are already done, so a
   // non-session failure leaves them in place.
   async function refreshCounters() {
@@ -440,12 +450,7 @@ export function SettingsTab({
     }
     setChecking(null);
     if (res.kind === "not_found") {
-      const already = removedRef.current.has(d.id);
-      dropGoneRow(d.id);
-      if (!already) {
-        sayTest(goneText(d.label), "err");
-        destH.current?.focus();
-      }
+      reportGoneRow(d.id, d.label);
       await refreshCounters();
       return;
     }
@@ -457,12 +462,7 @@ export function SettingsTab({
     }
     const fresh = res.data.destination;
     if (res.data.gone === true) {
-      const already = removedRef.current.has(fresh.id);
-      dropGoneRow(fresh.id);
-      if (!already) {
-        sayTest(goneText(fresh.label), "err");
-        destH.current?.focus();
-      }
+      reportGoneRow(fresh.id, fresh.label);
       return;
     }
     if (!fresh.stale) {
