@@ -80,7 +80,7 @@ type fakeSender struct {
 	sendResults []error
 	publisher   error
 	lookupErr   error
-	deliverable map[int64]bool
+	state       map[int64]platform.DestinationState // an id with no entry is DestGone
 	calls       []string
 	sent        []platform.Message
 }
@@ -106,14 +106,18 @@ func (f *fakeSender) EnsurePublisher(context.Context) error {
 	return f.publisher
 }
 
-func (f *fakeSender) LookupPersonalDestinations(_ context.Context, _ string, ids []int64) (map[int64]bool, error) {
+func (f *fakeSender) LookupPersonalDestinations(_ context.Context, _ string, ids []int64) (map[int64]platform.DestinationState, error) {
 	f.calls = append(f.calls, "lookup")
 	if f.lookupErr != nil {
 		return nil, f.lookupErr
 	}
-	out := map[int64]bool{}
+	out := map[int64]platform.DestinationState{}
 	for _, id := range ids {
-		out[id] = f.deliverable[id]
+		st, ok := f.state[id]
+		if !ok {
+			st = platform.DestGone
+		}
+		out[id] = st
 	}
 	return out, nil
 }

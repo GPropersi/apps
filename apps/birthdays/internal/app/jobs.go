@@ -37,7 +37,7 @@ type ReminderNotifier interface {
 	Configured() error
 	Send(ctx context.Context, m platform.Message) (platform.Result, error)
 	EnsurePublisher(ctx context.Context) error
-	LookupPersonalDestinations(ctx context.Context, email string, ids []int64) (map[int64]bool, error)
+	LookupPersonalDestinations(ctx context.Context, email string, ids []int64) (map[int64]platform.DestinationState, error)
 }
 
 // Jobs holds the handlers for the jobs declared in app.yaml. Store, Tx, Queue and Notifs are set by Run before the
@@ -237,10 +237,12 @@ func (j *Jobs) SendReminder(ctx context.Context, req platform.JobRequest) error 
 	}
 	var personal []int64
 	var localByNotifs = map[int64]int64{}
+	kindByNotifs := map[int64]string{}
 	for _, d := range dests {
 		if !d.Stale {
 			personal = append(personal, d.NotifsID)
 			localByNotifs[d.NotifsID] = d.ID
+			kindByNotifs[d.NotifsID] = d.Kind
 		}
 	}
 	hasNtfy := rc.NtfyUserID.Valid && rc.NtfyUserID.String != ""
@@ -290,7 +292,7 @@ func (j *Jobs) SendReminder(ctx context.Context, req platform.JobRequest) error 
 		if platform.IsNotifsMsg(err, platform.MsgNoPersonalDst) {
 			// Call four is the lookup; no retry after a mint. Settle the staling, then error for the runner's retry.
 			if len(personal) > 0 {
-				if _, _, lerr := j.staleUndeliverable(ctx, rc.Email, p.UserID, personal, localByNotifs); lerr != nil {
+				if _, lerr := j.staleUndeliverable(ctx, rc.Email, p.UserID, personal, localByNotifs); lerr != nil {
 					return lerr
 				}
 			}
@@ -302,18 +304,21 @@ func (j *Jobs) SendReminder(ctx context.Context, req platform.JobRequest) error 
 		if len(personal) == 0 {
 			return failed(err) // nothing of ours to stale, the 422 is unexplained
 		}
-		stale, survivors, lerr := j.staleUndeliverable(ctx, rc.Email, p.UserID, personal, localByNotifs)
+		res, lerr := j.staleUndeliverable(ctx, rc.Email, p.UserID, personal, localByNotifs)
 		if lerr != nil {
 			return lerr
 		}
-		if stale == 0 {
+		if len(res.Removed)+len(res.Staled) == 0 {
 			return failed(err) // the 422 is unexplained
 		}
-		if len(survivors) == 0 && !hasNtfy {
-			logf("nowhere_to_send", "staled", stale)
+		if len(res.Survivors) == 0 && !hasNtfy {
+			logf("nowhere_to_send", "removed", len(res.Removed), "staled", len(res.Staled))
 			return nil
 		}
-		err = send(survivors)
+		if len(res.Survivors) == 0 {
+			body += "\n" + fallbackWarning(res.Removed, res.Staled, kindByNotifs)
+		}
+		err = send(res.Survivors)
 		switch {
 		case err == nil:
 			return j.record(ctx, req, p, occ, "sent", "", logf)
@@ -363,27 +368,45 @@ func whenText(days int) string {
 	}
 }
 
-// staleUndeliverable looks up the person's destinations and marks stale those among ids that are not deliverable. It
-// returns how many it staled and the surviving ids. A failed lookup is an error and stales nothing.
-func (j *Jobs) staleUndeliverable(ctx context.Context, email string, userID int64, ids []int64, local map[int64]int64) (int, []int64, error) {
-	ok, err := j.Notifs.LookupPersonalDestinations(ctx, email, ids)
+// staleResult is the outcome of staleUndeliverable, all as notifs destination ids.
+type staleResult struct {
+	Removed   []int64 // no longer listed by notifs: local row deleted
+	Staled    []int64 // exist but not deliverable: local row marked stale
+	Survivors []int64 // still deliverable
+}
+
+// staleUndeliverable looks up the person's destinations and, in one transaction, deletes the local row of each id
+// among ids that notifs no longer lists (DestGone) and marks stale those that exist but are not deliverable. A failed
+// lookup is an error and changes nothing.
+func (j *Jobs) staleUndeliverable(ctx context.Context, email string, userID int64, ids []int64, local map[int64]int64) (staleResult, error) {
+	var res staleResult
+	states, err := j.Notifs.LookupPersonalDestinations(ctx, email, ids)
 	if err != nil {
 		j.log().Error("send-reminder: destination lookup failed", "status", platform.NotifsStatus(err))
-		return 0, nil, err
+		return res, err
 	}
-	var bad, survivors []int64
 	for _, id := range ids {
-		if ok[id] {
-			survivors = append(survivors, id)
-		} else {
-			bad = append(bad, id)
+		switch states[id] {
+		case platform.DestDeliverable:
+			res.Survivors = append(res.Survivors, id)
+		case platform.DestGone:
+			res.Removed = append(res.Removed, id)
+		default: // DestUndeliverable and anything unknown fail closed: stale, never delete
+			res.Staled = append(res.Staled, id)
 		}
 	}
-	if len(bad) == 0 {
-		return 0, survivors, nil
+	removed, staled := res.Removed, res.Staled
+	if len(removed) == 0 && len(staled) == 0 {
+		return res, nil
 	}
 	err = j.Tx.InTx(ctx, func(q db.Querier) error {
-		for _, id := range bad {
+		for _, id := range removed {
+			// 0 rows affected (the user removed the row first) is not an error: the destination is gone either way.
+			if _, err := q.DeleteOwnDestination(ctx, db.DeleteOwnDestinationParams{DestinationID: local[id], UserID: userID}); err != nil {
+				return err
+			}
+		}
+		for _, id := range staled {
 			if _, err := q.SetOwnDestinationStale(ctx, db.SetOwnDestinationStaleParams{DestinationID: local[id], UserID: userID, Stale: true}); err != nil {
 				return err
 			}
@@ -391,10 +414,48 @@ func (j *Jobs) staleUndeliverable(ctx context.Context, email string, userID int6
 		return nil
 	})
 	if err != nil {
-		return 0, nil, fmt.Errorf("stale destinations: %w", err)
+		return staleResult{}, fmt.Errorf("reconcile destinations: %w", err)
 	}
-	j.log().Info("send-reminder: destinations staled", "count", len(bad))
-	return len(bad), survivors, nil
+	if len(removed) > 0 {
+		j.log().Info("send-reminder: destinations removed", "count", len(removed), "requested", len(ids))
+	}
+	if len(staled) > 0 {
+		j.log().Info("send-reminder: destinations staled", "count", len(staled))
+	}
+	return res, nil
+}
+
+// uniformKind is the kind shared by every id, or "" when the kinds differ or there are no ids.
+func uniformKind(ids []int64, kindByNotifs map[int64]string) string {
+	if len(ids) == 0 {
+		return ""
+	}
+	kind := kindByNotifs[ids[0]]
+	for _, id := range ids[1:] {
+		if kindByNotifs[id] != kind {
+			return ""
+		}
+	}
+	return kind
+}
+
+// fallbackWarning is the extra push line for a reminder that fell back to ntfy only because destinations were removed
+// or staled in this run. It names only the kind, never a label, address or id.
+func fallbackWarning(removed, staled []int64, kindByNotifs map[int64]string) string {
+	name := "Destination"
+	switch uniformKind(slices.Concat(removed, staled), kindByNotifs) {
+	case "discord":
+		name = "Discord"
+	case "webhook":
+		name = "Webhook"
+	}
+	switch {
+	case len(staled) == 0:
+		return name + " not delivered, re-add it in Settings."
+	case len(removed) == 0:
+		return name + " not delivered, check it in Settings."
+	}
+	return name + " not delivered, check Settings."
 }
 
 // alreadyRecorded reports whether reminders_sent already holds an outcome for this reminder.

@@ -1,5 +1,13 @@
 import { describe, expect, it } from "vitest";
-import { failureText } from "./messages";
+import { failureText, goneText } from "./messages";
+
+describe("goneText", () => {
+  it("names the label, says to add it again, and avoids internal terms", () => {
+    const t = goneText("old-server");
+    expect(t).toBe("old-server no longer exists, so it was removed. Add it again below.");
+    expect(t).not.toMatch(/stale|notif/i);
+  });
+});
 
 describe("failureText", () => {
   it.each([

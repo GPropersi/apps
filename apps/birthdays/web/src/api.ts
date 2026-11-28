@@ -230,13 +230,19 @@ export const validateDestinationCreated: Validate<DestinationCreated> = (b) => {
     : { destination: b.destination, signing_secret: (b.signing_secret as string | undefined) ?? null, settings };
 };
 
-export type DestinationChecked = { destination: Destination; settings: Settings };
+export type DestinationChecked = { destination: Destination; settings: Settings; gone?: boolean };
 export const validateDestinationChecked: Validate<DestinationChecked> = (b) => {
   if (!isRecord(b) || !isDestination(b.destination)) {
     return null;
   }
+  if ("gone" in b && typeof b.gone !== "boolean") {
+    return null;
+  }
   const settings = toSettings(b.settings);
-  return settings === null ? null : { destination: b.destination, settings };
+  if (settings === null) {
+    return null;
+  }
+  return b.gone === true ? { destination: b.destination, settings, gone: true } : { destination: b.destination, settings };
 };
 
 export const validateSettingsOnly: Validate<{ settings: Settings }> = (b) => {

@@ -588,6 +588,7 @@ func TestSendPublisher422(t *testing.T) {
 		f := newSendFx(t)
 		local := f.addDest(501, false)
 		f.n.sendResults = []error{errNoPublisher, errNoPersonalDst}
+		f.n.state = map[int64]platform.DestinationState{501: platform.DestUndeliverable}
 		if err := f.run(); err == nil {
 			t.Fatal("want an error")
 		}
@@ -595,6 +596,24 @@ func TestSendPublisher422(t *testing.T) {
 		f.wantRows()
 		if !f.store.dests[0].Stale || f.store.dests[0].ID != local {
 			t.Fatalf("destination not staled: %+v", f.store.dests)
+		}
+	})
+	t.Run("a gone id after the mint is deleted too, still errors, no resend, no warning", func(t *testing.T) {
+		f := newSendFx(t)
+		f.addDest(501, false)
+		f.n.sendResults = []error{errNoPublisher, errNoPersonalDst}
+		if err := f.run(); err == nil {
+			t.Fatal("want an error")
+		}
+		f.wantCalls("send", "mint", "send", "lookup")
+		f.wantRows()
+		if len(f.store.dests) != 0 {
+			t.Fatalf("dests = %+v, want the gone row deleted", f.store.dests)
+		}
+		for _, m := range f.n.sent {
+			if strings.Contains(m.Body, "not delivered") {
+				t.Fatalf("warning on the no-resend path: %q", m.Body)
+			}
 		}
 	})
 }
@@ -618,7 +637,7 @@ func TestSendPersonal422(t *testing.T) {
 		f := newSendFx(t)
 		f.addDest(501, false)
 		f.n.sendResults = []error{errNoPersonalDst}
-		f.n.deliverable = map[int64]bool{501: true}
+		f.n.state = map[int64]platform.DestinationState{501: platform.DestDeliverable}
 		f.mustRun()
 		f.wantCalls("send", "lookup")
 		f.wantRows("failed")
@@ -631,7 +650,7 @@ func TestSendPersonal422(t *testing.T) {
 		f.addDest(501, false)
 		f.addDest(502, false)
 		f.n.sendResults = []error{errNoPersonalDst, nil}
-		f.n.deliverable = map[int64]bool{502: true}
+		f.n.state = map[int64]platform.DestinationState{501: platform.DestUndeliverable, 502: platform.DestDeliverable}
 		f.mustRun()
 		f.wantCalls("send", "lookup", "send")
 		f.wantRows("sent")
@@ -658,6 +677,7 @@ func TestSendPersonal422(t *testing.T) {
 		f.setNtfy(false)
 		f.addDest(501, false)
 		f.n.sendResults = []error{errNoPersonalDst}
+		f.n.state = map[int64]platform.DestinationState{501: platform.DestUndeliverable}
 		f.mustRun()
 		f.wantCalls("send", "lookup")
 		f.wantRows()
@@ -675,7 +695,7 @@ func TestSendPersonal422(t *testing.T) {
 		f.addDest(501, false)
 		f.addDest(502, false)
 		f.n.sendResults = []error{errNoPersonalDst, errNoPersonalDst}
-		f.n.deliverable = map[int64]bool{502: true}
+		f.n.state = map[int64]platform.DestinationState{501: platform.DestUndeliverable, 502: platform.DestDeliverable}
 		f.mustRun()
 		f.wantCalls("send", "lookup", "send")
 		f.wantRows("failed")
@@ -685,7 +705,7 @@ func TestSendPersonal422(t *testing.T) {
 		f.addDest(501, false)
 		f.addDest(502, false)
 		f.n.sendResults = []error{errNoPersonalDst, nerr(503, "")}
-		f.n.deliverable = map[int64]bool{502: true}
+		f.n.state = map[int64]platform.DestinationState{501: platform.DestUndeliverable, 502: platform.DestDeliverable}
 		if err := f.run(); err == nil {
 			t.Fatal("want an error")
 		}
@@ -699,12 +719,216 @@ func TestSendPersonal422(t *testing.T) {
 		f.addDest(501, false)
 		f.addDest(502, false)
 		f.n.sendResults = []error{errNoPersonalDst, errNoPublisher}
-		f.n.deliverable = map[int64]bool{502: true}
+		f.n.state = map[int64]platform.DestinationState{501: platform.DestUndeliverable, 502: platform.DestDeliverable}
 		if err := f.run(); err == nil {
 			t.Fatal("want an error")
 		}
 		f.wantCalls("send", "lookup", "send")
 		f.wantRows()
+	})
+}
+
+// addKindDest adds a personal destination of the given kind.
+func (f *sendFx) addKindDest(notifsID int64, kind string) {
+	f.addDest(notifsID, false)
+	f.store.dests[len(f.store.dests)-1].Kind = kind
+	f.store.dests[len(f.store.dests)-1].Label = "SECRET-LABEL"
+}
+
+func TestSendReconcileWarning(t *testing.T) {
+	const plainWant = "\nDiscord not delivered, re-add it in Settings."
+	t.Run("gone, no survivors: row deleted, ntfy-only with the re-add line, logged", func(t *testing.T) {
+		f := newSendFx(t)
+		var buf strings.Builder
+		f.j.Logger = slog.New(slog.NewTextHandler(&buf, nil))
+		f.addKindDest(501, "discord")
+		f.n.sendResults = []error{errNoPersonalDst, nil}
+		f.mustRun()
+		f.wantCalls("send", "lookup", "send")
+		f.wantRows("sent")
+		if len(f.store.dests) != 0 {
+			t.Fatalf("dests = %+v, want the gone row deleted", f.store.dests)
+		}
+		first, m := f.n.sent[0], f.n.sent[1]
+		if m.Via != "ntfy" || m.Body != first.Body+plainWant {
+			t.Fatalf("retry = %+v, first body %q", m, first.Body)
+		}
+		logs := buf.String()
+		if !strings.Contains(logs, "destinations removed") || !strings.Contains(logs, "count=1") || !strings.Contains(logs, "requested=1") {
+			t.Fatalf("log missing the removed line:\n%s", logs)
+		}
+		if strings.Contains(logs, "abc") || strings.Contains(logs, "SECRET-LABEL") || strings.Contains(m.Body, "SECRET-LABEL") {
+			t.Fatalf("log or body leaks a hint or label:\n%s", logs)
+		}
+	})
+	t.Run("webhook and mixed kinds name the kind or Destination", func(t *testing.T) {
+		f := newSendFx(t)
+		f.addKindDest(501, "webhook")
+		f.n.sendResults = []error{errNoPersonalDst, nil}
+		f.mustRun()
+		if got, want := f.n.sent[1].Body, f.n.sent[0].Body+"\nWebhook not delivered, re-add it in Settings."; got != want {
+			t.Fatalf("body = %q, want %q", got, want)
+		}
+		g := newSendFx(t)
+		g.addKindDest(501, "webhook")
+		g.addKindDest(502, "discord")
+		g.n.sendResults = []error{errNoPersonalDst, nil}
+		g.mustRun()
+		if got, want := g.n.sent[1].Body, g.n.sent[0].Body+"\nDestination not delivered, re-add it in Settings."; got != want {
+			t.Fatalf("body = %q, want %q", got, want)
+		}
+	})
+	t.Run("undeliverable, no survivors: row stays stale, check line", func(t *testing.T) {
+		f := newSendFx(t)
+		var buf strings.Builder
+		f.j.Logger = slog.New(slog.NewTextHandler(&buf, nil))
+		f.addKindDest(501, "discord")
+		f.n.sendResults = []error{errNoPersonalDst, nil}
+		f.n.state = map[int64]platform.DestinationState{501: platform.DestUndeliverable}
+		f.mustRun()
+		if len(f.store.dests) != 1 || !f.store.dests[0].Stale {
+			t.Fatalf("dests = %+v", f.store.dests)
+		}
+		if got, want := f.n.sent[1].Body, f.n.sent[0].Body+"\nDiscord not delivered, check it in Settings."; got != want {
+			t.Fatalf("body = %q, want %q", got, want)
+		}
+		if logs := buf.String(); !strings.Contains(logs, "destinations staled") || !strings.Contains(logs, "count=1") {
+			t.Fatalf("log missing the staled line:\n%s", logs)
+		}
+	})
+	t.Run("unknown destination state fails closed: staled, never deleted", func(t *testing.T) {
+		f := newSendFx(t)
+		f.addKindDest(501, "discord")
+		f.n.sendResults = []error{errNoPersonalDst, nil}
+		f.n.state = map[int64]platform.DestinationState{501: platform.DestinationState(99)}
+		f.mustRun()
+		if len(f.store.dests) != 1 || !f.store.dests[0].Stale {
+			t.Fatalf("dests = %+v, want the row staled not deleted", f.store.dests)
+		}
+	})
+	t.Run("gone plus survivor: deleted, survivor sent both, body unchanged", func(t *testing.T) {
+		f := newSendFx(t)
+		var buf strings.Builder
+		f.j.Logger = slog.New(slog.NewTextHandler(&buf, nil))
+		f.addKindDest(501, "discord")
+		f.addKindDest(502, "discord")
+		f.n.sendResults = []error{errNoPersonalDst, nil}
+		f.n.state = map[int64]platform.DestinationState{502: platform.DestDeliverable}
+		f.mustRun()
+		if logs := buf.String(); !strings.Contains(logs, "count=1") || !strings.Contains(logs, "requested=2") {
+			t.Fatalf("want count=1 requested=2 in:\n%s", logs)
+		}
+		if len(f.store.dests) != 1 || f.store.dests[0].NotifsID != 502 {
+			t.Fatalf("dests = %+v", f.store.dests)
+		}
+		if m := f.n.sent[1]; m.Via != "both" || m.Body != f.n.sent[0].Body {
+			t.Fatalf("retry = %+v", m)
+		}
+	})
+	t.Run("one gone, one undeliverable: both effects, mixed line", func(t *testing.T) {
+		f := newSendFx(t)
+		f.addKindDest(501, "discord")
+		f.addKindDest(502, "discord")
+		f.n.sendResults = []error{errNoPersonalDst, nil}
+		f.n.state = map[int64]platform.DestinationState{502: platform.DestUndeliverable}
+		f.mustRun()
+		if len(f.store.dests) != 1 || f.store.dests[0].NotifsID != 502 || !f.store.dests[0].Stale {
+			t.Fatalf("dests = %+v", f.store.dests)
+		}
+		if got, want := f.n.sent[1].Body, f.n.sent[0].Body+"\nDiscord not delivered, check Settings."; got != want {
+			t.Fatalf("body = %q, want %q", got, want)
+		}
+	})
+	t.Run("gone and no ntfy: row deleted, nothing recorded, no send", func(t *testing.T) {
+		f := newSendFx(t)
+		var buf strings.Builder
+		f.j.Logger = slog.New(slog.NewTextHandler(&buf, nil))
+		f.setNtfy(false)
+		f.addKindDest(501, "discord")
+		f.n.sendResults = []error{errNoPersonalDst}
+		f.mustRun()
+		f.wantCalls("send", "lookup")
+		f.wantRows()
+		if len(f.store.dests) != 0 {
+			t.Fatalf("dests = %+v", f.store.dests)
+		}
+		if logs := buf.String(); !strings.Contains(logs, "nowhere_to_send") || !strings.Contains(logs, "removed=1") || !strings.Contains(logs, "staled=0") {
+			t.Fatalf("log missing nowhere_to_send removed=1 staled=0:\n%s", logs)
+		}
+	})
+	t.Run("lookup error: nothing deleted or staled, error returned", func(t *testing.T) {
+		f := newSendFx(t)
+		f.addKindDest(501, "discord")
+		f.n.sendResults = []error{errNoPersonalDst}
+		f.n.lookupErr = nerr(503, "x")
+		if err := f.run(); err == nil {
+			t.Fatal("want an error")
+		}
+		f.wantCalls("send", "lookup")
+		if len(f.store.dests) != 1 || f.store.dests[0].Stale {
+			t.Fatalf("dests = %+v", f.store.dests)
+		}
+		f.wantRows()
+	})
+	t.Run("a plain successful send has no warning line", func(t *testing.T) {
+		f := newSendFx(t)
+		f.addKindDest(501, "discord")
+		f.n.state = map[int64]platform.DestinationState{501: platform.DestDeliverable}
+		f.mustRun()
+		if strings.Contains(f.n.sent[0].Body, "not delivered") {
+			t.Fatalf("body = %q", f.n.sent[0].Body)
+		}
+	})
+	t.Run("delete reporting 0 rows is not an error and still counts as removed", func(t *testing.T) {
+		f := newSendFx(t)
+		f.addKindDest(501, "discord")
+		f.store.deleteReportsZero = true
+		f.n.sendResults = []error{errNoPersonalDst, nil}
+		f.mustRun()
+		f.wantRows("sent")
+		if got, want := f.n.sent[1].Body, f.n.sent[0].Body+plainWant; got != want {
+			t.Fatalf("body = %q, want %q", got, want)
+		}
+	})
+	t.Run("ntfy-only resend 5xx after removal: error, then a retry sends a plain body", func(t *testing.T) {
+		f := newSendFx(t)
+		f.addKindDest(501, "discord")
+		f.n.sendResults = []error{errNoPersonalDst, nerr(503, ""), nil}
+		if err := f.run(); err == nil {
+			t.Fatal("want an error")
+		}
+		f.wantRows()
+		if len(f.store.dests) != 0 {
+			t.Fatalf("dests = %+v, the row must already be deleted", f.store.dests)
+		}
+		f.mustRun()
+		f.wantRows("sent")
+		last := f.n.sent[len(f.n.sent)-1]
+		if last.Via != "ntfy" || last.Body != f.n.sent[0].Body {
+			t.Fatalf("retry = %+v, want a plain ntfy body", last)
+		}
+	})
+	t.Run("a failing stale or delete rolls the whole reconcile back", func(t *testing.T) {
+		for name, set := range map[string]func(*fakeStore){
+			"stale fails": func(s *fakeStore) { s.failStaleDest = errors.New("stale boom") },
+			// Deletes run before stales, so this case proves only that a delete error surfaces and leaves rows intact;
+			// atomicity (an applied delete undone by a later failure) is proven by "stale fails".
+			"delete fails": func(s *fakeStore) { s.failDeleteDest = errors.New("delete boom") },
+		} {
+			f := newSendFx(t)
+			f.addKindDest(501, "discord")
+			f.addKindDest(502, "discord")
+			f.n.sendResults = []error{errNoPersonalDst}
+			f.n.state = map[int64]platform.DestinationState{502: platform.DestUndeliverable}
+			set(f.store)
+			if err := f.run(); err == nil {
+				t.Fatalf("%s: want an error", name)
+			}
+			if len(f.store.dests) != 2 || f.store.dests[0].Stale || f.store.dests[1].Stale {
+				t.Fatalf("%s: partial change: %+v", name, f.store.dests)
+			}
+			f.wantRows()
+		}
 	})
 }
 

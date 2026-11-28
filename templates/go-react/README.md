@@ -65,4 +65,6 @@ per-person lock, and a webhook's `signing_secret` is returned once in the 201 an
 stale and answers 409 `destination_stale`) and `DELETE /destinations/{id}`. Delete removes the remote destination
 first, then the local row: a failed remote delete answers 500 `notify_unavailable` and keeps the row so you can retry;
 a remote 404 counts as already gone, so if the local delete then fails (500) the retry succeeds. `destinations.notifs_id`
-deliberately has no foreign key and no UNIQUE, since delivery-api owns the remote id.
+deliberately has no foreign key and no UNIQUE, since delivery-api owns the remote id. A destination that a successful
+lookup no longer lists was deleted in notifications: `/check` deletes the local row and answers 200 with `gone: true`,
+a rejected `/test` deletes it and answers 404 `not_found`, and a failed lookup deletes nothing.

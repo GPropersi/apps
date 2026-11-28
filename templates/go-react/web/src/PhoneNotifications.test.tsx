@@ -541,6 +541,23 @@ describe("not_found convergence", () => {
     expect(destStatus()).toHaveTextContent("That destination isn't available any more.");
     expect(heading()).toHaveFocus();
   });
+
+  it("a 200 check with gone: true drops the row on refresh and focuses the heading", async () => {
+    let gone = false;
+    const base = dest(5, "Ghost", { stale: true });
+    const { user } = mount(
+      {
+        "GET /api/notify/destinations": () => json({ destinations: gone ? [] : [base] }),
+        "POST /api/notify/destinations/5/check": () => ((gone = true), json({ destination: base, gone: true, phone: P_ON })),
+      },
+      P_ON,
+    );
+    await ready();
+    await user.click(btn("Check again: Ghost"));
+    await waitFor(() => expect(screen.queryByText("Ghost")).not.toBeInTheDocument());
+    expect(destStatus()).toHaveTextContent("That destination isn't available any more.");
+    expect(heading()).toHaveFocus();
+  });
 });
 
 describe("remove", () => {

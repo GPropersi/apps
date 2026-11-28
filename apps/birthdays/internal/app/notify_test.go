@@ -3,6 +3,7 @@ package app
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log/slog"
 	"net/http"
@@ -24,7 +25,7 @@ type fakeNotifs struct {
 	created                                                 []platform.PersonalDestinationInput
 	deleted                                                 []int64
 	lookedUp                                                [][]int64
-	deliverable                                             map[int64]bool
+	state                                                   map[int64]platform.DestinationState // no entry is DestGone
 	nextDest                                                int64
 	beforeProvision                                         func()
 	resetEmptyPassword                                      bool
@@ -107,7 +108,7 @@ func (f *fakeNotifs) DeletePersonalDestination(_ context.Context, _ string, id i
 	return f.deleteErr
 }
 
-func (f *fakeNotifs) LookupPersonalDestinations(_ context.Context, _ string, ids []int64) (map[int64]bool, error) {
+func (f *fakeNotifs) LookupPersonalDestinations(_ context.Context, _ string, ids []int64) (map[int64]platform.DestinationState, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.lookups++
@@ -118,9 +119,13 @@ func (f *fakeNotifs) LookupPersonalDestinations(_ context.Context, _ string, ids
 	if f.lookupErr != nil {
 		return nil, f.lookupErr
 	}
-	out := map[int64]bool{}
+	out := map[int64]platform.DestinationState{}
 	for _, id := range ids {
-		out[id] = f.deliverable[id]
+		st, ok := f.state[id]
+		if !ok {
+			st = platform.DestGone
+		}
+		out[id] = st
 	}
 	return out, nil
 }
@@ -672,6 +677,7 @@ func TestCheckDestination(t *testing.T) {
 		Destination struct {
 			Stale bool `json:"stale"`
 		} `json:"destination"`
+		Gone     *bool          `json:"gone"`
 		Settings notifySettings `json:"settings"`
 	}
 	check := func() (checkResp, int) {
@@ -692,10 +698,14 @@ func TestCheckDestination(t *testing.T) {
 		t.Fatalf("non-stale check: %+v %d lookups=%d", c, code, hn.notifs.lookups)
 	}
 
-	// Stale and not deliverable (absent from the lookup, or disabled / opted out, which the client folds into false).
+	// Stale and exists but undeliverable (disabled / opted out).
+	hn.notifs.state = map[int64]platform.DestinationState{901: platform.DestUndeliverable}
 	stale(true)
-	if c, code := check(); code != 200 || !c.Destination.Stale || c.Settings.StaleDestinations != 1 {
+	if c, code := check(); code != 200 || !c.Destination.Stale || c.Settings.StaleDestinations != 1 || c.Gone != nil {
 		t.Fatalf("stale + not deliverable: %+v %d", c, code)
+	}
+	if len(hn.store.dests) != 1 {
+		t.Fatal("an undeliverable row was removed")
 	}
 	if hn.notifs.lookedUp[0][0] != 901 {
 		t.Fatalf("lookup asked about %v, want [901]", hn.notifs.lookedUp[0])
@@ -705,8 +715,8 @@ func TestCheckDestination(t *testing.T) {
 	}
 
 	// Stale and deliverable: cleared.
-	hn.notifs.deliverable = map[int64]bool{901: true}
-	if c, code := check(); code != 200 || c.Destination.Stale || c.Settings.StaleDestinations != 0 || c.Settings.Destinations != 1 {
+	hn.notifs.state = map[int64]platform.DestinationState{901: platform.DestDeliverable}
+	if c, code := check(); code != 200 || c.Destination.Stale || c.Settings.StaleDestinations != 0 || c.Settings.Destinations != 1 || c.Gone != nil {
 		t.Fatalf("stale + deliverable: %+v %d", c, code)
 	}
 	if hn.store.dests[0].Stale {
@@ -725,10 +735,59 @@ func TestCheckDestination(t *testing.T) {
 
 	// The row is deleted while the lookup is in flight: clearing it affects 0 rows, so the answer is 404.
 	hn.notifs.lookupErr = nil
-	hn.notifs.deliverable = map[int64]bool{901: true}
+	hn.notifs.state = map[int64]platform.DestinationState{901: platform.DestDeliverable}
 	hn.notifs.onLookup = func() { hn.store.dests = nil }
 	hn.wantStatus(hn.as(alice, "POST", path, `{}`), 404, "not_found")
 	hn.notifs.onLookup = nil
+
+	// Gone in notifs (absent from the lookup): the local row is removed, no remote delete.
+	t.Run("gone", func(t *testing.T) {
+		gh := newHarness(t)
+		gd := gh.addDest(alice, "webhook", webhookURL)
+		gpath := fmt.Sprintf("/api/notify/destinations/%d/check", gd.Destination.ID)
+		gh.store.dests[0].Stale = true
+		gh.notifs.state = map[int64]platform.DestinationState{}
+		rec := gh.as(alice, "POST", gpath, `{}`)
+		var c checkResp
+		if rec.Code != 200 {
+			t.Fatalf("gone check = %d %s", rec.Code, rec.Body.String())
+		}
+		decode(t, rec.Body.String(), &c)
+		if c.Gone == nil || !*c.Gone || c.Settings.Destinations != 0 || c.Settings.StaleDestinations != 0 {
+			t.Fatalf("gone response: %+v", c)
+		}
+		var raw struct {
+			Destination struct {
+				ID int64 `json:"id"`
+			} `json:"destination"`
+		}
+		decode(t, rec.Body.String(), &raw)
+		if raw.Destination.ID != gd.Destination.ID {
+			t.Fatalf("destination id = %d, want %d", raw.Destination.ID, gd.Destination.ID)
+		}
+		if len(gh.store.dests) != 0 || gh.notifs.deletes != 0 {
+			t.Fatalf("dests=%d remote deletes=%d", len(gh.store.dests), gh.notifs.deletes)
+		}
+	})
+	t.Run("gone and deleted concurrently", func(t *testing.T) {
+		gh := newHarness(t)
+		gd := gh.addDest(alice, "webhook", webhookURL)
+		gpath := fmt.Sprintf("/api/notify/destinations/%d/check", gd.Destination.ID)
+		gh.store.dests[0].Stale = true
+		gh.store.deleteReportsZero = true
+		gh.wantStatus(gh.as(alice, "POST", gpath, `{}`), 404, "not_found")
+	})
+	t.Run("gone and the store fails", func(t *testing.T) {
+		gh := newHarness(t)
+		gd := gh.addDest(alice, "webhook", webhookURL)
+		gpath := fmt.Sprintf("/api/notify/destinations/%d/check", gd.Destination.ID)
+		gh.store.dests[0].Stale = true
+		gh.store.failDeleteDest = errors.New("delete boom")
+		gh.wantStatus(gh.as(alice, "POST", gpath, `{}`), 500, "internal")
+		if len(gh.store.dests) != 1 {
+			t.Fatal("the row was removed despite the store error")
+		}
+	})
 
 	// Another person's id, and an unknown id.
 	hn.wantStatus(hn.as(bob, "POST", path, `{}`), 404, "not_found")

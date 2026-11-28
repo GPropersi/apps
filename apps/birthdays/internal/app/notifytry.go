@@ -142,8 +142,18 @@ func (s *Server) staleAfterRejectedTest(w http.ResponseWriter, r *http.Request, 
 		s.notifyUnavailable(w, r, "destination test lookup", err)
 		return
 	}
-	if ok[d.NotifsID] {
+	if ok[d.NotifsID] == platform.DestDeliverable {
 		s.notifyUnavailable(w, r, "destination test", errors.New("rejected but deliverable"))
+		return
+	}
+	if ok[d.NotifsID] == platform.DestGone {
+		// Deleted in notifications: drop the local row; the web treats 404 as "row gone". Notifs is never called.
+		// 0 rows (deleted concurrently) answers the same 404.
+		if _, err := s.Store.DeleteOwnDestination(ctx, db.DeleteOwnDestinationParams{DestinationID: d.ID, UserID: v.user.ID}); err != nil {
+			s.internal(w, r, "delete gone destination", err)
+			return
+		}
+		writeError(w, http.StatusNotFound, "not_found")
 		return
 	}
 	n, err := s.Store.SetOwnDestinationStale(ctx, db.SetOwnDestinationStaleParams{Stale: true, DestinationID: d.ID, UserID: v.user.ID})

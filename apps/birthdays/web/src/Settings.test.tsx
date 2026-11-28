@@ -519,6 +519,7 @@ describe("send test buttons", () => {
   const testStatus = () => screen.getByTestId("test-status");
   const phoneTest = () => screen.getByRole("button", { name: "Send test to your phone" });
   const checkBtn = (id: number) => document.querySelector<HTMLElement>(`[data-check="${id}"]`);
+  const GONE_COPY = "family-server no longer exists, so it was removed. Add it again below.";
   const SENT_PHONE = "Test sent to your phone. It can take a few seconds to arrive.";
   const SENT_DEST = "Test sent to family-server. It can take a few seconds to arrive.";
   const heading = () => screen.getByRole("heading", { name: "Where reminders go" });
@@ -794,12 +795,315 @@ describe("send test buttons", () => {
   it("drops the row on a destination not_found, says so, focuses the heading and does not reload", async () => {
     const { user } = await open({ ...LIST_ROUTES, [DEST_TEST]: () => json({ error: "not_found" }, 404) }, WITH);
     await user.click(await screen.findByRole("button", { name: "Send test to family-server" }));
-    await waitFor(() => expect(testStatus()).toHaveTextContent("That destination is already gone."));
+    await waitFor(() => expect(testStatus()).toHaveTextContent(GONE_COPY));
     expect(testStatus()).toHaveClass("err");
     expect(screen.queryByText("Discord: family-server")).not.toBeInTheDocument();
     expect(heading()).toHaveFocus();
     expect(count("GET /api/notify/destinations")).toBe(1);
     expect(testStatus()).not.toHaveTextContent(/birthday/i);
+    expect(destStatus()).toHaveTextContent("");
+    await waitFor(() => expect(count("GET /api/me")).toBe(2));
+  });
+
+  describe("gone destinations", () => {
+    const CHECK = "POST /api/notify/destinations/6/check";
+    const GONE_OLD = "old-server no longer exists, so it was removed. Add it again below.";
+    const LAST = settings({ ntfy: false, destinations: 0, stale_destinations: 0 });
+    const goneBody = () => json({ destination: D_STALE, gone: true, settings: LAST });
+    const checkAgain = () => screen.findByRole("button", { name: "Check again: old-server" });
+    const meAfter = (s: Settings, first: Settings): Routes => {
+      let n = 0;
+      return {
+        "GET /api/me": () => {
+          n += 1;
+          return json({ email: EMAIL, settings: n === 1 ? first : s });
+        },
+      };
+    };
+
+    it("Check again with a gone result drops the row, says it once, focuses the heading and applies counters", async () => {
+      const { user } = await open({ ...LIST_ROUTES, [CHECK]: goneBody }, WITH);
+      await user.click(await checkAgain());
+      await waitFor(() => expect(testStatus()).toHaveTextContent(GONE_OLD));
+      expect(testStatus()).toHaveClass("err");
+      expect(destStatus()).toHaveTextContent("");
+      expect(screen.queryByRole("button", { name: /Check again: old-server/ })).not.toBeInTheDocument();
+      expect(heading()).toHaveFocus();
+      expect(count("GET /api/notify/destinations")).toBe(1);
+      expect(screen.getByText(/you haven't set up a destination/)).toBeInTheDocument();
+    });
+
+    it("Check again with a 404 drops the row with the same copy and refreshes counters", async () => {
+      const { user } = await open(
+        { ...LIST_ROUTES, ...meAfter(LAST, WITH), [CHECK]: () => json({ error: "not_found" }, 404) },
+        WITH,
+      );
+      await user.click(await checkAgain());
+      await waitFor(() => expect(testStatus()).toHaveTextContent(GONE_OLD));
+      expect(destStatus()).toHaveTextContent("");
+      expect(heading()).toHaveFocus();
+      await waitFor(() => expect(count("GET /api/me")).toBe(2));
+    });
+
+    it("the 404 paths remove and speak before the counters refresh answers", async () => {
+      const me = deferred();
+      let n = 0;
+      const { user } = await open(
+        {
+          ...LIST_ROUTES,
+          "GET /api/me": () => {
+            n += 1;
+            return n === 1 ? json({ email: EMAIL, settings: WITH }) : me.promise;
+          },
+          [CHECK]: () => json({ error: "not_found" }, 404),
+        },
+        WITH,
+      );
+      await user.click(await checkAgain());
+      await waitFor(() => expect(n).toBe(2));
+      expect(testStatus()).toHaveTextContent(GONE_OLD);
+      expect(screen.queryByRole("button", { name: /Check again: old-server/ })).not.toBeInTheDocument();
+      expect(heading()).toHaveFocus();
+      await act(async () => {
+        me.resolve(json({ email: EMAIL, settings: LAST }));
+      });
+      expect(screen.getByText(/you haven't set up a destination/)).toBeInTheDocument();
+    });
+
+    it("a non-session getMe failure keeps the removal, copy and focus", async () => {
+      let n = 0;
+      const { user } = await open(
+        {
+          ...LIST_ROUTES,
+          "GET /api/me": () => {
+            n += 1;
+            return n === 1 ? json({ email: EMAIL, settings: WITH }) : json({ error: "notify_unavailable" }, 500);
+          },
+          [CHECK]: () => json({ error: "not_found" }, 404),
+        },
+        WITH,
+      );
+      await user.click(await checkAgain());
+      await waitFor(() => expect(n).toBe(2));
+      expect(testStatus()).toHaveTextContent(GONE_OLD);
+      expect(screen.queryByRole("button", { name: /Check again: old-server/ })).not.toBeInTheDocument();
+      expect(heading()).toHaveFocus();
+    });
+
+    it("a getMe session failure shows the reload prompt", async () => {
+      let n = 0;
+      const { user } = await open(
+        {
+          ...LIST_ROUTES,
+          "GET /api/me": () => {
+            n += 1;
+            return n === 1 ? json({ email: EMAIL, settings: WITH }) : html(200);
+          },
+          [CHECK]: () => json({ error: "not_found" }, 404),
+        },
+        WITH,
+      );
+      await user.click(await checkAgain());
+      expect(await screen.findByText("Your sign-in has expired.")).toBeInTheDocument();
+    });
+
+    it("applies nothing when the tab unmounts during the awaited getMe", async () => {
+      const me = deferred();
+      let n = 0;
+      const { user } = await open(
+        {
+          ...LIST_ROUTES,
+          "GET /api/me": () => {
+            n += 1;
+            return n === 1 ? json({ email: EMAIL, settings: WITH }) : me.promise;
+          },
+          [CHECK]: () => json({ error: "not_found" }, 404),
+        },
+        WITH,
+      );
+      await user.click(await checkAgain());
+      await waitFor(() => expect(n).toBe(2));
+      await user.click(within(nav()).getByRole("link", { name: /Add/ }));
+      await act(async () => {
+        me.resolve(json({ email: EMAIL, settings: LAST }));
+      });
+      expect(screen.queryByTestId("test-status")).not.toBeInTheDocument();
+    });
+
+    // The same getMe matrix for runTest's not_found branch (the Check again 404 branch is covered above).
+    describe("runTest not_found refresh", () => {
+      const notFound = () => json({ error: "not_found" }, 404);
+      const meRoutes = (second: () => Response | Promise<Response>): Routes => {
+        let n = 0;
+        return {
+          ...LIST_ROUTES,
+          "GET /api/me": () => {
+            n += 1;
+            return n === 1 ? json({ email: EMAIL, settings: WITH }) : second();
+          },
+          [DEST_TEST]: notFound,
+        };
+      };
+      const sendTest = async (user: ReturnType<typeof userEvent.setup>) =>
+        user.click(await screen.findByRole("button", { name: "Send test to family-server" }));
+
+      it("applies the refreshed counters", async () => {
+        const { user } = await open(meRoutes(() => json({ email: EMAIL, settings: LAST })), WITH);
+        expect(screen.queryByText(/you haven't set up a destination/)).not.toBeInTheDocument();
+        await sendTest(user);
+        expect(await screen.findByText(/you haven't set up a destination/)).toBeInTheDocument();
+        expect(testStatus()).toHaveTextContent(GONE_COPY);
+        expect(destStatus()).toHaveTextContent("");
+      });
+
+      it("shows the reload prompt on a getMe session failure", async () => {
+        const { user } = await open(meRoutes(() => html(200)), WITH);
+        await sendTest(user);
+        expect(await screen.findByText("Your sign-in has expired.")).toBeInTheDocument();
+      });
+
+      it("keeps the removal, copy and focus on a non-session getMe failure", async () => {
+        const { user } = await open(meRoutes(() => json({ error: "notify_unavailable" }, 500)), WITH);
+        await sendTest(user);
+        await waitFor(() => expect(count("GET /api/me")).toBe(2));
+        expect(testStatus()).toHaveTextContent(GONE_COPY);
+        expect(screen.queryByText("Discord: family-server")).not.toBeInTheDocument();
+        expect(heading()).toHaveFocus();
+      });
+
+      it("removes, speaks and focuses before getMe answers, then applies nothing after an unmount", async () => {
+        const me = deferred();
+        const { user } = await open(meRoutes(() => me.promise), WITH);
+        await sendTest(user);
+        await waitFor(() => expect(count("GET /api/me")).toBe(2));
+        expect(testStatus()).toHaveTextContent(GONE_COPY);
+        expect(heading()).toHaveFocus();
+        expect(screen.queryByText(/you haven't set up a destination/)).not.toBeInTheDocument();
+        await user.click(within(nav()).getByRole("link", { name: /Add/ }));
+        await act(async () => {
+          me.resolve(html(200));
+        });
+        expect(screen.queryByText("Your sign-in has expired.")).not.toBeInTheDocument();
+        expect(screen.queryByTestId("test-status")).not.toBeInTheDocument();
+      });
+    });
+
+    it("says nothing extra and keeps focus when the row was removed while Check again was in flight (gone)", async () => {
+      const d = deferred();
+      const { user } = await open(
+        {
+          ...LIST_ROUTES,
+          [CHECK]: () => d.promise,
+          "DELETE /api/notify/destinations/6": () => json({ settings: WITH }),
+        },
+        WITH,
+      );
+      await user.click(await checkAgain());
+      await user.click(screen.getByRole("button", { name: "Remove destination old-server" }));
+      await user.click(
+        within(screen.getByRole("group", { name: "Remove destination old-server?" })).getByRole("button", { name: "Yes, remove" }),
+      );
+      await waitFor(() => expect(destStatus()).toHaveTextContent("Removed old-server"));
+      expect(screen.queryByText(/you haven't set up a destination/)).not.toBeInTheDocument();
+      await act(async () => {
+        (document.activeElement as HTMLElement | null)?.blur();
+        d.resolve(goneBody());
+      });
+      expect(testStatus()).toHaveTextContent("");
+      expect(heading()).not.toHaveFocus();
+      expect(screen.queryByRole("button", { name: /Check again: old-server/ })).not.toBeInTheDocument();
+      expect(screen.getByText(/you haven't set up a destination/)).toBeInTheDocument();
+    });
+
+    it("says nothing extra for a not_found on a row the user already removed", async () => {
+      const d = deferred();
+      const { user } = await open(
+        {
+          ...LIST_ROUTES,
+          ...meAfter(LAST, WITH),
+          [CHECK]: () => d.promise,
+          "DELETE /api/notify/destinations/6": () => json({ settings: WITH }),
+        },
+        WITH,
+      );
+      await user.click(await checkAgain());
+      await user.click(screen.getByRole("button", { name: "Remove destination old-server" }));
+      await user.click(
+        within(screen.getByRole("group", { name: "Remove destination old-server?" })).getByRole("button", { name: "Yes, remove" }),
+      );
+      await waitFor(() => expect(destStatus()).toHaveTextContent("Removed old-server"));
+      await act(async () => {
+        (document.activeElement as HTMLElement | null)?.blur();
+        d.resolve(json({ error: "not_found" }, 404));
+      });
+      await waitFor(() => expect(screen.getByText(/you haven't set up a destination/)).toBeInTheDocument());
+      expect(testStatus()).toHaveTextContent("");
+      expect(heading()).not.toHaveFocus();
+      expect(screen.queryByRole("button", { name: /Check again: old-server/ })).not.toBeInTheDocument();
+    });
+
+    it("keeps the stale and deliverable outcomes unchanged", async () => {
+      const { user } = await open(
+        { ...LIST_ROUTES, [CHECK]: () => json({ destination: D_STALE, settings: WITH }) },
+        WITH,
+      );
+      await user.click(await checkAgain());
+      await waitFor(() => expect(destStatus()).toHaveTextContent("old-server still can't be reached"));
+      expect(testStatus()).toHaveTextContent("");
+    });
+
+    // The confirm is opened while the request is pending (deferred), then the request resolves.
+    const pendingConfirm = (name: RegExp) => screen.findByRole("group", { name });
+
+    it("closes a remove confirm opened while Check again was pending (gone)", async () => {
+      const d = deferred();
+      const { user } = await open({ ...LIST_ROUTES, [CHECK]: () => d.promise }, WITH);
+      await user.click(await checkAgain());
+      await user.click(screen.getByRole("button", { name: "Remove destination old-server" }));
+      await pendingConfirm(/Remove destination old-server\?/);
+      await act(async () => {
+        d.resolve(goneBody());
+      });
+      await waitFor(() => expect(confirms()).toHaveLength(0));
+      expect(heading()).toHaveFocus();
+    });
+
+    it("closes a remove confirm opened while Check again was pending (not_found)", async () => {
+      const d = deferred();
+      const { user } = await open({ ...LIST_ROUTES, [CHECK]: () => d.promise }, WITH);
+      await user.click(await checkAgain());
+      await user.click(screen.getByRole("button", { name: "Remove destination old-server" }));
+      await pendingConfirm(/Remove destination old-server\?/);
+      await act(async () => {
+        d.resolve(json({ error: "not_found" }, 404));
+      });
+      await waitFor(() => expect(confirms()).toHaveLength(0));
+    });
+
+    it("closes a remove confirm opened while a test was pending (not_found)", async () => {
+      const d = deferred();
+      const { user } = await open({ ...LIST_ROUTES, [DEST_TEST]: () => d.promise }, WITH);
+      await user.click(await screen.findByRole("button", { name: "Send test to family-server" }));
+      await user.click(screen.getByRole("button", { name: "Remove destination family-server" }));
+      await pendingConfirm(/Remove destination family-server\?/);
+      await act(async () => {
+        d.resolve(json({ error: "not_found" }, 404));
+      });
+      await waitFor(() => expect(confirms()).toHaveLength(0));
+    });
+
+    it("leaves a remove confirm for another row open", async () => {
+      const d = deferred();
+      const { user } = await open({ ...LIST_ROUTES, [DEST_TEST]: () => d.promise }, WITH);
+      await user.click(await screen.findByRole("button", { name: "Send test to family-server" }));
+      await user.click(screen.getByRole("button", { name: "Remove destination old-server" }));
+      await pendingConfirm(/Remove destination old-server\?/);
+      await act(async () => {
+        d.resolve(json({ error: "not_found" }, 404));
+      });
+      await waitFor(() => expect(screen.queryByText("Discord: family-server")).not.toBeInTheDocument());
+      expect(confirms()).toHaveLength(1);
+    });
   });
 
   it("announces nothing and moves no focus for a destination removed while its test was in flight", async () => {
