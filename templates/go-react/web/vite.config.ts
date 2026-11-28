@@ -17,6 +17,8 @@ export default defineConfig({
   test: {
     environment: "jsdom",
     setupFiles: ["./src/test-setup.ts"],
+    // vitest blanks CSS imports by default; styles.test.ts reads styles.css?raw to check the combobox rules.
+    css: { include: /styles\.css/ },
     restoreMocks: true,
     unstubEnvs: true,
   },

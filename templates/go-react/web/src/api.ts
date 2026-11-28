@@ -145,6 +145,11 @@ export const validateItems: Validate<Item[]> = (b) =>
 
 export const validateItem: Validate<Item> = (b) => (isItem(b) ? b : null);
 
+export const validateMembers: Validate<string[]> = (b) =>
+  isRecord(b) && Array.isArray(b.members) && b.members.every((m) => typeof m === "string")
+    ? (b.members as string[])
+    : null;
+
 export const validateTask: Validate<{ id: string }> = (b) =>
   isRecord(b) && typeof b.id === "string" ? { id: b.id } : null;
 
@@ -216,6 +221,10 @@ export function getMe(): Promise<ApiResult<Me>> {
 
 export function getItems(): Promise<ApiResult<Item[]>> {
   return request("/api/items", { method: "GET" }, validateItems);
+}
+
+export function searchMembers(q: string): Promise<ApiResult<string[]>> {
+  return request("/api/members?q=" + encodeURIComponent(q), { method: "GET" }, validateMembers);
 }
 
 export function postItem(text: string): Promise<ApiResult<Item>> {
