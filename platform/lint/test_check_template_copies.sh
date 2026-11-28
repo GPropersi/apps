@@ -98,6 +98,21 @@ expect_pass "an app of another template is not compared"
 new_root; add_app one; track; git -C "$root" rm -r -q -f "$helper"; run_check
 expect_fail "a go-react app with no template helpers to compare against" "declares template go-react but $helper has no tracked files"
 
+# The member picker's web files: identical copies pass, a drifted one fails, an app without the picker passes.
+add_web() {
+  mkdir -p "$root/$helper/../../web/src" "$root/apps/$1/web/src"
+  printf 'export const A = 1;\n' > "$root/templates/go-react/web/src/Combobox.tsx"
+  cp "$root/templates/go-react/web/src/Combobox.tsx" "$root/apps/$1/web/src/Combobox.tsx"
+}
+new_root; add_app one; add_web one; track; run_check
+expect_pass "identical Combobox copies pass"
+
+new_root; add_app one; add_web one; printf 'x' >> "$root/apps/one/web/src/Combobox.tsx"; track; run_check
+expect_fail "a drifted Combobox copy" "^apps/one/web/src/Combobox\\.tsx: differs from templates/go-react/web/src/Combobox\\.tsx"
+
+new_root; add_app one; add_web one; rm "$root/apps/one/web/src/Combobox.tsx"; track; run_check
+expect_pass "an app without the Combobox is not flagged"
+
 # CLI behaviour.
 rc=0; out="$("$check" --bogus 2>&1)" || rc=$?
 if [ "$rc" -eq 2 ]; then passed=$((passed + 1)); else failed=$((failed + 1)); echo "FAIL: unknown argument exits 2 (rc=$rc)"; fi
