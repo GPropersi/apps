@@ -46,7 +46,7 @@ func TestEveryAPIRouteIs401WithoutIdentity(t *testing.T) {
 	hn := newHarness(t)
 	for _, c := range []struct{ method, path string }{
 		{"GET", "/api/me"}, {"GET", "/api/items"}, {"POST", "/api/items"}, {"POST", "/api/tasks"},
-		{"GET", "/api/unknown"}, {"DELETE", "/api/items"}, {"GET", "/api"},
+		{"GET", "/api/members?q=ab"}, {"GET", "/api/unknown"}, {"DELETE", "/api/items"}, {"GET", "/api"},
 	} {
 		rec := hn.do(req{method: c.method, path: c.path, noAuth: true, json: true, body: `{"text":"x"}`})
 		if rec.Code != 401 {

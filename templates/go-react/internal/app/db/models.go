@@ -33,6 +33,11 @@ type JobRun struct {
 	DoneAt         pgtype.Timestamptz
 }
 
+type Member struct {
+	Email       string
+	FirstSeenAt pgtype.Timestamptz
+}
+
 type NotifsUser struct {
 	Email      string
 	NtfyUserID string

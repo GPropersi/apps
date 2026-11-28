@@ -59,3 +59,19 @@ DELETE FROM destinations WHERE id = sqlc.arg(destination_id) AND email = sqlc.ar
 INSERT INTO job_runs (idempotency_key, job)
 VALUES ($1, $2)
 ON CONFLICT DO NOTHING;
+
+-- ---------------------------------------------------------------- members (everyone who has signed in)
+
+-- name: RecordMember :exec
+INSERT INTO members (email) VALUES (sqlc.arg(email))
+ON CONFLICT (email) DO NOTHING;
+
+-- name: SearchMembers :many
+-- Prefix search as a range (the ~>=~ / ~<~ operators use the text_pattern_ops index under any collation; there is no
+-- LIKE, so no escaping). COLLATE "C" keeps that index in the plan and gives byte order.
+SELECT email FROM members
+WHERE email ~>=~ sqlc.arg(prefix)::text
+  AND email ~<~ sqlc.arg(upper)::text
+  AND email <> sqlc.arg(viewer_email)::text
+ORDER BY email COLLATE "C"
+LIMIT sqlc.arg(max_rows);

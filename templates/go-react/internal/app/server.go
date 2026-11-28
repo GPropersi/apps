@@ -61,6 +61,9 @@ type Server struct {
 
 	limiterOnce sync.Once
 	limiter     *platform.TestLimiter
+
+	memberLimiterOnce sync.Once
+	memberLimiter     *platform.WindowLimiter
 }
 
 type itemJSON struct {
@@ -86,7 +89,7 @@ func (s *Server) Handler() http.Handler {
 	r.Handle("/_jobs/*", s.Jobs)
 
 	r.Route("/api", func(api chi.Router) {
-		api.Use(noStore, s.Auth)
+		api.Use(noStore, s.Auth, s.recordMember)
 		api.NotFound(func(w http.ResponseWriter, _ *http.Request) { writeError(w, http.StatusNotFound, "not_found") })
 		api.MethodNotAllowed(func(w http.ResponseWriter, _ *http.Request) {
 			writeError(w, http.StatusMethodNotAllowed, "method_not_allowed")
@@ -102,6 +105,7 @@ func (s *Server) Handler() http.Handler {
 			api.With(s.stateChanging).Post("/notify/ntfy/test", s.handleNtfyTest)
 		}
 		api.Get("/me", s.handleMe)
+		api.Get("/members", s.handleSearchMembers)
 		api.Get("/items", s.handleListItems)
 		api.With(s.stateChanging).Post("/items", s.handleCreateItem)
 		api.With(s.stateChanging).Post("/tasks", s.handleEnqueueTask)
