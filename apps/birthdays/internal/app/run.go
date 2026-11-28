@@ -178,8 +178,8 @@ func Run(ctx context.Context, d Deps) error {
 	}
 	jobs.Queue = queue
 
-	srv := &Server{Store: backend, Tx: backend, Queue: queue, Notifs: d.Notifs, NotifsAppID: d.NotifsAppID, NotifsReturnURL: d.NotifsReturnURL, Jobs: jobsHandler,
-		Static: d.Static, Logger: log, Auth: auth.Middleware, EmailOf: auth.EmailOf}
+	srv := &Server{Store: backend, Tx: backend, Queue: queue, Notifs: d.Notifs, NotifsAppID: d.NotifsAppID, NotifsReturnURL: d.NotifsReturnURL,
+		Jobs: jobsHandler, Static: d.Static, Logger: log, Auth: auth.Middleware, EmailOf: auth.EmailOf}
 	httpSrv := &http.Server{
 		Handler:           srv.Handler(),
 		ReadHeaderTimeout: 5 * time.Second,
@@ -197,10 +197,7 @@ func Run(ctx context.Context, d Deps) error {
 		returnLog = "unset"
 	}
 	startAttrs := []any{"version", d.Version, "addr", d.Addr, "migrations_applied", applied,
-		"startup_ms", time.Since(started).Milliseconds(), "return_url", returnLog}
-	if d.NotifsReturnURLReason != "" {
-		startAttrs = append(startAttrs, "return_url_reason", d.NotifsReturnURLReason)
-	}
+		"startup_ms", time.Since(started).Milliseconds(), "return_url", returnLog, "return_url_reason", d.NotifsReturnURLReason}
 	log.Info("server starting", startAttrs...)
 	serveErr := make(chan error, 1)
 	go func() { serveErr <- httpSrv.Serve(ln) }()

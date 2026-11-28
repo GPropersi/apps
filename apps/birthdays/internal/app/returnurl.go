@@ -25,6 +25,12 @@ func returnURLFromEnv(getenv func(string) string) (value, reason string) {
 		if strings.ContainsAny(host, "/?#\\") {
 			return "", "unparseable" // would reshape the URL (path, query or fragment) instead of naming a host
 		}
+		if strings.Contains(domain, ":") {
+			return "", "port"
+		}
+		if strings.ContainsAny(domain, "/?#\\") {
+			return "", "unparseable"
+		}
 		raw = "https://" + host + "." + domain + "/"
 	}
 	if len(raw) > maxReturnURLLen {

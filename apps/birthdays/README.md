@@ -17,7 +17,7 @@ operator steps and how the exchange works.
 The phone setup link carries an optional `return=` param so the setup page can link back to Birthdays. It resolves, in
 order, to `NOTIFS_RETURN_URL` if set, else `https://<APP_HOSTNAME>.<PLATFORM_DOMAIN>/` when both are set, else it is
 omitted. A value that is not a well-formed `https` URL (no userinfo, no port, at most 400 characters) is also omitted,
-and startup logs `return_url` and, when empty, a `return_url_reason`.
+and startup logs `return_url` and `return_url_reason` (empty when the URL was accepted).
 
 ## Jobs
 

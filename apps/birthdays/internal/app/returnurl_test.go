@@ -29,6 +29,13 @@ func TestReturnURLFromEnv(t *testing.T) {
 		{"derived userinfo", map[string]string{"APP_HOSTNAME": "us@er", "PLATFORM_DOMAIN": "example.test"}, "", "userinfo"},
 		{"unparseable", map[string]string{"APP_HOSTNAME": "bad host", "PLATFORM_DOMAIN": "example.test"}, "", "unparseable"},
 		{"derived hostname with a path", map[string]string{"APP_HOSTNAME": "evil.com/x", "PLATFORM_DOMAIN": "example.test"}, "", "unparseable"},
+		{"derived hostname with a query", map[string]string{"APP_HOSTNAME": "evil.com?x", "PLATFORM_DOMAIN": "example.test"}, "", "unparseable"},
+		{"derived hostname with a fragment", map[string]string{"APP_HOSTNAME": "evil.com#x", "PLATFORM_DOMAIN": "example.test"}, "", "unparseable"},
+		{"derived hostname with a backslash", map[string]string{"APP_HOSTNAME": `evil.com\x`, "PLATFORM_DOMAIN": "example.test"}, "", "unparseable"},
+		{"derived domain with a path", map[string]string{"APP_HOSTNAME": "birthdays", "PLATFORM_DOMAIN": "evil.com/x"}, "", "unparseable"},
+		{"explicit empty port", map[string]string{"NOTIFS_RETURN_URL": "https://birthdays.example.test:/"}, "https://birthdays.example.test:/", ""},
+		{"explicit uppercase scheme", map[string]string{"NOTIFS_RETURN_URL": "HTTPS://birthdays.example.test/"}, "HTTPS://birthdays.example.test/", ""},
+		{"explicit query and fragment", map[string]string{"NOTIFS_RETURN_URL": "https://birthdays.example.test/?a=b#c"}, "https://birthdays.example.test/?a=b#c", ""},
 		{"empty host", map[string]string{"NOTIFS_RETURN_URL": "https:///path"}, "", "empty_host"},
 		{"exactly 400 chars accepted", map[string]string{"NOTIFS_RETURN_URL": host + strings.Repeat("a", 369)}, host + strings.Repeat("a", 369), ""},
 		{"401 chars rejected", map[string]string{"NOTIFS_RETURN_URL": host + strings.Repeat("a", 370)}, "", "too_long"},
@@ -40,11 +47,6 @@ func TestReturnURLFromEnv(t *testing.T) {
 			value, reason := returnURLFromEnv(func(k string) string { return c.env[k] })
 			if value != c.wantValue || reason != c.wantReason {
 				t.Fatalf("returnURLFromEnv = (%q, %q), want (%q, %q)", value, reason, c.wantValue, c.wantReason)
-			}
-			switch reason {
-			case "", "unset", "too_long", "unparseable", "not_https", "empty_host", "userinfo", "port", "href_too_long":
-			default:
-				t.Fatalf("reason %q is not in the closed set", reason)
 			}
 		})
 	}

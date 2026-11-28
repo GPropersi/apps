@@ -244,14 +244,33 @@ func TestRunWiresTheQueueIntoJobsBeforeTheListenerOpens(t *testing.T) {
 	}
 }
 
+func TestProductionDepsReadsTheReturnURL(t *testing.T) {
+	t.Setenv("NOTIFS_RETURN_URL", "https://birthdays.example.test/")
+	d, err := ProductionDeps("test", slog.New(slog.NewTextHandler(io.Discard, nil)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if d.NotifsReturnURL != "https://birthdays.example.test/" || d.NotifsReturnURLReason != "" {
+		t.Fatalf("return url = (%q, %q), want the env value and no reason", d.NotifsReturnURL, d.NotifsReturnURLReason)
+	}
+	t.Setenv("NOTIFS_RETURN_URL", "http://birthdays.example.test/")
+	d, err = ProductionDeps("test", slog.New(slog.NewTextHandler(io.Discard, nil)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if d.NotifsReturnURL != "" || d.NotifsReturnURLReason != "not_https" {
+		t.Fatalf("return url = (%q, %q), want empty and not_https", d.NotifsReturnURL, d.NotifsReturnURLReason)
+	}
+}
+
 func TestRunLogsTheReturnURL(t *testing.T) {
 	for _, c := range []struct {
 		name, value, reason string
 		wantLog             []string
 		notLog              []string
 	}{
-		{"set", "https://birthdays.example.test/", "", []string{"return_url=https://birthdays.example.test/"}, []string{"return_url_reason"}},
-		{"empty", "", "", []string{"return_url=unset"}, []string{"return_url_reason"}},
+		{"set", "https://birthdays.example.test/", "", []string{"return_url=https://birthdays.example.test/", `return_url_reason=""`}, nil},
+		{"empty", "", "", []string{"return_url=unset", `return_url_reason=""`}, nil},
 		{"rejected", "", "port", []string{"return_url=unset", "return_url_reason=port"}, nil},
 	} {
 		t.Run(c.name, func(t *testing.T) {
