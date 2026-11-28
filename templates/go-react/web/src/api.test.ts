@@ -12,6 +12,8 @@ import {
   postNtfyReset,
   postNtfyTest,
   postTask,
+  searchMembers,
+  validateMembers,
 } from "./api";
 
 const HTML = { "Content-Type": "text/html; charset=utf-8" };
@@ -210,6 +212,32 @@ describe("api requests", () => {
     expect(init.method).toBe("POST");
     expect(init.headers).toMatchObject({ "Content-Type": "application/json" });
     expect(init.body).toBe("{}");
+  });
+});
+
+describe("member search", () => {
+  it("sends a GET with the value URL-encoded and returns the array", async () => {
+    const f = respond('{"members":["a+b@x.test"]}', 200, JSON_CT);
+    expect(await searchMembers("a+b@x.test")).toEqual({ kind: "ok", data: ["a+b@x.test"] });
+    expect(f.mock.calls[0][0]).toBe("/api/members?q=a%2Bb%40x.test");
+    expect(f.mock.calls[0][1]).toMatchObject({ method: "GET", credentials: "same-origin", redirect: "manual" });
+  });
+
+  it("maps a wrong-shape 200 to generic and a 429 rate_limited to its own kind", async () => {
+    respond('{"members":"nope"}', 200, JSON_CT);
+    expect(await searchMembers("ab")).toEqual({ kind: "generic" });
+    respond('{"error":"rate_limited"}', 429, JSON_CT);
+    expect(await searchMembers("ab")).toEqual({ kind: "rate_limited" });
+  });
+
+  it("validateMembers accepts an empty or string array and rejects everything else", () => {
+    expect(validateMembers({ members: [] })).toEqual([]);
+    expect(validateMembers({ members: ["a@x.test", "b@x.test"] })).toEqual(["a@x.test", "b@x.test"]);
+    expect(validateMembers(null)).toBeNull();
+    expect(validateMembers({})).toBeNull();
+    expect(validateMembers({ members: "a@x.test" })).toBeNull();
+    expect(validateMembers({ members: ["a@x.test", 5] })).toBeNull();
+    expect(validateMembers(["a@x.test"])).toBeNull();
   });
 });
 
