@@ -9,6 +9,7 @@ import (
 	"log/slog"
 	"net"
 	"net/http"
+	"os"
 	"time"
 
 	app_birthdays "github.com/gpropersi/apps/apps/birthdays"
@@ -47,6 +48,9 @@ type Deps struct {
 	Jobs        *Jobs                          // optional: a test passes one to inspect it; Run creates one when nil
 	Notifs      Notifier                       // optional: nil makes the notification settings routes answer notify_unavailable
 	NotifsAppID string                         // the app's 4irl-notifs app_id, for the phone setup link
+	// NotifsReturnURL is the optional setup-page return link ("" omits it); NotifsReturnURLReason says why it is empty.
+	NotifsReturnURL       string
+	NotifsReturnURLReason string
 }
 
 // ProductionDeps wires the real config, Postgres, Cloudflare Access, Redis and embedded files.
@@ -61,16 +65,19 @@ func ProductionDeps(version string, logger *slog.Logger) (Deps, error) {
 	}
 	nc := platform.NewNotifsClient(platform.NotifsSecretsDir, appID)
 	nc.Logger = logger
+	returnURL, returnReason := returnURLFromEnv(os.Getenv)
 	return Deps{
-		Notifs:      nc,
-		NotifsAppID: appID,
-		Version:     version,
-		Logger:      logger,
-		AppYAML:     app_birthdays.AppYAML,
-		Static:      static,
-		Addr:        ListenAddr,
-		LoadConfig:  platform.LoadConfig,
-		Connect:     ConnectPostgres,
+		Notifs:                nc,
+		NotifsAppID:           appID,
+		NotifsReturnURL:       returnURL,
+		NotifsReturnURLReason: returnReason,
+		Version:               version,
+		Logger:                logger,
+		AppYAML:               app_birthdays.AppYAML,
+		Static:                static,
+		Addr:                  ListenAddr,
+		LoadConfig:            platform.LoadConfig,
+		Connect:               ConnectPostgres,
 		NewAuth: func(ctx context.Context, cfg platform.Config) (Auth, error) {
 			v, err := platform.NewAccessVerifier(ctx, cfg.AccessTeamDomain, cfg.AccessAud)
 			if err != nil {
@@ -171,7 +178,7 @@ func Run(ctx context.Context, d Deps) error {
 	}
 	jobs.Queue = queue
 
-	srv := &Server{Store: backend, Tx: backend, Queue: queue, Notifs: d.Notifs, NotifsAppID: d.NotifsAppID, Jobs: jobsHandler,
+	srv := &Server{Store: backend, Tx: backend, Queue: queue, Notifs: d.Notifs, NotifsAppID: d.NotifsAppID, NotifsReturnURL: d.NotifsReturnURL, Jobs: jobsHandler,
 		Static: d.Static, Logger: log, Auth: auth.Middleware, EmailOf: auth.EmailOf}
 	httpSrv := &http.Server{
 		Handler:           srv.Handler(),
@@ -185,8 +192,16 @@ func Run(ctx context.Context, d Deps) error {
 		return fmt.Errorf("startup: listen: %w", err)
 	}
 
-	log.Info("server starting", "version", d.Version, "addr", d.Addr, "migrations_applied", applied,
-		"startup_ms", time.Since(started).Milliseconds())
+	returnLog := d.NotifsReturnURL
+	if returnLog == "" {
+		returnLog = "unset"
+	}
+	startAttrs := []any{"version", d.Version, "addr", d.Addr, "migrations_applied", applied,
+		"startup_ms", time.Since(started).Milliseconds(), "return_url", returnLog}
+	if d.NotifsReturnURLReason != "" {
+		startAttrs = append(startAttrs, "return_url_reason", d.NotifsReturnURLReason)
+	}
+	log.Info("server starting", startAttrs...)
 	serveErr := make(chan error, 1)
 	go func() { serveErr <- httpSrv.Serve(ln) }()
 

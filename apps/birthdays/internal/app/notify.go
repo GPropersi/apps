@@ -6,6 +6,7 @@ import (
 	"encoding/base64"
 	"errors"
 	"net/http"
+	"net/url"
 	"strings"
 	"time"
 
@@ -45,7 +46,11 @@ func noStore(next http.Handler) http.Handler {
 }
 
 func (s *Server) setupURL(userID string) string {
-	return platform.NotifsSetupURL(s.NotifsAppID, userID, notifsSetupName)
+	link := platform.NotifsSetupURL(s.NotifsAppID, userID, notifsSetupName)
+	if s.NotifsReturnURL != "" {
+		link += "&return=" + url.QueryEscape(s.NotifsReturnURL)
+	}
+	return link
 }
 
 // notifyUnavailable answers 500 notify_unavailable and logs the step and the status code only: never the error text

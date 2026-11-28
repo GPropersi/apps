@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
+	"net/url"
 	"strings"
 	"sync"
 	"testing"
@@ -306,6 +307,59 @@ func TestNtfyFailuresAndLostStore(t *testing.T) {
 			t.Fatal("the log does not say notifs is unconfigured")
 		}
 	})
+}
+
+const plainSetupURL = "https://notifs-setup.4irl.app/?app=apps_birthdays&user=ntfy-user-1&name=Birthdays"
+
+func TestSetupURLReturnParam(t *testing.T) {
+	t.Run("empty return URL leaves the link unchanged", func(t *testing.T) {
+		s := &Server{NotifsAppID: "apps_birthdays", NotifsReturnURL: ""}
+		if got := s.setupURL("ntfy-user-1"); got != plainSetupURL {
+			t.Fatalf("setupURL = %q, want %q", got, plainSetupURL)
+		}
+	})
+	t.Run("return URL is appended last and round-trips", func(t *testing.T) {
+		v := "https://birthdays.example.test/?a=1&b=2#x y"
+		s := &Server{NotifsAppID: "apps_birthdays", NotifsReturnURL: v}
+		got := s.setupURL("ntfy-user-1")
+		if !strings.HasPrefix(got, plainSetupURL) || !strings.HasSuffix(got, "&return="+url.QueryEscape(v)) {
+			t.Fatalf("setupURL = %q", got)
+		}
+		u, err := url.Parse(got)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if u.Query().Get("return") != v {
+			t.Fatalf("return = %q, want %q", u.Query().Get("return"), v)
+		}
+	})
+}
+
+func TestSetupURLReturnParamThroughHandlers(t *testing.T) {
+	const want = "https://birthdays.example.test/?a=1&b=2#x y"
+	hn := newHarnessWith(t, func(s *Server) { s.NotifsReturnURL = want })
+	check := func(name, setupURL string) {
+		t.Helper()
+		u, err := url.Parse(setupURL)
+		if err != nil {
+			t.Fatalf("%s: %v", name, err)
+		}
+		q := u.Query()
+		if q.Get("return") != want || q.Get("app") != "apps_birthdays" || q.Get("user") != "ntfy-user-1" || q.Get("name") != "Birthdays" {
+			t.Fatalf("%s: setup_url = %q", name, setupURL)
+		}
+	}
+	rec := hn.as(alice, "POST", "/api/notify/ntfy", `{}`)
+	hn.wantStatus(rec, 200, "")
+	var first ntfyResp
+	decode(t, rec.Body.String(), &first)
+	check("provision", first.SetupURL)
+
+	rec = hn.as(alice, "POST", "/api/notify/ntfy/reset", `{}`)
+	hn.wantStatus(rec, 200, "")
+	var reset ntfyResp
+	decode(t, rec.Body.String(), &reset)
+	check("reset", reset.SetupURL)
 }
 
 func TestNtfyReset(t *testing.T) {

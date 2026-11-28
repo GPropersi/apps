@@ -51,6 +51,8 @@ type Server struct {
 	EmailOf func(*http.Request) (string, bool)
 	// NotifsAppID is this app's 4irl-notifs app_id (apps_birthdays); it goes in the phone setup link.
 	NotifsAppID string
+	// NotifsReturnURL is the optional link back to this app that the setup page shows; empty omits the param.
+	NotifsReturnURL string
 	// Now is the clock for the test-send cooldown (nil means time.Now).
 	Now func() time.Time
 
