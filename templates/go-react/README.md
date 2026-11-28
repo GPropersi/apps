@@ -50,6 +50,25 @@ Never use `-tags dev` in the Dockerfile or any deploy build. Tests: `make test-a
 `GET /healthz` needs no sign-in. `/api/*` needs a Cloudflare Access identity. The server never answers 502, 503 or 504
 itself, because the edge replaces those bodies with the platform down page. The listener port is 8080.
 
+## Member search
+
+`GET /api/members?q=<prefix>` suggests people who have signed in to this app, by the first letters of their email.
+Migration `00003_members.sql` creates `members` (`email` lowercase primary key, `first_seen_at`) plus a
+`text_pattern_ops` index; the `recordMember` middleware records the viewer on every authenticated `/api` request, so
+people who signed in before this version appear after their next visit. Answer: `200 {"members": [...]}` (never
+`null`), byte-order ascending, at most 8, never the viewer. `q` is trimmed and lower-cased; shorter than 2 or longer
+than 64 characters, or any character outside printable ASCII, gives `200 {"members": []}` without a query. Matching is
+a range (`~>=~` / `~<~`) with Go-computed bounds, so `%`, `_` and `\` are literal. Limit: 60 requests per rolling
+minute per viewer (`platform.WindowLimiter`); over it is `429 rate_limited` with `Retry-After`. The typed text is never
+logged.
+
+Privacy: a suggestion reveals that an email has signed in to this app. Mitigations: authenticated only, 2-character
+minimum, 8-row cap, per-viewer rate limit, no logging of the term.
+
+Enumeration: any signed-in user can still enumerate every email that has signed in, by walking 2-character prefixes
+(60 requests per minute, 8 rows each). Adopters who need less exposure can raise the minimum prefix length, lower the
+limit, or restrict the endpoint by role.
+
 ## Phone notifications
 
 Set `notifs: true` in `app.yaml` to enable `/api/notify/*` (otherwise those paths are the JSON 404). `GET /api/me` returns `{email, notifs, phone?}`, and every `/api` response of the template carries `Cache-Control: no-store`. The ntfy routes are

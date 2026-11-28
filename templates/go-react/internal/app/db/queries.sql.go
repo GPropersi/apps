@@ -276,6 +276,61 @@ func (q *Queries) LockNotifsEmail(ctx context.Context, email string) error {
 	return err
 }
 
+const recordMember = `-- name: RecordMember :exec
+
+INSERT INTO members (email) VALUES ($1)
+ON CONFLICT (email) DO NOTHING
+`
+
+// ---------------------------------------------------------------- members (everyone who has signed in)
+func (q *Queries) RecordMember(ctx context.Context, email string) error {
+	_, err := q.db.Exec(ctx, recordMember, email)
+	return err
+}
+
+const searchMembers = `-- name: SearchMembers :many
+SELECT email FROM members
+WHERE email ~>=~ $1::text
+  AND email ~<~ $2::text
+  AND email <> $3::text
+ORDER BY email COLLATE "C"
+LIMIT $4
+`
+
+type SearchMembersParams struct {
+	Prefix      string
+	Upper       string
+	ViewerEmail string
+	MaxRows     int32
+}
+
+// Prefix search as a range (the ~>=~ / ~<~ operators use the text_pattern_ops index under any collation; there is no
+// LIKE, so no escaping). COLLATE "C" keeps that index in the plan and gives byte order.
+func (q *Queries) SearchMembers(ctx context.Context, arg SearchMembersParams) ([]string, error) {
+	rows, err := q.db.Query(ctx, searchMembers,
+		arg.Prefix,
+		arg.Upper,
+		arg.ViewerEmail,
+		arg.MaxRows,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []string
+	for rows.Next() {
+		var email string
+		if err := rows.Scan(&email); err != nil {
+			return nil, err
+		}
+		items = append(items, email)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const setNtfyUserID = `-- name: SetNtfyUserID :exec
 INSERT INTO notifs_users (email, ntfy_user_id)
 VALUES ($1, $2)

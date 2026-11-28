@@ -23,6 +23,11 @@ type Querier interface {
 	// Per-person transaction-scoped advisory lock taken first in every read-then-write of a person's notify rows, so two
 	// concurrent first calls provision once and the destination cap holds.
 	LockNotifsEmail(ctx context.Context, email string) error
+	// ---------------------------------------------------------------- members (everyone who has signed in)
+	RecordMember(ctx context.Context, email string) error
+	// Prefix search as a range (the ~>=~ / ~<~ operators use the text_pattern_ops index under any collation; there is no
+	// LIKE, so no escaping). COLLATE "C" keeps that index in the plan and gives byte order.
+	SearchMembers(ctx context.Context, arg SearchMembersParams) ([]string, error)
 	SetNtfyUserID(ctx context.Context, arg SetNtfyUserIDParams) error
 	SetOwnDestinationStale(ctx context.Context, arg SetOwnDestinationStaleParams) (int64, error)
 }

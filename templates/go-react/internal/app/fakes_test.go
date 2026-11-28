@@ -1,6 +1,7 @@
 package app
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"io"
@@ -45,6 +46,12 @@ type fakeStore struct {
 	failInsert  error // InsertDestination returns this when set (a local insert failing after the remote create)
 	failSetNtfy error // the next SetNtfyUserID in a transaction returns this once (a local write failing after a remote provision)
 
+	members           map[string]bool // stored members rows (fakes_members_test.go)
+	recordMemberCalls int
+	searchMemberCalls int
+	failRecordMember  error // RecordMember returns this when set
+	failSearchMembers error // SearchMembers returns this when set
+
 	lockMu sync.Mutex
 	locks  map[string]chan struct{} // per-email transaction locks (LockNotifsEmail)
 }
@@ -58,7 +65,7 @@ type destRow struct {
 }
 
 func newFakeStore() *fakeStore {
-	return &fakeStore{jobRuns: map[string]string{}, ntfyUsers: map[string]string{}, locks: map[string]chan struct{}{}}
+	return &fakeStore{jobRuns: map[string]string{}, ntfyUsers: map[string]string{}, locks: map[string]chan struct{}{}, members: map[string]bool{}}
 }
 
 func (s *fakeStore) ListItems(context.Context) ([]db.Item, error) {
@@ -178,17 +185,53 @@ type harness struct {
 	queue *fakeQueue
 	srv   *Server
 	h     http.Handler
+	logs  *syncBuffer // the captured log, only for a harness built with newHarnessLogged
+}
+
+// syncBuffer is a bytes.Buffer safe for concurrent writes from the server's goroutines.
+type syncBuffer struct {
+	mu  sync.Mutex
+	buf bytes.Buffer
+}
+
+func (b *syncBuffer) Write(p []byte) (int, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.Write(p)
+}
+
+func (b *syncBuffer) String() string {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.String()
 }
 
 func newHarness(t *testing.T) *harness { return newHarnessWith(t, nil) }
 
 // newHarnessWith builds the harness and lets the test adjust the Server (flags, clock, notifier) before its router is
-// built.
+// built. Logs are discarded.
 func newHarnessWith(t *testing.T, tweak func(*Server)) *harness {
+	t.Helper()
+	return buildHarness(t, false, tweak)
+}
+
+// newHarnessLogged is newHarnessWith with the slog output captured into h.logs.
+func newHarnessLogged(t *testing.T, tweak func(*Server)) *harness {
+	t.Helper()
+	return buildHarness(t, true, tweak)
+}
+
+func buildHarness(t *testing.T, captureLogs bool, tweak func(*Server)) *harness {
 	t.Helper()
 	store := newFakeStore()
 	queue := &fakeQueue{}
-	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
+	var logs *syncBuffer
+	var sink io.Writer = io.Discard
+	if captureLogs {
+		logs = &syncBuffer{}
+		sink = logs
+	}
+	logger := slog.New(slog.NewTextHandler(sink, nil))
 	jobs := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusTeapot) // proves /_jobs/* reaches the jobs handler
 	})
@@ -197,7 +240,7 @@ func newHarnessWith(t *testing.T, tweak func(*Server)) *harness {
 	if tweak != nil {
 		tweak(srv)
 	}
-	return &harness{t: t, store: store, queue: queue, srv: srv, h: srv.Handler()}
+	return &harness{t: t, store: store, queue: queue, srv: srv, h: srv.Handler(), logs: logs}
 }
 
 type req struct {

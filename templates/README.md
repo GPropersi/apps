@@ -28,7 +28,8 @@ A scaffold is a working sample (a notes list and one `add-note` job), not a skel
 the sample, and these starter files carry assumptions about it:
 
 - `migrations/00001_init.sql`, `sql/queries.sql` and the generated `internal/app/db/` (run `make app-sqlc APP=<name>`):
-  the sample `items` and `job_runs` tables and queries.
+  the sample `items` and `job_runs` tables and queries. `migrations/00003_members.sql` (the `members` table that records
+  sign-ins, see the template README) is kept: member search depends on it.
 - `internal/app/server.go` routes and handlers, and `internal/app/jobs.go` (`Funcs()` and the `add-note` handler);
   `app.yaml` `jobs[]` must keep matching `Funcs()` (`platform.VerifyJobs` fails startup otherwise).
 - `internal/app/fakes_test.go` (`fakeStore` implements the sample `db.Querier`; `fakeQueue.Enqueue` and
@@ -77,7 +78,8 @@ section only when `notifs` is true. Every `/api` response of the template (inclu
 
 The pure helpers live in `internal/platform/` (`notifs_flow.go`: `Notifier`, `NotifsSetupURL`, `TestLimiter`,
 `TestMessage`, `SendWithPublisher`; `notifs_destination.go`: `ValidDestination`, `DestinationHint`; `declared_app.go`:
-`DeclaredApp`), so they stay byte-identical across apps. The handlers, SQL and wire shapes are the app's own
+`DeclaredApp`; `window_limiter.go`: `WindowLimiter`, the rolling-window per-key limiter behind member search), so they
+stay byte-identical across apps. The handlers, SQL and wire shapes are the app's own
 (`internal/app/`). Per-person state lives in `notifs_users` (the person's ntfy user id, keyed by lowercase email) and
 `destinations` (kind, label, hint, stale flag; scoped by email), created by migration `00002_phone_notifications.sql`.
 The table exists in every scaffold; it is only used when the flag is on.

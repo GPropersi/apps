@@ -296,6 +296,61 @@ expect_eq "one items row after the first delivery" "$(pgsql -d "$pgrole" -c "sel
 expect_eq "the same queue_id again is 200" "$(post_job 01TESTQUEUEID00000000000001)" 200
 expect_eq "still one items row after the redelivery" "$(pgsql -d "$pgrole" -c "select count(*) from items where source = 'task'" < /dev/null)" 1
 
+# ---- members: the table, the idempotent record and the prefix search, against the real Postgres ----
+# gen_query <const name in db/queries.sql.go> <$1> [<$2> ...]: the shipped SQL text with its positional parameters
+# filled (extracted from the generated code, never retyped).
+gen_query() {
+  local n="$1" sql
+  shift
+  shopt -u patsub_replacement 2> /dev/null || true # bash 5.2: an & in a replacement would expand to the match (a% upper bound)
+  sql="$(awk -v n="$n" '$0 ~ "^const " n " = `" { f = 1; next } f && /^`$/ { exit } f { print }' "$here/internal/app/db/queries.sql.go")"
+  [ -n "$sql" ] || { echo "FAIL: cannot read $n from db/queries.sql.go"; exit 1; }
+  local i=1 v
+  for v in "$@"; do
+    sql="${sql//\$$i/$v}"
+    i=$((i + 1))
+  done
+  printf '%s' "$sql"
+}
+# prepare_explain <const name> <PREPARE parameter types> <EXECUTE arguments>: one psql session that forces a generic
+# plan over the shipped statement text with its $1..$n intact, then prints the EXPLAIN EXECUTE plan.
+prepare_explain() {
+  local sql
+  sql="$(gen_query "$1")"
+  printf 'SET enable_seqscan = off;\nSET plan_cache_mode = force_generic_plan;\nPREPARE stmt (%s) AS %s;\nEXPLAIN EXECUTE stmt(%s);\n' "$2" "$sql" "$3" \
+    | pgsql -d "$pgrole"
+}
+mdb() { pgsql -d "$pgrole" "$@" < /dev/null; }
+bs=$'\\'
+up_us='a`'  # the successor of the prefix a_
+up_pc='a&'  # the successor of the prefix a%
+up_bs='a]'  # the successor of the prefix a\
+
+expect_eq "the members migration ran (table and prefix index exist)" \
+  "$(mdb -c "select count(*) from pg_indexes where schemaname = 'public' and tablename = 'members' and indexname = 'members_email_prefix_idx'")" 1
+out="$(mdb -c "INSERT INTO members (email) VALUES ('Mixed@Case.test')")"
+expect_out_has_text "$out" 'violates check constraint "members_email_check"' "a mixed-case email is rejected by the members CHECK"
+mdb -c "$(gen_query recordMember "'rec@t.test'")" > /dev/null
+mdb -c "$(gen_query recordMember "'rec@t.test'")" > /dev/null
+expect_eq "RecordMember twice leaves one row" "$(mdb -c "select count(*) from members where email = 'rec@t.test'")" 1
+
+expect_eq "the members table holds only the recorded row before the search seeds (the searches assume no other rows)" "$(mdb -c "select count(*) from members")" 1
+mdb -c "INSERT INTO members (email) VALUES ('a_x@t.test'), ('a%x@t.test'), ('a${bs}x@t.test'), ('ab@t.test'), ('ac@t.test'), ('viewer@t.test'), ('vi@t.test')" > /dev/null
+search_members() { # <prefix> <upper> <viewer> <max rows>
+  mdb -c "$(gen_query searchMembers "'$1'" "'$2'" "'$3'" "$4")" | paste -sd ',' -
+}
+expect_eq "search a_ matches only the literal a_ (not ab)" "$(search_members 'a_' "$up_us" nobody@t.test 8)" "a_x@t.test"
+expect_eq "search a% matches only the literal a%" "$(search_members 'a%' "$up_pc" nobody@t.test 8)" "a%x@t.test"
+expect_eq "search a\\ matches only the literal backslash" "$(search_members "a${bs}" "$up_bs" nobody@t.test 8)" "a${bs}x@t.test"
+expect_eq "search a: byte order (% 0x25, backslash 0x5c, _ 0x5f, b, c) and the viewer is excluded" \
+  "$(search_members a b ac@t.test 8)" "a%x@t.test,a${bs}x@t.test,a_x@t.test,ab@t.test"
+expect_eq "search vi excludes the viewer" "$(search_members vi vj viewer@t.test 8)" "vi@t.test"
+mdb -c "INSERT INTO members (email) SELECT 'cap' || lpad(g::text, 2, '0') || '@t.test' FROM generate_series(1, 12) g" > /dev/null
+expect_eq "the 8-row cap holds, lowest first" "$(search_members cap caq nobody@t.test 8 | tr ',' '\n' | wc -l | tr -d ' ')" 8
+expect_eq "the capped rows are the first eight in order" "$(search_members cap caq nobody@t.test 8 | cut -d ',' -f 1,8)" "cap01@t.test,cap08@t.test"
+plan="$(prepare_explain searchMembers 'text, text, text, int' "'ab', 'ac', 'nobody@t.test', 8")"
+if grep -q members_email_prefix_idx <<< "$plan"; then _pass; else _fail "the prepared SearchMembers (generic plan) uses members_email_prefix_idx" "$plan"; fi
+
 conns="$(pgsql -c "select count(*) from pg_stat_activity where usename = '$pgrole'" < /dev/null)"
 if [[ "$conns" =~ ^[0-9]+$ ]] && [ "$conns" -ge 1 ] && [ "$conns" -le 2 ]; then _pass; else _fail "the app role holds 1 or 2 connections (at most 2)" "got '$conns'"; fi
 
