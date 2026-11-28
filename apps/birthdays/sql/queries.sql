@@ -11,6 +11,17 @@ VALUES (sqlc.arg(email))
 ON CONFLICT (email) DO UPDATE SET email = EXCLUDED.email
 RETURNING *;
 
+-- name: SearchUsersByEmailPrefix :many
+-- Prefix search as a range (the ~>=~ / ~<~ operators use the text_pattern_ops index users_email_prefix_idx under any
+-- collation; there is no LIKE, so no escaping). COLLATE "C" keeps that index in the plan and gives byte order.
+SELECT u.email FROM users u
+WHERE u.email ~>=~ sqlc.arg(prefix)::text
+  AND u.email ~<~ sqlc.arg(upper)::text
+  AND u.id <> sqlc.arg(viewer_id)::bigint
+  AND NOT EXISTS (SELECT 1 FROM birthday_shares s WHERE s.birthday_id = sqlc.arg(birthday_id)::bigint AND s.email = u.email)
+ORDER BY u.email COLLATE "C"
+LIMIT sqlc.arg(max_rows);
+
 -- name: UpdateSettings :one
 UPDATE users
 SET auto_remind     = COALESCE(sqlc.narg(auto_remind), auto_remind),

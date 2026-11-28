@@ -28,6 +28,26 @@ Jobs follow [`platform/jobs/CONTRACT.md`](../../platform/jobs/CONTRACT.md).
 - `send-reminder` sends one reminder through 4irl-notifs and records the outcome (`sent`, `skipped` or `failed`). It
   re-checks access and the birthday date first, so a stale reminder is skipped, not sent.
 
+## Share suggestions
+
+`GET /api/members?q=<prefix>&birthday=<id>` suggests people who have signed in to this app (anyone with a `users` row),
+by the first letters of their email, for the owner composing a share. Typing a full email still shares with someone who
+has not signed in; suggestions are only an aid.
+
+- Answer: `200 {"members": [...]}` (never `null`), at most 8 emails in byte order (`ORDER BY email COLLATE "C"`). The
+  viewer and everyone already shared on that birthday are left out. A `q` that is shorter than 2 or longer than 64
+  characters, or holds a character outside printable ASCII, gives `200 {"members": []}` without a query.
+- Order of checks: auth, then ownership (`404 not_found` for a missing, non-numeric or invisible `birthday`; `403
+  not_owner` for a recipient), then the limiter, then `q`. Ownership failures do their cheap lookup without consuming
+  budget.
+- Limit: 60 requests per rolling 60 s per viewer email; over it gives `429 rate_limited` with a `Retry-After` header
+  (whole seconds, minimum 1). Every call that passes authorisation consumes budget, valid `q` or not.
+- Matching is a range query (`~>=~` / `~<~` with bound parameters), so `%`, `_` and `\` are ordinary characters.
+  Migration `00003_users_email_prefix_idx.sql` adds the `text_pattern_ops` index that serves it; it is additive and safe
+  for the previous app version.
+- Privacy: a suggestion reveals that an email has signed in to this app. Mitigations: authenticated only, owner-only,
+  2-character minimum, 8-row cap, per-viewer rate limit, and the term is never logged.
+
 ## Shared platform package
 
 `internal/platform/` is the shared helper package; never edit it inside this app. It is a copy of the template's, and

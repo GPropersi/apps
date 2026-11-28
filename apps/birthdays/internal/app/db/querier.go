@@ -61,6 +61,9 @@ type Querier interface {
 	// Per-user transaction-scoped advisory lock taken first in the ntfy provisioning transaction, so two concurrent first
 	// calls provision once (the second waits, then sees the stored id).
 	LockUserNtfy(ctx context.Context, userID int64) error
+	// Prefix search as a range (the ~>=~ / ~<~ operators use the text_pattern_ops index users_email_prefix_idx under any
+	// collation; there is no LIKE, so no escaping). COLLATE "C" keeps that index in the plan and gives byte order.
+	SearchUsersByEmailPrefix(ctx context.Context, arg SearchUsersByEmailPrefixParams) ([]string, error)
 	SetNtfyUser(ctx context.Context, arg SetNtfyUserParams) error
 	SetOwnDestinationStale(ctx context.Context, arg SetOwnDestinationStaleParams) (int64, error)
 	UpdateOwnGiftShared(ctx context.Context, arg UpdateOwnGiftSharedParams) (UpdateOwnGiftSharedRow, error)
