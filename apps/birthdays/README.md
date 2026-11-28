@@ -12,6 +12,13 @@ the first deploy, run the manual `notifs-exchange` workflow for this app to fetc
 the app's notifs key and reminders are not sent. See "Notifications" in [`../README.md`](../README.md) for the one-time
 operator steps and how the exchange works.
 
+### Setup-page return link
+
+The phone setup link carries an optional `return=` param so the setup page can link back to Birthdays. It resolves, in
+order, to `NOTIFS_RETURN_URL` if set, else `https://<APP_HOSTNAME>.<PLATFORM_DOMAIN>/` when both are set, else it is
+omitted. A value that is not a well-formed `https` URL (no userinfo, no port, at most 400 characters) is also omitted,
+and startup logs `return_url` and `return_url_reason` (empty when the URL was accepted).
+
 ## Jobs
 
 Jobs follow [`platform/jobs/CONTRACT.md`](../../platform/jobs/CONTRACT.md).

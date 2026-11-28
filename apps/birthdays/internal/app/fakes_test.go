@@ -218,6 +218,12 @@ func (s *syncBuffer) String() string {
 
 func newHarness(t *testing.T) *harness {
 	t.Helper()
+	return newHarnessWith(t, nil)
+}
+
+// newHarnessWith is newHarness with an option applied to the Server before its handler and probe router are built.
+func newHarnessWith(t *testing.T, opt func(*Server)) *harness {
+	t.Helper()
 	store := newFakeStore()
 	queue := &fakeQueue{}
 	logs := &syncBuffer{}
@@ -228,6 +234,9 @@ func newHarness(t *testing.T) *harness {
 	})
 	srv := &Server{Store: store, Tx: store, Queue: queue, Notifs: notifs, NotifsAppID: "apps_birthdays", Jobs: jobs, Static: testStatic,
 		Logger: logger, Auth: fakeAuth.Middleware, EmailOf: fakeAuth.EmailOf}
+	if opt != nil {
+		opt(srv)
+	}
 	hn := &harness{t: t, store: store, queue: queue, h: srv.Handler(), notifs: notifs, logs: logs, srv: srv}
 
 	r := chi.NewRouter()

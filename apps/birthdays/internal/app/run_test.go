@@ -2,11 +2,13 @@ package app
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"io"
 	"log/slog"
 	"net"
 	"net/http"
+	"net/url"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -239,6 +241,99 @@ func TestRunWiresTheQueueIntoJobsBeforeTheListenerOpens(t *testing.T) {
 	}
 	if jobs.Tx == nil || jobs.Logger == nil {
 		t.Fatalf("Jobs.Tx = %v, Jobs.Logger = %v, want both set", jobs.Tx, jobs.Logger)
+	}
+}
+
+func TestProductionDepsReadsTheReturnURL(t *testing.T) {
+	t.Setenv("NOTIFS_RETURN_URL", "https://birthdays.example.test/")
+	d, err := ProductionDeps("test", slog.New(slog.NewTextHandler(io.Discard, nil)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if d.NotifsReturnURL != "https://birthdays.example.test/" || d.NotifsReturnURLReason != "" {
+		t.Fatalf("return url = (%q, %q), want the env value and no reason", d.NotifsReturnURL, d.NotifsReturnURLReason)
+	}
+	t.Setenv("NOTIFS_RETURN_URL", "http://birthdays.example.test/")
+	d, err = ProductionDeps("test", slog.New(slog.NewTextHandler(io.Discard, nil)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if d.NotifsReturnURL != "" || d.NotifsReturnURLReason != "not_https" {
+		t.Fatalf("return url = (%q, %q), want empty and not_https", d.NotifsReturnURL, d.NotifsReturnURLReason)
+	}
+}
+
+func TestRunLogsTheReturnURL(t *testing.T) {
+	for _, c := range []struct {
+		name, value, reason string
+		wantLog             []string
+		notLog              []string
+	}{
+		{"set", "https://birthdays.example.test/", "", []string{"return_url=https://birthdays.example.test/", `return_url_reason=""`}, nil},
+		{"empty", "", "", []string{"return_url=unset", `return_url_reason=""`}, nil},
+		{"rejected", "", "port", []string{"return_url=unset", "return_url_reason=port"}, nil},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			d, _ := fakeDeps(t, &fakeBackend{fakeStore: newFakeStore()}, true)
+			logs := &syncBuffer{}
+			d.Logger = slog.New(slog.NewTextHandler(logs, nil))
+			d.NotifsReturnURL = c.value
+			d.NotifsReturnURLReason = c.reason
+			startRun(t, d, func(string) {})
+			out := logs.String()
+			for _, w := range c.wantLog {
+				if !strings.Contains(out, w) {
+					t.Fatalf("log lacks %q:\n%s", w, out)
+				}
+			}
+			for _, n := range c.notLog {
+				if strings.Contains(out, n) {
+					t.Fatalf("log has %q:\n%s", n, out)
+				}
+			}
+		})
+	}
+}
+
+func TestRunCarriesTheReturnURLIntoTheSetupLink(t *testing.T) {
+	for _, value := range []string{"https://birthdays.example.test/", ""} {
+		t.Run("return="+value, func(t *testing.T) {
+			d, _ := fakeDeps(t, &fakeBackend{fakeStore: newFakeStore()}, true)
+			d.Notifs = &fakeNotifs{}
+			d.NotifsAppID = "apps_birthdays"
+			d.NotifsReturnURL = value
+			startRun(t, d, func(base string) {
+				req, err := http.NewRequest("POST", base+"/api/notify/ntfy", strings.NewReader(`{}`))
+				if err != nil {
+					t.Fatal(err)
+				}
+				req.Header.Set("X-Test-Email", alice)
+				req.Header.Set("Content-Type", "application/json")
+				resp, err := (&http.Client{Timeout: 10 * time.Second}).Do(req)
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer func() { _ = resp.Body.Close() }()
+				if resp.StatusCode != 200 {
+					t.Fatalf("provision = %d", resp.StatusCode)
+				}
+				var out ntfyResp
+				if err := json.NewDecoder(resp.Body).Decode(&out); err != nil {
+					t.Fatal(err)
+				}
+				u, err := url.Parse(out.SetupURL)
+				if err != nil {
+					t.Fatal(err)
+				}
+				got, has := u.Query()["return"]
+				if value == "" && has {
+					t.Fatalf("setup_url %q has a return key, want none", out.SetupURL)
+				}
+				if value != "" && (len(got) != 1 || got[0] != value) {
+					t.Fatalf("setup_url %q return = %v, want %q", out.SetupURL, got, value)
+				}
+			})
+		})
 	}
 }
 
