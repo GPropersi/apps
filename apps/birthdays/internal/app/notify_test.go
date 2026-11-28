@@ -23,7 +23,7 @@ type fakeNotifs struct {
 	created                                                 []platform.PersonalDestinationInput
 	deleted                                                 []int64
 	lookedUp                                                [][]int64
-	deliverable                                             map[int64]bool
+	state                                                   map[int64]platform.DestinationState // no entry is DestGone
 	nextDest                                                int64
 	beforeProvision                                         func()
 	resetEmptyPassword                                      bool
@@ -106,7 +106,7 @@ func (f *fakeNotifs) DeletePersonalDestination(_ context.Context, _ string, id i
 	return f.deleteErr
 }
 
-func (f *fakeNotifs) LookupPersonalDestinations(_ context.Context, _ string, ids []int64) (map[int64]bool, error) {
+func (f *fakeNotifs) LookupPersonalDestinations(_ context.Context, _ string, ids []int64) (map[int64]platform.DestinationState, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.lookups++
@@ -117,9 +117,13 @@ func (f *fakeNotifs) LookupPersonalDestinations(_ context.Context, _ string, ids
 	if f.lookupErr != nil {
 		return nil, f.lookupErr
 	}
-	out := map[int64]bool{}
+	out := map[int64]platform.DestinationState{}
 	for _, id := range ids {
-		out[id] = f.deliverable[id]
+		st, ok := f.state[id]
+		if !ok {
+			st = platform.DestGone
+		}
+		out[id] = st
 	}
 	return out, nil
 }
@@ -638,7 +642,8 @@ func TestCheckDestination(t *testing.T) {
 		t.Fatalf("non-stale check: %+v %d lookups=%d", c, code, hn.notifs.lookups)
 	}
 
-	// Stale and not deliverable (absent from the lookup, or disabled / opted out, which the client folds into false).
+	// Stale and exists but undeliverable (disabled / opted out).
+	hn.notifs.state = map[int64]platform.DestinationState{901: platform.DestUndeliverable}
 	stale(true)
 	if c, code := check(); code != 200 || !c.Destination.Stale || c.Settings.StaleDestinations != 1 {
 		t.Fatalf("stale + not deliverable: %+v %d", c, code)
@@ -651,7 +656,7 @@ func TestCheckDestination(t *testing.T) {
 	}
 
 	// Stale and deliverable: cleared.
-	hn.notifs.deliverable = map[int64]bool{901: true}
+	hn.notifs.state = map[int64]platform.DestinationState{901: platform.DestDeliverable}
 	if c, code := check(); code != 200 || c.Destination.Stale || c.Settings.StaleDestinations != 0 || c.Settings.Destinations != 1 {
 		t.Fatalf("stale + deliverable: %+v %d", c, code)
 	}
@@ -671,7 +676,7 @@ func TestCheckDestination(t *testing.T) {
 
 	// The row is deleted while the lookup is in flight: clearing it affects 0 rows, so the answer is 404.
 	hn.notifs.lookupErr = nil
-	hn.notifs.deliverable = map[int64]bool{901: true}
+	hn.notifs.state = map[int64]platform.DestinationState{901: platform.DestDeliverable}
 	hn.notifs.onLookup = func() { hn.store.dests = nil }
 	hn.wantStatus(hn.as(alice, "POST", path, `{}`), 404, "not_found")
 	hn.notifs.onLookup = nil

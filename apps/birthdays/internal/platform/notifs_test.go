@@ -458,15 +458,16 @@ func TestDeliverablePredicate(t *testing.T) {
 		name  string
 		found []lookedUp
 		ids   []int64
-		want  map[int64]bool
+		want  map[int64]DestinationState
 	}{
-		{"enabled and opted in", []lookedUp{{1, true, true}}, []int64{1}, map[int64]bool{1: true}},
-		{"disabled", []lookedUp{{1, false, true}}, []int64{1}, map[int64]bool{1: false}},
-		{"not opted in", []lookedUp{{1, true, false}}, []int64{1}, map[int64]bool{1: false}},
-		{"absent id", []lookedUp{{2, true, true}}, []int64{1}, map[int64]bool{1: false}},
-		{"empty list", nil, []int64{1, 2}, map[int64]bool{1: false, 2: false}},
-		{"extra ids ignored", []lookedUp{{1, true, true}, {9, true, true}}, []int64{1}, map[int64]bool{1: true}},
-		{"mixed", []lookedUp{{1, true, true}, {2, false, false}}, []int64{1, 2, 3}, map[int64]bool{1: true, 2: false, 3: false}},
+		{"enabled and opted in", []lookedUp{{1, true, true}}, []int64{1}, map[int64]DestinationState{1: DestDeliverable}},
+		{"disabled", []lookedUp{{1, false, true}}, []int64{1}, map[int64]DestinationState{1: DestUndeliverable}},
+		{"not opted in", []lookedUp{{1, true, false}}, []int64{1}, map[int64]DestinationState{1: DestUndeliverable}},
+		{"absent id", []lookedUp{{2, true, true}}, []int64{1}, map[int64]DestinationState{1: DestGone}},
+		{"empty list", nil, []int64{1, 2}, map[int64]DestinationState{1: DestGone, 2: DestGone}},
+		{"extra ids ignored", []lookedUp{{1, true, true}, {9, true, true}}, []int64{1}, map[int64]DestinationState{1: DestDeliverable}},
+		{"mixed", []lookedUp{{1, true, true}, {2, false, false}}, []int64{1, 2, 3},
+			map[int64]DestinationState{1: DestDeliverable, 2: DestUndeliverable, 3: DestGone}},
 	}
 	for _, tc := range cases {
 		if got := deliverable(tc.found, tc.ids); !reflect.DeepEqual(got, tc.want) {
@@ -485,7 +486,7 @@ func TestNotifsLookupFiltersTheResponseToTheAskedIDs(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := map[int64]bool{1: true, 2: false, 3: false, 4: false}
+	want := map[int64]DestinationState{1: DestDeliverable, 2: DestUndeliverable, 3: DestUndeliverable, 4: DestGone}
 	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("got %v, want %v (id 9 was not asked about)", got, want)
 	}
@@ -497,8 +498,27 @@ func TestNotifsLookupFiltersTheResponseToTheAskedIDs(t *testing.T) {
 		t.Fatalf("no ids: %v %v, requests %d", got, err, len(srv.reqs()))
 	}
 	srv.set(200, `not json`)
-	if _, err := c.LookupPersonalDestinations(context.Background(), testNotifsEmail, []int64{1}); !errors.Is(err, ErrNotifsRetryable) {
-		t.Fatalf("unreadable lookup: %v", err)
+	if got, err := c.LookupPersonalDestinations(context.Background(), testNotifsEmail, []int64{1}); !errors.Is(err, ErrNotifsRetryable) || got != nil {
+		t.Fatalf("unreadable lookup: %v %v", got, err)
+	}
+	srv.set(500, `{"error":"boom"}`)
+	if got, err := c.LookupPersonalDestinations(context.Background(), testNotifsEmail, []int64{1}); err == nil || got != nil {
+		t.Fatalf("failed lookup must return (nil, err): %v %v", got, err)
+	}
+}
+
+func TestNotifsLookupUnconfiguredReturnsNoStates(t *testing.T) {
+	c := NewNotifsClient(filepath.Join(t.TempDir(), "absent"), "apps_birthdays")
+	got, err := c.LookupPersonalDestinations(context.Background(), testNotifsEmail, []int64{1})
+	if !errors.Is(err, ErrNotifsUnconfigured) || got != nil {
+		t.Fatalf("got %v, %v", got, err)
+	}
+}
+
+func TestDestinationStateZeroValueFailsClosed(t *testing.T) {
+	var s DestinationState
+	if s != DestUndeliverable || s == DestGone || s == DestDeliverable {
+		t.Fatalf("zero value = %d, want DestUndeliverable", s)
 	}
 }
 

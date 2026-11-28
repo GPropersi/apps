@@ -37,7 +37,7 @@ type ReminderNotifier interface {
 	Configured() error
 	Send(ctx context.Context, m platform.Message) (platform.Result, error)
 	EnsurePublisher(ctx context.Context) error
-	LookupPersonalDestinations(ctx context.Context, email string, ids []int64) (map[int64]bool, error)
+	LookupPersonalDestinations(ctx context.Context, email string, ids []int64) (map[int64]platform.DestinationState, error)
 }
 
 // Jobs holds the handlers for the jobs declared in app.yaml. Store, Tx, Queue and Notifs are set by Run before the
@@ -373,7 +373,7 @@ func (j *Jobs) staleUndeliverable(ctx context.Context, email string, userID int6
 	}
 	var bad, survivors []int64
 	for _, id := range ids {
-		if ok[id] {
+		if ok[id] == platform.DestDeliverable {
 			survivors = append(survivors, id)
 		} else {
 			bad = append(bad, id)

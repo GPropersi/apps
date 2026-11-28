@@ -345,7 +345,7 @@ func (s *Server) handleCheckDestination(w http.ResponseWriter, r *http.Request) 
 			return
 		}
 		// Only a deliverable id (enabled and opted in) clears the flag; opt-in is never changed here.
-		if ok[d.NotifsID] {
+		if ok[d.NotifsID] == platform.DestDeliverable {
 			n, err := s.Store.SetOwnDestinationStale(ctx, db.SetOwnDestinationStaleParams{Stale: false, DestinationID: id, UserID: v.user.ID})
 			if err != nil {
 				s.internal(w, r, "clear stale", err)

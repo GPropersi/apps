@@ -588,6 +588,7 @@ func TestSendPublisher422(t *testing.T) {
 		f := newSendFx(t)
 		local := f.addDest(501, false)
 		f.n.sendResults = []error{errNoPublisher, errNoPersonalDst}
+		f.n.state = map[int64]platform.DestinationState{501: platform.DestUndeliverable}
 		if err := f.run(); err == nil {
 			t.Fatal("want an error")
 		}
@@ -618,7 +619,7 @@ func TestSendPersonal422(t *testing.T) {
 		f := newSendFx(t)
 		f.addDest(501, false)
 		f.n.sendResults = []error{errNoPersonalDst}
-		f.n.deliverable = map[int64]bool{501: true}
+		f.n.state = map[int64]platform.DestinationState{501: platform.DestDeliverable}
 		f.mustRun()
 		f.wantCalls("send", "lookup")
 		f.wantRows("failed")
@@ -631,7 +632,7 @@ func TestSendPersonal422(t *testing.T) {
 		f.addDest(501, false)
 		f.addDest(502, false)
 		f.n.sendResults = []error{errNoPersonalDst, nil}
-		f.n.deliverable = map[int64]bool{502: true}
+		f.n.state = map[int64]platform.DestinationState{501: platform.DestUndeliverable, 502: platform.DestDeliverable}
 		f.mustRun()
 		f.wantCalls("send", "lookup", "send")
 		f.wantRows("sent")
@@ -658,6 +659,7 @@ func TestSendPersonal422(t *testing.T) {
 		f.setNtfy(false)
 		f.addDest(501, false)
 		f.n.sendResults = []error{errNoPersonalDst}
+		f.n.state = map[int64]platform.DestinationState{501: platform.DestUndeliverable}
 		f.mustRun()
 		f.wantCalls("send", "lookup")
 		f.wantRows()
@@ -675,7 +677,7 @@ func TestSendPersonal422(t *testing.T) {
 		f.addDest(501, false)
 		f.addDest(502, false)
 		f.n.sendResults = []error{errNoPersonalDst, errNoPersonalDst}
-		f.n.deliverable = map[int64]bool{502: true}
+		f.n.state = map[int64]platform.DestinationState{501: platform.DestUndeliverable, 502: platform.DestDeliverable}
 		f.mustRun()
 		f.wantCalls("send", "lookup", "send")
 		f.wantRows("failed")
@@ -685,7 +687,7 @@ func TestSendPersonal422(t *testing.T) {
 		f.addDest(501, false)
 		f.addDest(502, false)
 		f.n.sendResults = []error{errNoPersonalDst, nerr(503, "")}
-		f.n.deliverable = map[int64]bool{502: true}
+		f.n.state = map[int64]platform.DestinationState{501: platform.DestUndeliverable, 502: platform.DestDeliverable}
 		if err := f.run(); err == nil {
 			t.Fatal("want an error")
 		}
@@ -699,7 +701,7 @@ func TestSendPersonal422(t *testing.T) {
 		f.addDest(501, false)
 		f.addDest(502, false)
 		f.n.sendResults = []error{errNoPersonalDst, errNoPublisher}
-		f.n.deliverable = map[int64]bool{502: true}
+		f.n.state = map[int64]platform.DestinationState{501: platform.DestUndeliverable, 502: platform.DestDeliverable}
 		if err := f.run(); err == nil {
 			t.Fatal("want an error")
 		}

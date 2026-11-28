@@ -142,7 +142,7 @@ func (s *Server) staleAfterRejectedTest(w http.ResponseWriter, r *http.Request, 
 		s.notifyUnavailable(w, r, "destination test lookup", err)
 		return
 	}
-	if ok[d.NotifsID] {
+	if ok[d.NotifsID] == platform.DestDeliverable {
 		s.notifyUnavailable(w, r, "destination test", errors.New("rejected but deliverable"))
 		return
 	}

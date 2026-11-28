@@ -276,7 +276,7 @@ func TestDestinationTestPersonalUnavailable(t *testing.T) {
 	t.Run("lookup says deliverable", func(t *testing.T) {
 		hn := newHarness(t)
 		d := hn.addDest(alice, "webhook", webhookURL)
-		hn.notifs.deliverable = map[int64]bool{901: true}
+		hn.notifs.state = map[int64]platform.DestinationState{901: platform.DestDeliverable}
 		hn.notifs.sendErrs = []error{unavailable}
 		hn.wantStatus(hn.as(alice, "POST", destTestPath(d.Destination.ID), `{}`), 500, "notify_unavailable")
 		if hn.store.dests[0].Stale {
