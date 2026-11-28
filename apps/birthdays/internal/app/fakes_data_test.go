@@ -209,6 +209,9 @@ func (s *fakeStore) GetOwnDestination(_ context.Context, a db.GetOwnDestinationP
 }
 
 func (s *fakeStore) SetOwnDestinationStale(_ context.Context, a db.SetOwnDestinationStaleParams) (int64, error) {
+	if s.failStaleDest != nil {
+		return 0, s.failStaleDest
+	}
 	for i, d := range s.dests {
 		if d.ID == a.DestinationID && d.UserID == a.UserID {
 			s.dests[i].Stale = a.Stale
@@ -219,8 +222,14 @@ func (s *fakeStore) SetOwnDestinationStale(_ context.Context, a db.SetOwnDestina
 }
 
 func (s *fakeStore) DeleteOwnDestination(_ context.Context, a db.DeleteOwnDestinationParams) (int64, error) {
+	if s.failDeleteDest != nil {
+		return 0, s.failDeleteDest
+	}
 	before := len(s.dests)
 	s.dests = slices.DeleteFunc(s.dests, func(d fDest) bool { return d.ID == a.DestinationID && d.UserID == a.UserID })
+	if s.deleteReportsZero {
+		return 0, nil
+	}
 	return int64(before - len(s.dests)), nil
 }
 

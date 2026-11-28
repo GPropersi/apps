@@ -48,6 +48,9 @@ type fakeStore struct {
 	failRemSent          error     // InsertReminderSent returns this when set (a failed record after a successful send)
 	failSetNtfy          error     // SetNtfyUser returns this when set (a failed store after a successful provision)
 	failInsertDest       error     // InsertDestination returns this when set
+	failStaleDest        error     // SetOwnDestinationStale returns this when set
+	failDeleteDest       error     // DeleteOwnDestination returns this when set
+	deleteReportsZero    bool      // DeleteOwnDestination deletes the row but reports 0 rows affected (removed by someone else first)
 	failUpsertRem        error     // UpsertViewerReminder returns this when set (after the birthday insert in a create)
 	failUpdSettings      error     // UpdateSettings returns this when set (after the reminder upsert in a create)
 	failAfterUpdSettings error     // UpdateSettings applies the change, then returns this (the default write must still roll back)
@@ -91,6 +94,7 @@ func (s *fakeStore) InTx(_ context.Context, fn func(db.Querier) error) error {
 	cp := &fakeStore{users: map[string]db.User{}, jobRuns: map[string]string{}, failJob: s.failJob, failSharedGifts: s.failSharedGifts, nextID: s.nextID,
 		birthdays: slices.Clone(s.birthdays), shares: slices.Clone(s.shares), reminders: slices.Clone(s.reminders),
 		gifts: slices.Clone(s.gifts), dests: slices.Clone(s.dests), failSetNtfy: s.failSetNtfy, failInsertDest: s.failInsertDest,
+		failStaleDest: s.failStaleDest, failDeleteDest: s.failDeleteDest, deleteReportsZero: s.deleteReportsZero,
 		failUpsertRem: s.failUpsertRem, failUpdSettings: s.failUpdSettings, failAfterUpdSettings: s.failAfterUpdSettings,
 		calls: s.calls, remSent: slices.Clone(s.remSent), failRemSent: s.failRemSent}
 	s.logCall("tx-begin")
