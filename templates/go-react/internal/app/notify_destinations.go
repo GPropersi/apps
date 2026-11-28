@@ -235,6 +235,22 @@ func (s *Server) handleDestinationCheck(w http.ResponseWriter, r *http.Request) 
 			s.notifyUnavailable(w, r, "check destination", err)
 			return
 		}
+		// Absent from a successful lookup: deleted in notifications, so drop the local row. Nothing is called on notifs.
+		if found[d.NotifsID] == platform.DestGone {
+			n, err := s.Store.DeleteOwnDestination(r.Context(), db.DeleteOwnDestinationParams{DestinationID: d.ID, Email: email})
+			if err != nil {
+				s.internal(w, r, "delete gone destination", err)
+				return
+			}
+			if n == 0 { // deleted concurrently
+				writeError(w, http.StatusNotFound, "not_found")
+				return
+			}
+			out := map[string]any{"destination": destinationJSON{ID: d.ID, Kind: d.Kind, Label: d.Label, Hint: d.Hint, Stale: d.Stale}, "gone": true}
+			s.addPhone(out, r, email, "check destination")
+			writeJSON(w, http.StatusOK, out)
+			return
+		}
 		// Only a deliverable id clears the flag; an undeliverable one stays stale and still answers 200.
 		if found[d.NotifsID] == platform.DestDeliverable {
 			n, err := s.Store.SetOwnDestinationStale(r.Context(), db.SetOwnDestinationStaleParams{Stale: false, DestinationID: d.ID, Email: email})
@@ -326,6 +342,15 @@ func (s *Server) staleAfterRejectedTest(w http.ResponseWriter, r *http.Request, 
 	}
 	if found[d.NotifsID] == platform.DestDeliverable {
 		s.notifyUnavailable(w, r, "destination test", errors.New("rejected but deliverable"))
+		return
+	}
+	if found[d.NotifsID] == platform.DestGone {
+		// Deleted in notifications: drop the local row; the web treats 404 as "row gone". 0 rows answers the same 404.
+		if _, err := s.Store.DeleteOwnDestination(r.Context(), db.DeleteOwnDestinationParams{DestinationID: d.ID, Email: email}); err != nil {
+			s.internal(w, r, "delete gone destination", err)
+			return
+		}
+		writeError(w, http.StatusNotFound, "not_found")
 		return
 	}
 	n, err := s.Store.SetOwnDestinationStale(r.Context(), db.SetOwnDestinationStaleParams{Stale: true, DestinationID: d.ID, Email: email})

@@ -129,9 +129,16 @@ export const validateDestinationCreated: Validate<DestinationCreated> = (b) => {
   };
 };
 
-export type DestinationChecked = { destination: Destination; phone: Phone | null };
-export const validateDestinationChecked: Validate<DestinationChecked> = (b) =>
-  isRecord(b) && isDestination(b.destination) ? { destination: b.destination, phone: phoneOf(b) } : null;
+// gone: true means the server deleted the row because the destination no longer exists in notifications. The key is
+// absent otherwise.
+export type DestinationChecked = { destination: Destination; phone: Phone | null; gone?: boolean };
+export const validateDestinationChecked: Validate<DestinationChecked> = (b) => {
+  if (!isRecord(b) || !isDestination(b.destination) || ("gone" in b && typeof b.gone !== "boolean")) {
+    return null;
+  }
+  const out = { destination: b.destination, phone: phoneOf(b) };
+  return b.gone === true ? { ...out, gone: true } : out;
+};
 
 export const validateItems: Validate<Item[]> = (b) =>
   isRecord(b) && Array.isArray(b.items) && b.items.every(isItem) ? (b.items as Item[]) : null;

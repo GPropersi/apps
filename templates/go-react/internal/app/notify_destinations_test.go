@@ -36,6 +36,7 @@ type destResp struct {
 		Hint  string `json:"hint"`
 		Stale bool   `json:"stale"`
 	} `json:"destination"`
+	Gone          bool    `json:"gone"`
 	SigningSecret *string `json:"signing_secret"`
 	Phone         *struct {
 		Ntfy              bool `json:"ntfy"`
@@ -454,6 +455,40 @@ func TestCheckLookupErrorIsNotifyUnavailableAndConcurrentDeleteIs404(t *testing.
 	}
 }
 
+func TestCheckOfAGoneDestinationDeletesTheRowAndAnswersGone(t *testing.T) {
+	e := newNotifsEnv(t, "demo")
+	id := e.addDest(t, "discord")
+	e.setStale(id, true)
+	e.n.gone = map[int64]bool{101: true}
+	rec := e.do(ntfyPost(destPath(id, "/check")))
+	var got destResp
+	decode(t, rec.Body.String(), &got)
+	if rec.Code != 200 || !got.Gone || got.Destination == nil || got.Destination.ID != id || got.Phone == nil {
+		t.Fatalf("= %d %s", rec.Code, rec.Body.String())
+	}
+	if rows, _ := e.store.ListDestinations(context.Background(), testEmail); len(rows) != 0 {
+		t.Fatalf("the gone row was kept: %d rows", len(rows))
+	}
+	if d := e.n.deletedIDs(); len(d) != 0 {
+		t.Fatalf("notifs delete was called for a gone destination: %v", d)
+	}
+}
+
+func TestCheckOfAGoneDestinationDeletedConcurrentlyIs404(t *testing.T) {
+	e := newNotifsEnv(t, "demo")
+	id := e.addDest(t, "discord")
+	e.setStale(id, true)
+	e.n.gone = map[int64]bool{101: true}
+	e.n.onLookup = func() {
+		_, _ = e.store.DeleteOwnDestination(context.Background(), db.DeleteOwnDestinationParams{DestinationID: id, Email: testEmail})
+	}
+	rec := e.do(ntfyPost(destPath(id, "/check")))
+	wantError(t, rec.Code, rec.Body.String(), "not_found", rec)
+	if rec.Code != 404 {
+		t.Fatalf("= %d", rec.Code)
+	}
+}
+
 // ---- delete -------------------------------------------------------------------------------------------------------------
 
 func TestDeleteRemovesTheRemoteThenTheLocalRow(t *testing.T) {
@@ -596,6 +631,35 @@ func TestDestinationTestRejectedAndUndeliverableMarksItStale(t *testing.T) {
 	}
 	if rows, _ := e.store.ListDestinations(context.Background(), testEmail); !rows[0].Stale {
 		t.Fatal("the row was not marked stale")
+	}
+}
+
+func TestDestinationTestRejectedAndGoneDeletesTheRowAndAnswers404(t *testing.T) {
+	e := newNotifsEnv(t, "demo")
+	id := e.addDest(t, "discord")
+	e.n.gone = map[int64]bool{101: true}
+	e.n.sendErrs = []error{&platform.NotifsError{Status: 422, Message: platform.MsgNoPersonalDst}}
+	rec := e.do(ntfyPost(destPath(id, "/test")))
+	wantError(t, rec.Code, rec.Body.String(), "not_found", rec)
+	if rec.Code != 404 {
+		t.Fatalf("= %d", rec.Code)
+	}
+	if rows, _ := e.store.ListDestinations(context.Background(), testEmail); len(rows) != 0 {
+		t.Fatalf("the gone row was kept: %d rows", len(rows))
+	}
+}
+
+func TestDestinationTestRejectedWithALookupErrorNeverDeletesTheRow(t *testing.T) {
+	// A lookup error never deletes: the row is only removed after a successful lookup that omits the id.
+	e := newNotifsEnv(t, "demo")
+	id := e.addDest(t, "discord")
+	e.n.gone = map[int64]bool{101: true}
+	e.n.lookupErr = &platform.NotifsError{Status: 503, Message: "down"}
+	e.n.sendErrs = []error{&platform.NotifsError{Status: 422, Message: platform.MsgNoPersonalDst}}
+	rec := e.do(ntfyPost(destPath(id, "/test")))
+	wantError(t, rec.Code, rec.Body.String(), "notify_unavailable", rec)
+	if rows, _ := e.store.ListDestinations(context.Background(), testEmail); len(rows) != 1 {
+		t.Fatalf("the row was deleted on a lookup error: %d rows", len(rows))
 	}
 }
 

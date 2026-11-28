@@ -311,6 +311,19 @@ describe("notify calls", () => {
   });
 });
 
+describe("check response gone flag", () => {
+  it("returns gone: true, leaves the key absent otherwise and rejects a non-boolean", async () => {
+    respond(JSON.stringify({ destination: D, gone: true }), 200, JSON_CT);
+    expect(await checkDestination(7)).toEqual({ kind: "ok", data: { destination: D, phone: null, gone: true } });
+    respond(JSON.stringify({ destination: D, gone: false }), 200, JSON_CT);
+    const res = await checkDestination(7);
+    expect(res).toEqual({ kind: "ok", data: { destination: D, phone: null } });
+    expect(res.kind === "ok" && "gone" in res.data).toBe(false);
+    respond(JSON.stringify({ destination: D, gone: "yes" }), 200, JSON_CT);
+    expect((await checkDestination(7)).kind).not.toBe("ok");
+  });
+});
+
 describe("write responses without phone", () => {
   it("never throws and still returns one-time secrets", async () => {
     respond(JSON.stringify({ setup_url: "https://x.test/", password: PW }), 200, JSON_CT);
