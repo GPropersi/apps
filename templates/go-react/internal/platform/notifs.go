@@ -404,28 +404,48 @@ type lookedUp struct {
 	OptedIn bool  `json:"opted_in"`
 }
 
-// deliverable reports, for each requested id, whether it appears in the lookup with enabled and opted_in both true.
-// An id that is absent, disabled or not opted in is false; ids the caller did not ask about are ignored.
-func deliverable(found []lookedUp, ids []int64) map[int64]bool {
+// DestinationState is what a successful lookup says about one stored destination. The zero value is
+// DestUndeliverable so an unset state never deletes a row and never counts as deliverable (fail closed).
+type DestinationState int
+
+const (
+	// DestUndeliverable: the destination exists in notifs but is disabled or not opted in.
+	DestUndeliverable DestinationState = iota
+	// DestDeliverable: present, enabled and opted in.
+	DestDeliverable
+	// DestGone: the successful lookup does not list the id, so it was deleted in notifs.
+	DestGone
+)
+
+// deliverable classifies each requested id: absent is DestGone, present with enabled and opted_in both true is
+// DestDeliverable, present otherwise is DestUndeliverable. Ids the caller did not ask about are ignored.
+func deliverable(found []lookedUp, ids []int64) map[int64]DestinationState {
 	byID := make(map[int64]lookedUp, len(found))
 	for _, f := range found {
 		byID[f.ID] = f
 	}
-	out := make(map[int64]bool, len(ids))
+	out := make(map[int64]DestinationState, len(ids))
 	for _, id := range ids {
 		f, ok := byID[id]
-		out[id] = ok && f.Enabled && f.OptedIn
+		switch {
+		case !ok:
+			out[id] = DestGone
+		case f.Enabled && f.OptedIn:
+			out[id] = DestDeliverable
+		default:
+			out[id] = DestUndeliverable
+		}
 	}
 	return out
 }
 
 // LookupPersonalDestinations asks delivery-api for all of the person's personal destinations
-// (`POST .../personal-destinations/lookup`, which takes only the person) and reports, for each of ids, whether it is
-// deliverable: present with enabled and opted_in both true. Other destinations in the answer are ignored. With no ids
-// it returns an empty map without a request.
-func (c *NotifsClient) LookupPersonalDestinations(ctx context.Context, email string, ids []int64) (map[int64]bool, error) {
+// (`POST .../personal-destinations/lookup`, which takes only the person) and reports a DestinationState for each of
+// ids. Other destinations in the answer are ignored. With no ids it returns an empty map without a request; on any
+// error it returns (nil, err), never a map of DestGone.
+func (c *NotifsClient) LookupPersonalDestinations(ctx context.Context, email string, ids []int64) (map[int64]DestinationState, error) {
 	if len(ids) == 0 {
-		return map[int64]bool{}, nil
+		return map[int64]DestinationState{}, nil
 	}
 	data, _, err := c.do(ctx, "lookup_personal_destinations", http.MethodPost,
 		c.appPath("/personal-destinations/lookup"), personBody{Email: email})

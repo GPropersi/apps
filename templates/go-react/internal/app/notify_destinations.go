@@ -236,7 +236,7 @@ func (s *Server) handleDestinationCheck(w http.ResponseWriter, r *http.Request) 
 			return
 		}
 		// Only a deliverable id clears the flag; an undeliverable one stays stale and still answers 200.
-		if found[d.NotifsID] {
+		if found[d.NotifsID] == platform.DestDeliverable {
 			n, err := s.Store.SetOwnDestinationStale(r.Context(), db.SetOwnDestinationStaleParams{Stale: false, DestinationID: d.ID, Email: email})
 			if err != nil {
 				s.internal(w, r, "clear stale", err)
@@ -324,7 +324,7 @@ func (s *Server) staleAfterRejectedTest(w http.ResponseWriter, r *http.Request, 
 		s.notifyUnavailable(w, r, "destination test lookup", err)
 		return
 	}
-	if found[d.NotifsID] {
+	if found[d.NotifsID] == platform.DestDeliverable {
 		s.notifyUnavailable(w, r, "destination test", errors.New("rejected but deliverable"))
 		return
 	}
