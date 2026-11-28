@@ -140,3 +140,62 @@ describe("styles.css colour tokens", () => {
     expect(css).not.toMatch(/https?:\/\//);
   });
 });
+
+// Declaration-level reads for the combobox rules (the token parser above only keeps custom properties).
+const strippedCss = css.replace(/\/\*[\s\S]*?\*\//g, "");
+const declRules = [...strippedCss.matchAll(/([^{}]+)\{([^{}]*)\}/g)].map((m) => ({
+  selectors: (m[1] ?? "").split(",").map((s) => s.replace(/["'\s]/g, "")),
+  body: (m[2] ?? "").trim(),
+}));
+
+function bodyOf(selector: string): string {
+  const want = selector.replace(/["'\s]/g, "");
+  return declRules
+    .filter((r) => r.selectors.includes(want))
+    .map((r) => r.body)
+    .join("; ");
+}
+
+function decl(body: string, prop: string): string | undefined {
+  return new RegExp(`(?:^|;)\\s*${prop}\\s*:\\s*([^;]+)`).exec(body)?.[1]?.trim();
+}
+
+describe("combobox styles", () => {
+  it("gives the wrapper a positioning context and the input full width", () => {
+    expect(decl(bodyOf(".combobox"), "position")).toBe("relative");
+    expect(decl(bodyOf(".combobox input"), "width")).toBe("100%");
+    expect(decl(bodyOf(".combobox input"), "box-sizing")).toBe("border-box");
+  });
+
+  it("makes option rows at least 2.75rem tall", () => {
+    expect(decl(bodyOf(".combobox-option"), "min-height")).toBe("2.75rem");
+  });
+
+  it("marks the highlighted option with a non-colour cue using tokens defined in :root", () => {
+    const body = bodyOf('.combobox-option[aria-selected="true"]');
+    expect(body).not.toBe("");
+    const shadow = decl(body, "box-shadow") ?? "";
+    expect(decl(body, "background")).toBe("var(--accent-soft)");
+    expect(decl(body, "color")).toBe("var(--text)");
+    expect(shadow).toMatch(/^inset\s+3px/);
+    const token = /var\((--[\w-]+)\)/.exec(shadow)?.[1];
+    expect(token).toBeDefined();
+    expect(rule(":root")[token ?? ""]).toBeTruthy();
+  });
+
+  it("caps the listbox height and scrolls inside it", () => {
+    const body = bodyOf(".combobox-list");
+    expect(decl(body, "max-height")).toBeDefined();
+    expect(decl(body, "overflow-y")).toBe("auto");
+    expect(decl(body, "position")).toBe("absolute");
+  });
+
+  it("takes the no-match hint out of flow, above the content below, on an opaque surface", () => {
+    const body = bodyOf(".combobox .hint");
+    expect(decl(body, "position")).toBe("absolute");
+    expect(decl(body, "top")).toBe("100%");
+    expect(decl(body, "z-index")).toBeDefined();
+    expect(decl(body, "background")).toBe("var(--surface)");
+    expect(decl(bodyOf(".combobox-list"), "z-index")).toBeDefined();
+  });
+});
