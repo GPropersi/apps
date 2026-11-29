@@ -273,22 +273,20 @@ export function Detail({
       <section aria-labelledby="detail-h">
         <div className="dhead">
           {b !== null && <Avatar name={b.name} big />}
-          <div>
-            <h2 id="detail-h" data-screen-h tabIndex={-1}>
-              {heading}
-            </h2>
-            {b !== null && dated !== undefined && dated !== null && (
-              <p className="meta">
-                {longDate(dated.occ)}
-                {age !== null && ` · turns ${age}`}
-                {isObservedEarly(b, dated.occ) && " · born Feb 29"}
-              </p>
-            )}
-          </div>
+          <h2 id="detail-h" data-screen-h tabIndex={-1}>
+            {heading}
+          </h2>
           {dated !== undefined && dated !== null && (
             <span className="push">
               <Chip days={dated.days} />
             </span>
+          )}
+          {b !== null && dated !== undefined && dated !== null && (
+            <p className="meta">
+              {longDate(dated.occ)}
+              {age !== null && ` · turns ${age}`}
+              {isObservedEarly(b, dated.occ) && " · born Feb 29"}
+            </p>
           )}
         </div>
 
