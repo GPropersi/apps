@@ -333,6 +333,34 @@ expect_eq "Feb 29 2024 (a leap year) is accepted" "$(dbq "$(ins 2 29 2024) RETUR
 expect_eq "Feb 29 2000 (divisible by 400) is accepted" "$(dbq "$(ins 2 29 2000) RETURNING 'ok'" | head -n 1)" ok
 dbq "DELETE FROM birthdays" > /dev/null
 
+# Kinds (migration 00004). rejects_by <what> <error text> <sql>: the statement fails and the error names that index or constraint.
+rejects_by() {
+  local out
+  out="$(db -c "$3" < /dev/null)"
+  if grep -q "$2" <<< "$out"; then _pass; else _fail "$1 is rejected by $2" "$out"; fi
+}
+expect_eq "an old-binary-shaped INSERT (no kind_id) reads as Birthday" "$(dbq "$(ins 6 1 NULL) RETURNING kind_id" | head -n 1)" 1
+dbq "DELETE FROM birthdays" > /dev/null
+expect_eq "built-in kinds are ids 1,2,3 with a NULL owner" "$(dbq "SELECT string_agg(id || ':' || name, ',' ORDER BY id) FROM kinds WHERE user_id IS NULL")" "1:Birthday,2:Anniversary,3:Other kinds"
+expect_eq "there are exactly three kinds before any custom one" "$(dbq "SELECT count(*) FROM kinds")" 3
+k_a="$(dbq "INSERT INTO kinds (user_id, name) VALUES ($owner_id, 'Pet') RETURNING id" | head -n 1)"
+if [[ "$k_a" =~ ^[0-9]+$ ]] && [ "$k_a" -gt 3 ]; then _pass; else _fail "a custom kind gets an id above 3 (got $k_a)"; fi
+rejects_by "a custom name differing only in case for one user" kinds_user_name_idx "INSERT INTO kinds (user_id, name) VALUES ($owner_id, 'PET')"
+expect_eq "the same custom name for a different user is allowed" "$(dbq "INSERT INTO kinds (user_id, name) VALUES ($friend_id, 'Pet') RETURNING 'ok'" | head -n 1)" ok
+rejects_by "a second built-in named birthday" kinds_builtin_name_idx "INSERT INTO kinds (user_id, name) VALUES (NULL, 'birthday')"
+rejects "a tint of 6" kinds_tint_check "INSERT INTO kinds (user_id, name, tint) VALUES ($owner_id, 'Tint', 6)"
+rejects "a blank kind name" kinds_name_check "INSERT INTO kinds (user_id, name) VALUES ($owner_id, '')"
+rejects "an untrimmed kind name" kinds_name_check "INSERT INTO kinds (user_id, name) VALUES ($owner_id, ' x')"
+dbq "INSERT INTO birthdays (id, owner_id, name, month, day, kind_id) VALUES (150, $owner_id, 'K', 1, 1, $k_a)" > /dev/null
+rejects_by "deleting a kind a date references" "violates foreign key constraint" "DELETE FROM kinds WHERE id = $k_a"
+dbq "DELETE FROM birthdays WHERE id = 150" > /dev/null
+dbq "DELETE FROM kinds WHERE user_id IN ($owner_id, $friend_id)" > /dev/null
+k_u="$(dbq "INSERT INTO users (email) VALUES ('kinds-cascade@example.test') RETURNING id" | head -n 1)"
+k_c="$(dbq "INSERT INTO kinds (user_id, name) VALUES ($k_u, 'Gone') RETURNING id" | head -n 1)"
+dbq "INSERT INTO birthdays (id, owner_id, name, month, day, kind_id) VALUES (151, $k_u, 'K', 1, 1, $k_c)" > /dev/null
+dbq "DELETE FROM users WHERE id = $k_u" > /dev/null
+expect_eq "deleting a user cascades their kinds and dates; built-ins stay" "$(dbq "SELECT (SELECT count(*) FROM kinds WHERE id = $k_c) || ',' || (SELECT count(*) FROM birthdays WHERE id = 151) || ',' || (SELECT count(*) FROM kinds)")" "0,0,3"
+
 # The Go validator and the table CHECKs must agree on every date: the Go test emits the fixture's validDate rows plus a
 # sweep (month -1..14, day -1..33, years around the century and leap rules) with ValidDate's answer, and each tuple is
 # inserted for real; the insert is accepted exactly when Go says valid.
