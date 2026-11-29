@@ -805,6 +805,47 @@ describe("send test buttons", () => {
     await waitFor(() => expect(count("GET /api/me")).toBe(2));
   });
 
+  it("puts the phone result under the phone row, not under the destination rows", async () => {
+    const { user } = await open({ ...LIST_ROUTES, [PHONE_TEST]: () => json({ settings: WITH }) }, WITH);
+    await screen.findByRole("button", { name: "Send test to family-server" });
+    await user.click(phoneTest());
+    await waitFor(() => expect(testStatus()).toHaveTextContent(SENT_PHONE));
+    expect(testStatus().closest("li")).toBe(phoneTest().closest("li"));
+    expect(screen.getAllByTestId("test-status")).toHaveLength(1);
+  });
+
+  it("puts a destination result under that destination's row and moves it on the next test", async () => {
+    const { user } = await open(
+      { ...LIST_ROUTES, [DEST_TEST]: () => json({ settings: WITH }), [PHONE_TEST]: () => json({ settings: WITH }) },
+      WITH,
+    );
+    const destBtn = await screen.findByRole("button", { name: "Send test to family-server" });
+    await user.click(destBtn);
+    await waitFor(() => expect(testStatus()).toHaveTextContent(SENT_DEST));
+    expect(testStatus().closest("li")).toBe(destBtn.closest("li"));
+    await user.click(phoneTest());
+    await waitFor(() => expect(testStatus()).toHaveTextContent(SENT_PHONE));
+    expect(testStatus().closest("li")).toBe(phoneTest().closest("li"));
+    expect(destBtn.closest("li")).not.toHaveTextContent(SENT_DEST);
+  });
+
+  it("clears the gone-destination message once a destination is added again", async () => {
+    const { user } = await open(
+      {
+        ...LIST_ROUTES,
+        [DEST_TEST]: () => json({ error: "not_found" }, 404),
+        "POST /api/notify/destinations": WEBHOOK_CREATED(9, "Hooks", null),
+      },
+      WITH,
+    );
+    await user.click(await screen.findByRole("button", { name: "Send test to family-server" }));
+    await waitFor(() => expect(testStatus()).toHaveTextContent(GONE_COPY));
+    await fillAdd(user, "Hooks", "https://example.com/hook");
+    await screen.findByText("Webhook: Hooks");
+    await waitFor(() => expect(testStatus()).toHaveTextContent(""));
+    expect(screen.queryByText(GONE_COPY)).not.toBeInTheDocument();
+  });
+
   describe("gone destinations", () => {
     const CHECK = "POST /api/notify/destinations/6/check";
     const GONE_OLD = "old-server no longer exists, so it was removed. Add it again below.";
