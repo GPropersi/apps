@@ -1,7 +1,7 @@
 import { useEffect, useRef } from "react";
 import type { KeyboardEvent, MouseEvent } from "react";
 import { initials, tintIndex } from "./colors";
-import { chipClass, metaText, whenText } from "./format";
+import { chipClass, fromText, metaText, whenText } from "./format";
 import type { Dated } from "./format";
 import type { Origin } from "./route";
 
@@ -59,6 +59,7 @@ export function BirthdayRow({
   open: OpenDetail;
   showChip?: boolean;
 }) {
+  const from = fromText(d.b);
   return (
     <li>
       <Avatar name={d.b.name} />
@@ -67,6 +68,7 @@ export function BirthdayRow({
           {d.b.name}
         </a>
         <div className="meta">{metaText(d)}</div>
+        {from !== null && <div className="meta">{from}</div>}
       </div>
       {d.b.reminder_offsets.length > 0 && <Bell />}
       {showChip && <Chip days={d.days} />}

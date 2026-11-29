@@ -55,7 +55,7 @@ export function isObservedEarly(b: Birthday, date: string): boolean {
   return b.month === 2 && b.day === 29 && observedDay(b.month, b.day, parseDate(date).y) !== b.day;
 }
 
-// "Wkd, Mon D - turns N - born Feb 29 - from X" (joined with a middle dot).
+// "Wkd, Mon D - turns N - born Feb 29" (joined with a middle dot).
 export function metaText(d: Dated): string {
   const parts = [`${weekdayShort(d.occ)}, ${shortDate(d.occ)}`];
   const age = turning(d.b.year, d.occ);
@@ -65,10 +65,12 @@ export function metaText(d: Dated): string {
   if (isObservedEarly(d.b, d.occ)) {
     parts.push("born Feb 29");
   }
-  if (!d.b.is_mine) {
-    parts.push(`from ${ownerName(d.b)}`);
-  }
   return parts.join(" · ");
+}
+
+// "from X" for a birthday someone shared with you, null for your own; the row shows it on its own meta line.
+export function fromText(b: Birthday): string | null {
+  return b.is_mine ? null : `from ${ownerName(b)}`;
 }
 
 // "Added Sam - Nov 14, in 5 days."

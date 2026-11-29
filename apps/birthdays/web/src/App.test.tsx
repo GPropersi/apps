@@ -502,10 +502,11 @@ describe("Birthdays tab", () => {
     go("#/birthdays");
     mount();
     const zed = (await screen.findByRole("link", { name: "Zed Young" })).closest("li") as HTMLElement;
-    expect(zed).toHaveTextContent("Fri, Nov 20 · from pat");
+    const zedMeta = Array.from(zed.querySelectorAll(".meta"), (el) => el.textContent);
+    expect(zedMeta).toEqual(["Fri, Nov 20", "from pat"]);
     expect(within(zed).queryByText("Reminders on")).not.toBeInTheDocument();
     const ada = screen.getByRole("link", { name: "Ada Lovelace" }).closest("li") as HTMLElement;
-    expect(ada).toHaveTextContent("Tue, Nov 17");
+    expect(Array.from(ada.querySelectorAll(".meta"), (el) => el.textContent)).toEqual(["Tue, Nov 17"]);
   });
 
   it("every row name is a real anchor to #/b/<id>", async () => {
