@@ -252,15 +252,19 @@ run_cmd "${ENVU[@]}" env TEST_JOBS=8 make -s -C "$scratch" test-app APP=foo
 expect_rc "make test-app passes with TEST_JOBS=8" 0
 expect_out_lacks "test-app with TEST_JOBS=8 did not run foo-bar's test" "foo-bar"
 
-# No live-host target may be offered in a worktree: the allowed list in CLAUDE.md is help, lint, test, test-changed, test-app, embed, app-ls only.
+# No live-host target may be offered in a worktree except the three exempt ones (so branch installers can run before merge): the allowed list in CLAUDE.md is help, lint, test, test-changed, test-app, embed, app-ls, app-new, app-sqlc, host-app-ls, host-deploy-user, host-jobs.
+exempt="host-app-ls host-deploy-user host-jobs"
 allowed=$(grep -E '^- \*\*Worktree allowed targets:\*\*' "$root/CLAUDE.md" || true)
-for want in help lint test test-changed test-app embed app-ls; do
+for want in help lint test test-changed test-app embed app-ls app-new app-sqlc $exempt; do
   case "$allowed" in
     *"$want"*) _pass ;;
     *) _fail "allowed targets line lists $want" "line missing or renamed" ;;
   esac
 done
 for tgt in $targets; do
+  case " $exempt " in
+    *" $tgt "*) continue ;;
+  esac
   case "$allowed" in
     *"$tgt"*) _fail "$tgt is not a worktree allowed target" "listed in CLAUDE.md" ;;
     *) _pass ;;
