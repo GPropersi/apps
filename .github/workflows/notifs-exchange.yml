@@ -106,7 +106,7 @@ jobs:
       # continue-on-error is not used: a failed exchange fails this job (and only this workflow).
       - name: Exchange the OIDC token for a key
         id: notifs
-        uses: 4IRL/4irl-notifs/.github/actions/notifs-app@b29154bd75cd4c4db8ff2fafbde672f68928aadf # 4irl-notifs main @ b29154b
+        uses: 4IRL/4irl-notifs/.github/actions/notifs-app@d4777689ebac53f2be4f2d1839d2323199a7f38e # 4irl-notifs main @ d477768
         with:
           name: ${{ steps.name.outputs.name }}
           delivery_url: ${{ vars.NOTIFS_DELIVERY_URL }}
