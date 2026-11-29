@@ -55,6 +55,8 @@ const DEST_KINDS: { value: "discord" | "webhook"; label: string }[] = [
 
 type ConfirmRequest = { k: "remove"; id: number; label: string } | { k: "reset" };
 type Confirm = ConfirmRequest & { n: number };
+// Which row a test message is about: "ntfy", a destination id, or "list" when no row is left to sit under.
+type TestTarget = "ntfy" | number | "list";
 type Fail = (f: Failure | { kind: "ok" }) => boolean;
 
 const NTFY_TRIGGER = '[data-trigger="ntfy-setup"]';
@@ -102,10 +104,12 @@ export function SettingsTab({
   const [ntfyOpen, setNtfyOpen] = useState(false);
   const [ntfyBusy, setNtfyBusy] = useState(false);
   const [checking, setChecking] = useState<number | null>(null);
-  // The one test send in flight: "ntfy" or the destination id. testText is its own live region under the list.
+  // The one test send in flight: "ntfy" or the destination id. testText is a live region under the row it is about
+  // (testTarget); a message with no row left to sit under (a destination that no longer exists) sits under the list.
   const [testing, setTesting] = useState<string | null>(null);
   const [testText, setTestText] = useState("");
   const [testOk, setTestOk] = useState(false);
+  const [testTarget, setTestTarget] = useState<TestTarget>("list");
 
   const [kind, setKind] = useState<"discord" | "webhook">("discord");
   const [label, setLabel] = useState("");
@@ -144,10 +148,31 @@ export function SettingsTab({
 
   const say = useCallback((message: string) => announce(setStatus, message), []);
 
-  const sayTest = useCallback((message: string, kind: "ok" | "err") => {
+  const sayTest = useCallback((target: TestTarget, message: string, kind: "ok" | "err") => {
+    setTestTarget(target);
     setTestOk(kind === "ok");
     announce(setTestText, message);
   }, []);
+
+  // The test-message live region for one row ("list" is the one under the list). Every row keeps its own (empty)
+  // region so a message is announced when it appears; only the region that owns the current message carries the
+  // test id, and the list one carries it while there is no message. The list region also takes a message whose row
+  // is no longer rendered (e.g. the reload after a stale result dropped it), so a message is never left unshown.
+  function testStatus(target: TestTarget) {
+    const rowShown = testTarget === "ntfy" || (dests ?? []).some((d) => d.id === testTarget);
+    const lands = target === "list" ? testTarget === "list" || !rowShown : testTarget === target;
+    const owns = testText !== "" ? lands : target === "list";
+    const text = lands ? testText : "";
+    return (
+      <p
+        className={text === "" ? "status" : testOk ? "status ok" : "status err"}
+        role="status"
+        data-testid={owns ? "test-status" : undefined}
+      >
+        {text}
+      </p>
+    );
+  }
 
   // Resolves true only when it applied the loaded rows; false when superseded, unmounted or failed.
   const loadDests = useCallback(async (): Promise<boolean> => {
@@ -364,7 +389,7 @@ export function SettingsTab({
     const already = removedRef.current.has(id);
     dropGoneRow(id);
     if (!already) {
-      sayTest(goneText(label), "err");
+      sayTest("list", goneText(label), "err");
       destH.current?.focus();
     }
   }
@@ -386,6 +411,7 @@ export function SettingsTab({
   async function runTest(target: "ntfy" | Destination) {
     const id = target === "ntfy" ? null : target.id;
     const name = target === "ntfy" ? "your phone" : target.label;
+    const rowKey: TestTarget = target === "ntfy" ? "ntfy" : target.id;
     setTesting(target === "ntfy" ? "ntfy" : String(target.id));
     setTestText("");
     const res = await (target === "ntfy" ? postNtfyTest() : postDestinationTest(target.id));
@@ -400,18 +426,18 @@ export function SettingsTab({
       return;
     }
     if (res.kind === "ok") {
-      sayTest(`Test sent to ${name}. It can take a few seconds to arrive.`, "ok");
+      sayTest(rowKey, `Test sent to ${name}. It can take a few seconds to arrive.`, "ok");
       return;
     }
     if (id !== null && res.kind === "not_found") {
       dropGoneRow(id);
-      sayTest(goneText(name), "err");
+      sayTest("list", goneText(name), "err");
       destH.current?.focus();
       await refreshCounters();
       return;
     }
     if (id !== null && res.kind === "destination_stale") {
-      sayTest(failureText("destination_stale"), "err");
+      sayTest(rowKey, failureText("destination_stale"), "err");
       const me = await getMe();
       if (!live.current) {
         return;
@@ -430,7 +456,7 @@ export function SettingsTab({
     }
     if (!onSessionFailure(res)) {
       const extra = id === null && res.kind === "ntfy_not_set_up" ? " Tap Show setup again to finish phone setup." : "";
-      sayTest(`${failureText(res.kind)}${extra}`, "err");
+      sayTest(rowKey, `${failureText(res.kind)}${extra}`, "err");
     }
   }
 
@@ -439,6 +465,7 @@ export function SettingsTab({
       return;
     }
     checkingRef.current = true;
+    setTestText("");
     setChecking(d.id);
     const res = await checkDestination(d.id);
     checkingRef.current = false;
@@ -535,6 +562,7 @@ export function SettingsTab({
     setUrl("");
     setLabelErr("");
     setUrlErr("");
+    setTestText("");
     say(`Added ${created.label}`);
   }
 
@@ -684,6 +712,7 @@ export function SettingsTab({
                 {settings?.ntfy !== true ? "Set up phone" : showSetup ? "Hide setup" : "Show setup again"}
               </button>
             </div>
+            {testStatus("ntfy")}
             {showSetup && (
               <div className="ntfysetup" id="ntfy-setup" role="group" aria-labelledby="pw-h">
                 <h3 id="pw-h" tabIndex={-1} ref={setupH}>
@@ -762,16 +791,11 @@ export function SettingsTab({
                   Remove
                 </button>
               </div>
+              {testStatus(d.id)}
             </li>
           ))}
         </ul>
-        <p
-          className={testText === "" ? "status" : testOk ? "status ok" : "status err"}
-          role="status"
-          data-testid="test-status"
-        >
-          {testText}
-        </p>
+        {testStatus("list")}
         {dests === null && loadErr === "" && <p className="loading">Loading destinations&hellip;</p>}
         {loadErr !== "" && (
           <div className="row">

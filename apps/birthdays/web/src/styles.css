@@ -349,6 +349,8 @@ ul.items.dests .pinfo { flex: 1 1 10rem; }
 ul.items.dests .actions { display: flex; flex-wrap: wrap; gap: 0.5rem; }
 ul.items.dests .actions button { flex: none; }
 ul.items.dests + .status:empty { min-height: 0; }
+ul.items.dests > li > .status { flex: 1 1 100%; }
+ul.items.dests > li > .status:empty { position: absolute; width: 1px; height: 1px; min-height: 0; overflow: hidden; clip-path: inset(50%); }
 .ntfysetup { flex: 1 1 100%; display: grid; gap: 0.5rem; padding: 0.75rem; border-radius: 0.75rem; background: var(--surface-2); border: 1px solid var(--border); }
 /* Add-destination form: type and label share a row when there is room, the URL always gets a full row */
 .destform { display: grid; gap: 0.75rem; margin-top: 1.25rem; padding-top: 1rem; border-top: 1px solid var(--border); }
