@@ -238,6 +238,59 @@ WHERE id = sqlc.arg(destination_id) AND user_id = sqlc.arg(user_id);
 -- name: DeleteOwnDestination :execrows
 DELETE FROM destinations WHERE id = sqlc.arg(destination_id) AND user_id = sqlc.arg(user_id);
 
+-- ---------------------------------------------------------------- kinds (owner-scoped)
+-- Built-ins are user_id NULL (ids 1 Birthday, 2 Anniversary, 3 Other kinds). Other kinds (3) is never listed.
+-- A name clashes when any built-in name (Other kinds included) or one of the caller's customs matches it, case-insensitively.
+
+-- name: ListKinds :many
+SELECT k.id, k.name, (k.user_id IS NULL)::boolean AS built_in, k.tint, k.gift_ideas, k.notes,
+       (SELECT count(*) FROM birthdays b WHERE b.owner_id = sqlc.arg(user_id)::bigint AND b.kind_id = k.id)::bigint AS date_count
+FROM kinds k
+WHERE (k.user_id IS NULL AND k.id <> 3) OR k.user_id = sqlc.arg(user_id)::bigint
+ORDER BY (k.user_id IS NOT NULL), CASE WHEN k.user_id IS NULL THEN k.id END, lower(k.name), k.id;
+
+-- name: GetKind :one
+-- The caller's own custom kinds plus every built-in (Other kinds included; the handler decides what to do with it).
+SELECT k.id, k.name, (k.user_id IS NULL)::boolean AS built_in, k.tint, k.gift_ideas, k.notes,
+       (SELECT count(*) FROM birthdays b WHERE b.owner_id = sqlc.arg(user_id)::bigint AND b.kind_id = k.id)::bigint AS date_count
+FROM kinds k
+WHERE k.id = sqlc.arg(kind_id)::bigint AND (k.user_id IS NULL OR k.user_id = sqlc.arg(user_id)::bigint);
+
+-- name: CountCustomKinds :one
+SELECT count(*)::bigint FROM kinds WHERE user_id = sqlc.arg(user_id)::bigint;
+
+-- name: InsertKind :one
+-- Returns no row when the name clashes (the unique indexes stay as a backstop only).
+INSERT INTO kinds (user_id, name, tint)
+SELECT sqlc.arg(user_id)::bigint, sqlc.arg(name)::varchar, sqlc.arg(tint)::smallint
+WHERE NOT EXISTS (
+  SELECT 1 FROM kinds k
+  WHERE lower(k.name) = lower(sqlc.arg(name)::varchar) AND (k.user_id IS NULL OR k.user_id = sqlc.arg(user_id)::bigint))
+RETURNING id, name, tint, gift_ideas, notes;
+
+-- name: UpdateOwnedKind :one
+-- A null name or tint is left unchanged. Returns no row for a name clash (never the row itself, so a case-only
+-- self-rename succeeds) or when the kind is not the caller's own custom.
+UPDATE kinds
+SET name = COALESCE(sqlc.narg(name)::varchar, name),
+    tint = COALESCE(sqlc.narg(tint)::smallint, tint)
+WHERE id = sqlc.arg(kind_id)::bigint AND user_id = sqlc.arg(user_id)::bigint
+  AND (sqlc.narg(name)::varchar IS NULL OR NOT EXISTS (
+    SELECT 1 FROM kinds k
+    WHERE lower(k.name) = lower(sqlc.narg(name)::varchar) AND (k.user_id IS NULL OR k.user_id = sqlc.arg(user_id)::bigint)
+      AND k.id <> sqlc.arg(kind_id)::bigint))
+RETURNING id, name, tint, gift_ideas, notes;
+
+-- name: DeleteOwnedKind :execrows
+DELETE FROM kinds WHERE id = sqlc.arg(kind_id)::bigint AND user_id = sqlc.arg(user_id)::bigint;
+
+-- name: ReassignKindDates :execrows
+UPDATE birthdays SET kind_id = sqlc.arg(target_kind_id)::bigint
+WHERE owner_id = sqlc.arg(owner_id)::bigint AND kind_id = sqlc.arg(old_kind_id)::bigint;
+
+-- name: CountKindDates :one
+SELECT count(*)::bigint FROM birthdays WHERE owner_id = sqlc.arg(owner_id)::bigint AND kind_id = sqlc.arg(kind_id)::bigint;
+
 -- ---------------------------------------------------------------- jobs
 
 -- name: InsertJobRun :execrows

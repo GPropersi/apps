@@ -18,6 +18,7 @@ type fBirthday struct {
 	Name        string
 	Month, Day  int16
 	Year        pgtype.Int2
+	KindID      int64 // 0 reads as Birthday
 }
 
 type fShare struct {

@@ -361,6 +361,39 @@ dbq "INSERT INTO birthdays (id, owner_id, name, month, day, kind_id) VALUES (151
 dbq "DELETE FROM users WHERE id = $k_u" > /dev/null
 expect_eq "deleting a user cascades their kinds and dates; built-ins stay" "$(dbq "SELECT (SELECT count(*) FROM kinds WHERE id = $k_c) || ',' || (SELECT count(*) FROM birthdays WHERE id = 151) || ',' || (SELECT count(*) FROM kinds)")" "0,0,3"
 
+# Kinds API queries (the shipped SQL text). kq_rows counts returned rows (a command tag has no '|'); kq_tag is the tag.
+kq_rows() { grep -c '|' || true; }
+kq_tag() { grep -E '^(INSERT|UPDATE|DELETE) ' | head -n 1; }
+kq_first() { head -n 1 | cut -d '|' -f "$1"; }
+kq_pet="$(dbq "$(gen_query insertKind "$owner_id" "'Pet'" 2)" | kq_first 1)"
+if [[ "$kq_pet" =~ ^[0-9]+$ ]] && [ "$kq_pet" -gt 3 ]; then _pass; else _fail "InsertKind creates a custom kind above id 3 (got $kq_pet)"; fi
+for kq_n in "'PET'" "'pet'" "'Birthday'" "'ANNIVERSARY'" "'Other kinds'" "'other KINDS'"; do
+  expect_eq "InsertKind: $kq_n clashes with a built-in or the caller's custom and returns no row" "$(dbq "$(gen_query insertKind "$owner_id" "$kq_n" 0)" | kq_rows)" 0
+done
+expect_eq "InsertKind: another user may reuse a custom name" "$(dbq "$(gen_query insertKind "$friend_id" "'Pet'" 0)" | kq_rows)" 1
+kq_dog="$(dbq "$(gen_query insertKind "$owner_id" "'Dog'" 3)" | kq_first 1)"
+expect_eq "CountCustomKinds counts the caller's customs only (built-ins never count)" "$(dbq "$(gen_query countCustomKinds "$owner_id")" | kq_first 1)" 2
+expect_eq "CountCustomKinds: another user has their own count" "$(dbq "$(gen_query countCustomKinds "$friend_id")" | kq_first 1)" 1
+expect_eq "UpdateOwnedKind: a rename onto the caller's other custom (case-insensitive) returns no row" "$(dbq "$(gen_query updateOwnedKind "'pet'" NULL "$kq_dog" "$owner_id")" | kq_rows)" 0
+expect_eq "UpdateOwnedKind: a rename onto a built-in name returns no row" "$(dbq "$(gen_query updateOwnedKind "'Other kinds'" NULL "$kq_dog" "$owner_id")" | kq_rows)" 0
+expect_eq "UpdateOwnedKind: a case-only self-rename succeeds" "$(dbq "$(gen_query updateOwnedKind "'DOG'" NULL "$kq_dog" "$owner_id")" | kq_first 2)" DOG
+expect_eq "UpdateOwnedKind: a NULL name and a tint changes only the tint" "$(dbq "$(gen_query updateOwnedKind NULL 4 "$kq_dog" "$owner_id")" | kq_first 2-3)" "DOG|4"
+expect_eq "UpdateOwnedKind: another user's kind returns no row" "$(dbq "$(gen_query updateOwnedKind "'Mine now'" NULL "$kq_dog" "$friend_id")" | kq_rows)" 0
+expect_eq "UpdateOwnedKind: a built-in returns no row" "$(dbq "$(gen_query updateOwnedKind "'Renamed'" NULL 1 "$owner_id")" | kq_rows)" 0
+expect_eq "ListKinds: ids 1 and 2, never 3, then own customs by lower(name), never another user's" "$(dbq "$(gen_query listKinds "$owner_id")" | cut -d '|' -f 1 | paste -sd ',' -)" "1,2,$kq_dog,$kq_pet"
+dbq "INSERT INTO birthdays (id, owner_id, name, month, day, kind_id) VALUES (160, $owner_id, 'K', 1, 1, 2), (161, $owner_id, 'K', 1, 1, $kq_pet), (162, $friend_id, 'K', 1, 1, 2)" > /dev/null
+expect_eq "ListKinds: date_count counts only the caller's own dates of each kind" "$(dbq "$(gen_query listKinds "$owner_id")" | cut -d '|' -f 7 | paste -sd ',' -)" "0,1,0,1"
+expect_eq "CountKindDates: the caller's own dates of the kind only" "$(dbq "$(gen_query countKindDates "$owner_id" 2)" | kq_first 1)" 1
+expect_eq "GetKind: another user's custom kind returns no row" "$(dbq "$(gen_query getKind "$friend_id" "$kq_pet")" | kq_rows)" 0
+expect_eq "GetKind: the caller's own custom kind has built_in false and its date_count" "$(dbq "$(gen_query getKind "$owner_id" "$kq_pet")" | kq_first 3,7)" "f|1"
+expect_eq "ReassignKindDates: reports the one date it moved" "$(dbq "$(gen_query reassignKindDates 1 "$owner_id" 2)" | kq_tag)" "UPDATE 1"
+expect_eq "ReassignKindDates: scoped to one owner (the friend's date keeps its kind)" "$(dbq "SELECT string_agg(id || ':' || kind_id, ',' ORDER BY id) FROM birthdays WHERE id IN (160, 161, 162)")" "160:1,161:$kq_pet,162:2"
+expect_eq "DeleteOwnedKind: another user's kind deletes nothing" "$(dbq "$(gen_query deleteOwnedKind "$kq_dog" "$friend_id")" | kq_tag)" "DELETE 0"
+expect_eq "DeleteOwnedKind: a built-in id deletes nothing" "$(dbq "$(gen_query deleteOwnedKind 1 "$owner_id")" | kq_tag)" "DELETE 0"
+expect_eq "DeleteOwnedKind: the caller's unreferenced custom kind is deleted" "$(dbq "$(gen_query deleteOwnedKind "$kq_dog" "$owner_id")" | kq_tag)" "DELETE 1"
+dbq "DELETE FROM birthdays WHERE id IN (160, 161, 162)" > /dev/null
+dbq "DELETE FROM kinds WHERE user_id IN ($owner_id, $friend_id)" > /dev/null
+
 # The Go validator and the table CHECKs must agree on every date: the Go test emits the fixture's validDate rows plus a
 # sweep (month -1..14, day -1..33, years around the century and leap rules) with ValidDate's answer, and each tuple is
 # inserted for real; the insert is accepted exactly when Go says valid.

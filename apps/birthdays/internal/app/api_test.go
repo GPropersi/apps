@@ -113,6 +113,7 @@ var realWrites = []struct{ method, path string }{
 	{"POST", "/api/notify/ntfy"}, {"POST", "/api/notify/ntfy/reset"}, {"POST", "/api/notify/destinations"},
 	{"POST", "/api/notify/destinations/1/check"}, {"DELETE", "/api/notify/destinations/1"},
 	{"POST", "/api/notify/ntfy/test"}, {"POST", "/api/notify/destinations/1/test"},
+	{"POST", "/api/kinds"}, {"PATCH", "/api/kinds/1"}, {"DELETE", "/api/kinds/1"},
 }
 
 func TestEveryRealWriteRouteHasTheWriteGuard(t *testing.T) {
@@ -143,7 +144,7 @@ func TestEveryRealWriteRouteHasTheWriteGuard(t *testing.T) {
 func TestEveryNewRouteIs401WithoutIdentity(t *testing.T) {
 	hn := newHarness(t)
 	routes := append([]struct{ method, path string }{
-		{"GET", "/api/me"}, {"GET", "/api/birthdays"}, {"GET", "/api/birthdays/1"}, {"GET", "/api/notify/destinations"}, {"GET", "/api/members?q=ab&birthday=1"}}, realWrites...)
+		{"GET", "/api/me"}, {"GET", "/api/birthdays"}, {"GET", "/api/birthdays/1"}, {"GET", "/api/notify/destinations"}, {"GET", "/api/kinds"}, {"GET", "/api/members?q=ab&birthday=1"}}, realWrites...)
 	for _, rt := range routes {
 		rec := hn.do(req{method: rt.method, path: rt.path, noAuth: true, json: true, body: `{}`})
 		if rec.Code != 401 {

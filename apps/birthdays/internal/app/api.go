@@ -23,6 +23,13 @@ const (
 	maxSharesPerB     = 20
 	maxGiftsPerAuthor = 50
 	maxEmailLen       = 254
+	maxCustomKinds    = 50
+	maxKindNameLen    = 50
+
+	// Fixed built-in kind ids (the migration inserts them explicitly); later steps build k<id> topics on these.
+	kindBirthdayID    = 1
+	kindAnniversaryID = 2
+	kindOtherID       = 3
 )
 
 var emailPattern = regexp.MustCompile(`^[^@\s]+@[^@\s]+\.[^@\s]+$`)
