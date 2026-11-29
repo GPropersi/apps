@@ -80,7 +80,7 @@ Design and phases live in the stronghold: `~/code/plans/stronghold/open/app-host
 - **Issue labels:** n/a
 - **PR reviewer:** `GPropersi`
 - **Worktree policy:** `build-only`
-- **Worktree allowed targets:** `help, lint, test, test-changed, test-app, embed, app-ls, app-new, app-sqlc`
+- **Worktree allowed targets:** `help, lint, test, test-changed, test-app, embed, app-ls, app-new, app-sqlc, host-app-ls, host-deploy-user, host-jobs`
 - **Worktree link:** `n/a`
 - **Worktree setup:** `n/a`
 - **Worktree teardown:** `n/a`
