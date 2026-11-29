@@ -57,7 +57,7 @@ type ConfirmRequest = { k: "remove"; id: number; label: string } | { k: "reset" 
 type Confirm = ConfirmRequest & { n: number };
 // Which row a test message is about: "ntfy", a destination id, or "list" when no row is left to sit under.
 type TestTarget = "ntfy" | number | "list";
-type Fail = (f:Failure | { kind: "ok" }) => boolean;
+type Fail = (f: Failure | { kind: "ok" }) => boolean;
 
 const NTFY_TRIGGER = '[data-trigger="ntfy-setup"]';
 const ADD_TRIGGER = '[data-trigger="add-destination"]';
