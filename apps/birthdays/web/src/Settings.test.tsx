@@ -523,6 +523,15 @@ describe("send test buttons", () => {
   const SENT_PHONE = "Test sent to your phone. It can take a few seconds to arrive.";
   const SENT_DEST = "Test sent to family-server. It can take a few seconds to arrive.";
   const heading = () => screen.getByRole("heading", { name: "Where reminders go" });
+  // Every per-row status region other than the one carrying test-status is empty.
+  const expectEmptyRowStatuses = () => {
+    const list = screen.getByRole("list", { name: "Reminder destinations" });
+    for (const region of within(list).getAllByRole("status")) {
+      if (region.getAttribute("data-testid") !== "test-status") {
+        expect(region).toBeEmptyDOMElement();
+      }
+    }
+  };
 
   it("shows the phone button only when the phone is set up", async () => {
     await open(LIST_ROUTES, settings({ ntfy: false, destinations: 2, stale_destinations: 1 }));
@@ -537,6 +546,8 @@ describe("send test buttons", () => {
     expect(screen.queryByRole("button", { name: "Send test to old-server" })).not.toBeInTheDocument();
     expect(checkBtn(6)).not.toBeNull();
     expect(checkBtn(5)).toBeNull();
+    expect(screen.getAllByTestId("test-status")).toHaveLength(1);
+    expectEmptyRowStatuses();
   });
 
   it("announces the phone success copy with class ok and applies the counters", async () => {
@@ -554,6 +565,8 @@ describe("send test buttons", () => {
     await user.click(await screen.findByRole("button", { name: "Send test to family-server" }));
     await waitFor(() => expect(testStatus()).toHaveTextContent(SENT_DEST));
     expect(testStatus()).toHaveClass("ok");
+    expect(screen.getAllByTestId("test-status")).toHaveLength(1);
+    expectEmptyRowStatuses();
     expect(await screen.findByRole("button", { name: "Set up phone" })).toBeInTheDocument();
     expect(count(PHONE_TEST)).toBe(0);
   });
@@ -722,6 +735,24 @@ describe("send test buttons", () => {
       expect(testStatus()).toHaveTextContent("marked stale");
     });
 
+    it("keeps the stale copy under the list when the reload no longer has the row", async () => {
+      let gone = false;
+      const { user } = await open(
+        staleRoutes({
+          "GET /api/notify/destinations": () => json({ destinations: gone ? [D_STALE] : [D_OK, D_STALE] }),
+          [DEST_TEST]: () => {
+            gone = true;
+            return STALE_BODY();
+          },
+        }),
+        WITH,
+      );
+      await user.click(await screen.findByRole("button", { name: "Send test to family-server" }));
+      await waitFor(() => expect(screen.queryByText("Discord: family-server")).not.toBeInTheDocument());
+      expect(testStatus()).toHaveTextContent("marked stale");
+      expect(testStatus().closest("li")).toBeNull();
+    });
+
     it("keeps focus on Send test when the reload fails, and a later dests change does not move focus", async () => {
       let reloads = 0;
       const { user } = await open(
@@ -797,6 +828,7 @@ describe("send test buttons", () => {
     await user.click(await screen.findByRole("button", { name: "Send test to family-server" }));
     await waitFor(() => expect(testStatus()).toHaveTextContent(GONE_COPY));
     expect(testStatus()).toHaveClass("err");
+    expect(testStatus().closest("li")).toBeNull();
     expect(screen.queryByText("Discord: family-server")).not.toBeInTheDocument();
     expect(heading()).toHaveFocus();
     expect(count("GET /api/notify/destinations")).toBe(1);
@@ -827,6 +859,22 @@ describe("send test buttons", () => {
     await waitFor(() => expect(testStatus()).toHaveTextContent(SENT_PHONE));
     expect(testStatus().closest("li")).toBe(phoneTest().closest("li"));
     expect(destBtn.closest("li")).not.toHaveTextContent(SENT_DEST);
+  });
+
+  it("clears the old test message when Check again runs", async () => {
+    const { user } = await open(
+      {
+        ...LIST_ROUTES,
+        [DEST_TEST]: () => json({ settings: WITH }),
+        "POST /api/notify/destinations/6/check": () => json({ destination: D_STALE, settings: WITH }),
+      },
+      WITH,
+    );
+    await user.click(await screen.findByRole("button", { name: "Send test to family-server" }));
+    await waitFor(() => expect(testStatus()).toHaveTextContent(SENT_DEST));
+    await user.click(screen.getByRole("button", { name: "Check again: old-server" }));
+    await waitFor(() => expect(count("POST /api/notify/destinations/6/check")).toBe(1));
+    await waitFor(() => expect(screen.queryByText(SENT_DEST)).not.toBeInTheDocument());
   });
 
   it("clears the gone-destination message once a destination is added again", async () => {
