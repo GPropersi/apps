@@ -65,12 +65,12 @@ Design and phases live in the stronghold: `~/code/plans/stronghold/open/app-host
   | Scaffold a new app from a template, offline: no network, ssh or `platform new-db`; refusals leave `apps/` unchanged | `make app-new NAME=<name> PURPOSE="<one line>" [TEMPLATE=go-react] [OWNER=gpropersi]` |
   | Regenerate sqlc Go code with the pinned generator image (`TEMPLATE=<name>` or `APP=<name>`, exactly one; needs docker) | `make app-sqlc TEMPLATE=go-react` |
   | Live host: registered apps plus live state; needs the passwordless sudo the other `host-*` targets use (you run it; `HOST` required) | `make host-app-ls HOST=<alias>` |
-  | Live host: deploy identity installer (you run it; `HOST` required) | `make host-deploy-user HOST=<alias> ARGS="install --pubkey-file PATH"` |
+  | Live host: deploy identity installer (you run it; also runnable from a worktree to install branch code before merge; `HOST` required) | `make host-deploy-user HOST=<alias> ARGS="install --pubkey-file PATH"` |
   | Live host: claude identity installer (you run it; `HOST` required) | `make host-claude-access HOST=<alias> ARGS="install --pubkey-file PATH"` |
   | Live host: ingress stack installer (you run it; `HOST` required) | `make host-ingress HOST=<alias> ARGS="install"` |
   | Live host: write `/etc/platform/access.env` from `ACCESS_TEAM_DOMAIN` / `ACCESS_AUD` in the environment, else the GitHub `production` environment variables; idempotent, `--force` to replace different values, `--check` is read-only (you run it; `HOST` required) | `make host-access-env HOST=<alias> ARGS="--check"` |
   | Live host: shared Postgres and Redis installer (you run it; `HOST` required) | `make host-data HOST=<alias> ARGS="install"` |
-  | Live host: jobs runner installer, incl. the explicit `testapp-up` / `testapp-down` (you run it; `HOST` required) | `make host-jobs HOST=<alias> ARGS="install"` |
+  | Live host: jobs runner installer, incl. the explicit `testapp-up` / `testapp-down` (you run it; also runnable from a worktree to install branch code before merge; `HOST` required) | `make host-jobs HOST=<alias> ARGS="install"` |
   | Live host: nightly backup installer and checks, incl. `run-now` and `init-repo` (you run it; `HOST` required) | `make host-backup HOST=<alias> ARGS="install"` |
   | Live host: restore from the backup, runs `restore.sh` as root over ssh (you run it; `HOST` required) | `make host-restore HOST=<alias> ARGS="list"` |
   | Live host: DESTRUCTIVE admin-only app removal, runs `rm-db.sh` as root over ssh; remove `apps/<name>/` by PR first (you run it; `HOST` required) | `make host-app-rm HOST=<alias> ARGS="<app> --confirm <app> [--stop]"` |
@@ -80,7 +80,7 @@ Design and phases live in the stronghold: `~/code/plans/stronghold/open/app-host
 - **Issue labels:** n/a
 - **PR reviewer:** `GPropersi`
 - **Worktree policy:** `build-only`
-- **Worktree allowed targets:** `help, lint, test, test-changed, test-app, embed, app-ls, app-new, app-sqlc`
+- **Worktree allowed targets:** `help, lint, test, test-changed, test-app, embed, app-ls, app-new, app-sqlc, host-app-ls, host-deploy-user, host-jobs`
 - **Worktree link:** `n/a`
 - **Worktree setup:** `n/a`
 - **Worktree teardown:** `n/a`

@@ -1,7 +1,8 @@
 # platform/host/
 
 Scripts for the app host (a Debian Raspberry Pi running Docker). Everything here is **run by you**, with sudo on
-the host; Claude never runs the live-host targets (they are denied in a worktree, and they change the host).
+the host. `host-app-ls`, `host-deploy-user` and `host-jobs` are allowed in a worktree (so branch installers can
+run before merge); every other `host-*` target stays denied there and is run by you.
 
 ## What is here
 
