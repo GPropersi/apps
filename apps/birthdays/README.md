@@ -48,6 +48,34 @@ has not signed in; suggestions are only an aid.
 - Privacy: a suggestion reveals that an email has signed in to this app. Mitigations: authenticated only, owner-only,
   2-character minimum, 8-row cap, per-viewer rate limit, and the term is never logged.
 
+## Kinds
+
+Every date has a kind (Birthday, Anniversary or a custom one). Naming: the routes, table and handlers for dates keep the
+`birthdays` name (`/api/birthdays`, table `birthdays`, `db.Birthday`); kinds are new (`/api/kinds`, table `kinds`,
+`db.Kind`). The date column is `kind_id` (`destinations` already has an unrelated `kind` text column). Migration
+`00004_kinds.sql` adds the table and column; existing dates read as Birthday.
+
+- Built-in ids are fixed: Birthday = 1, Anniversary = 2, Other kinds = 3 (Go constants `kindBirthdayID`,
+  `kindAnniversaryID`, `kindOtherID`; later features build topics on them). Built-ins cannot be renamed or deleted.
+- The kind object: `{"id", "name", "built_in", "tint", "gift_ideas", "notes", "date_count"}`. `tint` is an integer 0-5
+  (the six avatar tints). The gift and notes toggles are returned read-only for now.
+- Every date response (`GET /api/birthdays`, detail, create, PUT) carries the viewer-effective `kind` object. Create and
+  PUT take an optional `kind_id`.
+- `GET /api/kinds` answers `200 {"kinds": [...]}`.
+- `POST /api/kinds` (`name` 1-50 characters, optional `tint`) answers `201` with the kind. At most 50 custom kinds per
+  person.
+- `PATCH /api/kinds/{id}` takes `name` and/or `tint`; a body that sets neither is `400 invalid_name`.
+- `DELETE /api/kinds/{id}` answers `204`. The body `{"target_kind_id": N}` moves that kind's dates to the target
+  (Birthday, Anniversary or one of the caller's own custom kinds; never Other kinds or the kind itself). It is required
+  only when the kind still has dates; otherwise `400 invalid_kind_target`.
+- `POST /api/birthdays/kind` with `{"ids": [...], "kind_id": N}` moves many of the caller's own dates to one kind, all
+  or nothing (at most 500 ids). This route has its own 16 KiB body cap; every other write keeps 4 KiB.
+- New error codes: `404 kind_not_found` (a missing or foreign id in a `/api/kinds/{id}` path), `400
+  invalid_kind_target` (a missing, foreign or forbidden kind used as a target: create/PUT `kind_id`, bulk `kind_id`,
+  delete `target_kind_id`), `403 builtin_kind_immutable`, `409 too_many_kinds`, `409 duplicate_kind`, `400
+  too_many_ids`. A bad name is `400 invalid_name`; a bad tint is `400 invalid_setting` (an existing code).
+- Reminders and sending are unchanged by kinds.
+
 ## Shared platform package
 
 `internal/platform/` is the shared helper package; never edit it inside this app. It is a copy of the template's, and
