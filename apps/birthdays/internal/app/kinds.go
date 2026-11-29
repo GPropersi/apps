@@ -267,7 +267,8 @@ const (
 )
 
 // deleteKind removes one custom kind and moves its dates to target in the caller's transaction (the caller holds
-// LockUser). It writes nothing when it returns kindMissing or kindBadTarget. Step 5 extends this one function.
+// LockUser). It writes nothing when it returns kindMissing or kindBadTarget. Any other failure returns an error so the
+// caller's transaction rolls back the reassignment.
 func deleteKind(ctx context.Context, q db.Querier, userID, id int64, target *int64) (deleteKindResult, error) {
 	if _, err := q.GetKind(ctx, db.GetKindParams{UserID: userID, KindID: id}); err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
@@ -305,7 +306,8 @@ func deleteKind(ctx context.Context, q db.Querier, userID, id int64, target *int
 		return 0, err
 	}
 	if rows == 0 {
-		return kindMissing, nil
+		// GetKind succeeded under LockUser, so this is unreachable; fail so ReassignKindDates is rolled back.
+		return 0, errors.New("delete kind: owned kind vanished under lock")
 	}
 	return kindDeleted, nil
 }

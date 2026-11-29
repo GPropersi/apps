@@ -65,6 +65,9 @@ func (s *fakeStore) nameClash(userID int64, name string, exceptID int64) bool {
 }
 
 func (s *fakeStore) ListKinds(_ context.Context, userID int64) ([]db.ListKindsRow, error) {
+	if s.failListKinds != nil {
+		return nil, s.failListKinds
+	}
 	var vis []fKind
 	for _, k := range s.kinds {
 		if (k.UserID == 0 && k.ID != kindOtherID) || k.UserID == userID {
@@ -115,6 +118,9 @@ func (s *fakeStore) CountCustomKinds(_ context.Context, userID int64) (int64, er
 }
 
 func (s *fakeStore) InsertKind(_ context.Context, a db.InsertKindParams) (db.InsertKindRow, error) {
+	if s.failInsertKind != nil {
+		return db.InsertKindRow{}, s.failInsertKind
+	}
 	if s.nameClash(a.UserID, a.Name, 0) {
 		return db.InsertKindRow{}, pgx.ErrNoRows
 	}
@@ -125,6 +131,9 @@ func (s *fakeStore) InsertKind(_ context.Context, a db.InsertKindParams) (db.Ins
 }
 
 func (s *fakeStore) UpdateOwnedKind(_ context.Context, a db.UpdateOwnedKindParams) (db.UpdateOwnedKindRow, error) {
+	if s.failUpdateKind != nil {
+		return db.UpdateOwnedKindRow{}, s.failUpdateKind
+	}
 	for i, k := range s.kinds {
 		if k.ID != a.KindID || k.UserID != a.UserID || k.UserID == 0 {
 			continue

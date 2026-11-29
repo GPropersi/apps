@@ -45,7 +45,7 @@ func (hn *harness) mkKind(email, name string, tint int) kindT {
 	return k
 }
 
-// setKind points an existing date at a kind, bypassing the (later-step) API.
+// setKind points an existing date at a kind, bypassing the date-update API.
 func (hn *harness) setKind(birthdayID, kindID int64) {
 	hn.t.Helper()
 	for i, b := range hn.store.birthdays {
@@ -130,6 +130,34 @@ func TestKindsCreate(t *testing.T) {
 	}
 }
 
+func TestKindsCreateNameLengthBoundary(t *testing.T) {
+	hn := newHarness(t)
+	hn.wantStatus(hn.as(alice, "POST", "/api/kinds", `{"name":"`+strings.Repeat("a", 50)+`"}`), 201, "")
+	hn.wantStatus(hn.as(alice, "POST", "/api/kinds", `{"name":"`+strings.Repeat("é", 50)+`"}`), 201, "") // 50 runes, 100 bytes
+}
+
+func TestKindsStoreFailuresAre500AndChangeNothing(t *testing.T) {
+	hn := newHarness(t)
+	k := hn.mkKind(alice, "Pets", 3)
+	before := hn.kindList(alice)
+
+	hn.store.failListKinds = errBoom
+	hn.wantStatus(hn.as(alice, "GET", "/api/kinds", ""), 500, "internal")
+	hn.store.failListKinds = nil
+
+	hn.store.failInsertKind = errBoom
+	hn.wantStatus(hn.as(alice, "POST", "/api/kinds", `{"name":"New"}`), 500, "internal")
+	hn.store.failInsertKind = nil
+
+	hn.store.failUpdateKind = errBoom
+	hn.wantStatus(hn.as(alice, "PATCH", fmt.Sprintf("/api/kinds/%d", k.ID), `{"name":"Renamed","tint":1}`), 500, "internal")
+	hn.store.failUpdateKind = nil
+
+	if after := hn.kindList(alice); !slices.Equal(kindNames(after), kindNames(before)) || after[2].Tint != 3 {
+		t.Errorf("kinds changed by failed writes: %+v, was %+v", after, before)
+	}
+}
+
 func TestKindsCreateDuplicateNames(t *testing.T) {
 	hn := newHarness(t)
 	hn.mkKind(alice, "Pets", 0)
@@ -166,6 +194,7 @@ var bodyCases = []struct {
 	{"NUL", `{"name":"a\u0000b"}`, "invalid_name"},
 	{"bad tint high", `{"name":"ok","tint":6}`, "invalid_setting"},
 	{"bad tint low", `{"name":"ok","tint":-1}`, "invalid_setting"},
+	{"tint overflow", `{"name":"ok","tint":99999999999999999999}`, "invalid_setting"},
 	{"name wrong type", `{"name":5}`, "invalid_name"},
 	{"tint wrong type", `{"name":"ok","tint":"x"}`, "invalid_setting"},
 	{"tint float", `{"name":"ok","tint":1.5}`, "invalid_setting"},

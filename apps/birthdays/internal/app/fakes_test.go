@@ -63,6 +63,9 @@ type fakeStore struct {
 	failSetKind          error     // SetOwnedBirthdaysKind moves the dates, then returns this (a mid-bulk failure)
 	failSetKindShort     bool      // SetOwnedBirthdaysKind reports one row fewer than it matched (a date deleted after the classify step)
 	failUpdateGone       bool      // UpdateOwnedBirthday returns pgx.ErrNoRows (the date vanished after the handler's read)
+	failListKinds        error     // ListKinds returns this when set
+	failInsertKind       error     // InsertKind returns this when set
+	failUpdateKind       error     // UpdateOwnedKind returns this when set
 }
 
 func newFakeStore() *fakeStore {
@@ -106,7 +109,8 @@ func (s *fakeStore) InTx(_ context.Context, fn func(db.Querier) error) error {
 		failUpsertRem: s.failUpsertRem, failUpdSettings: s.failUpdSettings, failAfterUpdSettings: s.failAfterUpdSettings,
 		calls: s.calls, remSent: slices.Clone(s.remSent), failRemSent: s.failRemSent,
 		kinds: slices.Clone(s.kinds), nextKindID: s.nextKindID, failReassignKind: s.failReassignKind,
-		failUpdateGone: s.failUpdateGone, failSetKind: s.failSetKind, failSetKindShort: s.failSetKindShort}
+		failUpdateGone: s.failUpdateGone, failSetKind: s.failSetKind, failSetKindShort: s.failSetKindShort,
+		failListKinds: s.failListKinds, failInsertKind: s.failInsertKind, failUpdateKind: s.failUpdateKind}
 	s.logCall("tx-begin")
 	defer s.logCall("tx-end")
 	for k, v := range s.users {

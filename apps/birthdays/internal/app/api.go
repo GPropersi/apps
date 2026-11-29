@@ -80,6 +80,11 @@ type dateKindJSON struct {
 	Tint    int16  `json:"tint"`
 }
 
+// kindJSONFromRow builds the kind object from a GetKind row (the create and PUT handlers).
+func kindJSONFromRow(k db.GetKindRow) dateKindJSON {
+	return dateKindJSON{ID: k.ID, Name: k.Name, BuiltIn: k.BuiltIn, Tint: k.Tint}
+}
+
 type giftJSON struct {
 	ID          int64  `json:"id"`
 	Text        string `json:"text"`
@@ -487,7 +492,7 @@ func (s *Server) handleCreateBirthday(w http.ResponseWriter, r *http.Request) {
 		}
 		out = birthdayJSON{ID: row.ID, Name: row.Name, Month: row.Month, Day: row.Day, Year: yearPtr(row.Year),
 			IsMine: true, OwnerEmail: v.email, ReminderOffsets: offsets,
-			Kind: dateKindJSON{ID: kind.ID, Name: kind.Name, BuiltIn: kind.BuiltIn, Tint: kind.Tint}}
+			Kind: kindJSONFromRow(kind)}
 		return nil
 	})
 	if err != nil {
@@ -636,7 +641,8 @@ func (s *Server) handlePutBirthday(w http.ResponseWriter, r *http.Request) {
 				badTarget = true
 				return nil
 			}
-			newKind = &dateKindJSON{ID: kind.ID, Name: kind.Name, BuiltIn: kind.BuiltIn, Tint: kind.Tint}
+			nk := kindJSONFromRow(kind)
+			newKind = &nk
 		}
 		var err error
 		row, err = q.UpdateOwnedBirthday(r.Context(), p)

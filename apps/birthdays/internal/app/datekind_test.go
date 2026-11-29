@@ -6,7 +6,7 @@ import (
 	"testing"
 )
 
-// Step 3 of the dates plan: the viewer-effective kind object on every date response and the optional kind_id on create
+// Date kinds: the viewer-effective kind object on every date response and the optional kind_id on create
 // and PUT.
 
 const kindHead = `"name":"Sam","month":11,"day":21`
