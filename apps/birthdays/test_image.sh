@@ -391,7 +391,15 @@ expect_eq "ReassignKindDates: scoped to one owner (the friend's date keeps its k
 expect_eq "DeleteOwnedKind: another user's kind deletes nothing" "$(dbq "$(gen_query deleteOwnedKind "$kq_dog" "$friend_id")" | kq_tag)" "DELETE 0"
 expect_eq "DeleteOwnedKind: a built-in id deletes nothing" "$(dbq "$(gen_query deleteOwnedKind 1 "$owner_id")" | kq_tag)" "DELETE 0"
 expect_eq "DeleteOwnedKind: the caller's unreferenced custom kind is deleted" "$(dbq "$(gen_query deleteOwnedKind "$kq_dog" "$owner_id")" | kq_tag)" "DELETE 1"
-dbq "DELETE FROM birthdays WHERE id IN (160, 161, 162)" > /dev/null
+dbq "INSERT INTO birthdays (id, owner_id, name, month, day) VALUES (163, $friend_id, 'K', 1, 1)" > /dev/null
+dbq "INSERT INTO birthday_shares (birthday_id, email) VALUES (162, 'owner@example.test')" > /dev/null
+expect_eq "ListViewerAccessForIds: owned id is_mine true, shared id false, a no-access id and a missing id return no row" "$(dbq "$(gen_query listViewerAccessForIds "$owner_id" "'{160,161,162,163,999999}'::bigint[]" "'owner@example.test'")" | paste -sd ',' -)" "160|t,161|t,162|f"
+expect_eq "ListViewerAccessForIds: the friend sees their own two dates, not the owner's" "$(dbq "$(gen_query listViewerAccessForIds "$friend_id" "'{160,161,162,163}'::bigint[]" "'friend@example.test'")" | paste -sd ',' -)" "162|t,163|t"
+expect_eq "SetOwnedBirthdaysKind: moves only the caller's own rows (162 is the friend's, shared with the caller)" "$(dbq "$(gen_query setOwnedBirthdaysKind 1 "$owner_id" "'{160,161,162}'::bigint[]")" | kq_tag)" "UPDATE 2"
+expect_eq "SetOwnedBirthdaysKind: 161 moved to Birthday, the friend's 162 keeps Anniversary" "$(dbq "SELECT string_agg(id || ':' || kind_id, ',' ORDER BY id) FROM birthdays WHERE id IN (160, 161, 162)")" "160:1,161:1,162:2"
+expect_eq "SetOwnedBirthdaysKind: a date that is not the caller's matches nothing" "$(dbq "$(gen_query setOwnedBirthdaysKind 1 "$owner_id" "'{162}'::bigint[]")" | kq_tag)" "UPDATE 0"
+expect_eq "SetOwnedBirthdaysKind: counts a row already at the target kind" "$(dbq "$(gen_query setOwnedBirthdaysKind 1 "$owner_id" "'{160}'::bigint[]")" | kq_tag)" "UPDATE 1"
+dbq "DELETE FROM birthdays WHERE id IN (160, 161, 162, 163)" > /dev/null
 dbq "DELETE FROM kinds WHERE user_id IN ($owner_id, $friend_id)" > /dev/null
 
 # The Go validator and the table CHECKs must agree on every date: the Go test emits the fixture's validDate rows plus a

@@ -942,6 +942,48 @@ func (q *Queries) ListRemindersSentSince(ctx context.Context, since pgtype.Date)
 	return items, nil
 }
 
+const listViewerAccessForIds = `-- name: ListViewerAccessForIds :many
+SELECT b.id, (b.owner_id = $1::bigint)::boolean AS is_mine
+FROM birthdays b
+WHERE b.id = ANY($2::bigint[])
+  AND (b.owner_id = $1::bigint
+       OR EXISTS (SELECT 1 FROM birthday_shares s WHERE s.birthday_id = b.id AND s.email = $3::text))
+ORDER BY b.id
+`
+
+type ListViewerAccessForIdsParams struct {
+	ViewerID    int64
+	Ids         []int64
+	ViewerEmail string
+}
+
+type ListViewerAccessForIdsRow struct {
+	ID     int64
+	IsMine bool
+}
+
+// Which of the ids the viewer can see (owner, or shared with their email) and whether each is theirs. An id with no
+// access and an id that does not exist both return no row.
+func (q *Queries) ListViewerAccessForIds(ctx context.Context, arg ListViewerAccessForIdsParams) ([]ListViewerAccessForIdsRow, error) {
+	rows, err := q.db.Query(ctx, listViewerAccessForIds, arg.ViewerID, arg.Ids, arg.ViewerEmail)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListViewerAccessForIdsRow
+	for rows.Next() {
+		var i ListViewerAccessForIdsRow
+		if err := rows.Scan(&i.ID, &i.IsMine); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const listViewerBirthdays = `-- name: ListViewerBirthdays :many
 
 SELECT b.id, b.name, b.month, b.day, b.year,
@@ -1222,6 +1264,26 @@ type SetOwnDestinationStaleParams struct {
 
 func (q *Queries) SetOwnDestinationStale(ctx context.Context, arg SetOwnDestinationStaleParams) (int64, error) {
 	result, err := q.db.Exec(ctx, setOwnDestinationStale, arg.Stale, arg.DestinationID, arg.UserID)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
+const setOwnedBirthdaysKind = `-- name: SetOwnedBirthdaysKind :execrows
+UPDATE birthdays SET kind_id = $1::bigint, updated_at = now()
+WHERE owner_id = $2::bigint AND id = ANY($3::bigint[])
+`
+
+type SetOwnedBirthdaysKindParams struct {
+	TargetKindID int64
+	OwnerID      int64
+	Ids          []int64
+}
+
+// Counts every matched row, including one already at the target kind.
+func (q *Queries) SetOwnedBirthdaysKind(ctx context.Context, arg SetOwnedBirthdaysKindParams) (int64, error) {
+	result, err := q.db.Exec(ctx, setOwnedBirthdaysKind, arg.TargetKindID, arg.OwnerID, arg.Ids)
 	if err != nil {
 		return 0, err
 	}

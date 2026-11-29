@@ -310,6 +310,21 @@ WHERE owner_id = sqlc.arg(owner_id)::bigint AND kind_id = sqlc.arg(old_kind_id):
 -- name: CountKindDates :one
 SELECT count(*)::bigint FROM birthdays WHERE owner_id = sqlc.arg(owner_id)::bigint AND kind_id = sqlc.arg(kind_id)::bigint;
 
+-- name: ListViewerAccessForIds :many
+-- Which of the ids the viewer can see (owner, or shared with their email) and whether each is theirs. An id with no
+-- access and an id that does not exist both return no row.
+SELECT b.id, (b.owner_id = sqlc.arg(viewer_id)::bigint)::boolean AS is_mine
+FROM birthdays b
+WHERE b.id = ANY(sqlc.arg(ids)::bigint[])
+  AND (b.owner_id = sqlc.arg(viewer_id)::bigint
+       OR EXISTS (SELECT 1 FROM birthday_shares s WHERE s.birthday_id = b.id AND s.email = sqlc.arg(viewer_email)::text))
+ORDER BY b.id;
+
+-- name: SetOwnedBirthdaysKind :execrows
+-- Counts every matched row, including one already at the target kind.
+UPDATE birthdays SET kind_id = sqlc.arg(target_kind_id)::bigint, updated_at = now()
+WHERE owner_id = sqlc.arg(owner_id)::bigint AND id = ANY(sqlc.arg(ids)::bigint[]);
+
 -- ---------------------------------------------------------------- jobs
 
 -- name: InsertJobRun :execrows

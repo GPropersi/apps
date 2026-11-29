@@ -58,6 +58,9 @@ type Querier interface {
 	// Every reminder setting with the birthday's date; the scan applies the date rules in Go.
 	ListReminderCandidates(ctx context.Context) ([]ListReminderCandidatesRow, error)
 	ListRemindersSentSince(ctx context.Context, since pgtype.Date) ([]ListRemindersSentSinceRow, error)
+	// Which of the ids the viewer can see (owner, or shared with their email) and whether each is theirs. An id with no
+	// access and an id that does not exist both return no row.
+	ListViewerAccessForIds(ctx context.Context, arg ListViewerAccessForIdsParams) ([]ListViewerAccessForIdsRow, error)
 	// ---------------------------------------------------------------- birthdays (viewer-scoped)
 	// Viewer-effective kind (ListViewerBirthdays and GetViewerBirthday share the same joins and column list): sk is the
 	// stored kind. The owner sees sk; another viewer sees sk when it is a built-in, else their own custom kind with the
@@ -82,6 +85,8 @@ type Querier interface {
 	SearchUsersByEmailPrefix(ctx context.Context, arg SearchUsersByEmailPrefixParams) ([]string, error)
 	SetNtfyUser(ctx context.Context, arg SetNtfyUserParams) error
 	SetOwnDestinationStale(ctx context.Context, arg SetOwnDestinationStaleParams) (int64, error)
+	// Counts every matched row, including one already at the target kind.
+	SetOwnedBirthdaysKind(ctx context.Context, arg SetOwnedBirthdaysKindParams) (int64, error)
 	UpdateOwnGiftShared(ctx context.Context, arg UpdateOwnGiftSharedParams) (UpdateOwnGiftSharedRow, error)
 	UpdateOwnedBirthday(ctx context.Context, arg UpdateOwnedBirthdayParams) (UpdateOwnedBirthdayRow, error)
 	// A null name or tint is left unchanged. Returns no row for a name clash (never the row itself, so a case-only

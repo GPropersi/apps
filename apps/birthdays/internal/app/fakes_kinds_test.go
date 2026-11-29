@@ -175,6 +175,35 @@ func (s *fakeStore) ReassignKindDates(_ context.Context, a db.ReassignKindDatesP
 	return n, nil
 }
 
+func (s *fakeStore) ListViewerAccessForIds(_ context.Context, a db.ListViewerAccessForIdsParams) ([]db.ListViewerAccessForIdsRow, error) {
+	var out []db.ListViewerAccessForIdsRow
+	for _, b := range s.birthdays {
+		if slices.Contains(a.Ids, b.ID) && s.canSee(b, a.ViewerID, a.ViewerEmail) {
+			out = append(out, db.ListViewerAccessForIdsRow{ID: b.ID, IsMine: b.OwnerID == a.ViewerID})
+		}
+	}
+	slices.SortFunc(out, func(x, y db.ListViewerAccessForIdsRow) int { return int(x.ID - y.ID) })
+	return out, nil
+}
+
+// SetOwnedBirthdaysKind counts matched rows (including one already at the target kind), like the SQL's affected count.
+func (s *fakeStore) SetOwnedBirthdaysKind(_ context.Context, a db.SetOwnedBirthdaysKindParams) (int64, error) {
+	var n int64
+	for i, b := range s.birthdays {
+		if b.OwnerID == a.OwnerID && slices.Contains(a.Ids, b.ID) {
+			s.birthdays[i].KindID = a.TargetKindID
+			n++
+		}
+	}
+	if s.failSetKind != nil { // the dates have moved, then the step fails: the transaction must roll them back
+		return 0, s.failSetKind
+	}
+	if s.failSetKindShort && n > 0 { // a date deleted between classify and update: one row fewer matched
+		n--
+	}
+	return n, nil
+}
+
 func (s *fakeStore) CountKindDates(_ context.Context, a db.CountKindDatesParams) (int64, error) {
 	return s.dateCount(a.OwnerID, a.KindID), nil
 }

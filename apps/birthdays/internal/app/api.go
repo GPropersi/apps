@@ -25,6 +25,7 @@ const (
 	maxEmailLen       = 254
 	maxCustomKinds    = 50
 	maxKindNameLen    = 50
+	maxBulkIDs        = 500
 
 	// Fixed built-in kind ids (the migration inserts them explicitly); later steps build k<id> topics on these.
 	kindBirthdayID    = 1

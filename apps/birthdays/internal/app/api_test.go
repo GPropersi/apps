@@ -116,21 +116,27 @@ const sam = `{"name":"Sam Rivera","month":11,"day":21,"year":1990}`
 
 // realWrites lists every write route of the real router (the probe-router tests do not notice a real route that
 // drops stateChanging).
-var realWrites = []struct{ method, path string }{
-	{"PATCH", "/api/settings"}, {"POST", "/api/birthdays"}, {"PUT", "/api/birthdays/1"}, {"DELETE", "/api/birthdays/1"},
-	{"PUT", "/api/birthdays/1/reminders"}, {"POST", "/api/birthdays/1/shares"}, {"DELETE", "/api/birthdays/1/shares"},
-	{"POST", "/api/birthdays/1/gifts"}, {"PATCH", "/api/gifts/1"}, {"DELETE", "/api/gifts/1"},
-	{"POST", "/api/notify/ntfy"}, {"POST", "/api/notify/ntfy/reset"}, {"POST", "/api/notify/destinations"},
-	{"POST", "/api/notify/destinations/1/check"}, {"DELETE", "/api/notify/destinations/1"},
-	{"POST", "/api/notify/ntfy/test"}, {"POST", "/api/notify/destinations/1/test"},
-	{"POST", "/api/kinds"}, {"PATCH", "/api/kinds/1"}, {"DELETE", "/api/kinds/1"},
+// The third field is the repeat count of "p" in the oversize {"x":"..."} body: 4096 for the 4 KiB routes, 16384 for the
+// bulk route (whose cap is 16 KiB).
+var realWrites = []struct {
+	method, path string
+	bigN         int
+}{
+	{"PATCH", "/api/settings", 4096}, {"POST", "/api/birthdays", 4096}, {"PUT", "/api/birthdays/1", 4096}, {"DELETE", "/api/birthdays/1", 4096},
+	{"PUT", "/api/birthdays/1/reminders", 4096}, {"POST", "/api/birthdays/1/shares", 4096}, {"DELETE", "/api/birthdays/1/shares", 4096},
+	{"POST", "/api/birthdays/1/gifts", 4096}, {"PATCH", "/api/gifts/1", 4096}, {"DELETE", "/api/gifts/1", 4096},
+	{"POST", "/api/notify/ntfy", 4096}, {"POST", "/api/notify/ntfy/reset", 4096}, {"POST", "/api/notify/destinations", 4096},
+	{"POST", "/api/notify/destinations/1/check", 4096}, {"DELETE", "/api/notify/destinations/1", 4096},
+	{"POST", "/api/notify/ntfy/test", 4096}, {"POST", "/api/notify/destinations/1/test", 4096},
+	{"POST", "/api/kinds", 4096}, {"PATCH", "/api/kinds/1", 4096}, {"DELETE", "/api/kinds/1", 4096},
+	{"POST", "/api/birthdays/kind", 16384},
 }
 
 func TestEveryRealWriteRouteHasTheWriteGuard(t *testing.T) {
 	hn := newHarness(t)
 	hn.create(alice, sam) // id 1 exists, so a missing guard would otherwise reach a handler that answers 200/204
-	big := `{"x":"` + strings.Repeat("p", 4096) + `"}`
 	for _, rt := range realWrites {
+		big := `{"x":"` + strings.Repeat("p", rt.bigN) + `"}`
 		cross := hn.do(req{method: rt.method, path: rt.path, json: true, body: `{}`, header: map[string]string{"Origin": "https://evil.example"}})
 		if cross.Code != 403 {
 			t.Errorf("%s %s cross-site = %d, want 403", rt.method, rt.path, cross.Code)
@@ -153,8 +159,11 @@ func TestEveryRealWriteRouteHasTheWriteGuard(t *testing.T) {
 
 func TestEveryNewRouteIs401WithoutIdentity(t *testing.T) {
 	hn := newHarness(t)
-	routes := append([]struct{ method, path string }{
-		{"GET", "/api/me"}, {"GET", "/api/birthdays"}, {"GET", "/api/birthdays/1"}, {"GET", "/api/notify/destinations"}, {"GET", "/api/kinds"}, {"GET", "/api/members?q=ab&birthday=1"}}, realWrites...)
+	routes := append([]struct {
+		method, path string
+		bigN         int
+	}{
+		{"GET", "/api/me", 0}, {"GET", "/api/birthdays", 0}, {"GET", "/api/birthdays/1", 0}, {"GET", "/api/notify/destinations", 0}, {"GET", "/api/kinds", 0}, {"GET", "/api/members?q=ab&birthday=1", 0}}, realWrites...)
 	for _, rt := range routes {
 		rec := hn.do(req{method: rt.method, path: rt.path, noAuth: true, json: true, body: `{}`})
 		if rec.Code != 401 {

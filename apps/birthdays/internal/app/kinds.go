@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
+	"slices"
 	"strings"
 	"unicode/utf8"
 
@@ -307,6 +308,154 @@ func deleteKind(ctx context.Context, q db.Querier, userID, id int64, target *int
 		return kindMissing, nil
 	}
 	return kindDeleted, nil
+}
+
+// interpretIDs reads the bulk body's ids: a JSON array of integer literals (a string, float, null or overflowing element
+// is not an integer). ok is false for an absent, null or non-array value, a bad element or an empty array.
+func interpretIDs(raw json.RawMessage) ([]int64, bool) {
+	if raw == nil || string(raw) == "null" {
+		return nil, false
+	}
+	var elems []json.RawMessage
+	if err := json.Unmarshal(raw, &elems); err != nil || len(elems) == 0 {
+		return nil, false
+	}
+	ids := make([]int64, 0, len(elems))
+	for _, e := range elems {
+		if string(bytes.TrimSpace(e)) == "null" {
+			return nil, false
+		}
+		var id int64
+		if err := json.Unmarshal(e, &id); err != nil {
+			return nil, false
+		}
+		ids = append(ids, id)
+	}
+	return ids, true
+}
+
+// errBulkRolledBack makes the bulk transaction roll back; the handler maps it to the answer in bulkResult.
+var errBulkRolledBack = errors.New("bulk change kind rolled back")
+
+type bulkResult int
+
+const (
+	bulkOK bulkResult = iota
+	bulkBadTarget
+	bulkNotFound
+	bulkNotOwner
+)
+
+// handleBulkSetKind moves many of the caller's own dates to one kind, all or nothing. The check order is fixed:
+// body shape (empty), count (too_many_ids), target shape (invalid_kind_target), then, in one transaction, target
+// validity and id classification (404 wins over 403).
+func (s *Server) handleBulkSetKind(w http.ResponseWriter, r *http.Request) {
+	v, ok := s.ensureUser(w, r)
+	if !ok {
+		return
+	}
+	raw, tooLarge := readBody(r)
+	if tooLarge {
+		writeError(w, http.StatusRequestEntityTooLarge, "too_large")
+		return
+	}
+	var in struct {
+		IDs    json.RawMessage `json:"ids"`
+		KindID json.RawMessage `json:"kind_id"`
+	}
+	if err := json.Unmarshal(raw, &in); err != nil {
+		writeError(w, http.StatusBadRequest, "empty")
+		return
+	}
+	ids, ok := interpretIDs(in.IDs)
+	if !ok {
+		writeError(w, http.StatusBadRequest, "empty")
+		return
+	}
+	if len(ids) > maxBulkIDs {
+		writeError(w, http.StatusBadRequest, "too_many_ids")
+		return
+	}
+	target, ok := interpretKindID(in.KindID)
+	if !ok || target == nil { // unlike create / PUT, an absent or null kind_id is an error here
+		writeError(w, http.StatusBadRequest, "invalid_kind_target")
+		return
+	}
+	slices.Sort(ids)
+	ids = slices.Compact(ids)
+
+	res := bulkOK
+	err := s.Tx.InTx(r.Context(), func(q db.Querier) error {
+		ctx := r.Context()
+		if _, err := q.LockUser(ctx, v.user.ID); err != nil {
+			return err
+		}
+		if _, valid, err := validKindTarget(ctx, q, v.user.ID, *target); err != nil {
+			return err
+		} else if !valid {
+			res = bulkBadTarget
+			return errBulkRolledBack
+		}
+		// Zero and negative ids never reach the query: they classify as not visible.
+		positive := make([]int64, 0, len(ids))
+		for _, id := range ids {
+			if id > 0 {
+				positive = append(positive, id)
+			}
+		}
+		access := map[int64]bool{} // visible id -> is mine
+		if len(positive) > 0 {
+			rows, err := q.ListViewerAccessForIds(ctx, db.ListViewerAccessForIdsParams{ViewerID: v.user.ID, Ids: positive, ViewerEmail: v.email})
+			if err != nil {
+				return err
+			}
+			for _, row := range rows {
+				access[row.ID] = row.IsMine
+			}
+		}
+		missing, shared := false, false
+		for _, id := range ids {
+			mine, visible := access[id]
+			switch {
+			case !visible:
+				missing = true
+			case !mine:
+				shared = true
+			}
+		}
+		if missing { // 404 wins over 403
+			res = bulkNotFound
+			return errBulkRolledBack
+		}
+		if shared {
+			res = bulkNotOwner
+			return errBulkRolledBack
+		}
+		n, err := q.SetOwnedBirthdaysKind(ctx, db.SetOwnedBirthdaysKindParams{TargetKindID: *target, OwnerID: v.user.ID, Ids: ids})
+		if err != nil {
+			return err
+		}
+		if n != int64(len(ids)) { // a date deleted since the classify step (delete takes no LockUser)
+			res = bulkNotFound
+			return errBulkRolledBack
+		}
+		return nil
+	})
+	switch {
+	case errors.Is(err, errBulkRolledBack):
+		switch res {
+		case bulkBadTarget:
+			writeError(w, http.StatusBadRequest, "invalid_kind_target")
+		case bulkNotOwner:
+			writeError(w, http.StatusForbidden, "not_owner")
+		default: // fail closed: anything else is the not-found answer
+			writeError(w, http.StatusNotFound, "not_found")
+		}
+	case err != nil:
+		s.internal(w, r, "bulk change kind", err)
+	default:
+		w.WriteHeader(http.StatusNoContent)
+	}
 }
 
 func (s *Server) handleDeleteKind(w http.ResponseWriter, r *http.Request) {
