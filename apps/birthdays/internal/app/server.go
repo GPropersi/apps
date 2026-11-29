@@ -25,6 +25,9 @@ import (
 const (
 	maxBody  = 4 << 10
 	cspValue = "default-src 'self'; base-uri 'none'; object-src 'none'; frame-ancestors 'none'"
+
+	// maxBulkBody is the bulk change-kind route's own cap: 500 ids of 8+ digits would pass 4 KiB before too_many_ids.
+	maxBulkBody = 16 << 10
 )
 
 // Enqueuer queues a background job (platform.Enqueuer satisfies it).
@@ -86,6 +89,7 @@ func (s *Server) Handler() http.Handler {
 		write.Patch("/settings", s.handlePatchSettings)
 		api.Get("/birthdays", s.handleListBirthdays)
 		write.Post("/birthdays", s.handleCreateBirthday)
+		api.With(s.stateChangingBulk).Post("/birthdays/kind", s.handleBulkSetKind)
 		api.Get("/members", s.handleSearchMembers)
 		api.Get("/birthdays/{id}", s.handleGetBirthday)
 		write.Put("/birthdays/{id}", s.handlePutBirthday)
@@ -94,6 +98,10 @@ func (s *Server) Handler() http.Handler {
 		write.Post("/birthdays/{id}/shares", s.handlePostShare)
 		write.Delete("/birthdays/{id}/shares", s.handleDeleteShare)
 		write.Post("/birthdays/{id}/gifts", s.handlePostGift)
+		api.Get("/kinds", s.handleListKinds)
+		write.Post("/kinds", s.handleCreateKind)
+		write.Patch("/kinds/{id}", s.handlePatchKind)
+		write.Delete("/kinds/{id}", s.handleDeleteKind)
 		write.Patch("/gifts/{id}", s.handlePatchGift)
 		write.Delete("/gifts/{id}", s.handleDeleteGift)
 
@@ -152,7 +160,15 @@ func (s *Server) requestLog(next http.Handler) http.Handler {
 // stateChanging guards write routes (any method): a foreign Origin or a cross-site fetch is 403, a body that is not
 // JSON is 415 and a body over 4 KiB is 413 (checked up front by Content-Length, and by the capped reader when the
 // length is unknown).
-func (s *Server) stateChanging(next http.Handler) http.Handler {
+func (s *Server) stateChanging(next http.Handler) http.Handler { return writeGuard(maxBody, next) }
+
+// stateChangingBulk is stateChanging with the 16 KiB bulk cap; only the bulk change-kind route uses it.
+func (s *Server) stateChangingBulk(next http.Handler) http.Handler {
+	return writeGuard(maxBulkBody, next)
+}
+
+// writeGuard is the shared write guard; limit is the body cap in bytes.
+func writeGuard(limit int64, next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if crossSite(r) {
 			writeError(w, http.StatusForbidden, "cross_site")
@@ -162,11 +178,11 @@ func (s *Server) stateChanging(next http.Handler) http.Handler {
 			writeError(w, http.StatusUnsupportedMediaType, "unsupported_media_type")
 			return
 		}
-		if r.ContentLength > maxBody {
+		if r.ContentLength > limit {
 			writeError(w, http.StatusRequestEntityTooLarge, "too_large")
 			return
 		}
-		r.Body = http.MaxBytesReader(w, r.Body, maxBody)
+		r.Body = http.MaxBytesReader(w, r.Body, limit)
 		next.ServeHTTP(w, r)
 	})
 }

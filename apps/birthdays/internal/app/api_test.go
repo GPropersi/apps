@@ -44,6 +44,16 @@ type bday struct {
 	IsMine          bool    `json:"is_mine"`
 	OwnerEmail      string  `json:"owner_email"`
 	ReminderOffsets []int16 `json:"reminder_offsets"`
+	Kind            kindRef `json:"kind"`
+	OwnerKindName   string  `json:"owner_kind_name"`
+}
+
+// kindRef is the kind object on a date response.
+type kindRef struct {
+	ID      int64  `json:"id"`
+	Name    string `json:"name"`
+	BuiltIn bool   `json:"built_in"`
+	Tint    int    `json:"tint"`
 }
 
 type gift struct {
@@ -106,20 +116,32 @@ const sam = `{"name":"Sam Rivera","month":11,"day":21,"year":1990}`
 
 // realWrites lists every write route of the real router (the probe-router tests do not notice a real route that
 // drops stateChanging).
-var realWrites = []struct{ method, path string }{
+var realWrites = []struct {
+	method, path string
+}{
 	{"PATCH", "/api/settings"}, {"POST", "/api/birthdays"}, {"PUT", "/api/birthdays/1"}, {"DELETE", "/api/birthdays/1"},
 	{"PUT", "/api/birthdays/1/reminders"}, {"POST", "/api/birthdays/1/shares"}, {"DELETE", "/api/birthdays/1/shares"},
 	{"POST", "/api/birthdays/1/gifts"}, {"PATCH", "/api/gifts/1"}, {"DELETE", "/api/gifts/1"},
 	{"POST", "/api/notify/ntfy"}, {"POST", "/api/notify/ntfy/reset"}, {"POST", "/api/notify/destinations"},
 	{"POST", "/api/notify/destinations/1/check"}, {"DELETE", "/api/notify/destinations/1"},
 	{"POST", "/api/notify/ntfy/test"}, {"POST", "/api/notify/destinations/1/test"},
+	{"POST", "/api/kinds"}, {"PATCH", "/api/kinds/1"}, {"DELETE", "/api/kinds/1"},
+	{"POST", "/api/birthdays/kind"},
+}
+
+// bodyCap is the repeat count of "p" that overflows a route's body cap: 4 KiB for most routes, 16 KiB for the bulk route.
+func bodyCap(path string) int {
+	if path == "/api/birthdays/kind" {
+		return 16384
+	}
+	return 4096
 }
 
 func TestEveryRealWriteRouteHasTheWriteGuard(t *testing.T) {
 	hn := newHarness(t)
 	hn.create(alice, sam) // id 1 exists, so a missing guard would otherwise reach a handler that answers 200/204
-	big := `{"x":"` + strings.Repeat("p", 4096) + `"}`
 	for _, rt := range realWrites {
+		big := `{"x":"` + strings.Repeat("p", bodyCap(rt.path)) + `"}`
 		cross := hn.do(req{method: rt.method, path: rt.path, json: true, body: `{}`, header: map[string]string{"Origin": "https://evil.example"}})
 		if cross.Code != 403 {
 			t.Errorf("%s %s cross-site = %d, want 403", rt.method, rt.path, cross.Code)
@@ -142,8 +164,10 @@ func TestEveryRealWriteRouteHasTheWriteGuard(t *testing.T) {
 
 func TestEveryNewRouteIs401WithoutIdentity(t *testing.T) {
 	hn := newHarness(t)
-	routes := append([]struct{ method, path string }{
-		{"GET", "/api/me"}, {"GET", "/api/birthdays"}, {"GET", "/api/birthdays/1"}, {"GET", "/api/notify/destinations"}, {"GET", "/api/members?q=ab&birthday=1"}}, realWrites...)
+	routes := append([]struct {
+		method, path string
+	}{
+		{"GET", "/api/me"}, {"GET", "/api/birthdays"}, {"GET", "/api/birthdays/1"}, {"GET", "/api/notify/destinations"}, {"GET", "/api/kinds"}, {"GET", "/api/members?q=ab&birthday=1"}}, realWrites...)
 	for _, rt := range routes {
 		rec := hn.do(req{method: rt.method, path: rt.path, noAuth: true, json: true, body: `{}`})
 		if rec.Code != 401 {
