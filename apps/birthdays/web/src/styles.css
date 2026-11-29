@@ -307,10 +307,9 @@ li.wperson .avatar { width: 2.25rem; height: 2.25rem; font-size: 0.8125rem; }
 main > section.narrow { width: 100%; max-width: 34rem; justify-self: center; }
 
 /* ---------- Detail ---------- */
-.dhead { display: flex; gap: 1rem; align-items: center; margin-bottom: 1rem; }
-.dhead > div { min-width: 0; }
-.dhead h2 { margin: 0; font-size: 1.5rem; }
-.dhead .meta { margin: 0; }
+.dhead { display: flex; flex-wrap: wrap; gap: 0.5rem 1rem; align-items: center; margin-bottom: 1rem; }
+.dhead h2 { flex: 1; min-width: 0; margin: 0; font-size: 1.5rem; }
+.dhead .meta { flex-basis: 100%; margin: 0; }
 .sharedby { margin: 0; }
 .detailform { display: flex; flex-wrap: wrap; gap: 0.75rem; align-items: flex-start; margin-top: 0.75rem; }
 .detailform .field.name { flex: 3 1 12rem; }
