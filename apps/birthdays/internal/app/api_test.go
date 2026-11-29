@@ -44,6 +44,16 @@ type bday struct {
 	IsMine          bool    `json:"is_mine"`
 	OwnerEmail      string  `json:"owner_email"`
 	ReminderOffsets []int16 `json:"reminder_offsets"`
+	Kind            kindRef `json:"kind"`
+	OwnerKindName   string  `json:"owner_kind_name"`
+}
+
+// kindRef is the kind object on a date response.
+type kindRef struct {
+	ID      int64  `json:"id"`
+	Name    string `json:"name"`
+	BuiltIn bool   `json:"built_in"`
+	Tint    int    `json:"tint"`
 }
 
 type gift struct {

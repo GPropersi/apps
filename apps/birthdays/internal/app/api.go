@@ -65,6 +65,18 @@ type birthdayJSON struct {
 	IsMine          bool    `json:"is_mine"`
 	OwnerEmail      string  `json:"owner_email"`
 	ReminderOffsets []int16 `json:"reminder_offsets"`
+	// Kind is the viewer-effective kind (never null or absent). OwnerKindName is the owner's stored kind name for a
+	// recipient and empty for the owner: the only owner-derived kind field a recipient sees.
+	Kind          dateKindJSON `json:"kind"`
+	OwnerKindName string       `json:"owner_kind_name"`
+}
+
+// dateKindJSON is the kind object on a date response.
+type dateKindJSON struct {
+	ID      int64  `json:"id"`
+	Name    string `json:"name"`
+	BuiltIn bool   `json:"built_in"`
+	Tint    int16  `json:"tint"`
 }
 
 type giftJSON struct {
@@ -294,6 +306,37 @@ type birthdayBody struct {
 	// Offsets is the raw value so parseBirthdayBody never fails on its type; only handleCreateBirthday reads it (a
 	// present key, even null, is non-nil).
 	Offsets json.RawMessage `json:"offsets"`
+	// KindID is the raw value too (see Offsets); interpretKindID reads it after body validation.
+	KindID json.RawMessage `json:"kind_id"`
+}
+
+// interpretKindID reads a create / PUT body's kind_id. An absent key or null means no kind given (nil, true); an
+// integer is that id; any other value (string, float, object, bool, overflow) is not ok (400 invalid_kind_target).
+func interpretKindID(raw json.RawMessage) (*int64, bool) {
+	if raw == nil || string(raw) == "null" {
+		return nil, true
+	}
+	var id int64
+	if err := json.Unmarshal(raw, &id); err != nil {
+		return nil, false
+	}
+	return &id, true
+}
+
+// validKindTarget loads the kind a create / PUT wants to set: a built-in 1 or 2 or one of the caller's own customs.
+// Other kinds (3), a foreign id and a missing id are not ok. Call it inside the transaction that holds LockUser.
+func validKindTarget(ctx context.Context, q db.Querier, userID, id int64) (db.GetKindRow, bool, error) {
+	if id == kindOtherID {
+		return db.GetKindRow{}, false, nil
+	}
+	k, err := q.GetKind(ctx, db.GetKindParams{UserID: userID, KindID: id})
+	if errors.Is(err, pgx.ErrNoRows) {
+		return db.GetKindRow{}, false, nil
+	}
+	if err != nil {
+		return db.GetKindRow{}, false, err
+	}
+	return k, true, nil
 }
 
 // createOffsets interprets a create body's offsets. present is false when the key is absent. ok is false for an
@@ -360,7 +403,9 @@ func (s *Server) handleListBirthdays(w http.ResponseWriter, r *http.Request) {
 	out := make([]birthdayJSON, 0, len(rows))
 	for _, b := range rows {
 		out = append(out, birthdayJSON{ID: b.ID, Name: b.Name, Month: b.Month, Day: b.Day, Year: yearPtr(b.Year),
-			IsMine: b.IsMine, OwnerEmail: b.OwnerEmail, ReminderOffsets: nonNil(b.ReminderOffsets)})
+			IsMine: b.IsMine, OwnerEmail: b.OwnerEmail, ReminderOffsets: nonNil(b.ReminderOffsets),
+			Kind:          dateKindJSON{ID: b.KindID, Name: b.KindName, BuiltIn: b.KindBuiltIn, Tint: b.KindTint},
+			OwnerKindName: ownerKindName(b.IsMine, b.OwnerKindName)})
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"birthdays": out})
 }
@@ -379,6 +424,15 @@ func (s *Server) handleCreateBirthday(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "invalid_offsets")
 		return
 	}
+	kindID, ok := interpretKindID(b.KindID)
+	if !ok {
+		writeError(w, http.StatusBadRequest, "invalid_kind_target")
+		return
+	}
+	target := int64(kindBirthdayID)
+	if kindID != nil {
+		target = *kindID
+	}
 	remind := v.user.AutoRemind
 	if b.Remind != nil {
 		remind = *b.Remind
@@ -387,7 +441,7 @@ func (s *Server) handleCreateBirthday(w http.ResponseWriter, r *http.Request) {
 		remind = len(custom) > 0
 	}
 	var out birthdayJSON
-	var tooMany bool
+	var tooMany, badTarget bool
 	err := s.Tx.InTx(r.Context(), func(q db.Querier) error {
 		if _, err := q.LockUser(r.Context(), v.user.ID); err != nil { // serializes this person's cap check
 			return err
@@ -400,8 +454,16 @@ func (s *Server) handleCreateBirthday(w http.ResponseWriter, r *http.Request) {
 			tooMany = true
 			return nil
 		}
+		kind, valid, err := validKindTarget(r.Context(), q, v.user.ID, target)
+		if err != nil {
+			return err
+		}
+		if !valid {
+			badTarget = true
+			return nil
+		}
 		row, err := q.InsertBirthday(r.Context(), db.InsertBirthdayParams{OwnerID: v.user.ID, Name: name,
-			Month: int16(b.Month), Day: int16(b.Day), Year: int2(b.Year)})
+			Month: int16(b.Month), Day: int16(b.Day), Year: int2(b.Year), KindID: pgtype.Int8{Int64: target, Valid: true}})
 		if err != nil {
 			return err
 		}
@@ -423,7 +485,8 @@ func (s *Server) handleCreateBirthday(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 		out = birthdayJSON{ID: row.ID, Name: row.Name, Month: row.Month, Day: row.Day, Year: yearPtr(row.Year),
-			IsMine: true, OwnerEmail: v.email, ReminderOffsets: offsets}
+			IsMine: true, OwnerEmail: v.email, ReminderOffsets: offsets,
+			Kind: dateKindJSON{ID: kind.ID, Name: kind.Name, BuiltIn: kind.BuiltIn, Tint: kind.Tint}}
 		return nil
 	})
 	if err != nil {
@@ -432,6 +495,10 @@ func (s *Server) handleCreateBirthday(w http.ResponseWriter, r *http.Request) {
 	}
 	if tooMany {
 		writeError(w, http.StatusConflict, "too_many_birthdays")
+		return
+	}
+	if badTarget {
+		writeError(w, http.StatusBadRequest, "invalid_kind_target")
 		return
 	}
 	writeJSON(w, http.StatusCreated, out)
@@ -451,7 +518,17 @@ func (s *Server) viewerBirthday(w http.ResponseWriter, r *http.Request, v viewer
 		return birthdayJSON{}, false
 	}
 	return birthdayJSON{ID: row.ID, Name: row.Name, Month: row.Month, Day: row.Day, Year: yearPtr(row.Year),
-		IsMine: row.IsMine, OwnerEmail: row.OwnerEmail, ReminderOffsets: nonNil(row.ReminderOffsets)}, true
+		IsMine: row.IsMine, OwnerEmail: row.OwnerEmail, ReminderOffsets: nonNil(row.ReminderOffsets),
+		Kind:          dateKindJSON{ID: row.KindID, Name: row.KindName, BuiltIn: row.KindBuiltIn, Tint: row.KindTint},
+		OwnerKindName: ownerKindName(row.IsMine, row.OwnerKindName)}, true
+}
+
+// ownerKindName is the owner's stored kind name for a recipient, empty for the owner.
+func ownerKindName(isMine bool, name string) string {
+	if isMine {
+		return ""
+	}
+	return name
 }
 
 // ownedBirthday is viewerBirthday plus the owner-only rule: a recipient gets 403 not_owner.
@@ -532,15 +609,56 @@ func (s *Server) handlePutBirthday(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	row, err := s.Store.UpdateOwnedBirthday(r.Context(), db.UpdateOwnedBirthdayParams{Name: name, Month: int16(b.Month),
-		Day: int16(b.Day), Year: int2(b.Year), BirthdayID: id, OwnerID: v.user.ID})
-	if errors.Is(err, pgx.ErrNoRows) {
-		writeError(w, http.StatusNotFound, "not_found")
+	kindID, ok := interpretKindID(b.KindID)
+	if !ok {
+		writeError(w, http.StatusBadRequest, "invalid_kind_target")
 		return
 	}
+	p := db.UpdateOwnedBirthdayParams{Name: name, Month: int16(b.Month), Day: int16(b.Day), Year: int2(b.Year),
+		BirthdayID: id, OwnerID: v.user.ID}
+	if kindID != nil {
+		p.KindID = pgtype.Int8{Int64: *kindID, Valid: true}
+	}
+	var row db.UpdateOwnedBirthdayRow
+	var newKind *dateKindJSON
+	var badTarget, gone bool
+	err := s.Tx.InTx(r.Context(), func(q db.Querier) error {
+		if _, err := q.LockUser(r.Context(), v.user.ID); err != nil { // a kind delete cannot slip in between check and write
+			return err
+		}
+		if kindID != nil {
+			kind, valid, err := validKindTarget(r.Context(), q, v.user.ID, *kindID)
+			if err != nil {
+				return err
+			}
+			if !valid {
+				badTarget = true
+				return nil
+			}
+			newKind = &dateKindJSON{ID: kind.ID, Name: kind.Name, BuiltIn: kind.BuiltIn, Tint: kind.Tint}
+		}
+		var err error
+		row, err = q.UpdateOwnedBirthday(r.Context(), p)
+		if errors.Is(err, pgx.ErrNoRows) { // the date vanished since the read above
+			gone = true
+			return nil
+		}
+		return err
+	})
 	if err != nil {
 		s.internal(w, r, "update birthday", err)
 		return
+	}
+	if badTarget {
+		writeError(w, http.StatusBadRequest, "invalid_kind_target")
+		return
+	}
+	if gone {
+		writeError(w, http.StatusNotFound, "not_found")
+		return
+	}
+	if newKind != nil {
+		cur.Kind = *newKind
 	}
 	cur.Name, cur.Month, cur.Day, cur.Year = row.Name, row.Month, row.Day, yearPtr(row.Year)
 	writeJSON(w, http.StatusOK, cur)

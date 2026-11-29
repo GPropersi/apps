@@ -3,6 +3,7 @@ package app
 import (
 	"context"
 	"slices"
+	"strings"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgtype"
@@ -73,10 +74,37 @@ func (s *fakeStore) offsetsOf(birthdayID, userID int64) []int16 {
 	return []int16{}
 }
 
+func (s *fakeStore) kindByID(id int64) fKind {
+	for _, k := range s.kinds {
+		if k.ID == id {
+			return k
+		}
+	}
+	return fKind{}
+}
+
+// effectiveKind mirrors the SQL: the owner sees the stored kind; another viewer sees a built-in as itself, else their
+// own custom kind with the same name (case-insensitive), else Other kinds.
+func (s *fakeStore) effectiveKind(b fBirthday, viewerID int64) fKind {
+	sk := s.kindByID(kindOf(b))
+	if b.OwnerID == viewerID || sk.UserID == 0 {
+		return sk
+	}
+	for _, k := range s.kinds {
+		if k.UserID == viewerID && strings.EqualFold(k.Name, sk.Name) {
+			return k
+		}
+	}
+	return s.kindByID(kindOtherID)
+}
+
 func (s *fakeStore) viewerRow(b fBirthday, viewerID int64) db.GetViewerBirthdayRow {
 	owner, _ := s.userByID(b.OwnerID)
+	ek := s.effectiveKind(b, viewerID)
 	return db.GetViewerBirthdayRow{ID: b.ID, Name: b.Name, Month: b.Month, Day: b.Day, Year: b.Year,
-		IsMine: b.OwnerID == viewerID, OwnerEmail: owner.Email, ReminderOffsets: s.offsetsOf(b.ID, viewerID)}
+		IsMine: b.OwnerID == viewerID, OwnerEmail: owner.Email, ReminderOffsets: s.offsetsOf(b.ID, viewerID),
+		KindID: ek.ID, KindName: ek.Name, KindBuiltIn: ek.UserID == 0, KindTint: ek.Tint,
+		OwnerKindName: s.kindByID(kindOf(b)).Name}
 }
 
 func (s *fakeStore) UpdateSettings(_ context.Context, a db.UpdateSettingsParams) (db.User, error) {
@@ -265,14 +293,24 @@ func (s *fakeStore) CountOwnedBirthdays(_ context.Context, ownerID int64) (int64
 
 func (s *fakeStore) InsertBirthday(_ context.Context, a db.InsertBirthdayParams) (db.InsertBirthdayRow, error) {
 	s.nextID++
-	s.birthdays = append(s.birthdays, fBirthday{ID: s.nextID, OwnerID: a.OwnerID, Name: a.Name, Month: a.Month, Day: a.Day, Year: a.Year})
+	kindID := int64(kindBirthdayID) // COALESCE(narg, 1)
+	if a.KindID.Valid {
+		kindID = a.KindID.Int64
+	}
+	s.birthdays = append(s.birthdays, fBirthday{ID: s.nextID, OwnerID: a.OwnerID, Name: a.Name, Month: a.Month, Day: a.Day, Year: a.Year, KindID: kindID})
 	return db.InsertBirthdayRow{ID: s.nextID, Name: a.Name, Month: a.Month, Day: a.Day, Year: a.Year}, nil
 }
 
 func (s *fakeStore) UpdateOwnedBirthday(_ context.Context, a db.UpdateOwnedBirthdayParams) (db.UpdateOwnedBirthdayRow, error) {
+	if s.failUpdateGone { // the date vanished between the handler's read and this update
+		return db.UpdateOwnedBirthdayRow{}, pgx.ErrNoRows
+	}
 	for i, b := range s.birthdays {
 		if b.ID == a.BirthdayID && b.OwnerID == a.OwnerID {
 			s.birthdays[i].Name, s.birthdays[i].Month, s.birthdays[i].Day, s.birthdays[i].Year = a.Name, a.Month, a.Day, a.Year
+			if a.KindID.Valid { // COALESCE(narg, kind_id)
+				s.birthdays[i].KindID = a.KindID.Int64
+			}
 			return db.UpdateOwnedBirthdayRow{ID: b.ID, Name: a.Name, Month: a.Month, Day: a.Day, Year: a.Year}, nil
 		}
 	}

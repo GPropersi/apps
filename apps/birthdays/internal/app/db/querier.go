@@ -59,6 +59,10 @@ type Querier interface {
 	ListReminderCandidates(ctx context.Context) ([]ListReminderCandidatesRow, error)
 	ListRemindersSentSince(ctx context.Context, since pgtype.Date) ([]ListRemindersSentSinceRow, error)
 	// ---------------------------------------------------------------- birthdays (viewer-scoped)
+	// Viewer-effective kind (ListViewerBirthdays and GetViewerBirthday share the same joins and column list): sk is the
+	// stored kind. The owner sees sk; another viewer sees sk when it is a built-in, else their own custom kind with the
+	// same name (case-insensitive, vk), else Other kinds (3). owner_kind_name is the stored kind's name (the handler blanks
+	// it for the owner).
 	ListViewerBirthdays(ctx context.Context, arg ListViewerBirthdaysParams) ([]ListViewerBirthdaysRow, error)
 	// ---------------------------------------------------------------- gift ideas (viewer-scoped)
 	// The viewer's own ideas plus the shared ideas of other people, on a birthday the viewer can see.

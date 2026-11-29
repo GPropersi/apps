@@ -60,6 +60,7 @@ type fakeStore struct {
 	kinds                []fKind   // ids 1-3 are the built-ins
 	nextKindID           int64     // last custom kind id handed out (starts at 3, so the first is 4)
 	failReassignKind     error     // ReassignKindDates moves the dates, then returns this (a mid-delete failure)
+	failUpdateGone       bool      // UpdateOwnedBirthday returns pgx.ErrNoRows (the date vanished after the handler's read)
 }
 
 func newFakeStore() *fakeStore {
@@ -102,7 +103,8 @@ func (s *fakeStore) InTx(_ context.Context, fn func(db.Querier) error) error {
 		failStaleDest: s.failStaleDest, failDeleteDest: s.failDeleteDest, deleteReportsZero: s.deleteReportsZero,
 		failUpsertRem: s.failUpsertRem, failUpdSettings: s.failUpdSettings, failAfterUpdSettings: s.failAfterUpdSettings,
 		calls: s.calls, remSent: slices.Clone(s.remSent), failRemSent: s.failRemSent,
-		kinds: slices.Clone(s.kinds), nextKindID: s.nextKindID, failReassignKind: s.failReassignKind}
+		kinds: slices.Clone(s.kinds), nextKindID: s.nextKindID, failReassignKind: s.failReassignKind,
+		failUpdateGone: s.failUpdateGone}
 	s.logCall("tx-begin")
 	defer s.logCall("tx-end")
 	for k, v := range s.users {

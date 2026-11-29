@@ -439,9 +439,16 @@ const getViewerBirthday = `-- name: GetViewerBirthday :one
 SELECT b.id, b.name, b.month, b.day, b.year,
        (b.owner_id = $1)::boolean AS is_mine,
        o.email AS owner_email,
-       COALESCE(rs.offsets, ARRAY[]::smallint[])::smallint[] AS reminder_offsets
+       COALESCE(rs.offsets, ARRAY[]::smallint[])::smallint[] AS reminder_offsets,
+       ek.id AS kind_id, ek.name AS kind_name, (ek.user_id IS NULL)::boolean AS kind_built_in, ek.tint AS kind_tint,
+       sk.name AS owner_kind_name
 FROM birthdays b
 JOIN users o ON o.id = b.owner_id
+JOIN kinds sk ON sk.id = b.kind_id
+LEFT JOIN kinds vk ON vk.user_id = $1::bigint AND lower(vk.name) = lower(sk.name)
+                  AND sk.user_id IS NOT NULL AND b.owner_id <> $1::bigint
+JOIN kinds ek ON ek.id = CASE WHEN b.owner_id = $1::bigint OR sk.user_id IS NULL THEN sk.id
+                              WHEN vk.id IS NOT NULL THEN vk.id ELSE 3 END
 LEFT JOIN reminder_settings rs ON rs.birthday_id = b.id AND rs.user_id = $1
 WHERE b.id = $2
   AND (b.owner_id = $1
@@ -463,6 +470,11 @@ type GetViewerBirthdayRow struct {
 	IsMine          bool
 	OwnerEmail      string
 	ReminderOffsets []int16
+	KindID          int64
+	KindName        string
+	KindBuiltIn     bool
+	KindTint        int16
+	OwnerKindName   string
 }
 
 func (q *Queries) GetViewerBirthday(ctx context.Context, arg GetViewerBirthdayParams) (GetViewerBirthdayRow, error) {
@@ -477,13 +489,18 @@ func (q *Queries) GetViewerBirthday(ctx context.Context, arg GetViewerBirthdayPa
 		&i.IsMine,
 		&i.OwnerEmail,
 		&i.ReminderOffsets,
+		&i.KindID,
+		&i.KindName,
+		&i.KindBuiltIn,
+		&i.KindTint,
+		&i.OwnerKindName,
 	)
 	return i, err
 }
 
 const insertBirthday = `-- name: InsertBirthday :one
-INSERT INTO birthdays (owner_id, name, month, day, year)
-VALUES ($1, $2, $3, $4, $5)
+INSERT INTO birthdays (owner_id, name, month, day, year, kind_id)
+VALUES ($1, $2, $3, $4, $5, COALESCE($6::bigint, 1))
 RETURNING id, name, month, day, year
 `
 
@@ -493,6 +510,7 @@ type InsertBirthdayParams struct {
 	Month   int16
 	Day     int16
 	Year    pgtype.Int2
+	KindID  pgtype.Int8
 }
 
 type InsertBirthdayRow struct {
@@ -510,6 +528,7 @@ func (q *Queries) InsertBirthday(ctx context.Context, arg InsertBirthdayParams) 
 		arg.Month,
 		arg.Day,
 		arg.Year,
+		arg.KindID,
 	)
 	var i InsertBirthdayRow
 	err := row.Scan(
@@ -928,9 +947,16 @@ const listViewerBirthdays = `-- name: ListViewerBirthdays :many
 SELECT b.id, b.name, b.month, b.day, b.year,
        (b.owner_id = $1)::boolean AS is_mine,
        o.email AS owner_email,
-       COALESCE(rs.offsets, ARRAY[]::smallint[])::smallint[] AS reminder_offsets
+       COALESCE(rs.offsets, ARRAY[]::smallint[])::smallint[] AS reminder_offsets,
+       ek.id AS kind_id, ek.name AS kind_name, (ek.user_id IS NULL)::boolean AS kind_built_in, ek.tint AS kind_tint,
+       sk.name AS owner_kind_name
 FROM birthdays b
 JOIN users o ON o.id = b.owner_id
+JOIN kinds sk ON sk.id = b.kind_id
+LEFT JOIN kinds vk ON vk.user_id = $1::bigint AND lower(vk.name) = lower(sk.name)
+                  AND sk.user_id IS NOT NULL AND b.owner_id <> $1::bigint
+JOIN kinds ek ON ek.id = CASE WHEN b.owner_id = $1::bigint OR sk.user_id IS NULL THEN sk.id
+                              WHEN vk.id IS NOT NULL THEN vk.id ELSE 3 END
 LEFT JOIN reminder_settings rs ON rs.birthday_id = b.id AND rs.user_id = $1
 WHERE b.owner_id = $1
    OR EXISTS (SELECT 1 FROM birthday_shares s WHERE s.birthday_id = b.id AND s.email = $2)
@@ -951,9 +977,18 @@ type ListViewerBirthdaysRow struct {
 	IsMine          bool
 	OwnerEmail      string
 	ReminderOffsets []int16
+	KindID          int64
+	KindName        string
+	KindBuiltIn     bool
+	KindTint        int16
+	OwnerKindName   string
 }
 
 // ---------------------------------------------------------------- birthdays (viewer-scoped)
+// Viewer-effective kind (ListViewerBirthdays and GetViewerBirthday share the same joins and column list): sk is the
+// stored kind. The owner sees sk; another viewer sees sk when it is a built-in, else their own custom kind with the
+// same name (case-insensitive, vk), else Other kinds (3). owner_kind_name is the stored kind's name (the handler blanks
+// it for the owner).
 func (q *Queries) ListViewerBirthdays(ctx context.Context, arg ListViewerBirthdaysParams) ([]ListViewerBirthdaysRow, error) {
 	rows, err := q.db.Query(ctx, listViewerBirthdays, arg.ViewerID, arg.ViewerEmail)
 	if err != nil {
@@ -972,6 +1007,11 @@ func (q *Queries) ListViewerBirthdays(ctx context.Context, arg ListViewerBirthda
 			&i.IsMine,
 			&i.OwnerEmail,
 			&i.ReminderOffsets,
+			&i.KindID,
+			&i.KindName,
+			&i.KindBuiltIn,
+			&i.KindTint,
+			&i.OwnerKindName,
 		); err != nil {
 			return nil, err
 		}
@@ -1216,8 +1256,9 @@ func (q *Queries) UpdateOwnGiftShared(ctx context.Context, arg UpdateOwnGiftShar
 
 const updateOwnedBirthday = `-- name: UpdateOwnedBirthday :one
 UPDATE birthdays
-SET name = $1, month = $2, day = $3, year = $4, updated_at = now()
-WHERE id = $5 AND owner_id = $6
+SET name = $1, month = $2, day = $3, year = $4,
+    kind_id = COALESCE($5::bigint, kind_id), updated_at = now()
+WHERE id = $6 AND owner_id = $7
 RETURNING id, name, month, day, year
 `
 
@@ -1226,6 +1267,7 @@ type UpdateOwnedBirthdayParams struct {
 	Month      int16
 	Day        int16
 	Year       pgtype.Int2
+	KindID     pgtype.Int8
 	BirthdayID int64
 	OwnerID    int64
 }
@@ -1244,6 +1286,7 @@ func (q *Queries) UpdateOwnedBirthday(ctx context.Context, arg UpdateOwnedBirthd
 		arg.Month,
 		arg.Day,
 		arg.Year,
+		arg.KindID,
 		arg.BirthdayID,
 		arg.OwnerID,
 	)
