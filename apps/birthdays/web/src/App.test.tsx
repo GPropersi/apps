@@ -502,10 +502,11 @@ describe("Birthdays tab", () => {
     go("#/birthdays");
     mount();
     const zed = (await screen.findByRole("link", { name: "Zed Young" })).closest("li") as HTMLElement;
-    expect(zed).toHaveTextContent("Fri, Nov 20 · from pat");
+    const zedMeta = Array.from(zed.querySelectorAll(".meta"), (el) => el.textContent);
+    expect(zedMeta).toEqual(["Fri, Nov 20", "from pat"]);
     expect(within(zed).queryByText("Reminders on")).not.toBeInTheDocument();
     const ada = screen.getByRole("link", { name: "Ada Lovelace" }).closest("li") as HTMLElement;
-    expect(ada).toHaveTextContent("Tue, Nov 17");
+    expect(Array.from(ada.querySelectorAll(".meta"), (el) => el.textContent)).toEqual(["Tue, Nov 17"]);
   });
 
   it("every row name is a real anchor to #/b/<id>", async () => {
@@ -1592,8 +1593,8 @@ describe("Calendar view", () => {
     expect(dayButton(/^November 16/)).toHaveAttribute("aria-pressed", "false");
     expect(screen.getByTestId("day-status")).toHaveTextContent("November 20 - 1 birthday");
     const line = heading("Friday, November 20").parentElement as HTMLElement;
-    expect(within(line).getByRole("link", { name: "Zed Young" })).toBeInTheDocument();
-    expect(line).toHaveTextContent("from pat");
+    const zed = within(line).getByRole("link", { name: "Zed Young" }).closest("li") as HTMLElement;
+    expect(Array.from(zed.querySelectorAll(".meta"), (el) => el.textContent)).toEqual(["Fri, Nov 20", "from pat"]);
     await user.click(dayButton("November 3"));
     expect(screen.getByTestId("day-status")).toHaveTextContent("November 3 - 0 birthdays");
     expect(screen.getByText("No birthdays on this day.")).toBeInTheDocument();
