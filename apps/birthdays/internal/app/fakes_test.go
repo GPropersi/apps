@@ -57,10 +57,19 @@ type fakeStore struct {
 	calls                *[]string // shared call log: "tx-begin", "lock", "provision", "tx-end" (nil = not recording)
 	searchUserCalls      int       // SearchUsersByEmailPrefix calls
 	failSearchUsers      error     // SearchUsersByEmailPrefix returns this when set
+	kinds                []fKind   // ids 1-3 are the built-ins
+	nextKindID           int64     // last custom kind id handed out (starts at 3, so the first is 4)
+	failReassignKind     error     // ReassignKindDates moves the dates, then returns this (a mid-delete failure)
+	failSetKind          error     // SetOwnedBirthdaysKind moves the dates, then returns this (a mid-bulk failure)
+	failSetKindShort     bool      // SetOwnedBirthdaysKind reports one row fewer than it matched (a date deleted after the classify step)
+	failUpdateGone       bool      // UpdateOwnedBirthday returns pgx.ErrNoRows (the date vanished after the handler's read)
+	failListKinds        error     // ListKinds returns this when set
+	failInsertKind       error     // InsertKind returns this when set
+	failUpdateKind       error     // UpdateOwnedKind returns this when set
 }
 
 func newFakeStore() *fakeStore {
-	return &fakeStore{users: map[string]db.User{}, jobRuns: map[string]string{}}
+	return &fakeStore{users: map[string]db.User{}, jobRuns: map[string]string{}, kinds: seededKinds(), nextKindID: 3}
 }
 
 func (s *fakeStore) UpsertUser(_ context.Context, email string) (db.User, error) {
@@ -98,7 +107,10 @@ func (s *fakeStore) InTx(_ context.Context, fn func(db.Querier) error) error {
 		gifts: slices.Clone(s.gifts), dests: slices.Clone(s.dests), failSetNtfy: s.failSetNtfy, failInsertDest: s.failInsertDest,
 		failStaleDest: s.failStaleDest, failDeleteDest: s.failDeleteDest, deleteReportsZero: s.deleteReportsZero,
 		failUpsertRem: s.failUpsertRem, failUpdSettings: s.failUpdSettings, failAfterUpdSettings: s.failAfterUpdSettings,
-		calls: s.calls, remSent: slices.Clone(s.remSent), failRemSent: s.failRemSent}
+		calls: s.calls, remSent: slices.Clone(s.remSent), failRemSent: s.failRemSent,
+		kinds: slices.Clone(s.kinds), nextKindID: s.nextKindID, failReassignKind: s.failReassignKind,
+		failUpdateGone: s.failUpdateGone, failSetKind: s.failSetKind, failSetKindShort: s.failSetKindShort,
+		failListKinds: s.failListKinds, failInsertKind: s.failInsertKind, failUpdateKind: s.failUpdateKind}
 	s.logCall("tx-begin")
 	defer s.logCall("tx-end")
 	for k, v := range s.users {
@@ -113,6 +125,7 @@ func (s *fakeStore) InTx(_ context.Context, fn func(db.Querier) error) error {
 	s.users, s.jobRuns, s.nextID = cp.users, cp.jobRuns, cp.nextID
 	s.birthdays, s.shares, s.reminders, s.gifts, s.dests = cp.birthdays, cp.shares, cp.reminders, cp.gifts, cp.dests
 	s.remSent = cp.remSent
+	s.kinds, s.nextKindID = cp.kinds, cp.nextKindID
 	return nil
 }
 

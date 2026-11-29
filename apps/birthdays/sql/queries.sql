@@ -51,13 +51,24 @@ WHERE user_id = sqlc.arg(user_id);
 
 -- ---------------------------------------------------------------- birthdays (viewer-scoped)
 
+-- Viewer-effective kind (ListViewerBirthdays and GetViewerBirthday share the same joins and column list): sk is the
+-- stored kind. The owner sees sk; another viewer sees sk when it is a built-in, else their own custom kind with the
+-- same name (case-insensitive, vk), else Other kinds (3). owner_kind_name is the stored kind's name (the handler blanks
+-- it for the owner).
 -- name: ListViewerBirthdays :many
 SELECT b.id, b.name, b.month, b.day, b.year,
        (b.owner_id = sqlc.arg(viewer_id))::boolean AS is_mine,
        o.email AS owner_email,
-       COALESCE(rs.offsets, ARRAY[]::smallint[])::smallint[] AS reminder_offsets
+       COALESCE(rs.offsets, ARRAY[]::smallint[])::smallint[] AS reminder_offsets,
+       ek.id AS kind_id, ek.name AS kind_name, (ek.user_id IS NULL)::boolean AS kind_built_in, ek.tint AS kind_tint,
+       sk.name AS owner_kind_name
 FROM birthdays b
 JOIN users o ON o.id = b.owner_id
+JOIN kinds sk ON sk.id = b.kind_id
+LEFT JOIN kinds vk ON vk.user_id = sqlc.arg(viewer_id)::bigint AND lower(vk.name) = lower(sk.name)
+                  AND sk.user_id IS NOT NULL AND b.owner_id <> sqlc.arg(viewer_id)::bigint
+JOIN kinds ek ON ek.id = CASE WHEN b.owner_id = sqlc.arg(viewer_id)::bigint OR sk.user_id IS NULL THEN sk.id
+                              WHEN vk.id IS NOT NULL THEN vk.id ELSE 3 END
 LEFT JOIN reminder_settings rs ON rs.birthday_id = b.id AND rs.user_id = sqlc.arg(viewer_id)
 WHERE b.owner_id = sqlc.arg(viewer_id)
    OR EXISTS (SELECT 1 FROM birthday_shares s WHERE s.birthday_id = b.id AND s.email = sqlc.arg(viewer_email))
@@ -67,9 +78,16 @@ ORDER BY b.id;
 SELECT b.id, b.name, b.month, b.day, b.year,
        (b.owner_id = sqlc.arg(viewer_id))::boolean AS is_mine,
        o.email AS owner_email,
-       COALESCE(rs.offsets, ARRAY[]::smallint[])::smallint[] AS reminder_offsets
+       COALESCE(rs.offsets, ARRAY[]::smallint[])::smallint[] AS reminder_offsets,
+       ek.id AS kind_id, ek.name AS kind_name, (ek.user_id IS NULL)::boolean AS kind_built_in, ek.tint AS kind_tint,
+       sk.name AS owner_kind_name
 FROM birthdays b
 JOIN users o ON o.id = b.owner_id
+JOIN kinds sk ON sk.id = b.kind_id
+LEFT JOIN kinds vk ON vk.user_id = sqlc.arg(viewer_id)::bigint AND lower(vk.name) = lower(sk.name)
+                  AND sk.user_id IS NOT NULL AND b.owner_id <> sqlc.arg(viewer_id)::bigint
+JOIN kinds ek ON ek.id = CASE WHEN b.owner_id = sqlc.arg(viewer_id)::bigint OR sk.user_id IS NULL THEN sk.id
+                              WHEN vk.id IS NOT NULL THEN vk.id ELSE 3 END
 LEFT JOIN reminder_settings rs ON rs.birthday_id = b.id AND rs.user_id = sqlc.arg(viewer_id)
 WHERE b.id = sqlc.arg(birthday_id)
   AND (b.owner_id = sqlc.arg(viewer_id)
@@ -79,13 +97,14 @@ WHERE b.id = sqlc.arg(birthday_id)
 SELECT count(*)::bigint FROM birthdays WHERE owner_id = sqlc.arg(owner_id);
 
 -- name: InsertBirthday :one
-INSERT INTO birthdays (owner_id, name, month, day, year)
-VALUES (sqlc.arg(owner_id), sqlc.arg(name), sqlc.arg(month), sqlc.arg(day), sqlc.narg(year))
+INSERT INTO birthdays (owner_id, name, month, day, year, kind_id)
+VALUES (sqlc.arg(owner_id), sqlc.arg(name), sqlc.arg(month), sqlc.arg(day), sqlc.narg(year), COALESCE(sqlc.narg(kind_id)::bigint, 1))
 RETURNING id, name, month, day, year;
 
 -- name: UpdateOwnedBirthday :one
 UPDATE birthdays
-SET name = sqlc.arg(name), month = sqlc.arg(month), day = sqlc.arg(day), year = sqlc.narg(year), updated_at = now()
+SET name = sqlc.arg(name), month = sqlc.arg(month), day = sqlc.arg(day), year = sqlc.narg(year),
+    kind_id = COALESCE(sqlc.narg(kind_id)::bigint, kind_id), updated_at = now()
 WHERE id = sqlc.arg(birthday_id) AND owner_id = sqlc.arg(owner_id)
 RETURNING id, name, month, day, year;
 
@@ -237,6 +256,74 @@ WHERE id = sqlc.arg(destination_id) AND user_id = sqlc.arg(user_id);
 
 -- name: DeleteOwnDestination :execrows
 DELETE FROM destinations WHERE id = sqlc.arg(destination_id) AND user_id = sqlc.arg(user_id);
+
+-- ---------------------------------------------------------------- kinds (owner-scoped)
+-- Built-ins are user_id NULL (ids 1 Birthday, 2 Anniversary, 3 Other kinds). Other kinds (3) is never listed.
+-- A name clashes when any built-in name (Other kinds included) or one of the caller's customs matches it, case-insensitively.
+
+-- name: ListKinds :many
+SELECT k.id, k.name, (k.user_id IS NULL)::boolean AS built_in, k.tint, k.gift_ideas, k.notes,
+       (SELECT count(*) FROM birthdays b WHERE b.owner_id = sqlc.arg(user_id)::bigint AND b.kind_id = k.id)::bigint AS date_count
+FROM kinds k
+WHERE (k.user_id IS NULL AND k.id <> 3) OR k.user_id = sqlc.arg(user_id)::bigint
+ORDER BY (k.user_id IS NOT NULL), CASE WHEN k.user_id IS NULL THEN k.id END, lower(k.name), k.id;
+
+-- name: GetKind :one
+-- The caller's own custom kinds plus every built-in (Other kinds included; the handler decides what to do with it).
+SELECT k.id, k.name, (k.user_id IS NULL)::boolean AS built_in, k.tint, k.gift_ideas, k.notes,
+       (SELECT count(*) FROM birthdays b WHERE b.owner_id = sqlc.arg(user_id)::bigint AND b.kind_id = k.id)::bigint AS date_count
+FROM kinds k
+WHERE k.id = sqlc.arg(kind_id)::bigint AND (k.user_id IS NULL OR k.user_id = sqlc.arg(user_id)::bigint);
+
+-- name: CountCustomKinds :one
+SELECT count(*)::bigint FROM kinds WHERE user_id = sqlc.arg(user_id)::bigint;
+
+-- name: InsertKind :one
+-- Returns no row when the name clashes (the unique indexes stay as a backstop only).
+INSERT INTO kinds (user_id, name, tint)
+SELECT sqlc.arg(user_id)::bigint, sqlc.arg(name)::varchar, sqlc.arg(tint)::smallint
+WHERE NOT EXISTS (
+  SELECT 1 FROM kinds k
+  WHERE lower(k.name) = lower(sqlc.arg(name)::varchar) AND (k.user_id IS NULL OR k.user_id = sqlc.arg(user_id)::bigint))
+RETURNING id, name, tint, gift_ideas, notes;
+
+-- name: UpdateOwnedKind :one
+-- A null name or tint is left unchanged. Returns no row for a name clash (never the row itself, so a case-only
+-- self-rename succeeds) or when the kind is not the caller's own custom.
+UPDATE kinds
+SET name = COALESCE(sqlc.narg(name)::varchar, name),
+    tint = COALESCE(sqlc.narg(tint)::smallint, tint)
+WHERE id = sqlc.arg(kind_id)::bigint AND user_id = sqlc.arg(user_id)::bigint
+  AND (sqlc.narg(name)::varchar IS NULL OR NOT EXISTS (
+    SELECT 1 FROM kinds k
+    WHERE lower(k.name) = lower(sqlc.narg(name)::varchar) AND (k.user_id IS NULL OR k.user_id = sqlc.arg(user_id)::bigint)
+      AND k.id <> sqlc.arg(kind_id)::bigint))
+RETURNING id, name, tint, gift_ideas, notes;
+
+-- name: DeleteOwnedKind :execrows
+DELETE FROM kinds WHERE id = sqlc.arg(kind_id)::bigint AND user_id = sqlc.arg(user_id)::bigint;
+
+-- name: ReassignKindDates :execrows
+UPDATE birthdays SET kind_id = sqlc.arg(target_kind_id)::bigint
+WHERE owner_id = sqlc.arg(owner_id)::bigint AND kind_id = sqlc.arg(old_kind_id)::bigint;
+
+-- name: CountKindDates :one
+SELECT count(*)::bigint FROM birthdays WHERE owner_id = sqlc.arg(owner_id)::bigint AND kind_id = sqlc.arg(kind_id)::bigint;
+
+-- name: ListViewerAccessForIds :many
+-- Which of the ids the viewer can see (owner, or shared with their email) and whether each is theirs. An id with no
+-- access and an id that does not exist both return no row.
+SELECT b.id, (b.owner_id = sqlc.arg(viewer_id)::bigint)::boolean AS is_mine
+FROM birthdays b
+WHERE b.id = ANY(sqlc.arg(ids)::bigint[])
+  AND (b.owner_id = sqlc.arg(viewer_id)::bigint
+       OR EXISTS (SELECT 1 FROM birthday_shares s WHERE s.birthday_id = b.id AND s.email = sqlc.arg(viewer_email)::text))
+ORDER BY b.id;
+
+-- name: SetOwnedBirthdaysKind :execrows
+-- Counts every matched row, including one already at the target kind.
+UPDATE birthdays SET kind_id = sqlc.arg(target_kind_id)::bigint, updated_at = now()
+WHERE owner_id = sqlc.arg(owner_id)::bigint AND id = ANY(sqlc.arg(ids)::bigint[]);
 
 -- ---------------------------------------------------------------- jobs
 

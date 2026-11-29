@@ -17,6 +17,7 @@ type Birthday struct {
 	Year      pgtype.Int2
 	CreatedAt pgtype.Timestamptz
 	UpdatedAt pgtype.Timestamptz
+	KindID    int64
 }
 
 type BirthdayShare struct {
@@ -49,6 +50,16 @@ type JobRun struct {
 	IdempotencyKey string
 	Job            string
 	DoneAt         pgtype.Timestamptz
+}
+
+type Kind struct {
+	ID        int64
+	UserID    pgtype.Int8
+	Name      string
+	Tint      int16
+	GiftIdeas bool
+	Notes     bool
+	CreatedAt pgtype.Timestamptz
 }
 
 type ReminderSetting struct {

@@ -11,12 +11,39 @@ import (
 	"github.com/jackc/pgx/v5/pgtype"
 )
 
+const countCustomKinds = `-- name: CountCustomKinds :one
+SELECT count(*)::bigint FROM kinds WHERE user_id = $1::bigint
+`
+
+func (q *Queries) CountCustomKinds(ctx context.Context, userID int64) (int64, error) {
+	row := q.db.QueryRow(ctx, countCustomKinds, userID)
+	var column_1 int64
+	err := row.Scan(&column_1)
+	return column_1, err
+}
+
 const countDestinations = `-- name: CountDestinations :one
 SELECT count(*)::bigint FROM destinations WHERE user_id = $1
 `
 
 func (q *Queries) CountDestinations(ctx context.Context, userID int64) (int64, error) {
 	row := q.db.QueryRow(ctx, countDestinations, userID)
+	var column_1 int64
+	err := row.Scan(&column_1)
+	return column_1, err
+}
+
+const countKindDates = `-- name: CountKindDates :one
+SELECT count(*)::bigint FROM birthdays WHERE owner_id = $1::bigint AND kind_id = $2::bigint
+`
+
+type CountKindDatesParams struct {
+	OwnerID int64
+	KindID  int64
+}
+
+func (q *Queries) CountKindDates(ctx context.Context, arg CountKindDatesParams) (int64, error) {
+	row := q.db.QueryRow(ctx, countKindDates, arg.OwnerID, arg.KindID)
 	var column_1 int64
 	err := row.Scan(&column_1)
 	return column_1, err
@@ -150,6 +177,23 @@ func (q *Queries) DeleteOwnedBirthday(ctx context.Context, arg DeleteOwnedBirthd
 	return result.RowsAffected(), nil
 }
 
+const deleteOwnedKind = `-- name: DeleteOwnedKind :execrows
+DELETE FROM kinds WHERE id = $1::bigint AND user_id = $2::bigint
+`
+
+type DeleteOwnedKindParams struct {
+	KindID int64
+	UserID int64
+}
+
+func (q *Queries) DeleteOwnedKind(ctx context.Context, arg DeleteOwnedKindParams) (int64, error) {
+	result, err := q.db.Exec(ctx, deleteOwnedKind, arg.KindID, arg.UserID)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
 const deleteOwnedShare = `-- name: DeleteOwnedShare :execrows
 DELETE FROM birthday_shares s
 USING birthdays b
@@ -244,6 +288,44 @@ func (q *Queries) GetDestinationCounts(ctx context.Context, userID int64) (GetDe
 	row := q.db.QueryRow(ctx, getDestinationCounts, userID)
 	var i GetDestinationCountsRow
 	err := row.Scan(&i.Total, &i.Stale)
+	return i, err
+}
+
+const getKind = `-- name: GetKind :one
+SELECT k.id, k.name, (k.user_id IS NULL)::boolean AS built_in, k.tint, k.gift_ideas, k.notes,
+       (SELECT count(*) FROM birthdays b WHERE b.owner_id = $1::bigint AND b.kind_id = k.id)::bigint AS date_count
+FROM kinds k
+WHERE k.id = $2::bigint AND (k.user_id IS NULL OR k.user_id = $1::bigint)
+`
+
+type GetKindParams struct {
+	UserID int64
+	KindID int64
+}
+
+type GetKindRow struct {
+	ID        int64
+	Name      string
+	BuiltIn   bool
+	Tint      int16
+	GiftIdeas bool
+	Notes     bool
+	DateCount int64
+}
+
+// The caller's own custom kinds plus every built-in (Other kinds included; the handler decides what to do with it).
+func (q *Queries) GetKind(ctx context.Context, arg GetKindParams) (GetKindRow, error) {
+	row := q.db.QueryRow(ctx, getKind, arg.UserID, arg.KindID)
+	var i GetKindRow
+	err := row.Scan(
+		&i.ID,
+		&i.Name,
+		&i.BuiltIn,
+		&i.Tint,
+		&i.GiftIdeas,
+		&i.Notes,
+		&i.DateCount,
+	)
 	return i, err
 }
 
@@ -357,9 +439,16 @@ const getViewerBirthday = `-- name: GetViewerBirthday :one
 SELECT b.id, b.name, b.month, b.day, b.year,
        (b.owner_id = $1)::boolean AS is_mine,
        o.email AS owner_email,
-       COALESCE(rs.offsets, ARRAY[]::smallint[])::smallint[] AS reminder_offsets
+       COALESCE(rs.offsets, ARRAY[]::smallint[])::smallint[] AS reminder_offsets,
+       ek.id AS kind_id, ek.name AS kind_name, (ek.user_id IS NULL)::boolean AS kind_built_in, ek.tint AS kind_tint,
+       sk.name AS owner_kind_name
 FROM birthdays b
 JOIN users o ON o.id = b.owner_id
+JOIN kinds sk ON sk.id = b.kind_id
+LEFT JOIN kinds vk ON vk.user_id = $1::bigint AND lower(vk.name) = lower(sk.name)
+                  AND sk.user_id IS NOT NULL AND b.owner_id <> $1::bigint
+JOIN kinds ek ON ek.id = CASE WHEN b.owner_id = $1::bigint OR sk.user_id IS NULL THEN sk.id
+                              WHEN vk.id IS NOT NULL THEN vk.id ELSE 3 END
 LEFT JOIN reminder_settings rs ON rs.birthday_id = b.id AND rs.user_id = $1
 WHERE b.id = $2
   AND (b.owner_id = $1
@@ -381,6 +470,11 @@ type GetViewerBirthdayRow struct {
 	IsMine          bool
 	OwnerEmail      string
 	ReminderOffsets []int16
+	KindID          int64
+	KindName        string
+	KindBuiltIn     bool
+	KindTint        int16
+	OwnerKindName   string
 }
 
 func (q *Queries) GetViewerBirthday(ctx context.Context, arg GetViewerBirthdayParams) (GetViewerBirthdayRow, error) {
@@ -395,13 +489,18 @@ func (q *Queries) GetViewerBirthday(ctx context.Context, arg GetViewerBirthdayPa
 		&i.IsMine,
 		&i.OwnerEmail,
 		&i.ReminderOffsets,
+		&i.KindID,
+		&i.KindName,
+		&i.KindBuiltIn,
+		&i.KindTint,
+		&i.OwnerKindName,
 	)
 	return i, err
 }
 
 const insertBirthday = `-- name: InsertBirthday :one
-INSERT INTO birthdays (owner_id, name, month, day, year)
-VALUES ($1, $2, $3, $4, $5)
+INSERT INTO birthdays (owner_id, name, month, day, year, kind_id)
+VALUES ($1, $2, $3, $4, $5, COALESCE($6::bigint, 1))
 RETURNING id, name, month, day, year
 `
 
@@ -411,6 +510,7 @@ type InsertBirthdayParams struct {
 	Month   int16
 	Day     int16
 	Year    pgtype.Int2
+	KindID  pgtype.Int8
 }
 
 type InsertBirthdayRow struct {
@@ -428,6 +528,7 @@ func (q *Queries) InsertBirthday(ctx context.Context, arg InsertBirthdayParams) 
 		arg.Month,
 		arg.Day,
 		arg.Year,
+		arg.KindID,
 	)
 	var i InsertBirthdayRow
 	err := row.Scan(
@@ -502,6 +603,43 @@ func (q *Queries) InsertJobRun(ctx context.Context, arg InsertJobRunParams) (int
 		return 0, err
 	}
 	return result.RowsAffected(), nil
+}
+
+const insertKind = `-- name: InsertKind :one
+INSERT INTO kinds (user_id, name, tint)
+SELECT $1::bigint, $2::varchar, $3::smallint
+WHERE NOT EXISTS (
+  SELECT 1 FROM kinds k
+  WHERE lower(k.name) = lower($2::varchar) AND (k.user_id IS NULL OR k.user_id = $1::bigint))
+RETURNING id, name, tint, gift_ideas, notes
+`
+
+type InsertKindParams struct {
+	UserID int64
+	Name   string
+	Tint   int16
+}
+
+type InsertKindRow struct {
+	ID        int64
+	Name      string
+	Tint      int16
+	GiftIdeas bool
+	Notes     bool
+}
+
+// Returns no row when the name clashes (the unique indexes stay as a backstop only).
+func (q *Queries) InsertKind(ctx context.Context, arg InsertKindParams) (InsertKindRow, error) {
+	row := q.db.QueryRow(ctx, insertKind, arg.UserID, arg.Name, arg.Tint)
+	var i InsertKindRow
+	err := row.Scan(
+		&i.ID,
+		&i.Name,
+		&i.Tint,
+		&i.GiftIdeas,
+		&i.Notes,
+	)
+	return i, err
 }
 
 const insertOwnedShare = `-- name: InsertOwnedShare :execrows
@@ -637,6 +775,56 @@ func (q *Queries) ListDestinations(ctx context.Context, userID int64) ([]ListDes
 	return items, nil
 }
 
+const listKinds = `-- name: ListKinds :many
+
+SELECT k.id, k.name, (k.user_id IS NULL)::boolean AS built_in, k.tint, k.gift_ideas, k.notes,
+       (SELECT count(*) FROM birthdays b WHERE b.owner_id = $1::bigint AND b.kind_id = k.id)::bigint AS date_count
+FROM kinds k
+WHERE (k.user_id IS NULL AND k.id <> 3) OR k.user_id = $1::bigint
+ORDER BY (k.user_id IS NOT NULL), CASE WHEN k.user_id IS NULL THEN k.id END, lower(k.name), k.id
+`
+
+type ListKindsRow struct {
+	ID        int64
+	Name      string
+	BuiltIn   bool
+	Tint      int16
+	GiftIdeas bool
+	Notes     bool
+	DateCount int64
+}
+
+// ---------------------------------------------------------------- kinds (owner-scoped)
+// Built-ins are user_id NULL (ids 1 Birthday, 2 Anniversary, 3 Other kinds). Other kinds (3) is never listed.
+// A name clashes when any built-in name (Other kinds included) or one of the caller's customs matches it, case-insensitively.
+func (q *Queries) ListKinds(ctx context.Context, userID int64) ([]ListKindsRow, error) {
+	rows, err := q.db.Query(ctx, listKinds, userID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListKindsRow
+	for rows.Next() {
+		var i ListKindsRow
+		if err := rows.Scan(
+			&i.ID,
+			&i.Name,
+			&i.BuiltIn,
+			&i.Tint,
+			&i.GiftIdeas,
+			&i.Notes,
+			&i.DateCount,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const listOwnedShares = `-- name: ListOwnedShares :many
 
 SELECT s.email
@@ -754,14 +942,63 @@ func (q *Queries) ListRemindersSentSince(ctx context.Context, since pgtype.Date)
 	return items, nil
 }
 
+const listViewerAccessForIds = `-- name: ListViewerAccessForIds :many
+SELECT b.id, (b.owner_id = $1::bigint)::boolean AS is_mine
+FROM birthdays b
+WHERE b.id = ANY($2::bigint[])
+  AND (b.owner_id = $1::bigint
+       OR EXISTS (SELECT 1 FROM birthday_shares s WHERE s.birthday_id = b.id AND s.email = $3::text))
+ORDER BY b.id
+`
+
+type ListViewerAccessForIdsParams struct {
+	ViewerID    int64
+	Ids         []int64
+	ViewerEmail string
+}
+
+type ListViewerAccessForIdsRow struct {
+	ID     int64
+	IsMine bool
+}
+
+// Which of the ids the viewer can see (owner, or shared with their email) and whether each is theirs. An id with no
+// access and an id that does not exist both return no row.
+func (q *Queries) ListViewerAccessForIds(ctx context.Context, arg ListViewerAccessForIdsParams) ([]ListViewerAccessForIdsRow, error) {
+	rows, err := q.db.Query(ctx, listViewerAccessForIds, arg.ViewerID, arg.Ids, arg.ViewerEmail)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListViewerAccessForIdsRow
+	for rows.Next() {
+		var i ListViewerAccessForIdsRow
+		if err := rows.Scan(&i.ID, &i.IsMine); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const listViewerBirthdays = `-- name: ListViewerBirthdays :many
 
 SELECT b.id, b.name, b.month, b.day, b.year,
        (b.owner_id = $1)::boolean AS is_mine,
        o.email AS owner_email,
-       COALESCE(rs.offsets, ARRAY[]::smallint[])::smallint[] AS reminder_offsets
+       COALESCE(rs.offsets, ARRAY[]::smallint[])::smallint[] AS reminder_offsets,
+       ek.id AS kind_id, ek.name AS kind_name, (ek.user_id IS NULL)::boolean AS kind_built_in, ek.tint AS kind_tint,
+       sk.name AS owner_kind_name
 FROM birthdays b
 JOIN users o ON o.id = b.owner_id
+JOIN kinds sk ON sk.id = b.kind_id
+LEFT JOIN kinds vk ON vk.user_id = $1::bigint AND lower(vk.name) = lower(sk.name)
+                  AND sk.user_id IS NOT NULL AND b.owner_id <> $1::bigint
+JOIN kinds ek ON ek.id = CASE WHEN b.owner_id = $1::bigint OR sk.user_id IS NULL THEN sk.id
+                              WHEN vk.id IS NOT NULL THEN vk.id ELSE 3 END
 LEFT JOIN reminder_settings rs ON rs.birthday_id = b.id AND rs.user_id = $1
 WHERE b.owner_id = $1
    OR EXISTS (SELECT 1 FROM birthday_shares s WHERE s.birthday_id = b.id AND s.email = $2)
@@ -782,9 +1019,18 @@ type ListViewerBirthdaysRow struct {
 	IsMine          bool
 	OwnerEmail      string
 	ReminderOffsets []int16
+	KindID          int64
+	KindName        string
+	KindBuiltIn     bool
+	KindTint        int16
+	OwnerKindName   string
 }
 
 // ---------------------------------------------------------------- birthdays (viewer-scoped)
+// Viewer-effective kind (ListViewerBirthdays and GetViewerBirthday share the same joins and column list): sk is the
+// stored kind. The owner sees sk; another viewer sees sk when it is a built-in, else their own custom kind with the
+// same name (case-insensitive, vk), else Other kinds (3). owner_kind_name is the stored kind's name (the handler blanks
+// it for the owner).
 func (q *Queries) ListViewerBirthdays(ctx context.Context, arg ListViewerBirthdaysParams) ([]ListViewerBirthdaysRow, error) {
 	rows, err := q.db.Query(ctx, listViewerBirthdays, arg.ViewerID, arg.ViewerEmail)
 	if err != nil {
@@ -803,6 +1049,11 @@ func (q *Queries) ListViewerBirthdays(ctx context.Context, arg ListViewerBirthda
 			&i.IsMine,
 			&i.OwnerEmail,
 			&i.ReminderOffsets,
+			&i.KindID,
+			&i.KindName,
+			&i.KindBuiltIn,
+			&i.KindTint,
+			&i.OwnerKindName,
 		); err != nil {
 			return nil, err
 		}
@@ -921,6 +1172,25 @@ func (q *Queries) LockUserNtfy(ctx context.Context, userID int64) error {
 	return err
 }
 
+const reassignKindDates = `-- name: ReassignKindDates :execrows
+UPDATE birthdays SET kind_id = $1::bigint
+WHERE owner_id = $2::bigint AND kind_id = $3::bigint
+`
+
+type ReassignKindDatesParams struct {
+	TargetKindID int64
+	OwnerID      int64
+	OldKindID    int64
+}
+
+func (q *Queries) ReassignKindDates(ctx context.Context, arg ReassignKindDatesParams) (int64, error) {
+	result, err := q.db.Exec(ctx, reassignKindDates, arg.TargetKindID, arg.OwnerID, arg.OldKindID)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
 const searchUsersByEmailPrefix = `-- name: SearchUsersByEmailPrefix :many
 SELECT u.email FROM users u
 WHERE u.email ~>=~ $1::text
@@ -1000,6 +1270,26 @@ func (q *Queries) SetOwnDestinationStale(ctx context.Context, arg SetOwnDestinat
 	return result.RowsAffected(), nil
 }
 
+const setOwnedBirthdaysKind = `-- name: SetOwnedBirthdaysKind :execrows
+UPDATE birthdays SET kind_id = $1::bigint, updated_at = now()
+WHERE owner_id = $2::bigint AND id = ANY($3::bigint[])
+`
+
+type SetOwnedBirthdaysKindParams struct {
+	TargetKindID int64
+	OwnerID      int64
+	Ids          []int64
+}
+
+// Counts every matched row, including one already at the target kind.
+func (q *Queries) SetOwnedBirthdaysKind(ctx context.Context, arg SetOwnedBirthdaysKindParams) (int64, error) {
+	result, err := q.db.Exec(ctx, setOwnedBirthdaysKind, arg.TargetKindID, arg.OwnerID, arg.Ids)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
 const updateOwnGiftShared = `-- name: UpdateOwnGiftShared :one
 UPDATE gift_ideas
 SET shared = $1
@@ -1028,8 +1318,9 @@ func (q *Queries) UpdateOwnGiftShared(ctx context.Context, arg UpdateOwnGiftShar
 
 const updateOwnedBirthday = `-- name: UpdateOwnedBirthday :one
 UPDATE birthdays
-SET name = $1, month = $2, day = $3, year = $4, updated_at = now()
-WHERE id = $5 AND owner_id = $6
+SET name = $1, month = $2, day = $3, year = $4,
+    kind_id = COALESCE($5::bigint, kind_id), updated_at = now()
+WHERE id = $6 AND owner_id = $7
 RETURNING id, name, month, day, year
 `
 
@@ -1038,6 +1329,7 @@ type UpdateOwnedBirthdayParams struct {
 	Month      int16
 	Day        int16
 	Year       pgtype.Int2
+	KindID     pgtype.Int8
 	BirthdayID int64
 	OwnerID    int64
 }
@@ -1056,6 +1348,7 @@ func (q *Queries) UpdateOwnedBirthday(ctx context.Context, arg UpdateOwnedBirthd
 		arg.Month,
 		arg.Day,
 		arg.Year,
+		arg.KindID,
 		arg.BirthdayID,
 		arg.OwnerID,
 	)
@@ -1066,6 +1359,53 @@ func (q *Queries) UpdateOwnedBirthday(ctx context.Context, arg UpdateOwnedBirthd
 		&i.Month,
 		&i.Day,
 		&i.Year,
+	)
+	return i, err
+}
+
+const updateOwnedKind = `-- name: UpdateOwnedKind :one
+UPDATE kinds
+SET name = COALESCE($1::varchar, name),
+    tint = COALESCE($2::smallint, tint)
+WHERE id = $3::bigint AND user_id = $4::bigint
+  AND ($1::varchar IS NULL OR NOT EXISTS (
+    SELECT 1 FROM kinds k
+    WHERE lower(k.name) = lower($1::varchar) AND (k.user_id IS NULL OR k.user_id = $4::bigint)
+      AND k.id <> $3::bigint))
+RETURNING id, name, tint, gift_ideas, notes
+`
+
+type UpdateOwnedKindParams struct {
+	Name   pgtype.Text
+	Tint   pgtype.Int2
+	KindID int64
+	UserID int64
+}
+
+type UpdateOwnedKindRow struct {
+	ID        int64
+	Name      string
+	Tint      int16
+	GiftIdeas bool
+	Notes     bool
+}
+
+// A null name or tint is left unchanged. Returns no row for a name clash (never the row itself, so a case-only
+// self-rename succeeds) or when the kind is not the caller's own custom.
+func (q *Queries) UpdateOwnedKind(ctx context.Context, arg UpdateOwnedKindParams) (UpdateOwnedKindRow, error) {
+	row := q.db.QueryRow(ctx, updateOwnedKind,
+		arg.Name,
+		arg.Tint,
+		arg.KindID,
+		arg.UserID,
+	)
+	var i UpdateOwnedKindRow
+	err := row.Scan(
+		&i.ID,
+		&i.Name,
+		&i.Tint,
+		&i.GiftIdeas,
+		&i.Notes,
 	)
 	return i, err
 }

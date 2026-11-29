@@ -11,7 +11,9 @@ import (
 )
 
 type Querier interface {
+	CountCustomKinds(ctx context.Context, userID int64) (int64, error)
 	CountDestinations(ctx context.Context, userID int64) (int64, error)
+	CountKindDates(ctx context.Context, arg CountKindDatesParams) (int64, error)
 	CountOwnedBirthdays(ctx context.Context, ownerID int64) (int64, error)
 	CountViewerGifts(ctx context.Context, arg CountViewerGiftsParams) (int64, error)
 	DeleteOwnDestination(ctx context.Context, arg DeleteOwnDestinationParams) (int64, error)
@@ -21,11 +23,14 @@ type Querier interface {
 	// A recipient removing the birthday from their own list: their share row, then their own reminders and gifts.
 	DeleteOwnShare(ctx context.Context, arg DeleteOwnShareParams) (int64, error)
 	DeleteOwnedBirthday(ctx context.Context, arg DeleteOwnedBirthdayParams) (int64, error)
+	DeleteOwnedKind(ctx context.Context, arg DeleteOwnedKindParams) (int64, error)
 	DeleteOwnedShare(ctx context.Context, arg DeleteOwnedShareParams) (int64, error)
 	DeleteSharedPersonGifts(ctx context.Context, arg DeleteSharedPersonGiftsParams) error
 	DeleteSharedPersonReminders(ctx context.Context, arg DeleteSharedPersonRemindersParams) error
 	DeleteViewerReminder(ctx context.Context, arg DeleteViewerReminderParams) (int64, error)
 	GetDestinationCounts(ctx context.Context, userID int64) (GetDestinationCountsRow, error)
+	// The caller's own custom kinds plus every built-in (Other kinds included; the handler decides what to do with it).
+	GetKind(ctx context.Context, arg GetKindParams) (GetKindRow, error)
 	GetNtfyUser(ctx context.Context, userID int64) (pgtype.Text, error)
 	GetOwnDestination(ctx context.Context, arg GetOwnDestinationParams) (GetOwnDestinationRow, error)
 	// The birthday an idea hangs off, for its author only; the handler then re-checks the author can still see that birthday.
@@ -37,17 +42,30 @@ type Querier interface {
 	InsertDestination(ctx context.Context, arg InsertDestinationParams) (InsertDestinationRow, error)
 	// ---------------------------------------------------------------- jobs
 	InsertJobRun(ctx context.Context, arg InsertJobRunParams) (int64, error)
+	// Returns no row when the name clashes (the unique indexes stay as a backstop only).
+	InsertKind(ctx context.Context, arg InsertKindParams) (InsertKindRow, error)
 	InsertOwnedShare(ctx context.Context, arg InsertOwnedShareParams) (int64, error)
 	InsertReminderSent(ctx context.Context, arg InsertReminderSentParams) (int64, error)
 	InsertViewerGift(ctx context.Context, arg InsertViewerGiftParams) (InsertViewerGiftRow, error)
 	// ---------------------------------------------------------------- notification destinations (owner-scoped)
 	ListDestinations(ctx context.Context, userID int64) ([]ListDestinationsRow, error)
+	// ---------------------------------------------------------------- kinds (owner-scoped)
+	// Built-ins are user_id NULL (ids 1 Birthday, 2 Anniversary, 3 Other kinds). Other kinds (3) is never listed.
+	// A name clashes when any built-in name (Other kinds included) or one of the caller's customs matches it, case-insensitively.
+	ListKinds(ctx context.Context, userID int64) ([]ListKindsRow, error)
 	// ---------------------------------------------------------------- shares (owner-scoped, except the recipient's own removal)
 	ListOwnedShares(ctx context.Context, arg ListOwnedSharesParams) ([]string, error)
 	// Every reminder setting with the birthday's date; the scan applies the date rules in Go.
 	ListReminderCandidates(ctx context.Context) ([]ListReminderCandidatesRow, error)
 	ListRemindersSentSince(ctx context.Context, since pgtype.Date) ([]ListRemindersSentSinceRow, error)
+	// Which of the ids the viewer can see (owner, or shared with their email) and whether each is theirs. An id with no
+	// access and an id that does not exist both return no row.
+	ListViewerAccessForIds(ctx context.Context, arg ListViewerAccessForIdsParams) ([]ListViewerAccessForIdsRow, error)
 	// ---------------------------------------------------------------- birthdays (viewer-scoped)
+	// Viewer-effective kind (ListViewerBirthdays and GetViewerBirthday share the same joins and column list): sk is the
+	// stored kind. The owner sees sk; another viewer sees sk when it is a built-in, else their own custom kind with the
+	// same name (case-insensitive, vk), else Other kinds (3). owner_kind_name is the stored kind's name (the handler blanks
+	// it for the owner).
 	ListViewerBirthdays(ctx context.Context, arg ListViewerBirthdaysParams) ([]ListViewerBirthdaysRow, error)
 	// ---------------------------------------------------------------- gift ideas (viewer-scoped)
 	// The viewer's own ideas plus the shared ideas of other people, on a birthday the viewer can see.
@@ -61,13 +79,19 @@ type Querier interface {
 	// Per-user transaction-scoped advisory lock taken first in the ntfy provisioning transaction, so two concurrent first
 	// calls provision once (the second waits, then sees the stored id).
 	LockUserNtfy(ctx context.Context, userID int64) error
+	ReassignKindDates(ctx context.Context, arg ReassignKindDatesParams) (int64, error)
 	// Prefix search as a range (the ~>=~ / ~<~ operators use the text_pattern_ops index users_email_prefix_idx under any
 	// collation; there is no LIKE, so no escaping). COLLATE "C" keeps that index in the plan and gives byte order.
 	SearchUsersByEmailPrefix(ctx context.Context, arg SearchUsersByEmailPrefixParams) ([]string, error)
 	SetNtfyUser(ctx context.Context, arg SetNtfyUserParams) error
 	SetOwnDestinationStale(ctx context.Context, arg SetOwnDestinationStaleParams) (int64, error)
+	// Counts every matched row, including one already at the target kind.
+	SetOwnedBirthdaysKind(ctx context.Context, arg SetOwnedBirthdaysKindParams) (int64, error)
 	UpdateOwnGiftShared(ctx context.Context, arg UpdateOwnGiftSharedParams) (UpdateOwnGiftSharedRow, error)
 	UpdateOwnedBirthday(ctx context.Context, arg UpdateOwnedBirthdayParams) (UpdateOwnedBirthdayRow, error)
+	// A null name or tint is left unchanged. Returns no row for a name clash (never the row itself, so a case-only
+	// self-rename succeeds) or when the kind is not the caller's own custom.
+	UpdateOwnedKind(ctx context.Context, arg UpdateOwnedKindParams) (UpdateOwnedKindRow, error)
 	UpdateSettings(ctx context.Context, arg UpdateSettingsParams) (User, error)
 	// Access rule, used by every viewer-scoped query: a viewer sees birthday B iff B.owner_id = viewer id, or a
 	// birthday_shares row (B.id, viewer email) exists. No query takes a birthday id without the viewer. The viewer email is
