@@ -73,6 +73,8 @@ type fakeStore struct {
 	lockLog              *[]string // "lock-user:<id>" / "lock-shared:<id>" in call order (nil = not recording)
 	onLockShared         *lockHook // one-shot: runs in LockBirthdayShared before its existence check
 
+	inTx                        bool  // set on the transaction copy
+	rereadGone                  bool  // GetViewerBirthday inside a transaction finds no row (the date vanished before the re-read)
 	failUpsertOverride          error // UpsertKindOverride returns this when set
 	failDeleteOverride          error // DeleteKindOverride returns this when set
 	failRepointOverrides        error // RepointKindOverrides returns this when set
@@ -141,7 +143,7 @@ func (s *fakeStore) InTx(_ context.Context, fn func(db.Querier) error) error {
 		failDeleteKindRoute: s.failDeleteKindRoute, failDeleteKindRoutesForKind: s.failDeleteKindRoutesForKind,
 		failListKindRoutes: s.failListKindRoutes, failUpsertDateRoute: s.failUpsertDateRoute,
 		failDeleteDateRoute: s.failDeleteDateRoute, failListDateRoutes: s.failListDateRoutes,
-		failCountDests: s.failCountDests, failListOwnTopics: s.failListOwnTopics}
+		failCountDests: s.failCountDests, failListOwnTopics: s.failListOwnTopics, inTx: true, rereadGone: s.rereadGone}
 	s.logCall("tx-begin")
 	defer s.logCall("tx-end")
 	for k, v := range s.users {

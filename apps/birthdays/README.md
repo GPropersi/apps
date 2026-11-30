@@ -68,8 +68,20 @@ Every date has a kind (Birthday, Anniversary or a custom one). Naming: the route
 - `DELETE /api/kinds/{id}` answers `204`. The body `{"target_kind_id": N}` moves that kind's dates to the target
   (Birthday, Anniversary or one of the caller's own custom kinds; never Other kinds or the kind itself). It is required
   only when the kind still has dates; otherwise `400 invalid_kind_target`.
-- `POST /api/birthdays/kind` with `{"ids": [...], "kind_id": N}` moves many of the caller's own dates to one kind, all
-  or nothing (at most 500 ids). This route has its own 16 KiB body cap; every other write keeps 4 KiB.
+  The delete also cleans up the caller's re-files and kind rules for that kind: with a target the re-files follow it,
+  without one they are removed, and the kind rules are removed either way (a refused delete changes none of them).
+- `POST /api/birthdays/kind` with `{"ids": [...], "kind_id": N}` moves many dates to one kind, all or nothing (at most
+  500 ids): an owned date's stored kind changes, a date shared with the caller gets their own re-file (the owner's
+  kind never moves). An invisible id is `404 not_found`, a bad target `400 invalid_kind_target` (checked first). This
+  route has its own 16 KiB body cap; every other write keeps 4 KiB.
+- `PUT /api/birthdays/{id}/kind` with `{"kind_id": N}` re-files one date and answers `200 {"birthday": ...}`: for the
+  owner it sets the stored kind, for a recipient it sets their own re-file. `DELETE /api/birthdays/{id}/kind` clears
+  the re-file (`204`, also when none exists). Errors: `404 not_found` (bad id or a date the caller cannot view; also a
+  date that vanished mid-write), `400 invalid_kind_target` (missing, null or non-integer `kind_id`, or Other kinds),
+  `404 kind_not_found` (a missing or foreign custom kind). A malformed body is `400` before the visibility `404`.
+- Every date response carries `kind_source`: `owner` (the caller owns it), `refiled` (the caller re-filed it) or
+  `default` (built-in identity, name-match or Other kinds). A recipient losing the share (unshare or self-remove) also
+  loses their re-file and date rule.
 - New error codes: `404 kind_not_found` (a missing or foreign id in a `/api/kinds/{id}` path), `400
   invalid_kind_target` (a missing, foreign or forbidden kind used as a target: create/PUT `kind_id`, bulk `kind_id`,
   delete `target_kind_id`), `403 builtin_kind_immutable`, `409 too_many_kinds`, `409 duplicate_kind`, `400

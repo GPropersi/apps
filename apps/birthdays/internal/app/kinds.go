@@ -301,6 +301,18 @@ func deleteKind(ctx context.Context, q db.Querier, userID, id int64, target *int
 			return 0, err
 		}
 	}
+	// The kind's re-files follow the reassign target, or go with the kind when there is none; its kind rules go either
+	// way. Both reference the kind with NO ACTION, so they must go before the delete. Runs only after every refusal.
+	if target != nil {
+		if err := q.RepointKindOverrides(ctx, db.RepointKindOverridesParams{ToKind: *target, UserID: userID, FromKind: id}); err != nil {
+			return 0, err
+		}
+	} else if err := q.DeleteKindOverridesForKind(ctx, db.DeleteKindOverridesForKindParams{UserID: userID, KindID: id}); err != nil {
+		return 0, err
+	}
+	if err := q.DeleteKindRoutesForKind(ctx, db.DeleteKindRoutesForKindParams{UserID: userID, KindID: id}); err != nil {
+		return 0, err
+	}
 	rows, err := q.DeleteOwnedKind(ctx, db.DeleteOwnedKindParams{KindID: id, UserID: userID})
 	if err != nil {
 		return 0, err
@@ -345,12 +357,45 @@ const (
 	bulkOK bulkResult = iota
 	bulkBadTarget
 	bulkNotFound
-	bulkNotOwner
 )
 
-// handleBulkSetKind moves many of the caller's own dates to one kind, all or nothing. The check order is fixed:
-// body shape (empty), count (too_many_ids), target shape (invalid_kind_target), then, in one transaction, target
-// validity and id classification (404 wins over 403).
+// classifyBulkIDs splits the (sorted, deduplicated) ids into the viewer's own dates, dates shared with them and ids
+// they cannot see (missing, or no access). Zero and negative ids never reach the query: they classify as not visible.
+func classifyBulkIDs(ctx context.Context, q db.Querier, v viewer, ids []int64) (owned, shared, missing []int64, err error) {
+	positive := make([]int64, 0, len(ids))
+	for _, id := range ids {
+		if id > 0 {
+			positive = append(positive, id)
+		}
+	}
+	access := map[int64]bool{} // visible id -> is mine
+	if len(positive) > 0 {
+		rows, err := q.ListViewerAccessForIds(ctx, db.ListViewerAccessForIdsParams{ViewerID: v.user.ID, Ids: positive, ViewerEmail: v.email})
+		if err != nil {
+			return nil, nil, nil, err
+		}
+		for _, row := range rows {
+			access[row.ID] = row.IsMine
+		}
+	}
+	for _, id := range ids {
+		mine, visible := access[id]
+		switch {
+		case !visible:
+			missing = append(missing, id)
+		case mine:
+			owned = append(owned, id)
+		default:
+			shared = append(shared, id)
+		}
+	}
+	return owned, shared, missing, nil
+}
+
+// handleBulkSetKind moves many dates to one kind, all or nothing: an owned date's stored kind, a shared date's
+// per-viewer re-file. The check order is fixed: body shape (empty), count (too_many_ids), target shape and validity
+// (invalid_kind_target), invisible ids (not_found), all decided before any lock; then, in one transaction, the shared
+// locks in ascending id order, LockUser, and the same checks again under the locks.
 func (s *Server) handleBulkSetKind(w http.ResponseWriter, r *http.Request) {
 	v, ok := s.ensureUser(w, r)
 	if !ok {
@@ -386,60 +431,69 @@ func (s *Server) handleBulkSetKind(w http.ResponseWriter, r *http.Request) {
 	slices.Sort(ids)
 	ids = slices.Compact(ids)
 
+	// (1) Unlocked pre-check, so the 400 and the invisible-id 404 are decided before any lock (400 first, as in Step 3).
+	ctx := r.Context()
+	if _, valid, err := validKindTarget(ctx, s.Store, v.user.ID, *target); err != nil {
+		s.internal(w, r, "bulk change kind", err)
+		return
+	} else if !valid {
+		writeError(w, http.StatusBadRequest, "invalid_kind_target")
+		return
+	}
+	_, shared, missing, err := classifyBulkIDs(ctx, s.Store, v, ids)
+	if err != nil {
+		s.internal(w, r, "bulk change kind", err)
+		return
+	}
+	if len(missing) > 0 {
+		writeError(w, http.StatusNotFound, "not_found")
+		return
+	}
+
 	res := bulkOK
-	err := s.Tx.InTx(r.Context(), func(q db.Querier) error {
-		ctx := r.Context()
+	err = s.Tx.InTx(ctx, func(q db.Querier) error {
+		// (2) each shared date's lock in ascending id order (ids is sorted), then (3) LockUser: the recipient order.
+		for _, id := range shared {
+			if _, err := q.LockBirthdayShared(ctx, id); err != nil {
+				if errors.Is(err, pgx.ErrNoRows) {
+					res = bulkNotFound
+					return errBulkRolledBack
+				}
+				return err
+			}
+		}
 		if _, err := q.LockUser(ctx, v.user.ID); err != nil {
 			return err
 		}
+		// (4) re-check the target and re-classify under the locks.
 		if _, valid, err := validKindTarget(ctx, q, v.user.ID, *target); err != nil {
 			return err
 		} else if !valid {
 			res = bulkBadTarget
 			return errBulkRolledBack
 		}
-		// Zero and negative ids never reach the query: they classify as not visible.
-		positive := make([]int64, 0, len(ids))
-		for _, id := range ids {
-			if id > 0 {
-				positive = append(positive, id)
-			}
-		}
-		access := map[int64]bool{} // visible id -> is mine
-		if len(positive) > 0 {
-			rows, err := q.ListViewerAccessForIds(ctx, db.ListViewerAccessForIdsParams{ViewerID: v.user.ID, Ids: positive, ViewerEmail: v.email})
-			if err != nil {
-				return err
-			}
-			for _, row := range rows {
-				access[row.ID] = row.IsMine
-			}
-		}
-		missing, shared := false, false
-		for _, id := range ids {
-			mine, visible := access[id]
-			switch {
-			case !visible:
-				missing = true
-			case !mine:
-				shared = true
-			}
-		}
-		if missing { // 404 wins over 403
-			res = bulkNotFound
-			return errBulkRolledBack
-		}
-		if shared {
-			res = bulkNotOwner
-			return errBulkRolledBack
-		}
-		n, err := q.SetOwnedBirthdaysKind(ctx, db.SetOwnedBirthdaysKindParams{TargetKindID: *target, OwnerID: v.user.ID, Ids: ids})
+		owned, shared, missing, err := classifyBulkIDs(ctx, q, v, ids)
 		if err != nil {
 			return err
 		}
-		if n != int64(len(ids)) { // a date deleted since the classify step (delete takes no LockUser)
+		if len(missing) > 0 { // deleted or unshared since the pre-check
 			res = bulkNotFound
 			return errBulkRolledBack
+		}
+		if len(owned) > 0 {
+			n, err := q.SetOwnedBirthdaysKind(ctx, db.SetOwnedBirthdaysKindParams{TargetKindID: *target, OwnerID: v.user.ID, Ids: owned})
+			if err != nil {
+				return err
+			}
+			if n != int64(len(owned)) { // a date deleted since the classify step (delete takes no LockUser)
+				res = bulkNotFound
+				return errBulkRolledBack
+			}
+		}
+		for _, id := range shared {
+			if err := q.UpsertKindOverride(ctx, db.UpsertKindOverrideParams{UserID: v.user.ID, BirthdayID: id, KindID: *target}); err != nil {
+				return err
+			}
 		}
 		return nil
 	})
@@ -448,8 +502,6 @@ func (s *Server) handleBulkSetKind(w http.ResponseWriter, r *http.Request) {
 		switch res {
 		case bulkBadTarget:
 			writeError(w, http.StatusBadRequest, "invalid_kind_target")
-		case bulkNotOwner:
-			writeError(w, http.StatusForbidden, "not_owner")
 		default: // fail closed: anything else is the not-found answer
 			writeError(w, http.StatusNotFound, "not_found")
 		}
@@ -458,6 +510,137 @@ func (s *Server) handleBulkSetKind(w http.ResponseWriter, r *http.Request) {
 	default:
 		w.WriteHeader(http.StatusNoContent)
 	}
+}
+
+// handlePutBirthdayKind re-files one date into one of the caller's kinds: an owner changes the stored kind, a recipient
+// gets a per-viewer override. Check order: path id (404 not_found), body shape (400 invalid_kind_target), visibility
+// (404 not_found), then in one transaction the per-role locks, the target (400 for Other kinds, 404 kind_not_found for a
+// missing or foreign custom kind) and the write. A date that vanished at any step is 404 not_found.
+func (s *Server) handlePutBirthdayKind(w http.ResponseWriter, r *http.Request) {
+	v, ok := s.ensureUser(w, r)
+	if !ok {
+		return
+	}
+	id, ok := pathID(r)
+	if !ok {
+		writeError(w, http.StatusNotFound, "not_found")
+		return
+	}
+	raw, tooLarge := readBody(r)
+	if tooLarge {
+		writeError(w, http.StatusRequestEntityTooLarge, "too_large")
+		return
+	}
+	var in struct {
+		KindID json.RawMessage `json:"kind_id"`
+	}
+	if err := json.Unmarshal(raw, &in); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid_kind_target")
+		return
+	}
+	target, ok := interpretKindID(in.KindID)
+	if !ok || target == nil {
+		writeError(w, http.StatusBadRequest, "invalid_kind_target")
+		return
+	}
+	cur, ok := s.viewerBirthday(w, r, v, id)
+	if !ok {
+		return
+	}
+	ctx := r.Context()
+	var out birthdayJSON
+	var gone, badTarget, kindMissing bool
+	err := s.Tx.InTx(ctx, func(q db.Querier) error {
+		if cur.IsMine {
+			if _, err := q.LockUser(ctx, v.user.ID); err != nil { // as handlePutBirthday: no birthday lock for the owner
+				return err
+			}
+		} else {
+			// Recipient order birthday -> user, then the visibility re-check: an unshare racing this write wins.
+			if _, err := q.LockBirthdayShared(ctx, id); err != nil {
+				if errors.Is(err, pgx.ErrNoRows) {
+					gone = true
+					return nil
+				}
+				return err
+			}
+			if _, err := q.LockUser(ctx, v.user.ID); err != nil {
+				return err
+			}
+			if _, err := q.GetViewerBirthday(ctx, db.GetViewerBirthdayParams{ViewerID: v.user.ID, BirthdayID: id, ViewerEmail: v.email}); err != nil {
+				if errors.Is(err, pgx.ErrNoRows) {
+					gone = true
+					return nil
+				}
+				return err
+			}
+		}
+		if _, valid, err := validKindTarget(ctx, q, v.user.ID, *target); err != nil {
+			return err
+		} else if !valid {
+			if *target == kindOtherID {
+				badTarget = true
+			} else {
+				kindMissing = true
+			}
+			return nil
+		}
+		if cur.IsMine {
+			n, err := q.SetOwnedBirthdaysKind(ctx, db.SetOwnedBirthdaysKindParams{TargetKindID: *target, OwnerID: v.user.ID, Ids: []int64{id}})
+			if err != nil {
+				return err
+			}
+			if n == 0 {
+				gone = true
+				return nil
+			}
+		} else if err := q.UpsertKindOverride(ctx, db.UpsertKindOverrideParams{UserID: v.user.ID, BirthdayID: id, KindID: *target}); err != nil {
+			return err
+		}
+		row, err := q.GetViewerBirthday(ctx, db.GetViewerBirthdayParams{ViewerID: v.user.ID, BirthdayID: id, ViewerEmail: v.email})
+		if errors.Is(err, pgx.ErrNoRows) {
+			gone = true
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		out = birthdayFromViewerRow(row)
+		return nil
+	})
+	switch {
+	case err != nil:
+		s.internal(w, r, "re-file birthday", err)
+	case gone:
+		writeError(w, http.StatusNotFound, "not_found")
+	case badTarget:
+		writeError(w, http.StatusBadRequest, "invalid_kind_target")
+	case kindMissing:
+		writeError(w, http.StatusNotFound, "kind_not_found")
+	default:
+		writeJSON(w, http.StatusOK, map[string]any{"birthday": out})
+	}
+}
+
+// handleDeleteBirthdayKind clears the caller's re-file of one date: 204 whether or not one exists (an owner never has one).
+func (s *Server) handleDeleteBirthdayKind(w http.ResponseWriter, r *http.Request) {
+	v, ok := s.ensureUser(w, r)
+	if !ok {
+		return
+	}
+	id, ok := pathID(r)
+	if !ok {
+		writeError(w, http.StatusNotFound, "not_found")
+		return
+	}
+	if _, ok := s.viewerBirthday(w, r, v, id); !ok {
+		return
+	}
+	if err := s.Store.DeleteKindOverride(r.Context(), db.DeleteKindOverrideParams{UserID: v.user.ID, BirthdayID: id}); err != nil {
+		s.internal(w, r, "clear re-file", err)
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
 }
 
 func (s *Server) handleDeleteKind(w http.ResponseWriter, r *http.Request) {

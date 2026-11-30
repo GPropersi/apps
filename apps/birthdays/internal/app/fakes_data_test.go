@@ -300,7 +300,7 @@ func (s *fakeStore) ListViewerBirthdays(_ context.Context, a db.ListViewerBirthd
 
 func (s *fakeStore) GetViewerBirthday(_ context.Context, a db.GetViewerBirthdayParams) (db.GetViewerBirthdayRow, error) {
 	b, ok := s.birthdayByID(a.BirthdayID)
-	if !ok || !s.canSee(b, a.ViewerID, a.ViewerEmail) {
+	if !ok || !s.canSee(b, a.ViewerID, a.ViewerEmail) || (s.inTx && s.rereadGone) {
 		return db.GetViewerBirthdayRow{}, pgx.ErrNoRows
 	}
 	return s.viewerRow(b, a.ViewerID), nil

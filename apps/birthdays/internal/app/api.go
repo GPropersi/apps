@@ -72,6 +72,9 @@ type birthdayJSON struct {
 	// recipient and empty for the owner: the only owner-derived kind field a recipient sees.
 	Kind          dateKindJSON `json:"kind"`
 	OwnerKindName string       `json:"owner_kind_name"`
+	// KindSource says where Kind came from: "owner" (the viewer owns the date), "refiled" (the viewer re-filed it) or
+	// "default" (built-in identity, name-match or Other kinds).
+	KindSource string `json:"kind_source"`
 }
 
 // dateKindJSON is the kind object on a date response.
@@ -459,7 +462,7 @@ func (s *Server) handleListBirthdays(w http.ResponseWriter, r *http.Request) {
 		out = append(out, birthdayJSON{ID: b.ID, Name: b.Name, Month: b.Month, Day: b.Day, Year: yearPtr(b.Year),
 			IsMine: b.IsMine, OwnerEmail: b.OwnerEmail, ReminderOffsets: nonNil(b.ReminderOffsets), Yearly: b.Yearly,
 			Kind:          dateKindJSON{ID: b.KindID, Name: b.KindName, BuiltIn: b.KindBuiltIn, Tint: b.KindTint},
-			OwnerKindName: ownerKindName(b.IsMine, b.OwnerKindName)})
+			OwnerKindName: ownerKindName(b.IsMine, b.OwnerKindName), KindSource: b.KindSource})
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"birthdays": out})
 }
@@ -545,7 +548,7 @@ func (s *Server) handleCreateBirthday(w http.ResponseWriter, r *http.Request) {
 		}
 		out = birthdayJSON{ID: row.ID, Name: row.Name, Month: row.Month, Day: row.Day, Year: yearPtr(row.Year),
 			IsMine: true, OwnerEmail: v.email, ReminderOffsets: offsets, Yearly: row.Yearly,
-			Kind: kindJSONFromRow(kind)}
+			Kind: kindJSONFromRow(kind), KindSource: "owner"}
 		return nil
 	})
 	if isOneOffViolation(err) {
@@ -580,11 +583,16 @@ func (s *Server) viewerBirthday(w http.ResponseWriter, r *http.Request, v viewer
 		s.internal(w, r, "get birthday", err)
 		return birthdayJSON{}, false
 	}
+	return birthdayFromViewerRow(row), true
+}
+
+// birthdayFromViewerRow is the one construction of a date response from a GetViewerBirthday row.
+func birthdayFromViewerRow(row db.GetViewerBirthdayRow) birthdayJSON {
 	return birthdayJSON{ID: row.ID, Name: row.Name, Month: row.Month, Day: row.Day, Year: yearPtr(row.Year),
 		IsMine: row.IsMine, OwnerEmail: row.OwnerEmail, ReminderOffsets: nonNil(row.ReminderOffsets),
 		Yearly:        row.Yearly,
 		Kind:          dateKindJSON{ID: row.KindID, Name: row.KindName, BuiltIn: row.KindBuiltIn, Tint: row.KindTint},
-		OwnerKindName: ownerKindName(row.IsMine, row.OwnerKindName)}, true
+		OwnerKindName: ownerKindName(row.IsMine, row.OwnerKindName), KindSource: row.KindSource}
 }
 
 // ownerKindName is the owner's stored kind name for a recipient, empty for the owner.
@@ -737,6 +745,15 @@ func (s *Server) handlePutBirthday(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, cur)
 }
 
+// deleteRecipientRouting drops the re-file and the date rule of the recipient with this email on one date, so a lost
+// share leaves neither behind.
+func deleteRecipientRouting(ctx context.Context, q db.Querier, birthdayID int64, email string) error {
+	if err := q.DeleteRecipientKindOverride(ctx, db.DeleteRecipientKindOverrideParams{Email: email, BirthdayID: birthdayID}); err != nil {
+		return err
+	}
+	return q.DeleteRecipientDateRoute(ctx, db.DeleteRecipientDateRouteParams{Email: email, BirthdayID: birthdayID})
+}
+
 func (s *Server) handleDeleteBirthday(w http.ResponseWriter, r *http.Request) {
 	v, ok := s.ensureUser(w, r)
 	if !ok {
@@ -757,14 +774,28 @@ func (s *Server) handleDeleteBirthday(w http.ResponseWriter, r *http.Request) {
 			_, err := q.DeleteOwnedBirthday(ctx, db.DeleteOwnedBirthdayParams{BirthdayID: id, OwnerID: v.user.ID})
 			return err
 		}
-		// A recipient removes only their own share, reminders and gift ideas, in one transaction.
+		// A recipient removes only their own share, reminders, gift ideas, re-file and date rule, in one transaction.
+		// Lock order birthday -> user (the recipient order), so a concurrent recipient write cannot re-create an
+		// override after the cleanup.
+		if _, err := q.LockBirthdayShared(ctx, id); err != nil {
+			if errors.Is(err, pgx.ErrNoRows) {
+				return nil // deleted meanwhile: nothing left to remove
+			}
+			return err
+		}
+		if _, err := q.LockUser(ctx, v.user.ID); err != nil {
+			return err
+		}
 		if _, err := q.DeleteOwnShare(ctx, db.DeleteOwnShareParams{BirthdayID: id, ViewerEmail: v.email}); err != nil {
 			return err
 		}
 		if err := q.DeleteOwnReminders(ctx, db.DeleteOwnRemindersParams{BirthdayID: id, ViewerID: v.user.ID}); err != nil {
 			return err
 		}
-		return q.DeleteOwnGifts(ctx, db.DeleteOwnGiftsParams{BirthdayID: id, ViewerID: v.user.ID})
+		if err := q.DeleteOwnGifts(ctx, db.DeleteOwnGiftsParams{BirthdayID: id, ViewerID: v.user.ID}); err != nil {
+			return err
+		}
+		return deleteRecipientRouting(ctx, q, id, v.email)
 	})
 	if err != nil {
 		s.internal(w, r, "delete birthday", err)
@@ -952,7 +983,10 @@ func (s *Server) handleDeleteShare(w http.ResponseWriter, r *http.Request) {
 		if err := q.DeleteSharedPersonReminders(ctx, db.DeleteSharedPersonRemindersParams{BirthdayID: id, OwnerID: v.user.ID, Email: email}); err != nil {
 			return err
 		}
-		return q.DeleteSharedPersonGifts(ctx, db.DeleteSharedPersonGiftsParams{BirthdayID: id, OwnerID: v.user.ID, Email: email})
+		if err := q.DeleteSharedPersonGifts(ctx, db.DeleteSharedPersonGiftsParams{BirthdayID: id, OwnerID: v.user.ID, Email: email}); err != nil {
+			return err
+		}
+		return deleteRecipientRouting(ctx, q, id, email)
 	})
 	if err != nil {
 		s.internal(w, r, "unshare birthday", err)

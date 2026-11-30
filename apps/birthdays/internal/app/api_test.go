@@ -47,6 +47,7 @@ type bday struct {
 	ReminderOffsets []int16 `json:"reminder_offsets"`
 	Kind            kindRef `json:"kind"`
 	OwnerKindName   string  `json:"owner_kind_name"`
+	KindSource      string  `json:"kind_source"`
 }
 
 // kindRef is the kind object on a date response.
@@ -122,6 +123,7 @@ var realWrites = []struct {
 }{
 	{"PATCH", "/api/settings"}, {"POST", "/api/birthdays"}, {"PUT", "/api/birthdays/1"}, {"DELETE", "/api/birthdays/1"},
 	{"PUT", "/api/birthdays/1/reminders"}, {"POST", "/api/birthdays/1/shares"}, {"DELETE", "/api/birthdays/1/shares"},
+	{"PUT", "/api/birthdays/1/kind"}, {"DELETE", "/api/birthdays/1/kind"},
 	{"POST", "/api/birthdays/1/gifts"}, {"PATCH", "/api/gifts/1"}, {"DELETE", "/api/gifts/1"},
 	{"POST", "/api/notify/ntfy"}, {"POST", "/api/notify/ntfy/reset"}, {"POST", "/api/notify/destinations"},
 	{"POST", "/api/notify/destinations/1/check"}, {"DELETE", "/api/notify/destinations/1"},
