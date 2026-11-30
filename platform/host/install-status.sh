@@ -70,7 +70,7 @@ if [ "${INSTALL_STATUS_TESTING:-}" != "1" ]; then
 fi
 
 # shellcheck disable=SC2034 # maintained by make embed; this installer writes no stamp file (see the header)
-readonly INSTALLER_STAMP=e09c02d95f7a182b
+readonly INSTALLER_STAMP=29330091790b15be
 readonly JOBS_GID=64324
 readonly PAGE_UID=65532
 readonly PROJECT="platform-status"
@@ -4463,7 +4463,7 @@ write_atomic() {
 inspect() {
   local fmt
   # shellcheck disable=SC2016 # a Go template, not shell
-  fmt='{{.State.Status}} {{if .State.Health}}{{.State.Health.Status}}{{else}}none{{end}} {{.Id}} {{with index .NetworkSettings.Networks "'"$NETWORK"'"}}{{.IPAddress}}{{end}}'
+  fmt='{{.State.Status}} {{if index .State "Health"}}{{.State.Health.Status}}{{else}}none{{end}} {{.Id}} {{with index .NetworkSettings.Networks "'"$NETWORK"'"}}{{.IPAddress}}{{end}}'
   IN_CLASS="unknown"
   IN_STATE="-"
   IN_HEALTH="-"
