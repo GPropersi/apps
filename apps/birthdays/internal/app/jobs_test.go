@@ -106,8 +106,14 @@ func newScanFx(t *testing.T, y int, m time.Month, d, h int) *scanFx {
 }
 
 func (f *scanFx) add(month, day int16, offsets ...int16) int64 {
+	return f.addDate(month, day, 0, false, offsets...)
+}
+
+// addDate seeds a date with a stored year (0 = none) and the one-off flag.
+func (f *scanFx) addDate(month, day, year int16, oneOff bool, offsets ...int16) int64 {
 	id := int64(len(f.store.birthdays) + 1)
-	f.store.birthdays = append(f.store.birthdays, fBirthday{ID: id, OwnerID: 1, Name: fmt.Sprintf("B%d", id), Month: month, Day: day})
+	f.store.birthdays = append(f.store.birthdays, fBirthday{ID: id, OwnerID: 1, Name: fmt.Sprintf("B%d", id), Month: month, Day: day,
+		Year: pgtype.Int2{Int16: year, Valid: year != 0}, OneOff: oneOff})
 	f.store.reminders = append(f.store.reminders, fReminder{BirthdayID: id, UserID: 1, Offsets: offsets})
 	return id
 }
@@ -132,6 +138,8 @@ func TestScanDueDates(t *testing.T) {
 	cases := []struct {
 		name          string
 		month, day    int16
+		year          int16 // stored year, 0 = none
+		oneOff        bool
 		offsets       []int16
 		want          []string
 		y             int
@@ -158,6 +166,14 @@ func TestScanDueDates(t *testing.T) {
 		{name: "offset 364 crosses the year boundary", month: 11, day: 19, offsets: []int16{364}, want: []string{"rem-1-1-2027-11-19-364"}},
 		{name: "offset 14 on a birthday 10 days away was missed this year", month: 11, day: 30, offsets: []int16{14}, want: nil},
 		{name: "Feb 29 with offset 14 in a common year", month: 2, day: 29, offsets: []int16{14}, want: []string{"rem-1-1-2027-02-28-14"}, y: 2027, mo: 2, d: 14, h: 7},
+		{name: "one-off today with offset 0", month: 11, day: 20, year: 2026, oneOff: true, offsets: []int16{0}, want: []string{"rem-1-1-2026-11-20-0"}},
+		{name: "one-off in 3 days with offset 3", month: 11, day: 23, year: 2026, oneOff: true, offsets: []int16{3}, want: []string{"rem-1-1-2026-11-23-3"}},
+		{name: "one-off Feb 29 on its leap-year day", month: 2, day: 29, year: 2028, oneOff: true, offsets: []int16{0}, want: []string{"rem-1-1-2028-02-29-0"}, y: 2028, mo: 2, d: 29, h: 7},
+		{name: "one-off in a future year inside the month-day window queues nothing", month: 11, day: 21, year: 2027, oneOff: true, offsets: []int16{1}, want: nil},
+		{name: "one-off last year on today's month and day queues nothing", month: 11, day: 20, year: 2025, oneOff: true, offsets: []int16{0}, want: nil},
+		{name: "one-off yesterday queues nothing (sanity)", month: 11, day: 19, year: 2026, oneOff: true, offsets: []int16{0}, want: nil},
+		{name: "one-off a day ago with offset 1 queues nothing (sanity)", month: 11, day: 19, year: 2026, oneOff: true, offsets: []int16{1}, want: nil},
+		{name: "one-off without a year fails closed", month: 11, day: 20, oneOff: true, offsets: []int16{0}, want: nil},
 		{name: "already sent is skipped", month: 11, day: 21, offsets: []int16{1}, want: nil,
 			prepareSentAs: &fSent{BirthdayID: 1, UserID: 1, Occurrence: Date{2026, 11, 21}, OffsetDays: 1, Outcome: "failed"}},
 	}
@@ -168,7 +184,7 @@ func TestScanDueDates(t *testing.T) {
 				y, mo, d, h = 2026, 11, 20, 7
 			}
 			f := newScanFx(t, y, mo, d, h)
-			f.add(tc.month, tc.day, tc.offsets...)
+			f.addDate(tc.month, tc.day, tc.year, tc.oneOff, tc.offsets...)
 			if tc.prepareSentAs != nil {
 				f.store.remSent = append(f.store.remSent, *tc.prepareSentAs)
 			}
@@ -177,6 +193,20 @@ func TestScanDueDates(t *testing.T) {
 				t.Fatalf("queued %q, want %q", got, strings.Join(tc.want, ","))
 			}
 		})
+	}
+}
+
+func TestScanLogsAOneOffWithoutAYear(t *testing.T) {
+	f := newScanFx(t, 2026, 11, 20, 7)
+	var logs strings.Builder
+	f.j.Logger = slog.New(slog.NewTextHandler(&logs, nil))
+	id := f.addDate(11, 20, 0, true, 0)
+	f.scan(t)
+	if len(f.keys()) != 0 {
+		t.Fatalf("queued %v, want nothing", f.keys())
+	}
+	if !strings.Contains(logs.String(), "one-off without a year skipped") || !strings.Contains(logs.String(), fmt.Sprintf("birthday_id=%d", id)) {
+		t.Fatalf("log = %q, want the skip warning naming birthday_id=%d", logs.String(), id)
 	}
 }
 
@@ -422,21 +452,32 @@ func TestSendNowhereToSendIsSentOnceADestinationExists(t *testing.T) {
 
 func TestSendSkips(t *testing.T) {
 	cases := []struct {
-		name  string
-		setup func(f *sendFx)
+		name   string
+		reason string
+		setup  func(f *sendFx)
 	}{
-		{"viewer lost access", func(f *sendFx) { f.store.birthdays[0].OwnerID = 2 }},
-		{"offset no longer set", func(f *sendFx) { f.store.reminders[0].Offsets = []int16{7} }},
-		{"reminders turned off", func(f *sendFx) { f.store.reminders = nil }},
-		{"occurrence already past", func(f *sendFx) { f.j.Now = laClock(f.t, 2026, 11, 22, 8) }},
-		{"birthday date edited after the scan", func(f *sendFx) { f.store.birthdays[0].Day = 22 }},
-		{"Feb 29 edited to Mar 1 after the scan", func(f *sendFx) {
+		{"viewer lost access", "no_access", func(f *sendFx) { f.store.birthdays[0].OwnerID = 2 }},
+		{"offset no longer set", "offset_off", func(f *sendFx) { f.store.reminders[0].Offsets = []int16{7} }},
+		{"reminders turned off", "offset_off", func(f *sendFx) { f.store.reminders = nil }},
+		{"occurrence already past", "past", func(f *sendFx) { f.j.Now = laClock(f.t, 2026, 11, 22, 8) }},
+		{"birthday date edited after the scan", "date_changed", func(f *sendFx) { f.store.birthdays[0].Day = 22 }},
+		{"passed one-off", "past", func(f *sendFx) {
+			f.store.birthdays[0].Year, f.store.birthdays[0].OneOff = pgtype.Int2{Int16: 2026, Valid: true}, true
+			f.j.Now = laClock(f.t, 2026, 11, 22, 8)
+		}},
+		{"one-off whose stored year changed after the scan", "date_changed", func(f *sendFx) {
+			f.store.birthdays[0].Year, f.store.birthdays[0].OneOff = pgtype.Int2{Int16: 2027, Valid: true}, true
+		}},
+		{"yearly flipped to a one-off in a later year", "date_changed", func(f *sendFx) {
+			f.store.birthdays[0].Year, f.store.birthdays[0].OneOff = pgtype.Int2{Int16: 2030, Valid: true}, true
+		}},
+		{"Feb 29 edited to Mar 1 after the scan", "date_changed", func(f *sendFx) {
 			f.j.Now = laClock(f.t, 2027, 2, 27, 8)
 			f.p.Occurrence = "2027-02-28"
 			// The scan saw a Feb 29 birthday (occurrence Feb 28 in 2027); it is now Mar 1.
 			f.store.birthdays[0].Month, f.store.birthdays[0].Day = 3, 1
 		}},
-		{"Feb 29 edited to Feb 27 after the scan", func(f *sendFx) {
+		{"Feb 29 edited to Feb 27 after the scan", "date_changed", func(f *sendFx) {
 			f.j.Now = laClock(f.t, 2027, 2, 26, 8)
 			f.p.Occurrence = "2027-02-28"
 			f.store.birthdays[0].Month, f.store.birthdays[0].Day = 2, 27
@@ -445,11 +486,29 @@ func TestSendSkips(t *testing.T) {
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			f := newSendFx(t)
+			var logs strings.Builder
+			f.j.Logger = slog.New(slog.NewTextHandler(&logs, nil))
 			tc.setup(f)
 			f.mustRun()
 			f.wantCalls()
 			f.wantRows("skipped")
+			if !strings.Contains(logs.String(), "reason="+tc.reason) {
+				t.Fatalf("log = %q, want reason=%s", logs.String(), tc.reason)
+			}
 		})
+	}
+}
+
+func TestSendOneOffDatedTodaySendsWithoutACount(t *testing.T) {
+	f := newSendFx(t)
+	f.store.birthdays[0].Month, f.store.birthdays[0].Day = 11, 20
+	f.store.birthdays[0].Year, f.store.birthdays[0].OneOff = pgtype.Int2{Int16: 2026, Valid: true}, true
+	f.store.reminders[0].Offsets = []int16{0}
+	f.p.Occurrence, f.p.OffsetDays = "2026-11-20", 0
+	f.mustRun()
+	f.wantRows("sent")
+	if body := f.n.sent[0].Body; body != "Friday, November 20" {
+		t.Fatalf("body = %q, want no count", body)
 	}
 }
 
@@ -961,6 +1020,90 @@ func TestSendWording(t *testing.T) {
 				t.Fatalf("key = %q, want %q", f.n.sent[0].IdempotencyKey, want)
 			}
 		})
+	}
+}
+
+func TestOrdinal(t *testing.T) {
+	want := map[int]string{1: "1st", 2: "2nd", 3: "3rd", 4: "4th", 11: "11th", 12: "12th", 13: "13th", 21: "21st", 22: "22nd",
+		23: "23rd", 101: "101st", 111: "111th", 112: "112th", 113: "113th"}
+	for n, w := range want {
+		if got := ordinal(n); got != w {
+			t.Errorf("ordinal(%d) = %q, want %q", n, got, w)
+		}
+	}
+}
+
+func TestReminderWording(t *testing.T) {
+	occ, err := ParseDate("2026-11-23")
+	if err != nil {
+		t.Fatal(err)
+	}
+	n35, n31 := 35, 31
+	cases := []struct {
+		name        string
+		kindID      int64
+		kindName    string
+		count       *int
+		days        int
+		title, body string
+	}{
+		{"birthday with count", kindBirthdayID, "Birthday", &n31, 3, "Mom's birthday is in 3 days", "Monday, November 23 - turns 31"},
+		{"birthday without count", kindBirthdayID, "Birthday", nil, 0, "Mom's birthday is today", "Monday, November 23"},
+		{"anniversary with count", kindAnniversaryID, "Anniversary", &n35, 1, "Mom's 35th anniversary is tomorrow", "Monday, November 23"},
+		{"anniversary without count", kindAnniversaryID, "Anniversary", nil, 3, "Mom's anniversary is in 3 days", "Monday, November 23"},
+		{"other kinds with count", kindOtherID, "Other kinds", &n35, 3, "Mom is in 3 days", "Monday, November 23"},
+		{"other kinds without count", kindOtherID, "Other kinds", nil, 0, "Mom is today", "Monday, November 23"},
+		{"custom with count", 7, "Gym day", &n35, 3, "Mom's 35th Gym day is in 3 days", "Monday, November 23"},
+		{"custom without count", 7, "Gym day", nil, 1, "Mom's Gym day is tomorrow", "Monday, November 23"},
+		// A one-off reaches the wording function with a nil count, once per kind.
+		{"one-off birthday", kindBirthdayID, "Birthday", nil, 3, "Mom's birthday is in 3 days", "Monday, November 23"},
+		{"one-off anniversary", kindAnniversaryID, "Anniversary", nil, 14, "Mom's anniversary is in 14 days", "Monday, November 23"},
+		{"one-off other kinds", kindOtherID, "Other kinds", nil, 1, "Mom is tomorrow", "Monday, November 23"},
+		{"one-off custom", 7, "Gym day", nil, 0, "Mom's Gym day is today", "Monday, November 23"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			title, body := reminderWording("Mom", tc.kindID, tc.kindName, tc.count, occ, tc.days)
+			if title != tc.title || body != tc.body {
+				t.Fatalf("got %q / %q, want %q / %q", title, body, tc.title, tc.body)
+			}
+		})
+	}
+}
+
+func TestSendKindWordingAnniversary(t *testing.T) {
+	f := newSendFx(t)
+	f.store.birthdays[0] = fBirthday{ID: 1, OwnerID: 1, Name: "Mom & Dad", Month: 11, Day: 23, Year: pgtype.Int2{Int16: 1991, Valid: true}, KindID: kindAnniversaryID}
+	f.store.reminders[0].Offsets = []int16{3}
+	f.p.Occurrence, f.p.OffsetDays = "2026-11-23", 3
+	f.mustRun()
+	if got, want := f.n.sent[0].Title, "Mom & Dad's 35th anniversary is in 3 days"; got != want {
+		t.Fatalf("title = %q, want %q", got, want)
+	}
+}
+
+func TestSendKindWordingOneOffHasNoCount(t *testing.T) {
+	f := newSendFx(t)
+	f.store.birthdays[0] = fBirthday{ID: 1, OwnerID: 1, Name: "Mom & Dad", Month: 11, Day: 21, Year: pgtype.Int2{Int16: 2026, Valid: true}, KindID: kindAnniversaryID, OneOff: true}
+	f.mustRun()
+	if got, want := f.n.sent[0].Title, "Mom & Dad's anniversary is tomorrow"; got != want {
+		t.Fatalf("title = %q, want %q", got, want)
+	}
+}
+
+func TestSendRecipientGetsOwnersStoredKindName(t *testing.T) {
+	f := newSendFx(t)
+	// The recipient's own custom kind has a different name, so their effective kind for the date would be Other kinds
+	// ("Sam Rivera is tomorrow"); the reminder must carry the owner's stored kind name instead.
+	f.store.kinds = append(f.store.kinds, fKind{ID: 4, UserID: 1, Name: "Gym day"}, fKind{ID: 5, UserID: 2, Name: "Walk"})
+	f.store.users["pat@example.test"] = db.User{ID: 2, Email: "pat@example.test", NtfyUserID: pgtype.Text{String: "nu2", Valid: true}}
+	f.store.birthdays[0].KindID = 4
+	f.store.shares = append(f.store.shares, fShare{BirthdayID: 1, Email: "pat@example.test"})
+	f.store.reminders = append(f.store.reminders, fReminder{BirthdayID: 1, UserID: 2, Offsets: []int16{1}})
+	f.p.UserID = 2
+	f.mustRun()
+	if got, want := f.n.sent[0].Title, "Sam Rivera's 31st Gym day is tomorrow"; got != want {
+		t.Fatalf("title = %q, want %q", got, want)
 	}
 }
 

@@ -74,7 +74,21 @@ Every date has a kind (Birthday, Anniversary or a custom one). Naming: the route
   invalid_kind_target` (a missing, foreign or forbidden kind used as a target: create/PUT `kind_id`, bulk `kind_id`,
   delete `target_kind_id`), `403 builtin_kind_immutable`, `409 too_many_kinds`, `409 duplicate_kind`, `400
   too_many_ids`. A bad name is `400 invalid_name`; a bad tint is `400 invalid_setting` (an existing code).
-- Reminders and sending are unchanged by kinds.
+- Reminder titles and bodies follow the date's kind: "turns N" for a Birthday, "Nth anniversary" for an Anniversary,
+  "Nth <Kind name>" for any other kind. One-offs and year-less dates carry no count, and a one-off reminds only until
+  its day passes.
+
+## One-off dates
+
+Every date has a `yearly` flag (migration `00005_one_off_dates.sql`, default true, so existing dates stay yearly). A
+one-off (`yearly: false`) needs a year: the API answers `400 invalid_year` when the effective flag is false and the
+body's `year` is null or absent, and the DB CHECK `birthdays_one_off_needs_year` backs it up (a violation is also
+`400 invalid_year`).
+
+- Every date response (list, detail, create, PUT) carries `yearly`, always present.
+- Create and PUT take an optional `yearly`. Absent or `null` means yearly on create and no change on PUT. A non-boolean
+  value is `400 invalid_date`.
+- These checks run right after the year-range and date checks, before `invalid_offsets` and `invalid_kind_target`.
 
 ## Shared platform package
 

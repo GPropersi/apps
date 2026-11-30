@@ -134,7 +134,13 @@ func (j *Jobs) ReminderScan(ctx context.Context, _ platform.JobRequest) error {
 
 	var due []reminderPayload
 	for _, c := range cands {
-		occ := Occurrence(c.Month, c.Day, today)
+		occ, upcoming := NextOccurrence(c.Month, c.Day, yearPtr(c.Year), c.Yearly, today)
+		if !upcoming {
+			if !c.Yearly && !c.Year.Valid {
+				log.Warn("reminder scan: one-off without a year skipped", "birthday_id", c.BirthdayID)
+			}
+			continue
+		}
 		offsets := slices.Clone(c.Offsets)
 		slices.Sort(offsets)
 		offsets = slices.Compact(offsets)
@@ -227,7 +233,8 @@ func (j *Jobs) SendReminder(ctx context.Context, req platform.JobRequest) error 
 		return j.record(ctx, req, p, occ, "skipped", "offset_off", logf)
 	case occ.Before(today):
 		return j.record(ctx, req, p, occ, "skipped", "past", logf)
-	case occurrenceIn(rc.Month, rc.Day, occ.Year) != occ:
+	}
+	if want, _ := NextOccurrence(rc.Month, rc.Day, yearPtr(rc.Year), rc.Yearly, occ); want != occ {
 		return j.record(ctx, req, p, occ, "skipped", "date_changed", logf)
 	}
 
@@ -252,15 +259,7 @@ func (j *Jobs) SendReminder(ctx context.Context, req platform.JobRequest) error 
 	}
 
 	days := DaysUntil(today, occ)
-	title := rc.Name + "'s birthday is " + whenText(days)
-	body := time.Date(occ.Year, time.Month(occ.Month), occ.Day, 0, 0, 0, 0, time.UTC).Format("Monday, January 2")
-	var birthYear *int16
-	if rc.Year.Valid {
-		birthYear = &rc.Year.Int16
-	}
-	if age := Turning(birthYear, occ); age != nil {
-		body += " - turns " + strconv.Itoa(*age)
-	}
+	title, body := reminderWording(rc.Name, rc.KindID, rc.KindName, reminderCount(yearPtr(rc.Year), rc.Yearly, occ), occ, days)
 	send := func(ids []int64) error {
 		m := platform.Message{Channel: "all", IdempotencyKey: key, Recipient: rc.Email, Title: title, Body: body,
 			Via: viaOf(hasNtfy, len(ids) > 0)}
@@ -354,6 +353,48 @@ func viaOf(ntfy, personal bool) string {
 	default:
 		return "ntfy"
 	}
+}
+
+// ordinal is the English ordinal of n (1st, 2nd, 3rd, 4th, 11th-13th, 21st, 101st, 111th).
+func ordinal(n int) string {
+	s := strconv.Itoa(n)
+	if m := n % 100; m >= 11 && m <= 13 {
+		return s + "th"
+	}
+	switch n % 10 {
+	case 1:
+		return s + "st"
+	case 2:
+		return s + "nd"
+	case 3:
+		return s + "rd"
+	}
+	return s + "th"
+}
+
+// reminderWording builds the title and body for the date's stored kind. count is nil for one-offs, dates without a year
+// and ages below 1. An unknown kind id is treated as a custom kind named kindName.
+func reminderWording(name string, kindID int64, kindName string, count *int, occ Date, days int) (string, string) {
+	body := time.Date(occ.Year, time.Month(occ.Month), occ.Day, 0, 0, 0, 0, time.UTC).Format("Monday, January 2")
+	when := whenText(days)
+	label := ""
+	switch kindID {
+	case kindBirthdayID:
+		if count != nil {
+			body += " - turns " + strconv.Itoa(*count)
+		}
+		return name + "'s birthday is " + when, body
+	case kindOtherID:
+		return name + " is " + when, body
+	case kindAnniversaryID:
+		label = "anniversary"
+	default:
+		label = kindName
+	}
+	if count != nil {
+		label = ordinal(*count) + " " + label
+	}
+	return name + "'s " + label + " is " + when, body
 }
 
 // whenText is the actual wording for the days until the occurrence (never the offset).

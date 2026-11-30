@@ -56,7 +56,7 @@ WHERE user_id = sqlc.arg(user_id);
 -- same name (case-insensitive, vk), else Other kinds (3). owner_kind_name is the stored kind's name (the handler blanks
 -- it for the owner).
 -- name: ListViewerBirthdays :many
-SELECT b.id, b.name, b.month, b.day, b.year,
+SELECT b.id, b.name, b.month, b.day, b.year, b.yearly,
        (b.owner_id = sqlc.arg(viewer_id))::boolean AS is_mine,
        o.email AS owner_email,
        COALESCE(rs.offsets, ARRAY[]::smallint[])::smallint[] AS reminder_offsets,
@@ -75,7 +75,7 @@ WHERE b.owner_id = sqlc.arg(viewer_id)
 ORDER BY b.id;
 
 -- name: GetViewerBirthday :one
-SELECT b.id, b.name, b.month, b.day, b.year,
+SELECT b.id, b.name, b.month, b.day, b.year, b.yearly,
        (b.owner_id = sqlc.arg(viewer_id))::boolean AS is_mine,
        o.email AS owner_email,
        COALESCE(rs.offsets, ARRAY[]::smallint[])::smallint[] AS reminder_offsets,
@@ -97,16 +97,18 @@ WHERE b.id = sqlc.arg(birthday_id)
 SELECT count(*)::bigint FROM birthdays WHERE owner_id = sqlc.arg(owner_id);
 
 -- name: InsertBirthday :one
-INSERT INTO birthdays (owner_id, name, month, day, year, kind_id)
-VALUES (sqlc.arg(owner_id), sqlc.arg(name), sqlc.arg(month), sqlc.arg(day), sqlc.narg(year), COALESCE(sqlc.narg(kind_id)::bigint, 1))
-RETURNING id, name, month, day, year;
+INSERT INTO birthdays (owner_id, name, month, day, year, kind_id, yearly)
+VALUES (sqlc.arg(owner_id), sqlc.arg(name), sqlc.arg(month), sqlc.arg(day), sqlc.narg(year), COALESCE(sqlc.narg(kind_id)::bigint, 1),
+        COALESCE(sqlc.narg(yearly)::boolean, true))
+RETURNING id, name, month, day, year, yearly;
 
 -- name: UpdateOwnedBirthday :one
 UPDATE birthdays
 SET name = sqlc.arg(name), month = sqlc.arg(month), day = sqlc.arg(day), year = sqlc.narg(year),
-    kind_id = COALESCE(sqlc.narg(kind_id)::bigint, kind_id), updated_at = now()
+    kind_id = COALESCE(sqlc.narg(kind_id)::bigint, kind_id), yearly = COALESCE(sqlc.narg(yearly)::boolean, yearly),
+    updated_at = now()
 WHERE id = sqlc.arg(birthday_id) AND owner_id = sqlc.arg(owner_id)
-RETURNING id, name, month, day, year;
+RETURNING id, name, month, day, year, yearly;
 
 -- name: DeleteOwnedBirthday :execrows
 DELETE FROM birthdays WHERE id = sqlc.arg(birthday_id) AND owner_id = sqlc.arg(owner_id);
@@ -334,7 +336,7 @@ ON CONFLICT DO NOTHING;
 
 -- name: ListReminderCandidates :many
 -- Every reminder setting with the birthday's date; the scan applies the date rules in Go.
-SELECT rs.birthday_id, rs.user_id, rs.offsets, b.month, b.day, b.year
+SELECT rs.birthday_id, rs.user_id, rs.offsets, b.month, b.day, b.year, b.yearly
 FROM reminder_settings rs
 JOIN birthdays b ON b.id = rs.birthday_id
 ORDER BY rs.birthday_id, rs.user_id;
@@ -346,10 +348,11 @@ WHERE occurrence >= sqlc.arg(since)::date;
 
 -- name: GetReminderContext :one
 -- The send job's re-read: the birthday, the person, whether they still have access and their current offsets.
-SELECT b.name, b.month, b.day, b.year, u.email, u.ntfy_user_id,
+SELECT b.name, b.month, b.day, b.year, b.yearly, b.kind_id, k.name AS kind_name, u.email, u.ntfy_user_id,
        COALESCE(rs.offsets, ARRAY[]::smallint[])::smallint[] AS offsets,
        (b.owner_id = u.id OR EXISTS (SELECT 1 FROM birthday_shares s WHERE s.birthday_id = b.id AND s.email = u.email))::boolean AS has_access
 FROM birthdays b
+JOIN kinds k ON k.id = b.kind_id
 JOIN users u ON u.id = sqlc.arg(user_id)
 LEFT JOIN reminder_settings rs ON rs.birthday_id = b.id AND rs.user_id = u.id
 WHERE b.id = sqlc.arg(birthday_id);

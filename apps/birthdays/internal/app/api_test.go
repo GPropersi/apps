@@ -41,6 +41,7 @@ type bday struct {
 	Month           int     `json:"month"`
 	Day             int     `json:"day"`
 	Year            *int    `json:"year"`
+	Yearly          bool    `json:"yearly"`
 	IsMine          bool    `json:"is_mine"`
 	OwnerEmail      string  `json:"owner_email"`
 	ReminderOffsets []int16 `json:"reminder_offsets"`

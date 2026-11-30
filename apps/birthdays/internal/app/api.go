@@ -13,6 +13,7 @@ import (
 
 	"github.com/go-chi/chi/v5"
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgtype"
 
 	"github.com/gpropersi/apps/apps/birthdays/internal/app/db"
@@ -63,6 +64,7 @@ type birthdayJSON struct {
 	Month           int16   `json:"month"`
 	Day             int16   `json:"day"`
 	Year            *int16  `json:"year"`
+	Yearly          bool    `json:"yearly"`
 	IsMine          bool    `json:"is_mine"`
 	OwnerEmail      string  `json:"owner_email"`
 	ReminderOffsets []int16 `json:"reminder_offsets"`
@@ -314,6 +316,52 @@ type birthdayBody struct {
 	Offsets json.RawMessage `json:"offsets"`
 	// KindID is the raw value too (see Offsets); interpretKindID reads it after body validation.
 	KindID json.RawMessage `json:"kind_id"`
+	// Yearly is the raw value too; interpretYearly reads it after checkDate.
+	Yearly json.RawMessage `json:"yearly"`
+}
+
+// oneOffConstraint is the name of the DB CHECK that refuses a one-off date without a year (migration 00005).
+const oneOffConstraint = "birthdays_one_off_needs_year"
+
+// interpretYearly reads a body's yearly flag. An absent key or null means not given (nil, true); a JSON boolean is
+// that value; anything else is not ok.
+func interpretYearly(raw json.RawMessage) (*bool, bool) {
+	if raw == nil || string(raw) == "null" {
+		return nil, true
+	}
+	var v bool
+	if err := json.Unmarshal(raw, &v); err != nil {
+		return nil, false
+	}
+	return &v, true
+}
+
+// checkOneOff validates the yearly flag against the body's year and returns the sqlc parameter (unset when the body
+// omits it). stored is the effective flag when the body omits it (true on create, the stored value on PUT). On failure
+// it has written the 400.
+func checkOneOff(w http.ResponseWriter, b birthdayBody, stored bool) (pgtype.Bool, bool) {
+	y, ok := interpretYearly(b.Yearly)
+	if !ok {
+		writeError(w, http.StatusBadRequest, "invalid_date")
+		return pgtype.Bool{}, false
+	}
+	effective := stored
+	param := pgtype.Bool{}
+	if y != nil {
+		effective = *y
+		param = pgtype.Bool{Bool: *y, Valid: true}
+	}
+	if !effective && b.Year == nil {
+		writeError(w, http.StatusBadRequest, "invalid_year")
+		return pgtype.Bool{}, false
+	}
+	return param, true
+}
+
+// isOneOffViolation reports whether err is the one-off-needs-a-year CHECK (SQLSTATE 23514).
+func isOneOffViolation(err error) bool {
+	var pe *pgconn.PgError
+	return errors.As(err, &pe) && pe.Code == "23514" && pe.ConstraintName == oneOffConstraint
 }
 
 // interpretKindID reads a create / PUT body's kind_id. An absent key or null means no kind given (nil, true); an
@@ -409,7 +457,7 @@ func (s *Server) handleListBirthdays(w http.ResponseWriter, r *http.Request) {
 	out := make([]birthdayJSON, 0, len(rows))
 	for _, b := range rows {
 		out = append(out, birthdayJSON{ID: b.ID, Name: b.Name, Month: b.Month, Day: b.Day, Year: yearPtr(b.Year),
-			IsMine: b.IsMine, OwnerEmail: b.OwnerEmail, ReminderOffsets: nonNil(b.ReminderOffsets),
+			IsMine: b.IsMine, OwnerEmail: b.OwnerEmail, ReminderOffsets: nonNil(b.ReminderOffsets), Yearly: b.Yearly,
 			Kind:          dateKindJSON{ID: b.KindID, Name: b.KindName, BuiltIn: b.KindBuiltIn, Tint: b.KindTint},
 			OwnerKindName: ownerKindName(b.IsMine, b.OwnerKindName)})
 	}
@@ -422,6 +470,10 @@ func (s *Server) handleCreateBirthday(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	b, name, ok := parseBirthdayBody(w, r)
+	if !ok {
+		return
+	}
+	yearly, ok := checkOneOff(w, b, true)
 	if !ok {
 		return
 	}
@@ -469,7 +521,8 @@ func (s *Server) handleCreateBirthday(w http.ResponseWriter, r *http.Request) {
 			return nil
 		}
 		row, err := q.InsertBirthday(r.Context(), db.InsertBirthdayParams{OwnerID: v.user.ID, Name: name,
-			Month: int16(b.Month), Day: int16(b.Day), Year: int2(b.Year), KindID: pgtype.Int8{Int64: target, Valid: true}})
+			Month: int16(b.Month), Day: int16(b.Day), Year: int2(b.Year), KindID: pgtype.Int8{Int64: target, Valid: true},
+			Yearly: yearly})
 		if err != nil {
 			return err
 		}
@@ -491,10 +544,14 @@ func (s *Server) handleCreateBirthday(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 		out = birthdayJSON{ID: row.ID, Name: row.Name, Month: row.Month, Day: row.Day, Year: yearPtr(row.Year),
-			IsMine: true, OwnerEmail: v.email, ReminderOffsets: offsets,
+			IsMine: true, OwnerEmail: v.email, ReminderOffsets: offsets, Yearly: row.Yearly,
 			Kind: kindJSONFromRow(kind)}
 		return nil
 	})
+	if isOneOffViolation(err) {
+		writeError(w, http.StatusBadRequest, "invalid_year")
+		return
+	}
 	if err != nil {
 		s.internal(w, r, "create birthday", err)
 		return
@@ -525,6 +582,7 @@ func (s *Server) viewerBirthday(w http.ResponseWriter, r *http.Request, v viewer
 	}
 	return birthdayJSON{ID: row.ID, Name: row.Name, Month: row.Month, Day: row.Day, Year: yearPtr(row.Year),
 		IsMine: row.IsMine, OwnerEmail: row.OwnerEmail, ReminderOffsets: nonNil(row.ReminderOffsets),
+		Yearly:        row.Yearly,
 		Kind:          dateKindJSON{ID: row.KindID, Name: row.KindName, BuiltIn: row.KindBuiltIn, Tint: row.KindTint},
 		OwnerKindName: ownerKindName(row.IsMine, row.OwnerKindName)}, true
 }
@@ -615,13 +673,17 @@ func (s *Server) handlePutBirthday(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
+	yearly, ok := checkOneOff(w, b, cur.Yearly)
+	if !ok {
+		return
+	}
 	kindID, ok := interpretKindID(b.KindID)
 	if !ok {
 		writeError(w, http.StatusBadRequest, "invalid_kind_target")
 		return
 	}
 	p := db.UpdateOwnedBirthdayParams{Name: name, Month: int16(b.Month), Day: int16(b.Day), Year: int2(b.Year),
-		BirthdayID: id, OwnerID: v.user.ID}
+		Yearly: yearly, BirthdayID: id, OwnerID: v.user.ID}
 	if kindID != nil {
 		p.KindID = pgtype.Int8{Int64: *kindID, Valid: true}
 	}
@@ -652,6 +714,10 @@ func (s *Server) handlePutBirthday(w http.ResponseWriter, r *http.Request) {
 		}
 		return err
 	})
+	if isOneOffViolation(err) {
+		writeError(w, http.StatusBadRequest, "invalid_year")
+		return
+	}
 	if err != nil {
 		s.internal(w, r, "update birthday", err)
 		return
@@ -667,7 +733,7 @@ func (s *Server) handlePutBirthday(w http.ResponseWriter, r *http.Request) {
 	if newKind != nil {
 		cur.Kind = *newKind
 	}
-	cur.Name, cur.Month, cur.Day, cur.Year = row.Name, row.Month, row.Day, yearPtr(row.Year)
+	cur.Name, cur.Month, cur.Day, cur.Year, cur.Yearly = row.Name, row.Month, row.Day, yearPtr(row.Year), row.Yearly
 	writeJSON(w, http.StatusOK, cur)
 }
 

@@ -28,7 +28,7 @@ func (s *fakeStore) ListReminderCandidates(context.Context) ([]db.ListReminderCa
 			continue
 		}
 		out = append(out, db.ListReminderCandidatesRow{BirthdayID: r.BirthdayID, UserID: r.UserID, Offsets: r.Offsets,
-			Month: b.Month, Day: b.Day, Year: b.Year})
+			Month: b.Month, Day: b.Day, Year: b.Year, Yearly: !b.OneOff})
 	}
 	return out, nil
 }
@@ -55,7 +55,8 @@ func (s *fakeStore) GetReminderContext(_ context.Context, a db.GetReminderContex
 	if offsets == nil {
 		offsets = []int16{}
 	}
-	return db.GetReminderContextRow{Name: b.Name, Month: b.Month, Day: b.Day, Year: b.Year, Email: u.Email,
+	return db.GetReminderContextRow{Name: b.Name, Month: b.Month, Day: b.Day, Year: b.Year, Yearly: !b.OneOff,
+		KindID: kindOf(b), KindName: s.kindByID(kindOf(b)).Name, Email: u.Email,
 		NtfyUserID: u.NtfyUserID, Offsets: offsets, HasAccess: s.canSee(b, u.ID, u.Email)}, nil
 }
 

@@ -94,6 +94,30 @@ func Occurrence(month, day int16, from Date) Date {
 	return occ
 }
 
+// NextOccurrence is the date the reminder is about, and whether it is still upcoming. A yearly date is its next
+// celebration on or after from. A one-off happens once, in its own year: ok is false once that day has passed (a
+// one-off dated from itself still counts). A one-off without a year cannot occur in production (the
+// birthdays_one_off_needs_year CHECK), and fails closed with (Date{}, false).
+func NextOccurrence(month, day int16, year *int16, yearly bool, from Date) (Date, bool) {
+	if yearly {
+		return Occurrence(month, day, from), true
+	}
+	if year == nil {
+		return Date{}, false
+	}
+	occ := Date{Year: int(*year), Month: int(month), Day: int(day)}
+	return occ, !occ.Before(from)
+}
+
+// reminderCount is the number shown in a reminder's wording: the age or anniversary for a yearly date, nil for a
+// one-off (a one-off has no count).
+func reminderCount(year *int16, yearly bool, occ Date) *int {
+	if !yearly {
+		return nil
+	}
+	return Turning(year, occ)
+}
+
 // DaysUntil is the number of whole days from from to to (0 when equal, negative when to is earlier).
 func DaysUntil(from, to Date) int { return int(to.days() - from.days()) }
 
