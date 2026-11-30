@@ -1,0 +1,106 @@
+# Platform status page and alerter: one image (platform-status:<source hash>, built on the host by install-status.sh),
+# two containers on the `platform` network only. Neither publishes a port; the only way to the page is the Traefik route
+# (route.yml.tmpl) behind the Access gate. They carry no `platform.app` label (platform infrastructure, not apps).
+#
+# Host-side inputs (never written here, validated by install-status.sh):
+# - /var/lib/platform/status (the collector's snapshot), /var/lib/platform/backup-status and /var/lib/platform/jobs-status:
+#   read-only in both containers.
+# - /etc/platform/status-page/ holds the page's copy of access.env (root:65532 0640, the page's primary gid) and is
+#   mounted into the page only; /etc/platform/status-alerter/ holds the alerter's copy of status.env (root:64324 0640,
+#   read through group_add 64324) and is mounted into the alerter only. Both are mounted as directories, never as the
+#   single file: the installer replaces its copies by temp file + rename, and a single-file bind mount would keep the
+#   old inode.
+# - /var/lib/platform/status-state is the one writable mount (the alerter's alerts.tsv, 65532:65532 0755).
+# The alerter's defaults (STATUS_ENV_FILE=/etc/platform/status-alerter/status.env, STATUS_STATE_DIR=/var/lib/platform/status-state,
+# STATUS_PAGE_URL=http://platform-status:8080/healthz, healthcheck URL http://127.0.0.1:8080/healthz) match this file, so
+# nothing but GOMEMLIMIT and PLATFORM_DOMAIN is set here.
+#
+# The alerter deliberately has no depends_on (it does not wait for the page): a page that cannot start must still be alerted on, and the
+# alerter's own probe of the page /healthz is what reports it.
+#
+# Rules this file keeps (platform/status/test_status_stack.sh enforces them):
+# - It stays inside the small YAML subset (block style only) so the tests can read it without a YAML library.
+# - Nothing in `environment:` is secret; every secret is a mounted file. GOMEMLIMIT is about 75% of mem_limit.
+name: platform-status
+
+services:
+  platform-status:
+    image: platform-status:${STATUS_TAG:?STATUS_TAG must be set}
+    pull_policy: never
+    container_name: platform-status
+    command:
+      - serve
+    environment:
+      GOMEMLIMIT: 36MiB
+      PLATFORM_DOMAIN: ${PLATFORM_DOMAIN:?PLATFORM_DOMAIN must be set}
+    volumes:
+      - /var/lib/platform/status:/var/lib/platform/status:ro
+      - /var/lib/platform/backup-status:/var/lib/platform/backup-status:ro
+      - /var/lib/platform/jobs-status:/var/lib/platform/jobs-status:ro
+      - /etc/platform/status-page:/etc/platform/status-page:ro
+    tmpfs:
+      - /tmp
+    user: "65532:65532"
+    networks:
+      - platform
+    restart: unless-stopped
+    mem_limit: 48m
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    read_only: true
+    healthcheck:
+      test:
+        - CMD
+        - /status
+        - healthcheck
+        - page
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 30s
+
+  platform-alerter:
+    image: platform-status:${STATUS_TAG:?STATUS_TAG must be set}
+    pull_policy: never
+    container_name: platform-alerter
+    command:
+      - alert
+    environment:
+      GOMEMLIMIT: 24MiB
+      PLATFORM_DOMAIN: ${PLATFORM_DOMAIN:?PLATFORM_DOMAIN must be set}
+    volumes:
+      - /var/lib/platform/status:/var/lib/platform/status:ro
+      - /var/lib/platform/backup-status:/var/lib/platform/backup-status:ro
+      - /var/lib/platform/jobs-status:/var/lib/platform/jobs-status:ro
+      - /var/lib/platform/status-state:/var/lib/platform/status-state
+      - /etc/platform/status-alerter:/etc/platform/status-alerter:ro
+    tmpfs:
+      - /tmp
+    user: "65532:65532"
+    group_add:
+      - "64324"
+    networks:
+      - platform
+    restart: unless-stopped
+    mem_limit: 32m
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    read_only: true
+    healthcheck:
+      test:
+        - CMD
+        - /status
+        - healthcheck
+        - alerter
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 30s
+
+networks:
+  platform:
+    external: true

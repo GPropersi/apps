@@ -127,6 +127,19 @@ expect_fail "untagged template file that does not compile" "^FAIL go vet \\./\\.
 new_root; add_module templates/t1; printf '//go:build dev\n\npackage main\n\nfunc broken() { undefinedSymbol() }\n' > "$root/templates/t1/dev.go"; run_check
 expect_fail "dev-tagged template file that does not compile" "^FAIL go vet -tags dev \\./\\.\\.\\. failed .*\\(in templates/t1\\)"
 
+# platform/status is covered when it exists: toolchain line, gofmt, vet and the builder digest.
+new_root; add_module platform/status; run_check
+expect_pass "a clean platform/status module passes"
+
+new_root; add_module platform/status; sed -i "s/^toolchain go.*/toolchain go9.9.9/" "$root/platform/status/go.mod"; run_check
+expect_fail "platform/status toolchain line differs" "^FAIL go.mod toolchain line mismatch: .*go9\\.9\\.9 \\(in platform/status\\)"
+
+new_root; add_module platform/status; printf 'package main\n\nfunc   main( ) {  }\n' > "$root/platform/status/main.go"; run_check
+expect_fail "unformatted platform/status file" "^FAIL gofmt: main\\.go is not formatted .*\\(in platform/status\\)"
+
+new_root; add_module platform/status; printf 'package main\n\nfunc broken() { undefinedSymbol() }\n' > "$root/platform/status/bad.go"; run_check
+expect_fail "platform/status file that does not compile" "^FAIL go vet \\./\\.\\.\\. failed .*\\(in platform/status\\)"
+
 # The golang builder of a template or app Dockerfile equals platform/jobs/Dockerfile's.
 jobs_ref="golang:1.26.0@sha256:$(printf 'a%.0s' $(seq 64))"
 other_ref="golang:1.26.0@sha256:$(printf 'b%.0s' $(seq 64))"
@@ -142,6 +155,11 @@ new_root; add_module templates/t1; add_module apps/a1
 printf 'FROM %s AS build\n' "$jobs_ref" > "$root/platform/jobs/Dockerfile"
 set_dockerfile templates/t1 "$jobs_ref"; set_dockerfile apps/a1 "$other_ref"; run_check
 expect_fail "an app builder digest differs" "^FAIL golang builder mismatch: apps/a1/Dockerfile has golang:1\\.26\\.0@sha256:b+, platform/jobs/Dockerfile has golang:1\\.26\\.0@sha256:a+"
+
+new_root; add_module platform/status
+printf 'FROM %s AS build\n' "$jobs_ref" > "$root/platform/jobs/Dockerfile"
+set_dockerfile platform/status "$other_ref"; run_check
+expect_fail "a platform/status builder digest differs" "^FAIL golang builder mismatch: platform/status/Dockerfile has "
 
 new_root; add_module templates/t1
 printf 'FROM %s AS build\n' "$jobs_ref" > "$root/platform/jobs/Dockerfile"
