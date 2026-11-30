@@ -40,6 +40,7 @@ type fakeStore struct {
 	failSharedGifts      error // DeleteSharedPersonGifts and DeleteOwnGifts return this when set (a mid-transaction failure)
 	nextID               int64 // shared id counter for birthdays and gifts
 	birthdays            []fBirthday
+	forceOneOffViolation bool // InsertBirthday / UpdateOwnedBirthday fail as the CHECK would after a concurrent flag flip
 	shares               []fShare
 	reminders            []fReminder
 	gifts                []fGift
@@ -109,7 +110,7 @@ func (s *fakeStore) InTx(_ context.Context, fn func(db.Querier) error) error {
 		failUpsertRem: s.failUpsertRem, failUpdSettings: s.failUpdSettings, failAfterUpdSettings: s.failAfterUpdSettings,
 		calls: s.calls, remSent: slices.Clone(s.remSent), failRemSent: s.failRemSent,
 		kinds: slices.Clone(s.kinds), nextKindID: s.nextKindID, failReassignKind: s.failReassignKind,
-		failUpdateGone: s.failUpdateGone, failSetKind: s.failSetKind, failSetKindShort: s.failSetKindShort,
+		failUpdateGone: s.failUpdateGone, forceOneOffViolation: s.forceOneOffViolation, failSetKind: s.failSetKind, failSetKindShort: s.failSetKindShort,
 		failListKinds: s.failListKinds, failInsertKind: s.failInsertKind, failUpdateKind: s.failUpdateKind}
 	s.logCall("tx-begin")
 	defer s.logCall("tx-end")

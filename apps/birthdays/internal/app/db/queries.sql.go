@@ -393,7 +393,7 @@ func (q *Queries) GetOwnGiftBirthday(ctx context.Context, arg GetOwnGiftBirthday
 }
 
 const getReminderContext = `-- name: GetReminderContext :one
-SELECT b.name, b.month, b.day, b.year, u.email, u.ntfy_user_id,
+SELECT b.name, b.month, b.day, b.year, b.yearly, u.email, u.ntfy_user_id,
        COALESCE(rs.offsets, ARRAY[]::smallint[])::smallint[] AS offsets,
        (b.owner_id = u.id OR EXISTS (SELECT 1 FROM birthday_shares s WHERE s.birthday_id = b.id AND s.email = u.email))::boolean AS has_access
 FROM birthdays b
@@ -412,6 +412,7 @@ type GetReminderContextRow struct {
 	Month      int16
 	Day        int16
 	Year       pgtype.Int2
+	Yearly     bool
 	Email      string
 	NtfyUserID pgtype.Text
 	Offsets    []int16
@@ -427,6 +428,7 @@ func (q *Queries) GetReminderContext(ctx context.Context, arg GetReminderContext
 		&i.Month,
 		&i.Day,
 		&i.Year,
+		&i.Yearly,
 		&i.Email,
 		&i.NtfyUserID,
 		&i.Offsets,
@@ -436,7 +438,7 @@ func (q *Queries) GetReminderContext(ctx context.Context, arg GetReminderContext
 }
 
 const getViewerBirthday = `-- name: GetViewerBirthday :one
-SELECT b.id, b.name, b.month, b.day, b.year,
+SELECT b.id, b.name, b.month, b.day, b.year, b.yearly,
        (b.owner_id = $1)::boolean AS is_mine,
        o.email AS owner_email,
        COALESCE(rs.offsets, ARRAY[]::smallint[])::smallint[] AS reminder_offsets,
@@ -467,6 +469,7 @@ type GetViewerBirthdayRow struct {
 	Month           int16
 	Day             int16
 	Year            pgtype.Int2
+	Yearly          bool
 	IsMine          bool
 	OwnerEmail      string
 	ReminderOffsets []int16
@@ -486,6 +489,7 @@ func (q *Queries) GetViewerBirthday(ctx context.Context, arg GetViewerBirthdayPa
 		&i.Month,
 		&i.Day,
 		&i.Year,
+		&i.Yearly,
 		&i.IsMine,
 		&i.OwnerEmail,
 		&i.ReminderOffsets,
@@ -499,9 +503,10 @@ func (q *Queries) GetViewerBirthday(ctx context.Context, arg GetViewerBirthdayPa
 }
 
 const insertBirthday = `-- name: InsertBirthday :one
-INSERT INTO birthdays (owner_id, name, month, day, year, kind_id)
-VALUES ($1, $2, $3, $4, $5, COALESCE($6::bigint, 1))
-RETURNING id, name, month, day, year
+INSERT INTO birthdays (owner_id, name, month, day, year, kind_id, yearly)
+VALUES ($1, $2, $3, $4, $5, COALESCE($6::bigint, 1),
+        COALESCE($7::boolean, true))
+RETURNING id, name, month, day, year, yearly
 `
 
 type InsertBirthdayParams struct {
@@ -511,14 +516,16 @@ type InsertBirthdayParams struct {
 	Day     int16
 	Year    pgtype.Int2
 	KindID  pgtype.Int8
+	Yearly  pgtype.Bool
 }
 
 type InsertBirthdayRow struct {
-	ID    int64
-	Name  string
-	Month int16
-	Day   int16
-	Year  pgtype.Int2
+	ID     int64
+	Name   string
+	Month  int16
+	Day    int16
+	Year   pgtype.Int2
+	Yearly bool
 }
 
 func (q *Queries) InsertBirthday(ctx context.Context, arg InsertBirthdayParams) (InsertBirthdayRow, error) {
@@ -529,6 +536,7 @@ func (q *Queries) InsertBirthday(ctx context.Context, arg InsertBirthdayParams) 
 		arg.Day,
 		arg.Year,
 		arg.KindID,
+		arg.Yearly,
 	)
 	var i InsertBirthdayRow
 	err := row.Scan(
@@ -537,6 +545,7 @@ func (q *Queries) InsertBirthday(ctx context.Context, arg InsertBirthdayParams) 
 		&i.Month,
 		&i.Day,
 		&i.Year,
+		&i.Yearly,
 	)
 	return i, err
 }
@@ -861,7 +870,7 @@ func (q *Queries) ListOwnedShares(ctx context.Context, arg ListOwnedSharesParams
 }
 
 const listReminderCandidates = `-- name: ListReminderCandidates :many
-SELECT rs.birthday_id, rs.user_id, rs.offsets, b.month, b.day, b.year
+SELECT rs.birthday_id, rs.user_id, rs.offsets, b.month, b.day, b.year, b.yearly
 FROM reminder_settings rs
 JOIN birthdays b ON b.id = rs.birthday_id
 ORDER BY rs.birthday_id, rs.user_id
@@ -874,6 +883,7 @@ type ListReminderCandidatesRow struct {
 	Month      int16
 	Day        int16
 	Year       pgtype.Int2
+	Yearly     bool
 }
 
 // Every reminder setting with the birthday's date; the scan applies the date rules in Go.
@@ -893,6 +903,7 @@ func (q *Queries) ListReminderCandidates(ctx context.Context) ([]ListReminderCan
 			&i.Month,
 			&i.Day,
 			&i.Year,
+			&i.Yearly,
 		); err != nil {
 			return nil, err
 		}
@@ -986,7 +997,7 @@ func (q *Queries) ListViewerAccessForIds(ctx context.Context, arg ListViewerAcce
 
 const listViewerBirthdays = `-- name: ListViewerBirthdays :many
 
-SELECT b.id, b.name, b.month, b.day, b.year,
+SELECT b.id, b.name, b.month, b.day, b.year, b.yearly,
        (b.owner_id = $1)::boolean AS is_mine,
        o.email AS owner_email,
        COALESCE(rs.offsets, ARRAY[]::smallint[])::smallint[] AS reminder_offsets,
@@ -1016,6 +1027,7 @@ type ListViewerBirthdaysRow struct {
 	Month           int16
 	Day             int16
 	Year            pgtype.Int2
+	Yearly          bool
 	IsMine          bool
 	OwnerEmail      string
 	ReminderOffsets []int16
@@ -1046,6 +1058,7 @@ func (q *Queries) ListViewerBirthdays(ctx context.Context, arg ListViewerBirthda
 			&i.Month,
 			&i.Day,
 			&i.Year,
+			&i.Yearly,
 			&i.IsMine,
 			&i.OwnerEmail,
 			&i.ReminderOffsets,
@@ -1319,9 +1332,10 @@ func (q *Queries) UpdateOwnGiftShared(ctx context.Context, arg UpdateOwnGiftShar
 const updateOwnedBirthday = `-- name: UpdateOwnedBirthday :one
 UPDATE birthdays
 SET name = $1, month = $2, day = $3, year = $4,
-    kind_id = COALESCE($5::bigint, kind_id), updated_at = now()
-WHERE id = $6 AND owner_id = $7
-RETURNING id, name, month, day, year
+    kind_id = COALESCE($5::bigint, kind_id), yearly = COALESCE($6::boolean, yearly),
+    updated_at = now()
+WHERE id = $7 AND owner_id = $8
+RETURNING id, name, month, day, year, yearly
 `
 
 type UpdateOwnedBirthdayParams struct {
@@ -1330,16 +1344,18 @@ type UpdateOwnedBirthdayParams struct {
 	Day        int16
 	Year       pgtype.Int2
 	KindID     pgtype.Int8
+	Yearly     pgtype.Bool
 	BirthdayID int64
 	OwnerID    int64
 }
 
 type UpdateOwnedBirthdayRow struct {
-	ID    int64
-	Name  string
-	Month int16
-	Day   int16
-	Year  pgtype.Int2
+	ID     int64
+	Name   string
+	Month  int16
+	Day    int16
+	Year   pgtype.Int2
+	Yearly bool
 }
 
 func (q *Queries) UpdateOwnedBirthday(ctx context.Context, arg UpdateOwnedBirthdayParams) (UpdateOwnedBirthdayRow, error) {
@@ -1349,6 +1365,7 @@ func (q *Queries) UpdateOwnedBirthday(ctx context.Context, arg UpdateOwnedBirthd
 		arg.Day,
 		arg.Year,
 		arg.KindID,
+		arg.Yearly,
 		arg.BirthdayID,
 		arg.OwnerID,
 	)
@@ -1359,6 +1376,7 @@ func (q *Queries) UpdateOwnedBirthday(ctx context.Context, arg UpdateOwnedBirthd
 		&i.Month,
 		&i.Day,
 		&i.Year,
+		&i.Yearly,
 	)
 	return i, err
 }

@@ -18,6 +18,7 @@ type Birthday struct {
 	CreatedAt pgtype.Timestamptz
 	UpdatedAt pgtype.Timestamptz
 	KindID    int64
+	Yearly    bool
 }
 
 type BirthdayShare struct {

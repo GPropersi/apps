@@ -76,6 +76,18 @@ Every date has a kind (Birthday, Anniversary or a custom one). Naming: the route
   too_many_ids`. A bad name is `400 invalid_name`; a bad tint is `400 invalid_setting` (an existing code).
 - Reminders and sending are unchanged by kinds.
 
+## One-off dates
+
+Every date has a `yearly` flag (migration `00005_one_off_dates.sql`, default true, so existing dates stay yearly). A
+one-off (`yearly: false`) needs a year: the API answers `400 invalid_year` when the effective flag is false and the
+body's `year` is null or absent, and the DB CHECK `birthdays_one_off_needs_year` backs it up (a violation is also
+`400 invalid_year`).
+
+- Every date response (list, detail, create, PUT) carries `yearly`, always present.
+- Create and PUT take an optional `yearly`. Absent or `null` means yearly on create and no change on PUT. A non-boolean
+  value is `400 invalid_date`.
+- These checks run right after the year-range and date checks, before `invalid_offsets` and `invalid_kind_target`.
+
 ## Shared platform package
 
 `internal/platform/` is the shared helper package; never edit it inside this app. It is a copy of the template's, and

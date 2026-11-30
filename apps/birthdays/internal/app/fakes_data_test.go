@@ -6,6 +6,7 @@ import (
 	"strings"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgtype"
 
 	"github.com/gpropersi/apps/apps/birthdays/internal/app/db"
@@ -20,6 +21,12 @@ type fBirthday struct {
 	Month, Day  int16
 	Year        pgtype.Int2
 	KindID      int64 // 0 reads as Birthday
+	OneOff      bool  // the zero value reads as yearly
+}
+
+// oneOffViolation is the error the real DB returns when a row would have yearly = false and no year.
+func oneOffViolation() error {
+	return &pgconn.PgError{Code: "23514", ConstraintName: oneOffConstraint}
 }
 
 type fShare struct {
@@ -101,7 +108,7 @@ func (s *fakeStore) effectiveKind(b fBirthday, viewerID int64) fKind {
 func (s *fakeStore) viewerRow(b fBirthday, viewerID int64) db.GetViewerBirthdayRow {
 	owner, _ := s.userByID(b.OwnerID)
 	ek := s.effectiveKind(b, viewerID)
-	return db.GetViewerBirthdayRow{ID: b.ID, Name: b.Name, Month: b.Month, Day: b.Day, Year: b.Year,
+	return db.GetViewerBirthdayRow{ID: b.ID, Name: b.Name, Month: b.Month, Day: b.Day, Year: b.Year, Yearly: !b.OneOff,
 		IsMine: b.OwnerID == viewerID, OwnerEmail: owner.Email, ReminderOffsets: s.offsetsOf(b.ID, viewerID),
 		KindID: ek.ID, KindName: ek.Name, KindBuiltIn: ek.UserID == 0, KindTint: ek.Tint,
 		OwnerKindName: s.kindByID(kindOf(b)).Name}
@@ -292,13 +299,17 @@ func (s *fakeStore) CountOwnedBirthdays(_ context.Context, ownerID int64) (int64
 }
 
 func (s *fakeStore) InsertBirthday(_ context.Context, a db.InsertBirthdayParams) (db.InsertBirthdayRow, error) {
-	s.nextID++
 	kindID := int64(kindBirthdayID) // COALESCE(narg, 1)
 	if a.KindID.Valid {
 		kindID = a.KindID.Int64
 	}
-	s.birthdays = append(s.birthdays, fBirthday{ID: s.nextID, OwnerID: a.OwnerID, Name: a.Name, Month: a.Month, Day: a.Day, Year: a.Year, KindID: kindID})
-	return db.InsertBirthdayRow{ID: s.nextID, Name: a.Name, Month: a.Month, Day: a.Day, Year: a.Year}, nil
+	yearly := !a.Yearly.Valid || a.Yearly.Bool // COALESCE(narg, true)
+	if s.forceOneOffViolation || (!yearly && !a.Year.Valid) {
+		return db.InsertBirthdayRow{}, oneOffViolation()
+	}
+	s.nextID++
+	s.birthdays = append(s.birthdays, fBirthday{ID: s.nextID, OwnerID: a.OwnerID, Name: a.Name, Month: a.Month, Day: a.Day, Year: a.Year, KindID: kindID, OneOff: !yearly})
+	return db.InsertBirthdayRow{ID: s.nextID, Name: a.Name, Month: a.Month, Day: a.Day, Year: a.Year, Yearly: yearly}, nil
 }
 
 func (s *fakeStore) UpdateOwnedBirthday(_ context.Context, a db.UpdateOwnedBirthdayParams) (db.UpdateOwnedBirthdayRow, error) {
@@ -307,11 +318,19 @@ func (s *fakeStore) UpdateOwnedBirthday(_ context.Context, a db.UpdateOwnedBirth
 	}
 	for i, b := range s.birthdays {
 		if b.ID == a.BirthdayID && b.OwnerID == a.OwnerID {
+			oneOff := b.OneOff // COALESCE(narg, yearly)
+			if a.Yearly.Valid {
+				oneOff = !a.Yearly.Bool
+			}
+			if s.forceOneOffViolation || (oneOff && !a.Year.Valid) { // the CHECK refuses the row before anything is stored
+				return db.UpdateOwnedBirthdayRow{}, oneOffViolation()
+			}
 			s.birthdays[i].Name, s.birthdays[i].Month, s.birthdays[i].Day, s.birthdays[i].Year = a.Name, a.Month, a.Day, a.Year
+			s.birthdays[i].OneOff = oneOff
 			if a.KindID.Valid { // COALESCE(narg, kind_id)
 				s.birthdays[i].KindID = a.KindID.Int64
 			}
-			return db.UpdateOwnedBirthdayRow{ID: b.ID, Name: a.Name, Month: a.Month, Day: a.Day, Year: a.Year}, nil
+			return db.UpdateOwnedBirthdayRow{ID: b.ID, Name: a.Name, Month: a.Month, Day: a.Day, Year: a.Year, Yearly: !oneOff}, nil
 		}
 	}
 	return db.UpdateOwnedBirthdayRow{}, pgx.ErrNoRows
