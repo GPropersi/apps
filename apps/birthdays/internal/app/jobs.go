@@ -134,7 +134,13 @@ func (j *Jobs) ReminderScan(ctx context.Context, _ platform.JobRequest) error {
 
 	var due []reminderPayload
 	for _, c := range cands {
-		occ := Occurrence(c.Month, c.Day, today)
+		occ, upcoming := NextOccurrence(c.Month, c.Day, yearPtr(c.Year), c.Yearly, today)
+		if !upcoming {
+			if !c.Yearly && !c.Year.Valid {
+				log.Warn("reminder scan: one-off without a year skipped", "birthday_id", c.BirthdayID)
+			}
+			continue
+		}
 		offsets := slices.Clone(c.Offsets)
 		slices.Sort(offsets)
 		offsets = slices.Compact(offsets)
@@ -227,7 +233,8 @@ func (j *Jobs) SendReminder(ctx context.Context, req platform.JobRequest) error 
 		return j.record(ctx, req, p, occ, "skipped", "offset_off", logf)
 	case occ.Before(today):
 		return j.record(ctx, req, p, occ, "skipped", "past", logf)
-	case occurrenceIn(rc.Month, rc.Day, occ.Year) != occ:
+	}
+	if want, _ := NextOccurrence(rc.Month, rc.Day, yearPtr(rc.Year), rc.Yearly, occ); want != occ {
 		return j.record(ctx, req, p, occ, "skipped", "date_changed", logf)
 	}
 
@@ -254,11 +261,7 @@ func (j *Jobs) SendReminder(ctx context.Context, req platform.JobRequest) error 
 	days := DaysUntil(today, occ)
 	title := rc.Name + "'s birthday is " + whenText(days)
 	body := time.Date(occ.Year, time.Month(occ.Month), occ.Day, 0, 0, 0, 0, time.UTC).Format("Monday, January 2")
-	var birthYear *int16
-	if rc.Year.Valid {
-		birthYear = &rc.Year.Int16
-	}
-	if age := Turning(birthYear, occ); age != nil {
+	if age := reminderCount(yearPtr(rc.Year), rc.Yearly, occ); age != nil {
 		body += " - turns " + strconv.Itoa(*age)
 	}
 	send := func(ids []int64) error {

@@ -17,6 +17,13 @@ type dateVectors struct {
 		From  string `json:"from"`
 		Want  string `json:"want"`
 	} `json:"occurrence"`
+	OneOff []struct {
+		Month int16   `json:"month"`
+		Day   int16   `json:"day"`
+		Year  int16   `json:"year"`
+		From  string  `json:"from"`
+		Want  *string `json:"want"`
+	} `json:"oneOff"`
 	DaysUntil []struct {
 		From string `json:"from"`
 		To   string `json:"to"`
@@ -49,7 +56,7 @@ func loadVectors(t *testing.T) dateVectors {
 	if err := json.Unmarshal(raw, &v); err != nil {
 		t.Fatalf("date-vectors.json: %v", err)
 	}
-	if len(v.Occurrence) == 0 || len(v.DaysUntil) == 0 || len(v.Turning) == 0 || len(v.ValidDate) == 0 || len(v.TintIndex) == 0 {
+	if len(v.Occurrence) == 0 || len(v.OneOff) == 0 || len(v.DaysUntil) == 0 || len(v.Turning) == 0 || len(v.ValidDate) == 0 || len(v.TintIndex) == 0 {
 		t.Fatal("date-vectors.json has an empty section")
 	}
 	return v
@@ -70,6 +77,53 @@ func TestOccurrenceVectors(t *testing.T) {
 		if got.String() != c.Want {
 			t.Errorf("Occurrence(%d, %d, %s) = %s, want %s", c.Month, c.Day, c.From, got, c.Want)
 		}
+	}
+}
+
+func TestOneOffVectors(t *testing.T) {
+	for _, c := range loadVectors(t).OneOff {
+		year := c.Year
+		got, ok := NextOccurrence(c.Month, c.Day, &year, false, mustDate(t, c.From))
+		switch {
+		case c.Want == nil && ok:
+			t.Errorf("NextOccurrence(%d, %d, %d, one-off, %s) = %s, want passed", c.Month, c.Day, c.Year, c.From, got)
+		case c.Want != nil && (!ok || got.String() != *c.Want):
+			t.Errorf("NextOccurrence(%d, %d, %d, one-off, %s) = %s, %v, want %s", c.Month, c.Day, c.Year, c.From, got, ok, *c.Want)
+		}
+	}
+}
+
+func TestNextOccurrenceYearlyMatchesTheOccurrenceVectors(t *testing.T) {
+	year := int16(1990)
+	for _, c := range loadVectors(t).Occurrence {
+		from := mustDate(t, c.From)
+		for _, y := range []*int16{nil, &year} {
+			got, ok := NextOccurrence(c.Month, c.Day, y, true, from)
+			if !ok || got.String() != c.Want {
+				t.Errorf("NextOccurrence(%d, %d, %v, yearly, %s) = %s, %v, want %s", c.Month, c.Day, y, c.From, got, ok, c.Want)
+			}
+		}
+	}
+}
+
+func TestNextOccurrenceOneOffWithoutAYearFailsClosed(t *testing.T) {
+	got, ok := NextOccurrence(7, 4, nil, false, Date{2026, 1, 1})
+	if ok || got != (Date{}) {
+		t.Fatalf("got %s, %v, want zero date and false", got, ok)
+	}
+}
+
+func TestReminderCount(t *testing.T) {
+	year := int16(1990)
+	occ := Date{2026, 7, 4}
+	if got := reminderCount(&year, false, occ); got != nil {
+		t.Errorf("one-off count = %d, want nil", *got)
+	}
+	if got := reminderCount(&year, true, occ); got == nil || *got != 36 {
+		t.Errorf("yearly count = %v, want 36", got)
+	}
+	if got := reminderCount(nil, true, occ); got != nil {
+		t.Errorf("yearly without a year count = %d, want nil", *got)
 	}
 }
 

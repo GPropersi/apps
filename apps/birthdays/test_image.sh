@@ -504,6 +504,12 @@ dbq "$(gen_query updateOwnedBirthday "'OO q'" 6 3 2031 NULL NULL "$oo_id" "$owne
 expect_eq "UpdateOwnedBirthday with a NULL yearly leaves the flag alone" "$(dbq "SELECT yearly FROM birthdays WHERE id = $oo_id")" f
 dbq "$(gen_query updateOwnedBirthday "'OO q'" 6 3 NULL NULL true "$oo_id" "$owner_id")" > /dev/null
 expect_eq "UpdateOwnedBirthday with yearly true and no year succeeds" "$(dbq "SELECT yearly || ',' || coalesce(year::text, 'null') FROM birthdays WHERE id = $oo_id")" "true,null"
+# The reminder queries carry the flag the scan and the send path read.
+oo2_id="$(dbq "$(gen_query insertBirthday "$owner_id" "'OO rem'" 6 4 2030 NULL false)" | head -n 1 | cut -d '|' -f 1)"
+dbq "INSERT INTO reminder_settings (birthday_id, user_id, offsets) VALUES ($oo2_id, $owner_id, '{1}')" > /dev/null
+expect_eq "ListReminderCandidates carries year and yearly = f for a one-off" "$(dbq "$(gen_query listReminderCandidates)" | grep "^$oo2_id|")" "$oo2_id|$owner_id|{1}|6|4|2030|f"
+expect_eq "GetReminderContext carries year and yearly = f for a one-off" "$(dbq "$(gen_query getReminderContext "$owner_id" "$oo2_id")" | cut -d '|' -f 1-5)" "OO rem|6|4|2030|f"
+dbq "DELETE FROM birthdays WHERE id = $oo2_id" > /dev/null # later cascade counts expect the earlier fixtures only
 dbq "DELETE FROM birthdays WHERE name IN ('OO', 'OO q') OR id = ${oo_old%|*}" > /dev/null
 
 # Cascades. Deleting a user removes what hangs off the user FK (their settings, gifts, destinations, sent records) while
