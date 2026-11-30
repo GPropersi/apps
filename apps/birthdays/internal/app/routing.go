@@ -125,7 +125,11 @@ func (s *Server) routingView(ctx context.Context, v viewer) (map[string]any, err
 	}
 	var setup any
 	if v.user.NtfyUserID.Valid {
-		setup = s.setupURL(v.user.NtfyUserID.String)
+		topics, err := ownTopics(ctx, s.Store, v.user.ID, v.email)
+		if err != nil {
+			return nil, err
+		}
+		setup = s.setupURL(v.user.NtfyUserID.String, topics)
 	}
 	return map[string]any{"kind_rules": kinds, "date_rules": dates, "setup_url": setup}, nil
 }

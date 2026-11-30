@@ -7,8 +7,10 @@ import (
 	"errors"
 	"net/http"
 	"net/url"
+	"strconv"
 	"strings"
 	"time"
+	"unicode"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgtype"
@@ -18,10 +20,12 @@ import (
 )
 
 const (
-	maxDestinations  = 10
-	notifsSetupName  = "Birthdays"
-	cleanupTimeout   = 5 * time.Second
-	signingSecretLen = 32
+	maxDestinations    = 10
+	notifsSetupName    = "Dates"
+	cleanupTimeout     = 5 * time.Second
+	signingSecretLen   = 32
+	maxTopicLabelRunes = 32
+	maxOwnTopics       = 20
 )
 
 // Notifier is the part of the 4irl-notifs client the notification settings routes use; *platform.NotifsClient
@@ -45,12 +49,75 @@ func noStore(next http.Handler) http.Handler {
 	})
 }
 
-func (s *Server) setupURL(userID string) string {
-	link := platform.NotifsSetupURL(s.NotifsAppID, userID, notifsSetupName)
-	if s.NotifsReturnURL != "" {
-		link += "&return=" + url.QueryEscape(s.NotifsReturnURL)
+// ownTopic is one own-topic channel the setup link offers: the kind id (channel k<id>) and its label.
+type ownTopic struct {
+	KindID int64
+	Label  string
+}
+
+// buildSetupURL is the one builder of the notifs setup link: the platform base plus the sorted query, one
+// channel=k<id>:<label> per topic in the given order.
+func buildSetupURL(appID, userID, name, returnURL string, topics []ownTopic) string {
+	base := platform.NotifsSetupURL(appID, userID, name)
+	u, err := url.Parse(base)
+	if err != nil {
+		return base
 	}
-	return link
+	q := url.Values{}
+	q.Set("app", appID)
+	q.Set("user", userID)
+	q.Set("name", name)
+	if returnURL != "" {
+		q.Set("return", returnURL)
+	}
+	for _, t := range topics {
+		q.Add("channel", "k"+strconv.FormatInt(t.KindID, 10)+":"+t.Label)
+	}
+	u.RawQuery = q.Encode()
+	return u.String()
+}
+
+// topicLabel removes control and format characters, cuts to 32 code points, trims, and falls back to k<id>.
+func topicLabel(kindID int64, name string) string {
+	clean := strings.Map(func(r rune) rune {
+		if unicode.IsControl(r) || unicode.Is(unicode.Cf, r) {
+			return -1
+		}
+		return r
+	}, name)
+	if rs := []rune(clean); len(rs) > maxTopicLabelRunes {
+		clean = string(rs[:maxTopicLabelRunes])
+	}
+	clean = strings.TrimSpace(clean)
+	if clean == "" {
+		return "k" + strconv.FormatInt(kindID, 10)
+	}
+	return clean
+}
+
+// ownTopics reads the viewer's own-topic kinds (in the Settings card order) as setup-link channels, at most 20.
+func ownTopics(ctx context.Context, q db.Querier, dbUserID int64, viewerEmail string) ([]ownTopic, error) {
+	rows, err := q.ListOwnTopicKinds(ctx, db.ListOwnTopicKindsParams{UserID: dbUserID, ViewerEmail: viewerEmail})
+	if err != nil {
+		return nil, err
+	}
+	out := make([]ownTopic, 0, len(rows))
+	for _, r := range rows {
+		if len(out) == maxOwnTopics {
+			break
+		}
+		name := r.Name
+		if r.ID == kindOtherID {
+			name = "Other kinds"
+		}
+		out = append(out, ownTopic{KindID: r.ID, Label: topicLabel(r.ID, name)})
+	}
+	return out, nil
+}
+
+// setupURL is pure: callers read ownTopics first (before any call that issues a password).
+func (s *Server) setupURL(ntfyUserID string, topics []ownTopic) string {
+	return buildSetupURL(s.NotifsAppID, ntfyUserID, notifsSetupName, s.NotifsReturnURL, topics)
 }
 
 // notifyUnavailable answers 500 notify_unavailable and logs the step and the status code only: never the error text
@@ -86,6 +153,7 @@ func (s *Server) handleNtfy(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var userID, password string
+	var topics []ownTopic
 	// One transaction under a per-user advisory lock: a concurrent first call waits, then sees the stored id and never
 	// provisions again (a second provision would issue a fresh token and invalidate the first). This is the one place
 	// a notifs call sits inside a transaction; it holds one pool connection for one 10 s-bounded call.
@@ -95,6 +163,11 @@ func (s *Server) handleNtfy(w http.ResponseWriter, r *http.Request) {
 			return err
 		}
 		cur, err := q.GetNtfyUser(ctx, v.user.ID)
+		if err != nil {
+			return err
+		}
+		// Read the own topics before any password can be issued: a failure must leave no provisioned user.
+		topics, err = ownTopics(ctx, q, v.user.ID, v.email)
 		if err != nil {
 			return err
 		}
@@ -133,7 +206,7 @@ func (s *Server) handleNtfy(w http.ResponseWriter, r *http.Request) {
 	if password != "" {
 		pw = &password
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"user_id": userID, "setup_url": s.setupURL(userID), "password": pw, "settings": set})
+	writeJSON(w, http.StatusOK, map[string]any{"user_id": userID, "setup_url": s.setupURL(userID, topics), "password": pw, "settings": set})
 }
 
 func (s *Server) handleNtfyReset(w http.ResponseWriter, r *http.Request) {
@@ -147,6 +220,11 @@ func (s *Server) handleNtfyReset(w http.ResponseWriter, r *http.Request) {
 	}
 	if s.Notifs == nil {
 		s.notifyUnavailable(w, r, "ntfy reset", nil)
+		return
+	}
+	topics, err := ownTopics(r.Context(), s.Store, v.user.ID, v.email)
+	if err != nil {
+		s.internal(w, r, "own topics", err)
 		return
 	}
 	res, err := s.Notifs.ResetPassword(r.Context(), v.email)
@@ -175,7 +253,7 @@ func (s *Server) handleNtfyReset(w http.ResponseWriter, r *http.Request) {
 		s.internal(w, r, "settings", err)
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"password": res.Password, "setup_url": s.setupURL(userID), "settings": set})
+	writeJSON(w, http.StatusOK, map[string]any{"password": res.Password, "setup_url": s.setupURL(userID, topics), "settings": set})
 }
 
 func (s *Server) handleListDestinations(w http.ResponseWriter, r *http.Request) {

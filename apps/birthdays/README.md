@@ -19,6 +19,12 @@ order, to `NOTIFS_RETURN_URL` if set, else `https://<APP_HOSTNAME>.<PLATFORM_DOM
 omitted. A value that is not a well-formed `https` URL (no userinfo, no port, at most 400 characters) is also omitted,
 and startup logs `return_url` and `return_url_reason` (empty when the URL was accepted).
 
+The link is built in one place and its query is sorted by key (`app`, `channel`, `name`, `return`, `user`) with
+`name=Dates`. Each own-topic kind the person chose adds one `channel=k<kind id>:<label>` param (Birthday, Anniversary,
+custom kinds by name, Other kinds last; at most 20; the label is the kind name cleaned and cut to 32 characters). With
+no own-topic rules there are no `channel` params. The same link is returned by the ntfy setup, the ntfy reset and
+`GET /api/routing`.
+
 ## Jobs
 
 Jobs follow [`platform/jobs/CONTRACT.md`](../../platform/jobs/CONTRACT.md).
