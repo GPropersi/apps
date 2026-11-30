@@ -56,6 +56,8 @@ type Server struct {
 	NotifsAppID string
 	// NotifsReturnURL is the optional link back to this app that the setup page shows; empty omits the param.
 	NotifsReturnURL string
+	// TargetHost is the new-address host reported on /api/me ("" when hidden); config only, never the request Host.
+	TargetHost string
 	// Now is the clock for the test-send cooldown (nil means time.Now).
 	Now func() time.Time
 

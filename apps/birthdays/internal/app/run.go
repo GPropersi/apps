@@ -47,6 +47,8 @@ type Deps struct {
 	// NotifsReturnURL is the optional setup-page return link ("" omits it); NotifsReturnURLReason says why it is empty.
 	NotifsReturnURL       string
 	NotifsReturnURLReason string
+	// TargetHost is the new-address host for the move banner ("" hides it); see targetHostFromEnv.
+	TargetHost string
 }
 
 // ProductionDeps wires the real config, Postgres, Cloudflare Access, Redis and embedded files.
@@ -73,6 +75,7 @@ func ProductionDeps(version string, logger *slog.Logger) (Deps, error) {
 		NotifsAppID:           appID,
 		NotifsReturnURL:       returnURL,
 		NotifsReturnURLReason: returnReason,
+		TargetHost:            targetHostFromEnv(os.Getenv),
 		Version:               version,
 		Logger:                logger,
 		AppYAML:               app_birthdays.AppYAML,
@@ -180,7 +183,7 @@ func Run(ctx context.Context, d Deps) error {
 	}
 	jobs.Queue = queue
 
-	srv := &Server{Store: backend, Tx: backend, Queue: queue, Notifs: d.Notifs, NotifsAppID: d.NotifsAppID, NotifsReturnURL: d.NotifsReturnURL,
+	srv := &Server{Store: backend, Tx: backend, Queue: queue, Notifs: d.Notifs, NotifsAppID: d.NotifsAppID, NotifsReturnURL: d.NotifsReturnURL, TargetHost: d.TargetHost,
 		Jobs: jobsHandler, Static: d.Static, Logger: log, Auth: auth.Middleware, EmailOf: auth.EmailOf}
 	httpSrv := &http.Server{
 		Handler:           srv.Handler(),
@@ -207,7 +210,7 @@ func Run(ctx context.Context, d Deps) error {
 		logAppID = d.NotifsAppID
 	}
 	startAttrs := []any{"app", appName, "notifs_app_id", logAppID, "version", d.Version, "addr", d.Addr, "migrations_applied", applied,
-		"startup_ms", time.Since(started).Milliseconds(), "return_url", returnLog, "return_url_reason", d.NotifsReturnURLReason}
+		"startup_ms", time.Since(started).Milliseconds(), "return_url", returnLog, "return_url_reason", d.NotifsReturnURLReason, "target_host", d.TargetHost}
 	log.Info("server starting", startAttrs...)
 	serveErr := make(chan error, 1)
 	go func() { serveErr <- httpSrv.Serve(ln) }()

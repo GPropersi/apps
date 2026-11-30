@@ -317,14 +317,18 @@ type req struct {
 	body   string
 	header map[string]string
 	noAuth bool
-	json   bool // sets Content-Type: application/json
-	probe  bool // sent to the probe router instead of the real one
+	json   bool   // sets Content-Type: application/json
+	probe  bool   // sent to the probe router instead of the real one
+	host   string // overrides the request Host (default testHost)
 }
 
 func (hn *harness) do(r req) *httptest.ResponseRecorder {
 	hn.t.Helper()
 	hr := httptest.NewRequest(r.method, r.path, strings.NewReader(r.body))
 	hr.Host = testHost
+	if r.host != "" {
+		hr.Host = r.host
+	}
 	if !r.noAuth {
 		hr.Header.Set("X-Test-Email", testEmail)
 	}

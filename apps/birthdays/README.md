@@ -25,6 +25,14 @@ custom kinds by name, Other kinds last; at most 20; the label is the kind name c
 no own-topic rules there are no `channel` params. The same link is returned by the ntfy setup, the ntfy reset and
 `GET /api/routing`.
 
+### Target host (move banner)
+
+`GET /api/me` also returns `target_host`, the address the app is moving to for the web's move banner. It is
+`dates.<PLATFORM_DOMAIN>` only when `PLATFORM_DOMAIN` is a valid lower-case domain (two or more labels, at most 253
+characters, no port, path or scheme) and `APP_HOSTNAME` is a valid label (`^[a-z][a-z0-9-]{1,30}$`) other than `dates`.
+Otherwise it is `""` (unset, empty or malformed env, or the app already at `dates`), which hides the banner. It comes
+from env only, never the request Host, and startup logs it as `target_host`.
+
 ## Jobs
 
 Jobs follow [`platform/jobs/CONTRACT.md`](../../platform/jobs/CONTRACT.md).
