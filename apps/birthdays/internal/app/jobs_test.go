@@ -1023,6 +1023,90 @@ func TestSendWording(t *testing.T) {
 	}
 }
 
+func TestOrdinal(t *testing.T) {
+	want := map[int]string{1: "1st", 2: "2nd", 3: "3rd", 4: "4th", 11: "11th", 12: "12th", 13: "13th", 21: "21st", 22: "22nd",
+		23: "23rd", 101: "101st", 111: "111th", 112: "112th", 113: "113th"}
+	for n, w := range want {
+		if got := ordinal(n); got != w {
+			t.Errorf("ordinal(%d) = %q, want %q", n, got, w)
+		}
+	}
+}
+
+func TestReminderWording(t *testing.T) {
+	occ, err := ParseDate("2026-11-23")
+	if err != nil {
+		t.Fatal(err)
+	}
+	n35, n31 := 35, 31
+	cases := []struct {
+		name        string
+		kindID      int64
+		kindName    string
+		count       *int
+		days        int
+		title, body string
+	}{
+		{"birthday with count", kindBirthdayID, "Birthday", &n31, 3, "Mom's birthday is in 3 days", "Monday, November 23 - turns 31"},
+		{"birthday without count", kindBirthdayID, "Birthday", nil, 0, "Mom's birthday is today", "Monday, November 23"},
+		{"anniversary with count", kindAnniversaryID, "Anniversary", &n35, 1, "Mom's 35th anniversary is tomorrow", "Monday, November 23"},
+		{"anniversary without count", kindAnniversaryID, "Anniversary", nil, 3, "Mom's anniversary is in 3 days", "Monday, November 23"},
+		{"other kinds with count", kindOtherID, "Other kinds", &n35, 3, "Mom is in 3 days", "Monday, November 23"},
+		{"other kinds without count", kindOtherID, "Other kinds", nil, 0, "Mom is today", "Monday, November 23"},
+		{"custom with count", 7, "Gym day", &n35, 3, "Mom's 35th Gym day is in 3 days", "Monday, November 23"},
+		{"custom without count", 7, "Gym day", nil, 1, "Mom's Gym day is tomorrow", "Monday, November 23"},
+		// A one-off reaches the wording function with a nil count, once per kind.
+		{"one-off birthday", kindBirthdayID, "Birthday", nil, 3, "Mom's birthday is in 3 days", "Monday, November 23"},
+		{"one-off anniversary", kindAnniversaryID, "Anniversary", nil, 14, "Mom's anniversary is in 14 days", "Monday, November 23"},
+		{"one-off other kinds", kindOtherID, "Other kinds", nil, 1, "Mom is tomorrow", "Monday, November 23"},
+		{"one-off custom", 7, "Gym day", nil, 0, "Mom's Gym day is today", "Monday, November 23"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			title, body := reminderWording("Mom", tc.kindID, tc.kindName, tc.count, occ, tc.days)
+			if title != tc.title || body != tc.body {
+				t.Fatalf("got %q / %q, want %q / %q", title, body, tc.title, tc.body)
+			}
+		})
+	}
+}
+
+func TestSendKindWordingAnniversary(t *testing.T) {
+	f := newSendFx(t)
+	f.store.birthdays[0] = fBirthday{ID: 1, OwnerID: 1, Name: "Mom & Dad", Month: 11, Day: 23, Year: pgtype.Int2{Int16: 1991, Valid: true}, KindID: kindAnniversaryID}
+	f.store.reminders[0].Offsets = []int16{3}
+	f.p.Occurrence, f.p.OffsetDays = "2026-11-23", 3
+	f.mustRun()
+	if got, want := f.n.sent[0].Title, "Mom & Dad's 35th anniversary is in 3 days"; got != want {
+		t.Fatalf("title = %q, want %q", got, want)
+	}
+}
+
+func TestSendKindWordingOneOffHasNoCount(t *testing.T) {
+	f := newSendFx(t)
+	f.store.birthdays[0] = fBirthday{ID: 1, OwnerID: 1, Name: "Mom & Dad", Month: 11, Day: 21, Year: pgtype.Int2{Int16: 2026, Valid: true}, KindID: kindAnniversaryID, OneOff: true}
+	f.mustRun()
+	if got, want := f.n.sent[0].Title, "Mom & Dad's anniversary is tomorrow"; got != want {
+		t.Fatalf("title = %q, want %q", got, want)
+	}
+}
+
+func TestSendRecipientGetsOwnersStoredKindName(t *testing.T) {
+	f := newSendFx(t)
+	// The recipient's own custom kind has a different name, so their effective kind for the date would be Other kinds
+	// ("Sam Rivera is tomorrow"); the reminder must carry the owner's stored kind name instead.
+	f.store.kinds = append(f.store.kinds, fKind{ID: 4, UserID: 1, Name: "Gym day"}, fKind{ID: 5, UserID: 2, Name: "Walk"})
+	f.store.users["pat@example.test"] = db.User{ID: 2, Email: "pat@example.test", NtfyUserID: pgtype.Text{String: "nu2", Valid: true}}
+	f.store.birthdays[0].KindID = 4
+	f.store.shares = append(f.store.shares, fShare{BirthdayID: 1, Email: "pat@example.test"})
+	f.store.reminders = append(f.store.reminders, fReminder{BirthdayID: 1, UserID: 2, Offsets: []int16{1}})
+	f.p.UserID = 2
+	f.mustRun()
+	if got, want := f.n.sent[0].Title, "Sam Rivera's 31st Gym day is tomorrow"; got != want {
+		t.Fatalf("title = %q, want %q", got, want)
+	}
+}
+
 func TestSendUnreadablePayloadIsDropped(t *testing.T) {
 	f := newSendFx(t)
 	err := f.j.SendReminder(context.Background(), platform.JobRequest{RunID: "R1", Payload: json.RawMessage(`{"birthday_id":`)})

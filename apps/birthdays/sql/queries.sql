@@ -348,10 +348,11 @@ WHERE occurrence >= sqlc.arg(since)::date;
 
 -- name: GetReminderContext :one
 -- The send job's re-read: the birthday, the person, whether they still have access and their current offsets.
-SELECT b.name, b.month, b.day, b.year, b.yearly, u.email, u.ntfy_user_id,
+SELECT b.name, b.month, b.day, b.year, b.yearly, b.kind_id, k.name AS kind_name, u.email, u.ntfy_user_id,
        COALESCE(rs.offsets, ARRAY[]::smallint[])::smallint[] AS offsets,
        (b.owner_id = u.id OR EXISTS (SELECT 1 FROM birthday_shares s WHERE s.birthday_id = b.id AND s.email = u.email))::boolean AS has_access
 FROM birthdays b
+JOIN kinds k ON k.id = b.kind_id
 JOIN users u ON u.id = sqlc.arg(user_id)
 LEFT JOIN reminder_settings rs ON rs.birthday_id = b.id AND rs.user_id = u.id
 WHERE b.id = sqlc.arg(birthday_id);

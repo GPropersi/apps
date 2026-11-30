@@ -509,8 +509,13 @@ oo2_id="$(dbq "$(gen_query insertBirthday "$owner_id" "'OO rem'" 6 4 2030 NULL f
 dbq "INSERT INTO reminder_settings (birthday_id, user_id, offsets) VALUES ($oo2_id, $owner_id, '{1}')" > /dev/null
 expect_eq "ListReminderCandidates carries year and yearly = f for a one-off" "$(dbq "$(gen_query listReminderCandidates)" | grep "^$oo2_id|")" "$oo2_id|$owner_id|{1}|6|4|2030|f"
 expect_eq "GetReminderContext carries year and yearly = f for a one-off" "$(dbq "$(gen_query getReminderContext "$owner_id" "$oo2_id")" | cut -d '|' -f 1-5)" "OO rem|6|4|2030|f"
+expect_eq "GetReminderContext carries the Birthday kind id and name by default" "$(dbq "$(gen_query getReminderContext "$owner_id" "$oo2_id")" | cut -d '|' -f 6-7)" "1|Birthday"
+rk_kind="$(dbq "INSERT INTO kinds (user_id, name) VALUES ($owner_id, 'Gym day') RETURNING id" | head -n 1)"
+dbq "UPDATE birthdays SET kind_id = $rk_kind WHERE id = $oo2_id" > /dev/null
+expect_eq "GetReminderContext carries a custom kind's id and name" "$(dbq "$(gen_query getReminderContext "$owner_id" "$oo2_id")" | cut -d '|' -f 6-7)" "$rk_kind|Gym day"
 dbq "DELETE FROM birthdays WHERE id = $oo2_id" > /dev/null # later cascade counts expect the earlier fixtures only
 dbq "DELETE FROM birthdays WHERE name IN ('OO', 'OO q') OR id = ${oo_old%|*}" > /dev/null
+dbq "DELETE FROM kinds WHERE id = $rk_kind" > /dev/null
 
 # Cascades. Deleting a user removes what hangs off the user FK (their settings, gifts, destinations, sent records) while
 # the birthday they were shared on survives; deleting a birthday removes its shares, settings, gifts and sent records.

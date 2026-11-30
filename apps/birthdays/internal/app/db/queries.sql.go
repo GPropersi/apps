@@ -393,10 +393,11 @@ func (q *Queries) GetOwnGiftBirthday(ctx context.Context, arg GetOwnGiftBirthday
 }
 
 const getReminderContext = `-- name: GetReminderContext :one
-SELECT b.name, b.month, b.day, b.year, b.yearly, u.email, u.ntfy_user_id,
+SELECT b.name, b.month, b.day, b.year, b.yearly, b.kind_id, k.name AS kind_name, u.email, u.ntfy_user_id,
        COALESCE(rs.offsets, ARRAY[]::smallint[])::smallint[] AS offsets,
        (b.owner_id = u.id OR EXISTS (SELECT 1 FROM birthday_shares s WHERE s.birthday_id = b.id AND s.email = u.email))::boolean AS has_access
 FROM birthdays b
+JOIN kinds k ON k.id = b.kind_id
 JOIN users u ON u.id = $1
 LEFT JOIN reminder_settings rs ON rs.birthday_id = b.id AND rs.user_id = u.id
 WHERE b.id = $2
@@ -413,6 +414,8 @@ type GetReminderContextRow struct {
 	Day        int16
 	Year       pgtype.Int2
 	Yearly     bool
+	KindID     int64
+	KindName   string
 	Email      string
 	NtfyUserID pgtype.Text
 	Offsets    []int16
@@ -429,6 +432,8 @@ func (q *Queries) GetReminderContext(ctx context.Context, arg GetReminderContext
 		&i.Day,
 		&i.Year,
 		&i.Yearly,
+		&i.KindID,
+		&i.KindName,
 		&i.Email,
 		&i.NtfyUserID,
 		&i.Offsets,
