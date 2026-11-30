@@ -114,6 +114,29 @@ Rollback is forward-fix only: if the previous binary is deployed after this migr
 ACTION foreign key for any kind referenced by `kind_overrides` or `kind_routes`. If a revert is unavoidable, purge those
 rows first (`DELETE FROM kind_overrides; DELETE FROM kind_routes;`).
 
+## Reminder routing (stored, not yet used for sending)
+
+Per-viewer rules for where reminders go. They are stored and listed only: the send path (`jobs.go`) never reads them, so
+a rule changes no send. With no rule stored, the default stays: all destinations plus the main ntfy topic.
+
+| Endpoint | Success | Errors |
+|---|---|---|
+| `GET /api/routing` | 200 `{"kind_rules": [...], "date_rules": [...], "setup_url": string or null}` | none beyond auth |
+| `PUT /api/kinds/{id}/routing` | 200 routing view | 404 `kind_not_found`, 400 `invalid_rule`, 404 `destination_not_found` |
+| `DELETE /api/kinds/{id}/routing` | 204 (also when no rule exists) | 404 `kind_not_found` |
+| `PUT /api/birthdays/{id}/routing` | 200 routing view | 404 `not_found`, 400 `invalid_rule`, 404 `destination_not_found` |
+| `DELETE /api/birthdays/{id}/routing` | 204 (also when no rule exists) | 404 `not_found` |
+
+- Rule body: `{"ntfy": "off" | "main" | "own", "destination_ids": [int, ...]}`, both keys required. `invalid_rule` covers a
+  malformed or non-object body, a missing, null or unknown `ntfy`, a missing, null or non-array `destination_ids`, an
+  element that is not an integer of at least 1, and more than 10 distinct ids. Duplicates are removed first and ids are
+  stored and returned ascending. An empty array is valid.
+- A kind id is 1, 2, 3 (Other kinds is routable) or the caller's own custom kind. A date must be visible to the caller.
+  Destinations must all be the caller's own (stale ones are accepted). A foreign or missing id is always 404, never 403.
+- Check order: path id, body, kind or date, destinations, then the write.
+- Only the caller's stored rules are listed (`kind_rules` by `kind_id`, `date_rules` by `birthday_id`, only for dates
+  still viewable). `setup_url` is null without an ntfy id; an own-topic rule is still stored then.
+
 ## Shared platform package
 
 `internal/platform/` is the shared helper package; never edit it inside this app. It is a copy of the template's, and

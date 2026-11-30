@@ -130,6 +130,8 @@ var realWrites = []struct {
 	{"POST", "/api/notify/ntfy/test"}, {"POST", "/api/notify/destinations/1/test"},
 	{"POST", "/api/kinds"}, {"PATCH", "/api/kinds/1"}, {"DELETE", "/api/kinds/1"},
 	{"POST", "/api/birthdays/kind"},
+	{"PUT", "/api/kinds/1/routing"}, {"DELETE", "/api/kinds/1/routing"},
+	{"PUT", "/api/birthdays/1/routing"}, {"DELETE", "/api/birthdays/1/routing"},
 }
 
 // bodyCap is the repeat count of "p" that overflows a route's body cap: 4 KiB for most routes, 16 KiB for the bulk route.
@@ -170,7 +172,7 @@ func TestEveryNewRouteIs401WithoutIdentity(t *testing.T) {
 	routes := append([]struct {
 		method, path string
 	}{
-		{"GET", "/api/me"}, {"GET", "/api/birthdays"}, {"GET", "/api/birthdays/1"}, {"GET", "/api/notify/destinations"}, {"GET", "/api/kinds"}, {"GET", "/api/members?q=ab&birthday=1"}}, realWrites...)
+		{"GET", "/api/me"}, {"GET", "/api/birthdays"}, {"GET", "/api/birthdays/1"}, {"GET", "/api/notify/destinations"}, {"GET", "/api/kinds"}, {"GET", "/api/routing"}, {"GET", "/api/members?q=ab&birthday=1"}}, realWrites...)
 	for _, rt := range routes {
 		rec := hn.do(req{method: rt.method, path: rt.path, noAuth: true, json: true, body: `{}`})
 		if rec.Code != 401 {

@@ -104,6 +104,11 @@ func (s *Server) Handler() http.Handler {
 		write.Post("/kinds", s.handleCreateKind)
 		write.Patch("/kinds/{id}", s.handlePatchKind)
 		write.Delete("/kinds/{id}", s.handleDeleteKind)
+		api.Get("/routing", s.handleGetRouting)
+		write.Put("/kinds/{id}/routing", s.handlePutKindRouting)
+		write.Delete("/kinds/{id}/routing", s.handleDeleteKindRouting)
+		write.Put("/birthdays/{id}/routing", s.handlePutBirthdayRouting)
+		write.Delete("/birthdays/{id}/routing", s.handleDeleteBirthdayRouting)
 		write.Patch("/gifts/{id}", s.handlePatchGift)
 		write.Delete("/gifts/{id}", s.handleDeleteGift)
 
