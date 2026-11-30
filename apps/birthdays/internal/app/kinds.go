@@ -431,7 +431,7 @@ func (s *Server) handleBulkSetKind(w http.ResponseWriter, r *http.Request) {
 	slices.Sort(ids)
 	ids = slices.Compact(ids)
 
-	// (1) Unlocked pre-check, so the 400 and the invisible-id 404 are decided before any lock (400 first, as in Step 3).
+	// (1) Unlocked pre-check, so the 400 and the invisible-id 404 are decided before any lock (400 first, as in the single-date re-file).
 	ctx := r.Context()
 	if _, valid, err := validKindTarget(ctx, s.Store, v.user.ID, *target); err != nil {
 		s.internal(w, r, "bulk change kind", err)

@@ -225,7 +225,7 @@ func TestRuleForeignAndMissingTargetsAnswer404(t *testing.T) {
 	}
 	hn.wantNoRules()
 
-	// The re-file of Step 2, re-asserted: a foreign target is 404 kind_not_found.
+	// The single-date re-file, re-asserted: a foreign target is 404 kind_not_found.
 	hn.wantStatus(hn.refile(alice, shared.ID, bobKind.ID), 404, "kind_not_found")
 	if len(hn.store.overrides) != 0 {
 		t.Errorf("overrides: %v", hn.store.overrides)
