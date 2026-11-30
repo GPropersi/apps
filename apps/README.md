@@ -58,6 +58,29 @@ it) and uses `access` absent or `family` only.
 A scaffold also carries the phone-notification flow (setup, test sends, Discord and webhook destinations), switched on
 by `notifs: true` in `app.yaml`; see "Reaching 4irl-notifs" in [`templates/README.md`](../templates/README.md).
 
+## Changing an app's address
+
+`make app-rehost APP=<name> HOSTNAME=<label>` changes only the public hostname (the `hostname:` key in `app.yaml`), for
+example `chores.propersi.app` to `tasks.propersi.app`. It is offline, validates the result first (shape, reserved names,
+no other app's name or hostname) and leaves `apps/` unchanged when it refuses. Nothing else moves: database, secrets,
+backups and notifications are untouched. After the merge the next deploy rewrites the route and the old address stops
+answering; recreate any Cloudflare Access exception or explicit DNS record for the new host (outside the repo); old
+bookmarks and saved setup links break.
+
+## Renaming an app
+
+`make app-rename OLD=<name> NEW=<name> [HOSTNAME=<label>] [DISPLAY_NAME="<text>"]` renames an app inside the repository
+and prints one numbered checklist (`platform/scaffold/RENAME-CHECKLIST.md.tmpl`) for everything that needs the live
+server: backup gate, additive host steps before the merge (new database, rehearsal copy, the four notifications key
+files), merge and deploy, the cut-over with a final data copy, the destructive removal (each step its own
+confirmation) and a follow-up. It is offline and leaves `apps/` unchanged when it refuses. The folder, `name:`, Go module
+path and imports, package identifier, web package name and title, and `apps/<old>` references move; the old name is
+appended to `previous_names:` and `notifs_id:` never changes, so notifications keep working and nobody re-subscribes.
+Names used as domain words (a table, a label, prose) are not touched. By default the new app is served at its own name
+during the cut-over (the deploy gate refuses two apps on one address) and the checklist ends with `make app-rehost` to
+put the old address back; `HOSTNAME=<label>` makes the label the final address and drops that follow-up. The default
+is refused when `NEW` equals the old app's address: pass `HOSTNAME=<other label>`.
+
 An app adds no `Push gate` row and no CI file: `make test` discovers `apps/<name>/test_*.sh` on disk, and the catch-all
 row of the `Push gate` runs it.
 

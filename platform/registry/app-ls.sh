@@ -5,7 +5,8 @@
 #
 # Without --live-from the table is registry only (offline) and STATE is "-". With it, FILE holds the output of
 # `platform ls` (TSV, `app<TAB>state<TAB>health`, one row per app; contract in platform/registry/README.md).
-# Columns: APP OWNER TEMPLATE MEM ACCESS STATE. STATE folds health in as `<state> (<health>)` when health is
+# Columns: APP DISPLAY_NAME APP_ID OWNER TEMPLATE MEM ACCESS STATE. DISPLAY_NAME is `display_name` (default the name); APP_ID is
+# `apps_<notifs_id>`, or `-` for an app with no notifs_id. STATE folds health in as `<state> (<health>)` when health is
 # not `none`; a registered app with no live row is `not deployed`; a live app with no registry entry is
 # `UNREGISTERED` (listed, exit 1).
 #
@@ -18,6 +19,8 @@ set -uo pipefail
 here="$(cd "$(dirname "$0")" && pwd)"
 # shellcheck source=../lib/yaml-subset.sh
 . "$here/../lib/yaml-subset.sh"
+# shellcheck source=../lib/notifs-app-id.sh
+. "$here/../lib/notifs-app-id.sh"
 
 APP_RE='^[a-z][a-z0-9-]{1,30}$'
 root="$(cd "$here/../.." && pwd)"
@@ -71,8 +74,13 @@ fi
 for f in "${files[@]}"; do
   ys_flatten < "$f" > "$work/flat.tsv" 2> "$work/flat.err" || die "cannot read $f: $(head -n 1 "$work/flat.err")"
   access="$(ys_get "$work/flat.tsv" access)"
-  printf '%s\t%s\t%s\t%s\t%s\n' \
-    "$(ys_get "$work/flat.tsv" name)" "$(ys_get "$work/flat.tsv" owner)" "$(ys_get "$work/flat.tsv" template)" \
+  app_name="$(ys_get "$work/flat.tsv" name)"
+  display="$(ys_get "$work/flat.tsv" display_name)"
+  app_id="-"
+  stem="$(ys_get "$work/flat.tsv" notifs_id)"
+  if [ -n "$stem" ]; then app_id="$(notifs_app_id_from_stem "$stem")" || app_id="-"; fi
+  printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\n' \
+    "$app_name" "${display:-$app_name}" "$app_id" "$(ys_get "$work/flat.tsv" owner)" "$(ys_get "$work/flat.tsv" template)" \
     "$(ys_get "$work/flat.tsv" memory_cap)" "${access:-family}" >> "$work/registry.tsv"
 done
 LC_ALL=C sort -t "$(printf '\t')" -k1,1 "$work/registry.tsv" > "$work/registry.sorted.tsv"
@@ -103,11 +111,11 @@ live_state() { # app: prints the folded STATE for a live row
   if [ "$h" = none ] || [ -z "$h" ]; then printf '%s' "$s"; else printf '%s (%s)' "$s" "$h"; fi
 }
 
-row() { printf '%-32s %-32s %-14s %-6s %-11s %s\n' "$@"; }
+row() { printf '%-32s %-32s %-22s %-32s %-14s %-6s %-11s %s\n' "$@"; }
 
-row APP OWNER TEMPLATE MEM ACCESS STATE
+row APP DISPLAY_NAME APP_ID OWNER TEMPLATE MEM ACCESS STATE
 registered=" "
-while IFS=$'\t' read -r name owner template mem access; do
+while IFS=$'\t' read -r name display app_id owner template mem access; do
   [ -n "$name" ] || continue
   registered="$registered$name "
   if [ "$have_live" -eq 0 ]; then
@@ -117,7 +125,7 @@ while IFS=$'\t' read -r name owner template mem access; do
   else
     state="not deployed"
   fi
-  row "$name" "$owner" "$template" "$mem" "$access" "$state"
+  row "$name" "$display" "$app_id" "$owner" "$template" "$mem" "$access" "$state"
 done < "$work/registry.sorted.tsv"
 
 rc=0
@@ -126,7 +134,7 @@ while IFS=$'\t' read -r l_app _; do
   case "$registered" in
     *" $l_app "*) ;;
     *)
-      row "$l_app" - - - - UNREGISTERED
+      row "$l_app" - - - - - - UNREGISTERED
       rc=1
       ;;
   esac
