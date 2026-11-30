@@ -521,7 +521,8 @@ func (s *Server) handleCreateBirthday(w http.ResponseWriter, r *http.Request) {
 			return nil
 		}
 		row, err := q.InsertBirthday(r.Context(), db.InsertBirthdayParams{OwnerID: v.user.ID, Name: name,
-			Month: int16(b.Month), Day: int16(b.Day), Year: int2(b.Year), KindID: pgtype.Int8{Int64: target, Valid: true}, Yearly: yearly})
+			Month: int16(b.Month), Day: int16(b.Day), Year: int2(b.Year), KindID: pgtype.Int8{Int64: target, Valid: true},
+			Yearly: yearly})
 		if err != nil {
 			return err
 		}

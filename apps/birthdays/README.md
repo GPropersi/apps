@@ -74,7 +74,9 @@ Every date has a kind (Birthday, Anniversary or a custom one). Naming: the route
   invalid_kind_target` (a missing, foreign or forbidden kind used as a target: create/PUT `kind_id`, bulk `kind_id`,
   delete `target_kind_id`), `403 builtin_kind_immutable`, `409 too_many_kinds`, `409 duplicate_kind`, `400
   too_many_ids`. A bad name is `400 invalid_name`; a bad tint is `400 invalid_setting` (an existing code).
-- Reminders and sending are unchanged by kinds.
+- Reminder titles and bodies follow the date's kind: "turns N" for a Birthday, "Nth anniversary" for an Anniversary,
+  "Nth <Kind name>" for any other kind. One-offs and year-less dates carry no count, and a one-off reminds only until
+  its day passes.
 
 ## One-off dates
 

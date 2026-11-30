@@ -56,7 +56,8 @@ func loadVectors(t *testing.T) dateVectors {
 	if err := json.Unmarshal(raw, &v); err != nil {
 		t.Fatalf("date-vectors.json: %v", err)
 	}
-	if len(v.Occurrence) == 0 || len(v.OneOff) == 0 || len(v.DaysUntil) == 0 || len(v.Turning) == 0 || len(v.ValidDate) == 0 || len(v.TintIndex) == 0 {
+	if len(v.Occurrence) == 0 || len(v.OneOff) == 0 || len(v.DaysUntil) == 0 || len(v.Turning) == 0 ||
+		len(v.ValidDate) == 0 || len(v.TintIndex) == 0 {
 		t.Fatal("date-vectors.json has an empty section")
 	}
 	return v

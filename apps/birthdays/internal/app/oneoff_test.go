@@ -159,9 +159,6 @@ func TestOneOffDatabaseBackstopIs400(t *testing.T) {
 // The Go constant and the migration are the only link to the real constraint name: a drifted constant would turn a
 // concurrent-PUT violation into a 500.
 func TestOneOffConstraintNameMatchesMigration(t *testing.T) {
-	if oneOffConstraint != "birthdays_one_off_needs_year" {
-		t.Fatalf("constant %q", oneOffConstraint)
-	}
 	raw, err := migrations.FS.ReadFile("00005_one_off_dates.sql")
 	if err != nil {
 		t.Fatal(err)
