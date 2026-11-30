@@ -31,17 +31,27 @@
 #     compose file and deploy.sh's run flags; test_app_new.sh runs `make -n app-new`).
 #   templates/** has its own row (before it, platform/scaffold/** keeps scaffold,templates,lint) and also lists registry: registry/test_notifs_app_id.sh reads the shared fixture
 #     templates/go-react/internal/platform/testdata/notifs-app-ids.txt (the Go helper reads the same file).
+#   status (platform/status/**) -> status,host,lint: `host` will hold the installer and make-target tests the plan adds,
+#     `lint` holds the shellcheck and Go checks that cover platform/status. The jobs, registry and data rows also list
+#     status: the status tests read the registry README.md (the health_path contract the collector parses) and the data
+#     README.md and compose file (the Redis health invocation the collector copies), and the Go tests added by the plan
+#     read platform/jobs/GO_VERSION and Dockerfile (the Go pin and builder image). platform/test/** also lists status:
+#     test_collect.sh sources platform/test/lib.sh and areamap-lib.sh and reads areas.map. platform/lib/** also lists
+#     status: test_status_stack.sh sources platform/lib/yaml-subset.sh. The two README rows sit above the README -> none row (first match
+#     wins) so a change to just those READMEs selects only the status tests, not nothing.
 #   A push to main still runs everything (CI runs `make test` there), which catches a wrong map.
+platform/registry/README.md platform/data/README.md	status
 README.md **/README.md docs/** .claude/**	none
 CLAUDE.md	host
 platform/test/lib.sh platform/test/prewarm.sh platform/test/run.sh	all
-platform/test/**	test,host,lint,scaffold,templates
+platform/test/**	test,host,lint,scaffold,templates,status
 .github/**	lint,ci
 Makefile	test,host,lint,registry,scaffold,templates
-platform/lib/**	registry,data,host,backup,jobs,scaffold,templates,ci,ingress,deploy,apps,test
-platform/registry/**	registry,data,host,backup,jobs,scaffold,templates,lint,deploy,apps,test
-platform/data/**	data,host,backup,jobs,scaffold,templates,lint,deploy,apps,test
-platform/jobs/**	jobs,host,lint,scaffold,templates,apps,test
+platform/lib/**	registry,data,host,backup,jobs,scaffold,templates,ci,ingress,deploy,apps,test,status
+platform/registry/**	registry,data,host,backup,jobs,status,scaffold,templates,lint,deploy,apps,test
+platform/data/**	data,host,backup,jobs,status,scaffold,templates,lint,deploy,apps,test
+platform/jobs/**	jobs,status,host,lint,scaffold,templates,apps,test
+platform/status/**	status,host,lint
 platform/backup/**	backup,host,data,lint,apps
 platform/ingress/**	ingress,host,lint,apps,test
 platform/host/**	host,data,backup,jobs,lint,apps,ci

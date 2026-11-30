@@ -1,0 +1,61 @@
+{{define "pill"}}<span class="pill {{.Class}}"><span aria-hidden="true">{{.Icon}}</span> {{.Text}}</span>{{end}}
+{{define "err"}}<div class="alert"><strong>{{.Title}}</strong> {{.Detail}}</div>{{end}}
+{{define "asof"}}{{if .}}As of {{rich (printf "[[time:%s|hms]]" .)}}{{end}}{{end}}
+{{define "app"}}<li data-app="{{.Key}}">
+<div class="row"><strong class="name">{{if .Href}}<a class="applink" href="{{.Href}}">{{.Name}}</a>{{else}}{{.Name}}{{end}}</strong><span class="pillslot">{{template "pill" .Pill}}</span></div>
+<div class="extras">{{if .IDs}}<p class="meta ids">{{.IDs}}</p>{{end}}{{if .LastSeen}}<p class="meta lastseen">{{rich .LastSeen}}</p>{{end}}</div>
+<div class="meta info">{{rich .Info}} · {{if .HasMeter}}<meter min="0" max="100" value="{{.MemPct}}" aria-label="{{.Name}} memory use"></meter><span class="sr-only">{{.MemPct}}% used</span> {{end}}{{.MemLabel}}</div>
+<div class="notes">{{range .Notes}}<p class="meta note">{{.}}</p>{{end}}</div>
+<details class="runs"><summary>{{.RunsLabel}}</summary><div class="runsbody">{{if .RunsErr}}<p class="meta">{{.RunsErr}}</p>{{else if .Runs}}<table><thead><tr><th>Started</th><th>Job</th><th>Result</th><th>Took</th></tr></thead><tbody>{{range .Runs}}<tr><td>{{rich .Started}}</td><td>{{.Job}}</td><td class="err">{{.Result}}</td><td>{{.Took}}</td></tr>{{end}}</tbody></table>{{else}}<p class="meta">No runs recorded.</p>{{end}}</div></details>
+</li>{{end}}
+{{define "page"}}<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Platform status</title>
+<link rel="stylesheet" href="/assets/status.css">
+</head>
+<body>
+<header><div class="bar"><h1>Platform status</h1><span class="who">{{.Email}} · <a class="signout" href="/cdn-cgi/access/logout">Sign out</a></span></div></header>
+<main>
+  <div id="banner" class="banner {{.View.Banner.Class}}" role="status" data-banner="{{bannerKey .View.Banner}}"><strong>{{.View.Banner.Headline}}</strong> {{rich .View.Banner.Detail}}</div>
+  <div id="alerts"></div>
+  <noscript><p class="meta">Reload the page to refresh.</p></noscript>
+
+  <section aria-labelledby="h-apps">
+    <h2 id="h-apps">Apps</h2>
+    <div id="apps-body">{{with .View.Apps}}{{if .Err}}{{template "err" .Err}}{{else if .Empty}}<p class="empty">No apps are registered yet. Apps appear here after their first deploy.</p>{{else}}<ul class="items" id="apps-list">{{range .Items}}{{template "app" .}}{{end}}</ul>{{end}}{{end}}</div>
+    <p class="meta asof" id="apps-asof">{{template "asof" .View.Apps.AsOf}}</p>
+  </section>
+
+  <section aria-labelledby="h-plat">
+    <h2 id="h-plat">Platform</h2>
+    <ul class="items" id="platform-list">{{range .View.Platform.Items}}<li data-key="{{.Name}}"><div class="row"><span class="name">{{.Name}}</span><span class="pillslot">{{template "pill" .Pill}}</span></div><div class="meta detail">{{rich .Detail}}</div></li>{{end}}</ul>
+    <p class="meta asof" id="platform-asof">{{template "asof" .View.Platform.AsOf}}</p>
+  </section>
+
+  <section aria-labelledby="h-mem">
+    <h2 id="h-mem">Memory</h2>
+    <div id="mem-body">{{with .View.Memory}}{{if .Err}}{{template "err" .Err}}{{else if .Unknown}}<p class="empty">{{rich .Unknown}}</p>{{else}}<meter min="0" max="100" value="{{.MemPct}}" aria-label="Host memory used"></meter><span class="sr-only">{{.MemPct}}% used</span><p>{{if .Pill}}{{template "pill" .Pill}} {{end}}{{.Text}}</p><p class="meta tight">{{.Conns}} {{.PgBouncer}}</p>{{end}}{{end}}</div>
+    <p class="meta asof" id="mem-asof">{{template "asof" .View.Memory.AsOf}}</p>
+  </section>
+
+  <section aria-labelledby="h-bk">
+    <h2 id="h-bk">Last backup</h2>
+    <div id="bk-body">{{with .View.Backup}}{{if .Err}}{{template "err" .Err}}{{else if .Neutral}}<p class="empty">{{.Neutral}}</p>{{else}}<p>{{if .Pill}}{{template "pill" .Pill}} {{end}}{{rich .Text}}</p>{{end}}{{end}}</div>
+    <p class="meta asof" id="bk-asof">{{template "asof" .View.Backup.AsOf}}</p>
+  </section>
+
+  <section aria-labelledby="h-jobs">
+    <h2 id="h-jobs">Jobs</h2>
+    <div id="jobs-body">{{with .View.Jobs}}{{if .Err}}{{template "err" .Err}}{{else if .Neutral}}<p class="empty">{{.Neutral}}</p>{{else}}<p class="meta">{{.Text}}</p>{{end}}{{end}}</div>
+    <p class="meta asof" id="jobs-asof">{{template "asof" .View.Jobs.AsOf}}</p>
+  </section>
+
+  <div class="row"><span class="status" id="asof" data-collected="{{.View.CollectedAt}}">{{if .View.CollectedAt}}Data from {{rich (printf "[[time:%s|hms]]" .View.CollectedAt)}}, {{.Age}} old.{{else}}No data yet.{{end}}</span><span id="refresh-slot"></span></div>
+</main>
+<script src="/assets/status.js" defer></script>
+</body>
+</html>
+{{end}}

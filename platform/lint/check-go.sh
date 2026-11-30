@@ -4,14 +4,15 @@
 #
 #   platform/lint/check-go.sh [--root DIR]      DIR holds platform/jobs (default: the git top level)
 #
-# Modules covered: platform/jobs, templates/*/go.mod and apps/*/go.mod (the pin lives in platform/jobs/GO_VERSION).
+# Modules covered: platform/jobs, platform/status (when present), templates/*/go.mod and apps/*/go.mod (the pin lives
+# in platform/jobs/GO_VERSION).
 # Checks, in order:
 #   1. GOTOOLCHAIN=go<GO_VERSION> is exported, `go version` run inside platform/jobs equals GO_VERSION;
 #   then, for each module:
 #   2. go.mod's `toolchain` line equals go<GO_VERSION> (it is only a minimum under GOTOOLCHAIN=auto, so
 #      this equality is what keeps it honest);
 #   3. the pinned toolchain's gofmt lists no file in the module;
-#   3b. for a template or app module with a Dockerfile, its golang builder (tag and digest) equals
+#   3b. for a platform/status, template or app module with a Dockerfile, its golang builder (tag and digest) equals
 #      platform/jobs/Dockerfile's;
 #   4. `go vet ./...` passes, plus `go vet -tags live ./...` for platform/jobs (the live-tagged files must compile
 #      and vet locally, not only in the Docker-gated CI step) and `go vet -tags dev ./...` for template and app
@@ -23,7 +24,7 @@ root=""
 while [ $# -gt 0 ]; do
   case "$1" in
     --root) [ $# -ge 2 ] || { echo "missing value for --root" >&2; exit 2; }; root="$2"; shift 2 ;;
-    -h | --help) sed -n '2,19p' "$0"; exit 0 ;;
+    -h | --help) sed -n '2,20p' "$0"; exit 0 ;;
     *) echo "unknown argument: $1" >&2; exit 2 ;;
   esac
 done
@@ -97,6 +98,10 @@ check_module() {
 
 check_module "platform/jobs" "live"
 count=1
+if [ -f "$root/platform/status/go.mod" ]; then
+  check_module "platform/status" ""
+  count=$((count + 1))
+fi
 for mod in "$root"/templates/*/go.mod "$root"/apps/*/go.mod; do
   [ -f "$mod" ] || continue
   rel="${mod#"$root"/}"

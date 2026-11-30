@@ -1,0 +1,13 @@
+[Unit]
+Description=Platform status collector (writes the snapshot files the status page and alerter read)
+After=docker.service
+Wants=docker.service
+
+[Service]
+Type=oneshot
+User=root
+ExecStart=/opt/platform/status/collect.sh
+TimeoutStartSec=25
+Nice=10
+MemoryHigh=96M
+MemoryMax=128M

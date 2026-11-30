@@ -85,6 +85,7 @@ fi
 case "$fmt" in
   '%g') if [ "$base" = "dsock" ]; then cat "$STATE/docker_gid"; else echo "${ug#*:}"; fi ;;
   '%u:%g %a') echo "$ug $(/usr/bin/stat -c '%a' -- "$path")" ;;
+  '%u:%g %a %F') echo "$ug $(/usr/bin/stat -c '%a %F' -- "$path")" ;;
   *) /usr/bin/stat -c "$fmt" -- "$path" ;;
 esac
 EOF
@@ -1208,6 +1209,65 @@ good_route demo > "$R$INST/dynamic/rogue.yml"
 ins verify
 expect_rc "verify fails on a rogue file name" 1
 expect_out_has "the rogue file name is reported" "unexpected file in the dynamic directory: 'rogue.yml'"
+# The platform's own status.yml: accepted only when its whole body equals the rendered template (fail closed otherwise)
+status_route() { sed 's/\${PLATFORM_DOMAIN}/'"${1:-example.test}"'/g' "$here/../status/route.yml.tmpl"; }
+STATUS_PASS="PASS: dynamic directory holds only rendered route files"
+installed
+status_route > "$R$INST/dynamic/status.yml"
+chmod 644 "$R$INST/dynamic/status.yml"
+good_route demo > "$R$INST/dynamic/app-demo.yml"
+ins verify
+expect_rc "verify accepts the rendered status route beside an app route" 0
+expect_out_has "the status route passes the dynamic-files check" "$STATUS_PASS"
+installed
+status_route > "$R$INST/dynamic/status.yml"
+chmod 644 "$R$INST/dynamic/status.yml"
+printf 'status.yml 1000:1000\n' > "$STATE/stat_override"
+ins verify
+expect_rc "verify fails on a deploy-owned status route with the exact bytes" 1
+expect_out_has "the wrong-owner status route is reported" "status.yml owner/mode/type is '1000:1000 644 regular file'"
+rm -f "$STATE/stat_override"
+installed
+status_route > "$T_TMP/status-target.yml"
+ln -s "$T_TMP/status-target.yml" "$R$INST/dynamic/status.yml"
+ins verify
+expect_rc "verify fails on a symlinked status route with the exact bytes" 1
+expect_out_has "the symlinked status route is reported" "status.yml owner/mode/type is"
+installed
+status_route foreign.test > "$R$INST/dynamic/status.yml"
+ins verify
+expect_rc "verify fails on a status route for another domain" 1
+expect_out_has "the wrong-domain status route is reported" "status.yml is not the route platform install-status renders"
+installed
+{ status_route; printf '      priority: 99999\n'; } > "$R$INST/dynamic/status.yml"
+ins verify
+expect_rc "verify fails on a status route with an extra key" 1
+expect_out_has "the extra-key status route is reported" "status.yml is not the route platform install-status renders"
+installed
+status_route | sed 's#http://platform-status:8080#http://evil:8080#' > "$R$INST/dynamic/status.yml"
+ins verify
+expect_rc "verify fails on a status route pointing at another service" 1
+installed
+: > "$R$INST/dynamic/status.yml"
+ins verify
+expect_rc "verify fails on an empty status route" 1
+installed
+status_route > "$R$INST/dynamic/status.yaml"
+ins verify
+expect_rc "verify fails on a status route with another file name" 1
+expect_out_has "the other status file name is an unexpected file" "unexpected file in the dynamic directory: 'status.yaml'"
+installed
+status_route > "$R$INST/dynamic/app-status.yml"
+ins verify
+expect_rc "verify fails on app-status.yml (status is a reserved name)" 1
+expect_out_has "the app-status route is reported" "app-status.yml"
+sed '/^# BEGIN-PAYLOAD platform\/status\/route.yml.tmpl$/,/^# END-PAYLOAD platform\/status\/route.yml.tmpl$/d' "$script" > "$T_TMP/no-status-tmpl.sh"
+chmod +x "$T_TMP/no-status-tmpl.sh"
+installed
+status_route > "$R$INST/dynamic/status.yml"
+run_cmd "$T_TMP/no-status-tmpl.sh" verify
+expect_rc "verify fails closed when the embedded status template is missing" 1
+expect_out_has "the missing status template is reported" "cannot check status.yml: the embedded status route template is missing or empty"
 installed
 good_route demo > "$R$INST/dynamic/app-demo.yml"
 printf '      priority: 99999\n' >> "$R$INST/dynamic/app-demo.yml"

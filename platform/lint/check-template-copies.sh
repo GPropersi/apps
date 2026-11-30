@@ -37,7 +37,7 @@ problem() {
   problems=$((problems + 1))
 }
 
-tracked="$(git -C "$root" ls-files -z -- 'apps/*' 'templates/*' | tr '\0' '\n')" || exit 2
+tracked="$(git -C "$root" ls-files -z -- 'apps/*' 'templates/*' 'platform/status/*' | tr '\0' '\n')" || exit 2
 
 # top_value <app.yaml path> <key>: the top-level scalar, quotes removed.
 top_value() {
@@ -108,6 +108,18 @@ while IFS= read -r yaml; do
     fi
   done
 done <<< "$tracked"
+
+# 4. the status page copies exactly one template file, the Access check (platform/status/internal/platform/access.go),
+# keeping its `package platform`; it must stay byte-identical to the template's. middleware.go and access_dev.go are
+# deliberately not copied. Checked only when the status module is tracked.
+status_copy="platform/status/internal/platform/access.go"
+if grep -q '^platform/status/' <<< "$tracked"; then
+  if [ -z "$(entry platform/status/internal/platform access.go)" ]; then
+    problem "$status_copy" "missing: the status page carries a copy of $helper/access.go"
+  elif [ "$(entry "$helper" access.go)" != "$(entry platform/status/internal/platform access.go)" ]; then
+    problem "$status_copy" "differs from $helper/access.go (copy the template's file over it: cp $helper/access.go $status_copy)"
+  fi
+fi
 
 if [ "$problems" -ne 0 ]; then
   exit 1

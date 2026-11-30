@@ -113,6 +113,30 @@ expect_fail "a drifted Combobox copy" "^apps/one/web/src/Combobox\\.tsx: differs
 new_root; add_app one; add_web one; rm "$root/apps/one/web/src/Combobox.tsx"; track; run_check
 expect_pass "an app without the Combobox is not flagged"
 
+# The status page's Access check copy (platform/status/internal/platform/access.go): identical passes, drift or a missing
+# copy fails, and a tree without the status module passes.
+status_dir="platform/status/internal/platform"
+add_status() {
+  printf 'package platform\n\nconst Access = 1\n' > "$root/$helper/access.go"
+  mkdir -p "$root/$status_dir"
+  cp "$root/$helper/access.go" "$root/$status_dir/access.go"
+  printf 'package main\n' > "$root/platform/status/main.go"
+}
+new_root; add_status; track; run_check
+expect_pass "an identical status access.go passes"
+
+new_root; add_status; printf 'x' >> "$root/$status_dir/access.go"; track; run_check
+expect_fail "a drifted status access.go" "^$status_dir/access\\.go: differs from $helper/access\\.go .*cp "
+
+new_root; add_status; rm "$root/$status_dir/access.go"; track; run_check
+expect_fail "a missing status access.go" "^$status_dir/access\\.go: missing"
+
+new_root; add_status; chmod +x "$root/$status_dir/access.go"; track; run_check
+expect_fail "an executable-bit difference in the status copy" "^$status_dir/access\\.go: differs"
+
+new_root; printf 'package platform\n' > "$root/$helper/access.go"; track; run_check
+expect_pass "no status module means no status check"
+
 # CLI behaviour.
 rc=0; out="$("$check" --bogus 2>&1)" || rc=$?
 if [ "$rc" -eq 2 ]; then passed=$((passed + 1)); else failed=$((failed + 1)); echo "FAIL: unknown argument exits 2 (rc=$rc)"; fi

@@ -1,0 +1,11 @@
+[Unit]
+Description=Platform status collector timer (every 30 seconds)
+
+[Timer]
+OnBootSec=30s
+OnUnitActiveSec=30s
+AccuracySec=1s
+Unit=platform-status-collect.service
+
+[Install]
+WantedBy=timers.target

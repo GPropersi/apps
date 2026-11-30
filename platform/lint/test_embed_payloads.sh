@@ -302,6 +302,7 @@ if [[ "$out" =~ ([0-9]+)\ payload\(s\) ]] && [ "${BASH_REMATCH[1]}" -ge 2 ]; the
   cp "$repo_root/platform/backup/platform-backup.service" "$repo_root/platform/backup/platform-backup.timer" "$real/platform/backup/"
   # the jobs installer's payload sources (the whole runner tree: Go sources, go.mod/go.sum, Dockerfiles, compose.yaml)
   cp -R "$repo_root/platform/jobs" "$real/platform/jobs"
+  cp -R "$repo_root/platform/status" "$real/platform/status"
   for inst in deploy-user data ingress jobs; do
     expect_eq "install-$inst.sh carries exactly one stamp line" "$(grep -c '^readonly INSTALLER_STAMP=' "$real/platform/host/install-$inst.sh")" "1"
     if [[ "$(stamp_of "$real/platform/host/install-$inst.sh")" =~ ^[0-9a-f]{16}$ ]]; then _pass; else _fail "install-$inst.sh has a 16-hex stamp"; fi
