@@ -165,7 +165,7 @@ write_atomic() {
 inspect() {
   local fmt
   # shellcheck disable=SC2016 # a Go template, not shell
-  fmt='{{.State.Status}} {{if .State.Health}}{{.State.Health.Status}}{{else}}none{{end}} {{.Id}} {{with index .NetworkSettings.Networks "'"$NETWORK"'"}}{{.IPAddress}}{{end}}'
+  fmt='{{.State.Status}} {{if index .State "Health"}}{{.State.Health.Status}}{{else}}none{{end}} {{.Id}} {{with index .NetworkSettings.Networks "'"$NETWORK"'"}}{{.IPAddress}}{{end}}'
   IN_CLASS="unknown"
   IN_STATE="-"
   IN_HEALTH="-"

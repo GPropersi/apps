@@ -203,6 +203,9 @@ collect
 expect_eq "unhealthy is written as the word" "$(afield a1 3)" "unhealthy"
 expect_eq "starting is written as the word" "$(afield a2 3)" "starting"
 expect_eq "no healthcheck is written none, never empty" "$(afield a3 3)" "none"
+# The fake docker ignores --format, so pin the template: a container with no healthcheck has no State.Health key, and
+# `{{if .State.Health}}` fails on it ("map has no entry for key"), which left every such app's state as - on the live host.
+if grep -qF '{{if index .State "Health"}}' "$script" && ! grep -qF '{{if .State.Health}}' "$script"; then _pass; else _fail "the inspect template guards State.Health with index (a missing key must not fail)"; fi
 
 # ---- 3. docker unreachable ----
 
