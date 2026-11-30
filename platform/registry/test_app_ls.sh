@@ -12,7 +12,7 @@ script="$here/app-ls.sh"
 t_init
 tab=$'\t'
 
-# make_app <root> <name> <owner> <template> <mem> [access]
+# make_app <root> <name> <owner> <template> <mem> [access] [display_name] [notifs_id]
 make_app() {
   local dir="$1/apps/$2"
   mkdir -p "$dir"
@@ -25,11 +25,13 @@ make_app() {
     echo "memory_cap: $5"
     echo "port: 8080"
     if [ -n "${6:-}" ]; then echo "access: $6"; fi
+    if [ -n "${7:-}" ]; then echo "display_name: $7"; fi
+    if [ -n "${8:-}" ]; then echo "notifs_id: $8"; fi
   } > "$dir/app.yaml"
 }
 
 root="$T_TMP/root"
-make_app "$root" chores family go-react 64m
+make_app "$root" chores family go-react 64m "" "Chore Chart" a0b0c0d0e0
 make_app "$root" notes giovanni flask 128m public
 make_app "$root" quiz giovanni node-hono 32m restricted
 
@@ -41,21 +43,21 @@ row_of() { grep -E "^$1 " <<<"$out" || true; }
 run_ls
 expect_rc "registry-only listing" 0
 expect_out_has "header" "APP"
-expect_eq "header columns" "$(head -n 1 <<<"$out" | tr -s ' ')" "APP OWNER TEMPLATE MEM ACCESS STATE"
-expect_eq "registry-only chores row" "$(row_of chores | tr -s ' ')" "chores family go-react 64m family -"
-expect_eq "registry-only notes row" "$(row_of notes | tr -s ' ')" "notes giovanni flask 128m public -"
+expect_eq "header columns" "$(head -n 1 <<<"$out" | tr -s ' ')" "APP DISPLAY_NAME APP_ID OWNER TEMPLATE MEM ACCESS STATE"
+expect_eq "registry-only chores row: display_name and app_id" "$(row_of chores | tr -s ' ')" "chores Chore Chart apps_a0b0c0d0e0 family go-react 64m family -"
+expect_eq "registry-only notes row: display_name defaults to the name, no notifs_id is -" "$(row_of notes | tr -s ' ')" "notes notes - giovanni flask 128m public -"
 expect_eq "rows are sorted by app" "$(awk 'NR > 1 { print $1 }' <<<"$out" | tr '\n' ' ')" "chores notes quiz "
 
 # Join with live state: health folded into STATE, absent -> not deployed.
 printf 'chores\trunning\tunhealthy\nnotes\trunning\thealthy\n' > "$live"
 run_ls --live-from "$live"
 expect_rc "join with live state" 0
-expect_eq "unhealthy folded into STATE" "$(row_of chores | tr -s ' ')" "chores family go-react 64m family running (unhealthy)"
-expect_eq "healthy folded into STATE" "$(row_of notes | tr -s ' ')" "notes giovanni flask 128m public running (healthy)"
-expect_eq "registered but absent is not deployed" "$(row_of quiz | tr -s ' ')" "quiz giovanni node-hono 32m restricted not deployed"
+expect_eq "unhealthy folded into STATE" "$(row_of chores | tr -s ' ')" "chores Chore Chart apps_a0b0c0d0e0 family go-react 64m family running (unhealthy)"
+expect_eq "healthy folded into STATE" "$(row_of notes | tr -s ' ')" "notes notes - giovanni flask 128m public running (healthy)"
+expect_eq "registered but absent is not deployed" "$(row_of quiz | tr -s ' ')" "quiz quiz - giovanni node-hono 32m restricted not deployed"
 printf 'chores\texited\tnone\n' > "$live"
 run_ls --live-from "$live"
-expect_eq "health none prints the bare state" "$(row_of chores | tr -s ' ')" "chores family go-react 64m family exited"
+expect_eq "health none prints the bare state" "$(row_of chores | tr -s ' ')" "chores Chore Chart apps_a0b0c0d0e0 family go-react 64m family exited"
 
 # Empty live file (rc 0 from platform ls): every registered app is not deployed, exit 0.
 : > "$live"
@@ -67,7 +69,7 @@ expect_eq "empty live file: all not deployed" "$(grep -c 'not deployed' <<<"$out
 printf 'chores\trunning\tnone\nstray\trunning\tnone\n' > "$live"
 run_ls --live-from "$live"
 expect_rc "unregistered container exits non-zero" 1
-expect_eq "unregistered container is named" "$(row_of stray | tr -s ' ')" "stray - - - - UNREGISTERED"
+expect_eq "unregistered container is named" "$(row_of stray | tr -s ' ')" "stray - - - - - - UNREGISTERED"
 expect_out_has "unregistered error line" "no apps/<name>/app.yaml"
 
 # Malformed live input: error, non-zero, no table (the header is not printed either).
