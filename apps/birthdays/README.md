@@ -90,6 +90,18 @@ body's `year` is null or absent, and the DB CHECK `birthdays_one_off_needs_year`
   value is `400 invalid_date`.
 - These checks run right after the year-range and date checks, before `invalid_offsets` and `invalid_kind_target`.
 
+## Re-files and routing rules (storage)
+
+Migration `00006_routing.sql` adds three tables, all new (no existing table changes): `kind_overrides` (a viewer's
+re-file of a shared date into one of their kinds), `kind_routes` (a routing rule per kind) and `date_routes` (a routing
+rule per date). The viewer queries make a re-file win over the name-match and the built-in identity and report
+`kind_source` (`owner`, `refiled` or `default`). `destination_ids` hold local `destinations.id` values with no foreign key.
+Nothing on the send path reads the rules yet.
+
+Rollback is forward-fix only: if the previous binary is deployed after this migration, a kind delete fails at the NO
+ACTION foreign key for any kind referenced by `kind_overrides` or `kind_routes`. If a revert is unavoidable, purge those
+rows first (`DELETE FROM kind_overrides; DELETE FROM kind_routes;`).
+
 ## Shared platform package
 
 `internal/platform/` is the shared helper package; never edit it inside this app. It is a copy of the template's, and

@@ -3,6 +3,7 @@ package app
 import (
 	"context"
 	"slices"
+	"strconv"
 	"strings"
 
 	"github.com/jackc/pgx/v5"
@@ -94,7 +95,13 @@ func (s *fakeStore) kindByID(id int64) fKind {
 // own custom kind with the same name (case-insensitive), else Other kinds.
 func (s *fakeStore) effectiveKind(b fBirthday, viewerID int64) fKind {
 	sk := s.kindByID(kindOf(b))
-	if b.OwnerID == viewerID || sk.UserID == 0 {
+	if b.OwnerID == viewerID {
+		return sk
+	}
+	if o, ok := s.overrideOf(viewerID, b.ID); ok { // an explicit re-file wins over the built-in identity and the name-match
+		return s.kindByID(o.KindID)
+	}
+	if sk.UserID == 0 {
 		return sk
 	}
 	for _, k := range s.kinds {
@@ -105,13 +112,24 @@ func (s *fakeStore) effectiveKind(b fBirthday, viewerID int64) fKind {
 	return s.kindByID(kindOtherID)
 }
 
+// kindSource mirrors the SQL column: 'owner', 'refiled' (an override row exists) or 'default'.
+func (s *fakeStore) kindSource(b fBirthday, viewerID int64) string {
+	if b.OwnerID == viewerID {
+		return "owner"
+	}
+	if _, ok := s.overrideOf(viewerID, b.ID); ok {
+		return "refiled"
+	}
+	return "default"
+}
+
 func (s *fakeStore) viewerRow(b fBirthday, viewerID int64) db.GetViewerBirthdayRow {
 	owner, _ := s.userByID(b.OwnerID)
 	ek := s.effectiveKind(b, viewerID)
 	return db.GetViewerBirthdayRow{ID: b.ID, Name: b.Name, Month: b.Month, Day: b.Day, Year: b.Year, Yearly: !b.OneOff,
 		IsMine: b.OwnerID == viewerID, OwnerEmail: owner.Email, ReminderOffsets: s.offsetsOf(b.ID, viewerID),
 		KindID: ek.ID, KindName: ek.Name, KindBuiltIn: ek.UserID == 0, KindTint: ek.Tint,
-		OwnerKindName: s.kindByID(kindOf(b)).Name}
+		OwnerKindName: s.kindByID(kindOf(b)).Name, KindSource: s.kindSource(b, viewerID)}
 }
 
 func (s *fakeStore) UpdateSettings(_ context.Context, a db.UpdateSettingsParams) (db.User, error) {
@@ -345,6 +363,8 @@ func (s *fakeStore) DeleteOwnedBirthday(_ context.Context, a db.DeleteOwnedBirth
 	s.shares = slices.DeleteFunc(s.shares, func(x fShare) bool { return x.BirthdayID == b.ID })
 	s.reminders = slices.DeleteFunc(s.reminders, func(x fReminder) bool { return x.BirthdayID == b.ID })
 	s.gifts = slices.DeleteFunc(s.gifts, func(x fGift) bool { return x.BirthdayID == b.ID })
+	s.overrides = slices.DeleteFunc(s.overrides, func(x fOverride) bool { return x.BirthdayID == b.ID })
+	s.dateRoutes = slices.DeleteFunc(s.dateRoutes, func(x fDateRoute) bool { return x.BirthdayID == b.ID })
 	return 1, nil
 }
 
@@ -429,6 +449,7 @@ func (s *fakeStore) DeleteSharedPersonReminders(_ context.Context, a db.DeleteSh
 
 // Row locks are no-ops in the single-threaded fake; they only report a missing row like the SQL.
 func (s *fakeStore) LockUser(_ context.Context, id int64) (int64, error) {
+	s.logLock("lock-user:" + strconv.FormatInt(id, 10))
 	if _, ok := s.userByID(id); !ok {
 		return 0, pgx.ErrNoRows
 	}
@@ -443,6 +464,8 @@ func (s *fakeStore) LockOwnedBirthday(_ context.Context, a db.LockOwnedBirthdayP
 }
 
 func (s *fakeStore) LockBirthdayShared(_ context.Context, id int64) (int64, error) {
+	s.logLock("lock-shared:" + strconv.FormatInt(id, 10))
+	s.fireLockHook(id) // before the existence check, so the check sees what the hook changed
 	if _, ok := s.birthdayByID(id); !ok {
 		return 0, pgx.ErrNoRows
 	}

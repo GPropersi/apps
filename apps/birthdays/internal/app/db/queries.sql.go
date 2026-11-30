@@ -49,6 +49,23 @@ func (q *Queries) CountKindDates(ctx context.Context, arg CountKindDatesParams) 
 	return column_1, err
 }
 
+const countOwnDestinationsByIds = `-- name: CountOwnDestinationsByIds :one
+SELECT count(*)::bigint FROM destinations WHERE user_id = $1::bigint AND id = ANY($2::bigint[])
+`
+
+type CountOwnDestinationsByIdsParams struct {
+	UserID int64
+	Ids    []int64
+}
+
+// How many of the (distinct) ids are the caller's own destinations rows.
+func (q *Queries) CountOwnDestinationsByIds(ctx context.Context, arg CountOwnDestinationsByIdsParams) (int64, error) {
+	row := q.db.QueryRow(ctx, countOwnDestinationsByIds, arg.UserID, arg.Ids)
+	var column_1 int64
+	err := row.Scan(&column_1)
+	return column_1, err
+}
+
 const countOwnedBirthdays = `-- name: CountOwnedBirthdays :one
 SELECT count(*)::bigint FROM birthdays WHERE owner_id = $1
 `
@@ -75,6 +92,76 @@ func (q *Queries) CountViewerGifts(ctx context.Context, arg CountViewerGiftsPara
 	var column_1 int64
 	err := row.Scan(&column_1)
 	return column_1, err
+}
+
+const deleteDateRoute = `-- name: DeleteDateRoute :exec
+DELETE FROM date_routes WHERE user_id = $1 AND birthday_id = $2
+`
+
+type DeleteDateRouteParams struct {
+	UserID     int64
+	BirthdayID int64
+}
+
+func (q *Queries) DeleteDateRoute(ctx context.Context, arg DeleteDateRouteParams) error {
+	_, err := q.db.Exec(ctx, deleteDateRoute, arg.UserID, arg.BirthdayID)
+	return err
+}
+
+const deleteKindOverride = `-- name: DeleteKindOverride :exec
+DELETE FROM kind_overrides WHERE user_id = $1 AND birthday_id = $2
+`
+
+type DeleteKindOverrideParams struct {
+	UserID     int64
+	BirthdayID int64
+}
+
+func (q *Queries) DeleteKindOverride(ctx context.Context, arg DeleteKindOverrideParams) error {
+	_, err := q.db.Exec(ctx, deleteKindOverride, arg.UserID, arg.BirthdayID)
+	return err
+}
+
+const deleteKindOverridesForKind = `-- name: DeleteKindOverridesForKind :exec
+DELETE FROM kind_overrides WHERE user_id = $1 AND kind_id = $2
+`
+
+type DeleteKindOverridesForKindParams struct {
+	UserID int64
+	KindID int64
+}
+
+func (q *Queries) DeleteKindOverridesForKind(ctx context.Context, arg DeleteKindOverridesForKindParams) error {
+	_, err := q.db.Exec(ctx, deleteKindOverridesForKind, arg.UserID, arg.KindID)
+	return err
+}
+
+const deleteKindRoute = `-- name: DeleteKindRoute :exec
+DELETE FROM kind_routes WHERE user_id = $1 AND kind_id = $2
+`
+
+type DeleteKindRouteParams struct {
+	UserID int64
+	KindID int64
+}
+
+func (q *Queries) DeleteKindRoute(ctx context.Context, arg DeleteKindRouteParams) error {
+	_, err := q.db.Exec(ctx, deleteKindRoute, arg.UserID, arg.KindID)
+	return err
+}
+
+const deleteKindRoutesForKind = `-- name: DeleteKindRoutesForKind :exec
+DELETE FROM kind_routes WHERE user_id = $1 AND kind_id = $2
+`
+
+type DeleteKindRoutesForKindParams struct {
+	UserID int64
+	KindID int64
+}
+
+func (q *Queries) DeleteKindRoutesForKind(ctx context.Context, arg DeleteKindRoutesForKindParams) error {
+	_, err := q.db.Exec(ctx, deleteKindRoutesForKind, arg.UserID, arg.KindID)
+	return err
 }
 
 const deleteOwnDestination = `-- name: DeleteOwnDestination :execrows
@@ -213,6 +300,40 @@ func (q *Queries) DeleteOwnedShare(ctx context.Context, arg DeleteOwnedSharePara
 		return 0, err
 	}
 	return result.RowsAffected(), nil
+}
+
+const deleteRecipientDateRoute = `-- name: DeleteRecipientDateRoute :exec
+DELETE FROM date_routes dr
+USING users u
+WHERE dr.user_id = u.id AND u.email = $1 AND dr.birthday_id = $2
+`
+
+type DeleteRecipientDateRouteParams struct {
+	Email      string
+	BirthdayID int64
+}
+
+// The date rule of the recipient with this email on one date.
+func (q *Queries) DeleteRecipientDateRoute(ctx context.Context, arg DeleteRecipientDateRouteParams) error {
+	_, err := q.db.Exec(ctx, deleteRecipientDateRoute, arg.Email, arg.BirthdayID)
+	return err
+}
+
+const deleteRecipientKindOverride = `-- name: DeleteRecipientKindOverride :exec
+DELETE FROM kind_overrides ko
+USING users u
+WHERE ko.user_id = u.id AND u.email = $1 AND ko.birthday_id = $2
+`
+
+type DeleteRecipientKindOverrideParams struct {
+	Email      string
+	BirthdayID int64
+}
+
+// The re-file of the recipient with this email on one date (an unshare or a recipient's self-removal).
+func (q *Queries) DeleteRecipientKindOverride(ctx context.Context, arg DeleteRecipientKindOverrideParams) error {
+	_, err := q.db.Exec(ctx, deleteRecipientKindOverride, arg.Email, arg.BirthdayID)
+	return err
 }
 
 const deleteSharedPersonGifts = `-- name: DeleteSharedPersonGifts :exec
@@ -448,13 +569,18 @@ SELECT b.id, b.name, b.month, b.day, b.year, b.yearly,
        o.email AS owner_email,
        COALESCE(rs.offsets, ARRAY[]::smallint[])::smallint[] AS reminder_offsets,
        ek.id AS kind_id, ek.name AS kind_name, (ek.user_id IS NULL)::boolean AS kind_built_in, ek.tint AS kind_tint,
-       sk.name AS owner_kind_name
+       sk.name AS owner_kind_name,
+       (CASE WHEN b.owner_id = $1::bigint THEN 'owner' WHEN ko.kind_id IS NOT NULL THEN 'refiled'
+             ELSE 'default' END)::text AS kind_source
 FROM birthdays b
 JOIN users o ON o.id = b.owner_id
 JOIN kinds sk ON sk.id = b.kind_id
 LEFT JOIN kinds vk ON vk.user_id = $1::bigint AND lower(vk.name) = lower(sk.name)
                   AND sk.user_id IS NOT NULL AND b.owner_id <> $1::bigint
-JOIN kinds ek ON ek.id = CASE WHEN b.owner_id = $1::bigint OR sk.user_id IS NULL THEN sk.id
+LEFT JOIN kind_overrides ko ON ko.birthday_id = b.id AND ko.user_id = $1::bigint
+JOIN kinds ek ON ek.id = CASE WHEN b.owner_id = $1::bigint THEN sk.id
+                              WHEN ko.kind_id IS NOT NULL THEN ko.kind_id
+                              WHEN sk.user_id IS NULL THEN sk.id
                               WHEN vk.id IS NOT NULL THEN vk.id ELSE 3 END
 LEFT JOIN reminder_settings rs ON rs.birthday_id = b.id AND rs.user_id = $1
 WHERE b.id = $2
@@ -483,6 +609,7 @@ type GetViewerBirthdayRow struct {
 	KindBuiltIn     bool
 	KindTint        int16
 	OwnerKindName   string
+	KindSource      string
 }
 
 func (q *Queries) GetViewerBirthday(ctx context.Context, arg GetViewerBirthdayParams) (GetViewerBirthdayRow, error) {
@@ -503,6 +630,7 @@ func (q *Queries) GetViewerBirthday(ctx context.Context, arg GetViewerBirthdayPa
 		&i.KindBuiltIn,
 		&i.KindTint,
 		&i.OwnerKindName,
+		&i.KindSource,
 	)
 	return i, err
 }
@@ -744,6 +872,48 @@ func (q *Queries) InsertViewerGift(ctx context.Context, arg InsertViewerGiftPara
 	return i, err
 }
 
+const listDateRoutes = `-- name: ListDateRoutes :many
+SELECT dr.birthday_id, dr.ntfy, dr.destination_ids
+FROM date_routes dr
+JOIN birthdays b ON b.id = dr.birthday_id
+WHERE dr.user_id = $1::bigint
+  AND (b.owner_id = $1::bigint
+       OR EXISTS (SELECT 1 FROM birthday_shares s WHERE s.birthday_id = b.id AND s.email = $2::text))
+ORDER BY dr.birthday_id
+`
+
+type ListDateRoutesParams struct {
+	UserID      int64
+	ViewerEmail string
+}
+
+type ListDateRoutesRow struct {
+	BirthdayID     int64
+	Ntfy           string
+	DestinationIds []int64
+}
+
+// Only dates the user can still view (owner, or a share row for their email).
+func (q *Queries) ListDateRoutes(ctx context.Context, arg ListDateRoutesParams) ([]ListDateRoutesRow, error) {
+	rows, err := q.db.Query(ctx, listDateRoutes, arg.UserID, arg.ViewerEmail)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListDateRoutesRow
+	for rows.Next() {
+		var i ListDateRoutesRow
+		if err := rows.Scan(&i.BirthdayID, &i.Ntfy, &i.DestinationIds); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const listDestinations = `-- name: ListDestinations :many
 
 SELECT id, notifs_id, kind, label, hint, stale
@@ -779,6 +949,36 @@ func (q *Queries) ListDestinations(ctx context.Context, userID int64) ([]ListDes
 			&i.Hint,
 			&i.Stale,
 		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listKindRoutes = `-- name: ListKindRoutes :many
+SELECT kind_id, ntfy, destination_ids FROM kind_routes WHERE user_id = $1 ORDER BY kind_id
+`
+
+type ListKindRoutesRow struct {
+	KindID         int64
+	Ntfy           string
+	DestinationIds []int64
+}
+
+func (q *Queries) ListKindRoutes(ctx context.Context, userID int64) ([]ListKindRoutesRow, error) {
+	rows, err := q.db.Query(ctx, listKindRoutes, userID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListKindRoutesRow
+	for rows.Next() {
+		var i ListKindRoutesRow
+		if err := rows.Scan(&i.KindID, &i.Ntfy, &i.DestinationIds); err != nil {
 			return nil, err
 		}
 		items = append(items, i)
@@ -829,6 +1029,62 @@ func (q *Queries) ListKinds(ctx context.Context, userID int64) ([]ListKindsRow, 
 			&i.Notes,
 			&i.DateCount,
 		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listOwnTopicKinds = `-- name: ListOwnTopicKinds :many
+SELECT k.id, k.name
+FROM kinds k
+WHERE EXISTS (SELECT 1 FROM kind_routes kr WHERE kr.user_id = $1::bigint AND kr.kind_id = k.id AND kr.ntfy = 'own')
+   OR EXISTS (
+     SELECT 1
+     FROM date_routes dr
+     JOIN birthdays b ON b.id = dr.birthday_id
+     JOIN kinds sk ON sk.id = b.kind_id
+     LEFT JOIN kind_overrides ko ON ko.birthday_id = b.id AND ko.user_id = $1::bigint
+     LEFT JOIN kinds vk ON vk.user_id = $1::bigint AND lower(vk.name) = lower(sk.name)
+                       AND sk.user_id IS NOT NULL AND b.owner_id <> $1::bigint
+     WHERE dr.user_id = $1::bigint AND dr.ntfy = 'own'
+       AND (b.owner_id = $1::bigint
+            OR EXISTS (SELECT 1 FROM birthday_shares s WHERE s.birthday_id = b.id AND s.email = $2::text))
+       AND k.id = CASE WHEN b.owner_id = $1::bigint THEN sk.id
+                       WHEN ko.kind_id IS NOT NULL THEN ko.kind_id
+                       WHEN sk.user_id IS NULL THEN sk.id
+                       WHEN vk.id IS NOT NULL THEN vk.id ELSE 3 END)
+ORDER BY CASE WHEN k.id IN (1, 2) THEN 0 WHEN k.id = 3 THEN 2 ELSE 1 END,
+         CASE WHEN k.id IN (1, 2) THEN k.id END, lower(k.name), k.id
+`
+
+type ListOwnTopicKindsParams struct {
+	UserID      int64
+	ViewerEmail string
+}
+
+type ListOwnTopicKindsRow struct {
+	ID   int64
+	Name string
+}
+
+// The kinds that need an own-topic channel: a kind rule with ntfy 'own', or the viewer-effective kind (same CASE as the
+// viewer queries, override first) of a viewable date with a date rule ntfy 'own'. Order: Birthday, Anniversary, the
+// caller's custom kinds by lower(name), Other kinds last.
+func (q *Queries) ListOwnTopicKinds(ctx context.Context, arg ListOwnTopicKindsParams) ([]ListOwnTopicKindsRow, error) {
+	rows, err := q.db.Query(ctx, listOwnTopicKinds, arg.UserID, arg.ViewerEmail)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListOwnTopicKindsRow
+	for rows.Next() {
+		var i ListOwnTopicKindsRow
+		if err := rows.Scan(&i.ID, &i.Name); err != nil {
 			return nil, err
 		}
 		items = append(items, i)
@@ -1007,13 +1263,18 @@ SELECT b.id, b.name, b.month, b.day, b.year, b.yearly,
        o.email AS owner_email,
        COALESCE(rs.offsets, ARRAY[]::smallint[])::smallint[] AS reminder_offsets,
        ek.id AS kind_id, ek.name AS kind_name, (ek.user_id IS NULL)::boolean AS kind_built_in, ek.tint AS kind_tint,
-       sk.name AS owner_kind_name
+       sk.name AS owner_kind_name,
+       (CASE WHEN b.owner_id = $1::bigint THEN 'owner' WHEN ko.kind_id IS NOT NULL THEN 'refiled'
+             ELSE 'default' END)::text AS kind_source
 FROM birthdays b
 JOIN users o ON o.id = b.owner_id
 JOIN kinds sk ON sk.id = b.kind_id
 LEFT JOIN kinds vk ON vk.user_id = $1::bigint AND lower(vk.name) = lower(sk.name)
                   AND sk.user_id IS NOT NULL AND b.owner_id <> $1::bigint
-JOIN kinds ek ON ek.id = CASE WHEN b.owner_id = $1::bigint OR sk.user_id IS NULL THEN sk.id
+LEFT JOIN kind_overrides ko ON ko.birthday_id = b.id AND ko.user_id = $1::bigint
+JOIN kinds ek ON ek.id = CASE WHEN b.owner_id = $1::bigint THEN sk.id
+                              WHEN ko.kind_id IS NOT NULL THEN ko.kind_id
+                              WHEN sk.user_id IS NULL THEN sk.id
                               WHEN vk.id IS NOT NULL THEN vk.id ELSE 3 END
 LEFT JOIN reminder_settings rs ON rs.birthday_id = b.id AND rs.user_id = $1
 WHERE b.owner_id = $1
@@ -1041,13 +1302,15 @@ type ListViewerBirthdaysRow struct {
 	KindBuiltIn     bool
 	KindTint        int16
 	OwnerKindName   string
+	KindSource      string
 }
 
 // ---------------------------------------------------------------- birthdays (viewer-scoped)
 // Viewer-effective kind (ListViewerBirthdays and GetViewerBirthday share the same joins and column list): sk is the
 // stored kind. The owner sees sk; another viewer sees sk when it is a built-in, else their own custom kind with the
-// same name (case-insensitive, vk), else Other kinds (3). owner_kind_name is the stored kind's name (the handler blanks
-// it for the owner).
+// same name (case-insensitive, vk), else Other kinds (3). A non-owner's kind_overrides row (ko) wins over all of that.
+// owner_kind_name is the stored kind's name (the handler blanks it for the owner). kind_source is 'owner', 'refiled'
+// (an override row exists) or 'default'.
 func (q *Queries) ListViewerBirthdays(ctx context.Context, arg ListViewerBirthdaysParams) ([]ListViewerBirthdaysRow, error) {
 	rows, err := q.db.Query(ctx, listViewerBirthdays, arg.ViewerID, arg.ViewerEmail)
 	if err != nil {
@@ -1072,6 +1335,7 @@ func (q *Queries) ListViewerBirthdays(ctx context.Context, arg ListViewerBirthda
 			&i.KindBuiltIn,
 			&i.KindTint,
 			&i.OwnerKindName,
+			&i.KindSource,
 		); err != nil {
 			return nil, err
 		}
@@ -1207,6 +1471,22 @@ func (q *Queries) ReassignKindDates(ctx context.Context, arg ReassignKindDatesPa
 		return 0, err
 	}
 	return result.RowsAffected(), nil
+}
+
+const repointKindOverrides = `-- name: RepointKindOverrides :exec
+UPDATE kind_overrides SET kind_id = $1::bigint
+WHERE user_id = $2 AND kind_id = $3::bigint
+`
+
+type RepointKindOverridesParams struct {
+	ToKind   int64
+	UserID   int64
+	FromKind int64
+}
+
+func (q *Queries) RepointKindOverrides(ctx context.Context, arg RepointKindOverridesParams) error {
+	_, err := q.db.Exec(ctx, repointKindOverrides, arg.ToKind, arg.UserID, arg.FromKind)
+	return err
 }
 
 const searchUsersByEmailPrefix = `-- name: SearchUsersByEmailPrefix :many
@@ -1479,6 +1759,74 @@ func (q *Queries) UpdateSettings(ctx context.Context, arg UpdateSettingsParams) 
 		&i.CreatedAt,
 	)
 	return i, err
+}
+
+const upsertDateRoute = `-- name: UpsertDateRoute :exec
+INSERT INTO date_routes (user_id, birthday_id, ntfy, destination_ids)
+VALUES ($1, $2, $3, $4::bigint[])
+ON CONFLICT (user_id, birthday_id) DO UPDATE
+SET ntfy = EXCLUDED.ntfy, destination_ids = EXCLUDED.destination_ids, updated_at = now()
+`
+
+type UpsertDateRouteParams struct {
+	UserID         int64
+	BirthdayID     int64
+	Ntfy           string
+	DestinationIds []int64
+}
+
+func (q *Queries) UpsertDateRoute(ctx context.Context, arg UpsertDateRouteParams) error {
+	_, err := q.db.Exec(ctx, upsertDateRoute,
+		arg.UserID,
+		arg.BirthdayID,
+		arg.Ntfy,
+		arg.DestinationIds,
+	)
+	return err
+}
+
+const upsertKindOverride = `-- name: UpsertKindOverride :exec
+
+INSERT INTO kind_overrides (user_id, birthday_id, kind_id)
+VALUES ($1, $2, $3)
+ON CONFLICT (user_id, birthday_id) DO UPDATE SET kind_id = EXCLUDED.kind_id
+`
+
+type UpsertKindOverrideParams struct {
+	UserID     int64
+	BirthdayID int64
+	KindID     int64
+}
+
+// ---------------------------------------------------------------- re-files and routing rules (viewer-scoped)
+// Every query is keyed by the caller's users.id. destination_ids are local destinations.id values with no foreign key.
+func (q *Queries) UpsertKindOverride(ctx context.Context, arg UpsertKindOverrideParams) error {
+	_, err := q.db.Exec(ctx, upsertKindOverride, arg.UserID, arg.BirthdayID, arg.KindID)
+	return err
+}
+
+const upsertKindRoute = `-- name: UpsertKindRoute :exec
+INSERT INTO kind_routes (user_id, kind_id, ntfy, destination_ids)
+VALUES ($1, $2, $3, $4::bigint[])
+ON CONFLICT (user_id, kind_id) DO UPDATE
+SET ntfy = EXCLUDED.ntfy, destination_ids = EXCLUDED.destination_ids, updated_at = now()
+`
+
+type UpsertKindRouteParams struct {
+	UserID         int64
+	KindID         int64
+	Ntfy           string
+	DestinationIds []int64
+}
+
+func (q *Queries) UpsertKindRoute(ctx context.Context, arg UpsertKindRouteParams) error {
+	_, err := q.db.Exec(ctx, upsertKindRoute,
+		arg.UserID,
+		arg.KindID,
+		arg.Ntfy,
+		arg.DestinationIds,
+	)
+	return err
 }
 
 const upsertUser = `-- name: UpsertUser :one

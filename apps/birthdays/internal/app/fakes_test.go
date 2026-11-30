@@ -67,6 +67,26 @@ type fakeStore struct {
 	failListKinds        error     // ListKinds returns this when set
 	failInsertKind       error     // InsertKind returns this when set
 	failUpdateKind       error     // UpdateOwnedKind returns this when set
+	overrides            []fOverride
+	kindRoutes           []fKindRoute
+	dateRoutes           []fDateRoute
+	lockLog              *[]string // "lock-user:<id>" / "lock-shared:<id>" in call order (nil = not recording)
+	onLockShared         *lockHook // one-shot: runs in LockBirthdayShared before its existence check
+
+	failUpsertOverride          error // UpsertKindOverride returns this when set
+	failDeleteOverride          error // DeleteKindOverride returns this when set
+	failRepointOverrides        error // RepointKindOverrides returns this when set
+	failDeleteOverridesForKind  error // DeleteKindOverridesForKind returns this when set
+	failDeleteRecipientRouting  error // DeleteRecipientKindOverride and DeleteRecipientDateRoute return this when set
+	failUpsertKindRoute         error // UpsertKindRoute returns this when set
+	failDeleteKindRoute         error // DeleteKindRoute returns this when set
+	failDeleteKindRoutesForKind error // DeleteKindRoutesForKind returns this when set
+	failListKindRoutes          error // ListKindRoutes returns this when set
+	failUpsertDateRoute         error // UpsertDateRoute returns this when set
+	failDeleteDateRoute         error // DeleteDateRoute returns this when set
+	failListDateRoutes          error // ListDateRoutes returns this when set
+	failCountDests              error // CountOwnDestinationsByIds returns this when set
+	failListOwnTopics           error // ListOwnTopicKinds returns this when set
 }
 
 func newFakeStore() *fakeStore {
@@ -112,7 +132,16 @@ func (s *fakeStore) InTx(_ context.Context, fn func(db.Querier) error) error {
 		kinds: slices.Clone(s.kinds), nextKindID: s.nextKindID, failReassignKind: s.failReassignKind,
 		failUpdateGone: s.failUpdateGone, forceOneOffViolation: s.forceOneOffViolation,
 		failSetKind: s.failSetKind, failSetKindShort: s.failSetKindShort,
-		failListKinds: s.failListKinds, failInsertKind: s.failInsertKind, failUpdateKind: s.failUpdateKind}
+		failListKinds: s.failListKinds, failInsertKind: s.failInsertKind, failUpdateKind: s.failUpdateKind,
+		overrides: slices.Clone(s.overrides), kindRoutes: slices.Clone(s.kindRoutes), dateRoutes: slices.Clone(s.dateRoutes),
+		lockLog: s.lockLog, onLockShared: s.onLockShared,
+		failUpsertOverride: s.failUpsertOverride, failDeleteOverride: s.failDeleteOverride,
+		failRepointOverrides: s.failRepointOverrides, failDeleteOverridesForKind: s.failDeleteOverridesForKind,
+		failDeleteRecipientRouting: s.failDeleteRecipientRouting, failUpsertKindRoute: s.failUpsertKindRoute,
+		failDeleteKindRoute: s.failDeleteKindRoute, failDeleteKindRoutesForKind: s.failDeleteKindRoutesForKind,
+		failListKindRoutes: s.failListKindRoutes, failUpsertDateRoute: s.failUpsertDateRoute,
+		failDeleteDateRoute: s.failDeleteDateRoute, failListDateRoutes: s.failListDateRoutes,
+		failCountDests: s.failCountDests, failListOwnTopics: s.failListOwnTopics}
 	s.logCall("tx-begin")
 	defer s.logCall("tx-end")
 	for k, v := range s.users {
@@ -128,6 +157,7 @@ func (s *fakeStore) InTx(_ context.Context, fn func(db.Querier) error) error {
 	s.birthdays, s.shares, s.reminders, s.gifts, s.dests = cp.birthdays, cp.shares, cp.reminders, cp.gifts, cp.dests
 	s.remSent = cp.remSent
 	s.kinds, s.nextKindID = cp.kinds, cp.nextKindID
+	s.overrides, s.kindRoutes, s.dateRoutes = cp.overrides, cp.kindRoutes, cp.dateRoutes
 	return nil
 }
 

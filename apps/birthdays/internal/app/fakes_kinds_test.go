@@ -164,6 +164,9 @@ func (s *fakeStore) DeleteOwnedKind(_ context.Context, a db.DeleteOwnedKindParam
 				return 0, errFKViolation
 			}
 		}
+		if s.kindReferenced(k.ID) { // kind_overrides and kind_routes reference kinds with NO ACTION too
+			return 0, errFKViolation
+		}
 		s.kinds = slices.DeleteFunc(s.kinds, func(x fKind) bool { return x.ID == k.ID })
 		return 1, nil
 	}

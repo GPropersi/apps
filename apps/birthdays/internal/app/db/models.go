@@ -27,6 +27,14 @@ type BirthdayShare struct {
 	CreatedAt  pgtype.Timestamptz
 }
 
+type DateRoute struct {
+	UserID         int64
+	BirthdayID     int64
+	Ntfy           string
+	DestinationIds []int64
+	UpdatedAt      pgtype.Timestamptz
+}
+
 type Destination struct {
 	ID        int64
 	UserID    int64
@@ -61,6 +69,21 @@ type Kind struct {
 	GiftIdeas bool
 	Notes     bool
 	CreatedAt pgtype.Timestamptz
+}
+
+type KindOverride struct {
+	UserID     int64
+	BirthdayID int64
+	KindID     int64
+	CreatedAt  pgtype.Timestamptz
+}
+
+type KindRoute struct {
+	UserID         int64
+	KindID         int64
+	Ntfy           string
+	DestinationIds []int64
+	UpdatedAt      pgtype.Timestamptz
 }
 
 type ReminderSetting struct {

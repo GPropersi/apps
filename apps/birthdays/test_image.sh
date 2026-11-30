@@ -460,11 +460,11 @@ expect_eq "the friend's own reminder offsets come back" "$(db -c "$(gen_query li
 
 # The projected columns: is_mine, owner_email and the viewer's own offsets ({} when reminders are off).
 list_row() { db -c "$(gen_query listViewerBirthdays "$1" "'$2'") " < /dev/null | grep "^$3|"; }
-expect_eq "owner's row for the shared birthday" "$(list_row "$owner_id" owner@example.test 101)" "101|Shared with friend|3|1|1990|t|t|owner@example.test|{0}|1|Birthday|t|0|Birthday"
-expect_eq "owner's row for the private birthday (no reminder row = {})" "$(list_row "$owner_id" owner@example.test 102)" "102|Owner private|4|2||t|t|owner@example.test|{}|1|Birthday|t|0|Birthday"
-expect_eq "the friend's row for the shared birthday (not theirs)" "$(list_row "$friend_id" friend@example.test 101)" "101|Shared with friend|3|1|1990|t|f|owner@example.test|{7,1}|1|Birthday|t|0|Birthday"
+expect_eq "owner's row for the shared birthday" "$(list_row "$owner_id" owner@example.test 101)" "101|Shared with friend|3|1|1990|t|t|owner@example.test|{0}|1|Birthday|t|0|Birthday|owner"
+expect_eq "owner's row for the private birthday (no reminder row = {})" "$(list_row "$owner_id" owner@example.test 102)" "102|Owner private|4|2||t|t|owner@example.test|{}|1|Birthday|t|0|Birthday|owner"
+expect_eq "the friend's row for the shared birthday (not theirs)" "$(list_row "$friend_id" friend@example.test 101)" "101|Shared with friend|3|1|1990|t|f|owner@example.test|{7,1}|1|Birthday|t|0|Birthday|default"
 
-# The viewer-effective kind (trailing columns: kind_id|kind_name|kind_built_in|kind_tint|owner_kind_name): the owner sees the
+# The viewer-effective kind (trailing columns: kind_id|kind_name|kind_built_in|kind_tint|owner_kind_name|kind_source): the owner sees the
 # stored kind; a recipient sees a built-in as itself, else their own same-named custom kind (case-insensitive), else
 # Other kinds (3); owner_kind_name is the stored kind's name. The list and get queries must agree.
 kv_owner="$(dbq "INSERT INTO kinds (user_id, name, tint) VALUES ($owner_id, 'Pet', 3) RETURNING id" | head -n 1)"
@@ -472,14 +472,132 @@ kv_friend="$(dbq "INSERT INTO kinds (user_id, name, tint) VALUES ($friend_id, 'p
 dbq "INSERT INTO birthdays (id, owner_id, name, month, day, kind_id) VALUES (170, $owner_id, 'KV custom', 6, 1, $kv_owner), (171, $owner_id, 'KV builtin', 6, 2, 2)" > /dev/null
 dbq "INSERT INTO birthday_shares (birthday_id, email) VALUES (170, 'friend@example.test'), (170, 'other@example.test'), (171, 'other@example.test')" > /dev/null
 get_row() { db -c "$(gen_query getViewerBirthday "$1" "$3" "'$2'") " < /dev/null | grep "^$3|"; }
-expect_eq "kind: the owner sees the stored custom kind" "$(list_row "$owner_id" owner@example.test 170)" "170|KV custom|6|1||t|t|owner@example.test|{}|$kv_owner|Pet|f|3|Pet"
-expect_eq "kind: a recipient with a same-named custom kind (other case) sees their own id and tint" "$(list_row "$friend_id" friend@example.test 170)" "170|KV custom|6|1||t|f|owner@example.test|{}|$kv_friend|pet|f|4|Pet"
-expect_eq "kind: a recipient with no match sees Other kinds with its built-in tint" "$(list_row "$other_id" other@example.test 170)" "170|KV custom|6|1||t|f|owner@example.test|{}|3|Other kinds|t|2|Pet"
-expect_eq "kind: a built-in kind is itself for a recipient" "$(list_row "$other_id" other@example.test 171)" "171|KV builtin|6|2||t|f|owner@example.test|{}|2|Anniversary|t|1|Anniversary"
+expect_eq "kind: the owner sees the stored custom kind" "$(list_row "$owner_id" owner@example.test 170)" "170|KV custom|6|1||t|t|owner@example.test|{}|$kv_owner|Pet|f|3|Pet|owner"
+expect_eq "kind: a recipient with a same-named custom kind (other case) sees their own id and tint" "$(list_row "$friend_id" friend@example.test 170)" "170|KV custom|6|1||t|f|owner@example.test|{}|$kv_friend|pet|f|4|Pet|default"
+expect_eq "kind: a recipient with no match sees Other kinds with its built-in tint" "$(list_row "$other_id" other@example.test 170)" "170|KV custom|6|1||t|f|owner@example.test|{}|3|Other kinds|t|2|Pet|default"
+expect_eq "kind: a built-in kind is itself for a recipient" "$(list_row "$other_id" other@example.test 171)" "171|KV builtin|6|2||t|f|owner@example.test|{}|2|Anniversary|t|1|Anniversary|default"
 for kv_case in "$owner_id owner@example.test 170" "$friend_id friend@example.test 170" "$other_id other@example.test 170" "$other_id other@example.test 171"; do
   read -r kv_v kv_e kv_d <<< "$kv_case"
   expect_eq "kind: GetViewerBirthday returns the same row as the list for viewer $kv_v, date $kv_d" "$(get_row "$kv_v" "$kv_e" "$kv_d")" "$(list_row "$kv_v" "$kv_e" "$kv_d")"
 done
+
+# Re-files and routing rules (migration 00006), every new query from its shipped SQL text. The fixtures are dates 170
+# (owner's Pet, shared with friend and other) and 171 (owner's Anniversary, shared with other); the viewer row's last
+# column is kind_source. Ids owner < friend < other, so the *_state orderings below follow user id.
+ko_state() { dbq "SELECT coalesce(string_agg(user_id || ':' || birthday_id || ':' || kind_id, ',' ORDER BY user_id, birthday_id), '') FROM kind_overrides"; }
+kr_state() { dbq "SELECT coalesce(string_agg(user_id || ':' || kind_id || ':' || ntfy || ':' || destination_ids::text, ',' ORDER BY user_id, kind_id), '') FROM kind_routes"; }
+dr_state() { dbq "SELECT coalesce(string_agg(user_id || ':' || birthday_id || ':' || ntfy || ':' || destination_ids::text, ',' ORDER BY user_id, birthday_id), '') FROM date_routes"; }
+vk_of() { list_row "$1" "$2" "$3" | cut -d '|' -f 10,15; } # <viewer id> <email> <date>: kind_id|kind_source
+col1() { cut -d '|' -f 1 | paste -sd ',' -; }
+fe_f=friend@example.test
+fe_o=other@example.test
+fe_w=owner@example.test
+rejects "ntfy 'loud' on a kind route" kind_routes_ntfy_check "INSERT INTO kind_routes (user_id, kind_id, ntfy) VALUES ($owner_id, 1, 'loud')"
+rejects "11 destination ids on a kind route" kind_routes_destinations_check "INSERT INTO kind_routes (user_id, kind_id, ntfy, destination_ids) VALUES ($owner_id, 1, 'main', '{1,2,3,4,5,6,7,8,9,10,11}')"
+rejects "ntfy 'loud' on a date route" date_routes_ntfy_check "INSERT INTO date_routes (user_id, birthday_id, ntfy) VALUES ($owner_id, 170, 'loud')"
+rejects "11 destination ids on a date route" date_routes_destinations_check "INSERT INTO date_routes (user_id, birthday_id, ntfy, destination_ids) VALUES ($owner_id, 170, 'main', '{1,2,3,4,5,6,7,8,9,10,11}')"
+expect_eq "ten destination ids on a date route are accepted" "$(dbq "INSERT INTO date_routes (user_id, birthday_id, ntfy, destination_ids) VALUES ($owner_id, 170, 'main', '{1,2,3,4,5,6,7,8,9,10}') RETURNING cardinality(destination_ids)" | head -n 1)" 10
+dbq "DELETE FROM date_routes" > /dev/null
+
+expect_eq "re-file baseline: a same-named custom kind wins by name for the friend" "$(vk_of "$friend_id" $fe_f 170)" "$kv_friend|default"
+expect_eq "re-file baseline: no match is Other kinds for other" "$(vk_of "$other_id" $fe_o 170)" "3|default"
+expect_eq "re-file baseline: a built-in is itself for other" "$(vk_of "$other_id" $fe_o 171)" "2|default"
+expect_eq "re-file baseline: the owner is owner" "$(vk_of "$owner_id" $fe_w 170)" "$kv_owner|owner"
+dbq "$(gen_query upsertKindOverride "$friend_id" 170 1)" > /dev/null
+dbq "$(gen_query upsertKindOverride "$other_id" 171 1)" > /dev/null
+expect_eq "UpsertKindOverride: a re-file beats the name-match (refiled)" "$(vk_of "$friend_id" $fe_f 170)" "1|refiled"
+expect_eq "UpsertKindOverride: a re-file beats a built-in identity (refiled)" "$(vk_of "$other_id" $fe_o 171)" "1|refiled"
+expect_eq "a re-file is the viewer's own: the owner and another recipient are unchanged" "$(vk_of "$owner_id" $fe_w 170)/$(vk_of "$other_id" $fe_o 170)" "$kv_owner|owner/3|default"
+for kv_case in "$friend_id $fe_f 170" "$other_id $fe_o 171"; do
+  read -r kv_v kv_e kv_d <<< "$kv_case"
+  expect_eq "re-file: GetViewerBirthday returns the same row as the list for viewer $kv_v, date $kv_d" "$(get_row "$kv_v" "$kv_e" "$kv_d")" "$(list_row "$kv_v" "$kv_e" "$kv_d")"
+done
+dbq "$(gen_query upsertKindOverride "$friend_id" 170 "$kv_friend")" > /dev/null
+expect_eq "UpsertKindOverride: the conflict updates the one row" "$(ko_state)" "$friend_id:170:$kv_friend,$other_id:171:1"
+dbq "INSERT INTO kind_overrides (user_id, birthday_id, kind_id) VALUES ($owner_id, 170, 1)" > /dev/null
+expect_eq "an owner never sees refiled (an override row on their own date is ignored)" "$(vk_of "$owner_id" $fe_w 170)" "$kv_owner|owner"
+dbq "DELETE FROM kind_overrides WHERE user_id = $owner_id" > /dev/null
+dbq "$(gen_query deleteKindOverride "$friend_id" 170)" > /dev/null
+expect_eq "DeleteKindOverride: removes that viewer's row only, and the date reads default again" "$(ko_state)/$(vk_of "$friend_id" $fe_f 170)" "$other_id:171:1/$kv_friend|default"
+dbq "INSERT INTO kind_overrides (user_id, birthday_id, kind_id) VALUES ($friend_id, 170, 1), ($friend_id, 171, 1)" > /dev/null
+dbq "$(gen_query repointKindOverrides 2 "$friend_id" 1)" > /dev/null
+expect_eq "RepointKindOverrides: the user's rows move to the target kind, other users' rows are untouched" "$(ko_state)" "$friend_id:170:2,$friend_id:171:2,$other_id:171:1"
+dbq "UPDATE kind_overrides SET kind_id = 1 WHERE user_id = $friend_id AND birthday_id = 171" > /dev/null
+dbq "$(gen_query deleteKindOverridesForKind "$friend_id" 2)" > /dev/null
+expect_eq "DeleteKindOverridesForKind: scoped to one user and one kind" "$(ko_state)" "$friend_id:171:1,$other_id:171:1"
+dbq "INSERT INTO kind_overrides (user_id, birthday_id, kind_id) VALUES ($other_id, 170, 1)" > /dev/null
+dbq "$(gen_query deleteRecipientKindOverride "'$fe_o'" 171)" > /dev/null
+expect_eq "DeleteRecipientKindOverride: only that email's user and that one date" "$(ko_state)" "$friend_id:171:1,$other_id:170:1"
+dbq "DELETE FROM kind_overrides" > /dev/null
+
+rt_d1="$(dbq "INSERT INTO destinations (user_id, notifs_id, kind, label, hint) VALUES ($owner_id, 901, 'discord', 'rt1', 'abc') RETURNING id" | head -n 1)"
+rt_d2="$(dbq "INSERT INTO destinations (user_id, notifs_id, kind, label, hint) VALUES ($owner_id, 902, 'webhook', 'rt2', 'abc') RETURNING id" | head -n 1)"
+rt_df="$(dbq "INSERT INTO destinations (user_id, notifs_id, kind, label, hint) VALUES ($friend_id, 903, 'discord', 'rt3', 'abc') RETURNING id" | head -n 1)"
+expect_eq "CountOwnDestinationsByIds counts the caller's own rows and ignores another user's id" "$(dbq "$(gen_query countOwnDestinationsByIds "$owner_id" "'{$rt_d1,$rt_d2,$rt_df}'")" | head -n 1)" 2
+expect_eq "CountOwnDestinationsByIds: an unknown id is not counted" "$(dbq "$(gen_query countOwnDestinationsByIds "$owner_id" "'{$rt_d1,999999}'")" | head -n 1)" 1
+
+dbq "$(gen_query upsertKindRoute "$owner_id" 2 "'own'" "'{$rt_d1,$rt_d2}'")" > /dev/null
+dbq "$(gen_query upsertKindRoute "$owner_id" 1 "'main'" "'{$rt_d1}'")" > /dev/null
+expect_eq "UpsertKindRoute: inserts and stores the array; ListKindRoutes orders by kind_id" "$(dbq "$(gen_query listKindRoutes "$owner_id")" | paste -sd ',' -)" "1|main|{$rt_d1},2|own|{$rt_d1,$rt_d2}"
+dbq "$(gen_query upsertKindRoute "$owner_id" 2 "'off'" "'{}'")" > /dev/null
+expect_eq "UpsertKindRoute: the conflict updates ntfy and the array (an empty array is valid)" "$(kr_state)" "$owner_id:1:main:{$rt_d1},$owner_id:2:off:{}"
+dbq "$(gen_query upsertKindRoute "$owner_id" 2 "'own'" "'{}'")" > /dev/null
+
+dbq "$(gen_query upsertDateRoute "$owner_id" 171 "'main'" "'{}'")" > /dev/null
+dbq "$(gen_query upsertDateRoute "$owner_id" 170 "'own'" "'{$rt_d2}'")" > /dev/null
+dbq "$(gen_query upsertDateRoute "$friend_id" 170 "'own'" "'{$rt_df}'")" > /dev/null
+expect_eq "UpsertDateRoute: stores the array; ListDateRoutes orders by birthday_id" "$(dbq "$(gen_query listDateRoutes "$owner_id" "'$fe_w'")" | paste -sd ',' -)" "170|own|{$rt_d2},171|main|{}"
+dbq "$(gen_query upsertDateRoute "$owner_id" 171 "'off'" "'{$rt_d1,$rt_d2}'")" > /dev/null
+expect_eq "UpsertDateRoute: the conflict updates the one row" "$(dr_state)" "$owner_id:170:own:{$rt_d2},$owner_id:171:off:{$rt_d1,$rt_d2},$friend_id:170:own:{$rt_df}"
+expect_eq "ListDateRoutes: a recipient sees their own rule on a date they can view" "$(dbq "$(gen_query listDateRoutes "$friend_id" "'$fe_f'")" | paste -sd ',' -)" "170|own|{$rt_df}"
+dbq "DELETE FROM birthday_shares WHERE birthday_id = 170 AND email = '$fe_f'" > /dev/null
+expect_eq "ListDateRoutes: hides a date once the share is removed" "$(dbq "$(gen_query listDateRoutes "$friend_id" "'$fe_f'")" | paste -sd ',' -)" ""
+expect_eq "ListOwnTopicKinds: a date rule on a date the viewer can no longer see names no kind" "$(dbq "$(gen_query listOwnTopicKinds "$friend_id" "'$fe_f'")" | paste -sd ',' -)" ""
+dbq "INSERT INTO birthday_shares (birthday_id, email) VALUES (170, '$fe_f')" > /dev/null
+
+# Own topics: a kind rule 'own' or a date rule 'own' (by the date's viewer-effective kind, override first), in the
+# Birthday, Anniversary, custom (lower name), Other kinds order.
+rt_apple="$(dbq "INSERT INTO kinds (user_id, name) VALUES ($owner_id, 'apple') RETURNING id" | head -n 1)"
+topics() { dbq "$(gen_query listOwnTopicKinds "$1" "'$2'")" | col1; }
+expect_eq "ListOwnTopicKinds: a date rule 'own' names the date's kind (Pet) and a kind rule 'own' names Anniversary" "$(topics "$owner_id" $fe_w)" "2,$kv_owner"
+dbq "$(gen_query upsertKindRoute "$owner_id" 3 "'own'" "'{}'")" > /dev/null
+dbq "$(gen_query upsertKindRoute "$owner_id" "$rt_apple" "'own'" "'{}'")" > /dev/null
+expect_eq "ListOwnTopicKinds: Anniversary, customs by lower(name), Other kinds last" "$(topics "$owner_id" $fe_w)" "2,$rt_apple,$kv_owner,3"
+dbq "$(gen_query upsertKindRoute "$owner_id" 1 "'own'" "'{}'")" > /dev/null
+expect_eq "ListOwnTopicKinds: Birthday first" "$(topics "$owner_id" $fe_w)" "1,2,$rt_apple,$kv_owner,3"
+expect_eq "ListOwnTopicKinds: a user with no rules names no kind" "$(dbq "$(gen_query listOwnTopicKinds "$other_id" "'$fe_o'")" | paste -sd ',' -)" ""
+expect_eq "ListOwnTopicKinds: a date rule with no re-file uses the name-matched kind" "$(topics "$friend_id" $fe_f)" "$kv_friend"
+dbq "$(gen_query upsertKindOverride "$friend_id" 170 1)" > /dev/null
+expect_eq "ListOwnTopicKinds: a date rule uses the re-filed kind (override first)" "$(topics "$friend_id" $fe_f)" "1"
+dbq "$(gen_query upsertDateRoute "$other_id" 170 "'own'" "'{}'")" > /dev/null
+dbq "$(gen_query upsertDateRoute "$other_id" 171 "'main'" "'{}'")" > /dev/null
+expect_eq "ListOwnTopicKinds: no match falls back to Other kinds, and a 'main' date rule adds nothing" "$(topics "$other_id" $fe_o)" "3"
+
+dbq "$(gen_query deleteDateRoute "$friend_id" 170)" > /dev/null
+expect_eq "DeleteDateRoute: removes that user's rule only" "$(dr_state)" "$owner_id:170:own:{$rt_d2},$owner_id:171:off:{$rt_d1,$rt_d2},$other_id:170:own:{},$other_id:171:main:{}"
+dbq "$(gen_query deleteRecipientDateRoute "'$fe_o'" 170)" > /dev/null
+expect_eq "DeleteRecipientDateRoute: only that email's user and that one date" "$(dr_state)" "$owner_id:170:own:{$rt_d2},$owner_id:171:off:{$rt_d1,$rt_d2},$other_id:171:main:{}"
+dbq "$(gen_query deleteKindRoute "$owner_id" 3)" > /dev/null
+expect_eq "DeleteKindRoute: removes that rule only" "$(dbq "SELECT string_agg(kind_id::text, ',' ORDER BY kind_id) FROM kind_routes")" "1,2,$rt_apple"
+dbq "INSERT INTO kind_routes (user_id, kind_id, ntfy) VALUES ($friend_id, 1, 'main')" > /dev/null
+dbq "$(gen_query deleteKindRoutesForKind "$owner_id" 1)" > /dev/null
+expect_eq "DeleteKindRoutesForKind: scoped to one user and one kind" "$(dbq "SELECT string_agg(user_id || ':' || kind_id, ',' ORDER BY user_id, kind_id) FROM kind_routes")" "$owner_id:2,$owner_id:$rt_apple,$friend_id:1"
+dbq "DELETE FROM kind_routes" > /dev/null
+dbq "DELETE FROM date_routes" > /dev/null
+dbq "DELETE FROM kind_overrides" > /dev/null
+
+# The kinds foreign keys are NO ACTION: a kind a re-file or a kind rule still points at cannot be deleted.
+rt_tmp="$(dbq "INSERT INTO kinds (user_id, name) VALUES ($friend_id, 'rt-tmp') RETURNING id" | head -n 1)"
+dbq "$(gen_query upsertKindRoute "$friend_id" "$rt_tmp" "'own'" "'{}'")" > /dev/null
+rejects_by "DeleteOwnedKind while a kind_routes row references the kind" "violates foreign key constraint" "$(gen_query deleteOwnedKind "$rt_tmp" "$friend_id")"
+dbq "$(gen_query deleteKindRoutesForKind "$friend_id" "$rt_tmp")" > /dev/null
+dbq "$(gen_query upsertKindOverride "$friend_id" 170 "$rt_tmp")" > /dev/null
+rejects_by "DeleteOwnedKind while a kind_overrides row references the kind" "violates foreign key constraint" "$(gen_query deleteOwnedKind "$rt_tmp" "$friend_id")"
+dbq "$(gen_query deleteKindOverridesForKind "$friend_id" "$rt_tmp")" > /dev/null
+expect_eq "DeleteOwnedKind: accepted once the *ForKind deletes ran" "$(dbq "$(gen_query deleteOwnedKind "$rt_tmp" "$friend_id")" | kq_tag)" "DELETE 1"
+dbq "DELETE FROM destinations WHERE id IN ($rt_d1, $rt_d2, $rt_df)" > /dev/null
+dbq "DELETE FROM kinds WHERE id = $rt_apple" > /dev/null
+
 kv_ins="$(dbq "$(gen_query insertBirthday "$owner_id" "'KV ins'" 6 3 NULL NULL NULL)" | head -n 1 | cut -d '|' -f 1)"
 expect_eq "InsertBirthday with a NULL kind_id stores Birthday" "$(dbq "SELECT kind_id FROM birthdays WHERE id = $kv_ins")" 1
 dbq "$(gen_query updateOwnedBirthday "'KV ins'" 6 3 NULL "$kv_owner" NULL "$kv_ins" "$owner_id")" > /dev/null
@@ -497,7 +615,7 @@ expect_eq "a one-off with a year is accepted" "$(dbq "INSERT INTO birthdays (own
 expect_eq "a Feb 29 one-off with a leap year is accepted" "$(dbq "INSERT INTO birthdays (owner_id, name, month, day, year, yearly) VALUES ($owner_id, 'OO', 2, 29, 2032, false) RETURNING yearly" | head -n 1)" f
 oo_id="$(dbq "$(gen_query insertBirthday "$owner_id" "'OO q'" 6 3 2030 NULL false)" | head -n 1 | cut -d '|' -f 1)"
 expect_eq "InsertBirthday with yearly false stores a one-off" "$(dbq "SELECT yearly FROM birthdays WHERE id = $oo_id")" f
-expect_eq "a one-off projects yearly = f in the list row" "$(list_row "$owner_id" owner@example.test "$oo_id")" "$oo_id|OO q|6|3|2030|f|t|owner@example.test|{}|1|Birthday|t|0|Birthday"
+expect_eq "a one-off projects yearly = f in the list row" "$(list_row "$owner_id" owner@example.test "$oo_id")" "$oo_id|OO q|6|3|2030|f|t|owner@example.test|{}|1|Birthday|t|0|Birthday|owner"
 expect_eq "a one-off projects yearly = f in the get row, same as the list" "$(get_row "$owner_id" owner@example.test "$oo_id")" "$(list_row "$owner_id" owner@example.test "$oo_id")"
 rejects "UpdateOwnedBirthday clearing a one-off's year" birthdays_one_off_needs_year "$(gen_query updateOwnedBirthday "'OO q'" 6 3 NULL NULL NULL "$oo_id" "$owner_id")"
 dbq "$(gen_query updateOwnedBirthday "'OO q'" 6 3 2031 NULL NULL "$oo_id" "$owner_id")" > /dev/null
@@ -519,14 +637,19 @@ dbq "DELETE FROM kinds WHERE id = $rk_kind" > /dev/null
 
 # Cascades. Deleting a user removes what hangs off the user FK (their settings, gifts, destinations, sent records) while
 # the birthday they were shared on survives; deleting a birthday removes its shares, settings, gifts and sent records.
-state() { dbq "SELECT (SELECT count(*) FROM birthday_shares) || ',' || (SELECT count(*) FROM reminder_settings) || ',' || (SELECT count(*) FROM gift_ideas) || ',' || (SELECT count(*) FROM reminders_sent) || ',' || (SELECT count(*) FROM destinations)"; }
+state() { dbq "SELECT (SELECT count(*) FROM birthday_shares) || ',' || (SELECT count(*) FROM reminder_settings) || ',' || (SELECT count(*) FROM gift_ideas) || ',' || (SELECT count(*) FROM reminders_sent) || ',' || (SELECT count(*) FROM destinations) || ',' || (SELECT count(*) FROM kind_overrides) || ',' || (SELECT count(*) FROM kind_routes) || ',' || (SELECT count(*) FROM date_routes)"; }
 dbq "INSERT INTO destinations (user_id, notifs_id, kind, label, hint) VALUES ($other_id, 1, 'discord', 'x', 'abc')" > /dev/null
-expect_eq "the fixture rows exist before any delete (shares,settings,gifts,sent,destinations)" "$(state)" "1,2,3,1,1"
+# Re-files and rules on the shared birthday 101 (friend and owner each) and on Birthday (kind 1): the user FKs and the birthday FKs cascade.
+dbq "INSERT INTO kind_overrides (user_id, birthday_id, kind_id) VALUES ($friend_id, 101, 2), ($owner_id, 101, 2)" > /dev/null
+dbq "INSERT INTO kind_routes (user_id, kind_id, ntfy) VALUES ($friend_id, 1, 'main'), ($owner_id, 1, 'main')" > /dev/null
+dbq "INSERT INTO date_routes (user_id, birthday_id, ntfy) VALUES ($friend_id, 101, 'main'), ($owner_id, 101, 'main')" > /dev/null
+expect_eq "the fixture rows exist before any delete (shares,settings,gifts,sent,destinations,overrides,kind rules,date rules)" "$(state)" "1,2,3,1,1,2,2,2"
 dbq "DELETE FROM users WHERE id = $friend_id" > /dev/null
-expect_eq "deleting a user cascades to their settings, gifts and sent records but not to the shared birthday" "$(state)" "1,1,1,0,1"
+expect_eq "deleting a user cascades to their settings, gifts, sent records, re-files and rules but not to the shared birthday" "$(state)" "1,1,1,0,1,1,1,1"
 expect_eq "the birthday the deleted user was shared on survives" "$(dbq "SELECT count(*) FROM birthdays WHERE id = 101")" 1
 dbq "DELETE FROM birthdays WHERE id = 101" > /dev/null
-expect_eq "deleting a birthday cascades to shares, settings, gifts and sent records" "$(state)" "0,0,0,0,1"
+expect_eq "deleting a birthday cascades to shares, settings, gifts, sent records, re-files and date rules (kind rules stay)" "$(state)" "0,0,0,0,1,0,1,0"
+dbq "DELETE FROM kind_routes" > /dev/null
 dbq "DELETE FROM users WHERE id = $other_id" > /dev/null
 expect_eq "deleting a user cascades to their birthdays and destinations" \
   "$(dbq "SELECT (SELECT count(*) FROM birthdays WHERE owner_id = $other_id) || ',' || (SELECT count(*) FROM destinations)")" "0,0"

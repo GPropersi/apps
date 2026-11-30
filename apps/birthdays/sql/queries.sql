@@ -53,21 +53,27 @@ WHERE user_id = sqlc.arg(user_id);
 
 -- Viewer-effective kind (ListViewerBirthdays and GetViewerBirthday share the same joins and column list): sk is the
 -- stored kind. The owner sees sk; another viewer sees sk when it is a built-in, else their own custom kind with the
--- same name (case-insensitive, vk), else Other kinds (3). owner_kind_name is the stored kind's name (the handler blanks
--- it for the owner).
+-- same name (case-insensitive, vk), else Other kinds (3). A non-owner's kind_overrides row (ko) wins over all of that.
+-- owner_kind_name is the stored kind's name (the handler blanks it for the owner). kind_source is 'owner', 'refiled'
+-- (an override row exists) or 'default'.
 -- name: ListViewerBirthdays :many
 SELECT b.id, b.name, b.month, b.day, b.year, b.yearly,
        (b.owner_id = sqlc.arg(viewer_id))::boolean AS is_mine,
        o.email AS owner_email,
        COALESCE(rs.offsets, ARRAY[]::smallint[])::smallint[] AS reminder_offsets,
        ek.id AS kind_id, ek.name AS kind_name, (ek.user_id IS NULL)::boolean AS kind_built_in, ek.tint AS kind_tint,
-       sk.name AS owner_kind_name
+       sk.name AS owner_kind_name,
+       (CASE WHEN b.owner_id = sqlc.arg(viewer_id)::bigint THEN 'owner' WHEN ko.kind_id IS NOT NULL THEN 'refiled'
+             ELSE 'default' END)::text AS kind_source
 FROM birthdays b
 JOIN users o ON o.id = b.owner_id
 JOIN kinds sk ON sk.id = b.kind_id
 LEFT JOIN kinds vk ON vk.user_id = sqlc.arg(viewer_id)::bigint AND lower(vk.name) = lower(sk.name)
                   AND sk.user_id IS NOT NULL AND b.owner_id <> sqlc.arg(viewer_id)::bigint
-JOIN kinds ek ON ek.id = CASE WHEN b.owner_id = sqlc.arg(viewer_id)::bigint OR sk.user_id IS NULL THEN sk.id
+LEFT JOIN kind_overrides ko ON ko.birthday_id = b.id AND ko.user_id = sqlc.arg(viewer_id)::bigint
+JOIN kinds ek ON ek.id = CASE WHEN b.owner_id = sqlc.arg(viewer_id)::bigint THEN sk.id
+                              WHEN ko.kind_id IS NOT NULL THEN ko.kind_id
+                              WHEN sk.user_id IS NULL THEN sk.id
                               WHEN vk.id IS NOT NULL THEN vk.id ELSE 3 END
 LEFT JOIN reminder_settings rs ON rs.birthday_id = b.id AND rs.user_id = sqlc.arg(viewer_id)
 WHERE b.owner_id = sqlc.arg(viewer_id)
@@ -80,13 +86,18 @@ SELECT b.id, b.name, b.month, b.day, b.year, b.yearly,
        o.email AS owner_email,
        COALESCE(rs.offsets, ARRAY[]::smallint[])::smallint[] AS reminder_offsets,
        ek.id AS kind_id, ek.name AS kind_name, (ek.user_id IS NULL)::boolean AS kind_built_in, ek.tint AS kind_tint,
-       sk.name AS owner_kind_name
+       sk.name AS owner_kind_name,
+       (CASE WHEN b.owner_id = sqlc.arg(viewer_id)::bigint THEN 'owner' WHEN ko.kind_id IS NOT NULL THEN 'refiled'
+             ELSE 'default' END)::text AS kind_source
 FROM birthdays b
 JOIN users o ON o.id = b.owner_id
 JOIN kinds sk ON sk.id = b.kind_id
 LEFT JOIN kinds vk ON vk.user_id = sqlc.arg(viewer_id)::bigint AND lower(vk.name) = lower(sk.name)
                   AND sk.user_id IS NOT NULL AND b.owner_id <> sqlc.arg(viewer_id)::bigint
-JOIN kinds ek ON ek.id = CASE WHEN b.owner_id = sqlc.arg(viewer_id)::bigint OR sk.user_id IS NULL THEN sk.id
+LEFT JOIN kind_overrides ko ON ko.birthday_id = b.id AND ko.user_id = sqlc.arg(viewer_id)::bigint
+JOIN kinds ek ON ek.id = CASE WHEN b.owner_id = sqlc.arg(viewer_id)::bigint THEN sk.id
+                              WHEN ko.kind_id IS NOT NULL THEN ko.kind_id
+                              WHEN sk.user_id IS NULL THEN sk.id
                               WHEN vk.id IS NOT NULL THEN vk.id ELSE 3 END
 LEFT JOIN reminder_settings rs ON rs.birthday_id = b.id AND rs.user_id = sqlc.arg(viewer_id)
 WHERE b.id = sqlc.arg(birthday_id)
@@ -326,6 +337,99 @@ ORDER BY b.id;
 -- Counts every matched row, including one already at the target kind.
 UPDATE birthdays SET kind_id = sqlc.arg(target_kind_id)::bigint, updated_at = now()
 WHERE owner_id = sqlc.arg(owner_id)::bigint AND id = ANY(sqlc.arg(ids)::bigint[]);
+
+-- ---------------------------------------------------------------- re-files and routing rules (viewer-scoped)
+-- Every query is keyed by the caller's users.id. destination_ids are local destinations.id values with no foreign key.
+
+-- name: UpsertKindOverride :exec
+INSERT INTO kind_overrides (user_id, birthday_id, kind_id)
+VALUES (sqlc.arg(user_id), sqlc.arg(birthday_id), sqlc.arg(kind_id))
+ON CONFLICT (user_id, birthday_id) DO UPDATE SET kind_id = EXCLUDED.kind_id;
+
+-- name: DeleteKindOverride :exec
+DELETE FROM kind_overrides WHERE user_id = sqlc.arg(user_id) AND birthday_id = sqlc.arg(birthday_id);
+
+-- name: RepointKindOverrides :exec
+UPDATE kind_overrides SET kind_id = sqlc.arg(to_kind)::bigint
+WHERE user_id = sqlc.arg(user_id) AND kind_id = sqlc.arg(from_kind)::bigint;
+
+-- name: DeleteKindOverridesForKind :exec
+DELETE FROM kind_overrides WHERE user_id = sqlc.arg(user_id) AND kind_id = sqlc.arg(kind_id);
+
+-- name: DeleteRecipientKindOverride :exec
+-- The re-file of the recipient with this email on one date (an unshare or a recipient's self-removal).
+DELETE FROM kind_overrides ko
+USING users u
+WHERE ko.user_id = u.id AND u.email = sqlc.arg(email) AND ko.birthday_id = sqlc.arg(birthday_id);
+
+-- name: DeleteRecipientDateRoute :exec
+-- The date rule of the recipient with this email on one date.
+DELETE FROM date_routes dr
+USING users u
+WHERE dr.user_id = u.id AND u.email = sqlc.arg(email) AND dr.birthday_id = sqlc.arg(birthday_id);
+
+-- name: UpsertKindRoute :exec
+INSERT INTO kind_routes (user_id, kind_id, ntfy, destination_ids)
+VALUES (sqlc.arg(user_id), sqlc.arg(kind_id), sqlc.arg(ntfy), sqlc.arg(destination_ids)::bigint[])
+ON CONFLICT (user_id, kind_id) DO UPDATE
+SET ntfy = EXCLUDED.ntfy, destination_ids = EXCLUDED.destination_ids, updated_at = now();
+
+-- name: DeleteKindRoute :exec
+DELETE FROM kind_routes WHERE user_id = sqlc.arg(user_id) AND kind_id = sqlc.arg(kind_id);
+
+-- name: DeleteKindRoutesForKind :exec
+DELETE FROM kind_routes WHERE user_id = sqlc.arg(user_id) AND kind_id = sqlc.arg(kind_id);
+
+-- name: ListKindRoutes :many
+SELECT kind_id, ntfy, destination_ids FROM kind_routes WHERE user_id = sqlc.arg(user_id) ORDER BY kind_id;
+
+-- name: UpsertDateRoute :exec
+INSERT INTO date_routes (user_id, birthday_id, ntfy, destination_ids)
+VALUES (sqlc.arg(user_id), sqlc.arg(birthday_id), sqlc.arg(ntfy), sqlc.arg(destination_ids)::bigint[])
+ON CONFLICT (user_id, birthday_id) DO UPDATE
+SET ntfy = EXCLUDED.ntfy, destination_ids = EXCLUDED.destination_ids, updated_at = now();
+
+-- name: DeleteDateRoute :exec
+DELETE FROM date_routes WHERE user_id = sqlc.arg(user_id) AND birthday_id = sqlc.arg(birthday_id);
+
+-- name: ListDateRoutes :many
+-- Only dates the user can still view (owner, or a share row for their email).
+SELECT dr.birthday_id, dr.ntfy, dr.destination_ids
+FROM date_routes dr
+JOIN birthdays b ON b.id = dr.birthday_id
+WHERE dr.user_id = sqlc.arg(user_id)::bigint
+  AND (b.owner_id = sqlc.arg(user_id)::bigint
+       OR EXISTS (SELECT 1 FROM birthday_shares s WHERE s.birthday_id = b.id AND s.email = sqlc.arg(viewer_email)::text))
+ORDER BY dr.birthday_id;
+
+-- name: CountOwnDestinationsByIds :one
+-- How many of the (distinct) ids are the caller's own destinations rows.
+SELECT count(*)::bigint FROM destinations WHERE user_id = sqlc.arg(user_id)::bigint AND id = ANY(sqlc.arg(ids)::bigint[]);
+
+-- name: ListOwnTopicKinds :many
+-- The kinds that need an own-topic channel: a kind rule with ntfy 'own', or the viewer-effective kind (same CASE as the
+-- viewer queries, override first) of a viewable date with a date rule ntfy 'own'. Order: Birthday, Anniversary, the
+-- caller's custom kinds by lower(name), Other kinds last.
+SELECT k.id, k.name
+FROM kinds k
+WHERE EXISTS (SELECT 1 FROM kind_routes kr WHERE kr.user_id = sqlc.arg(user_id)::bigint AND kr.kind_id = k.id AND kr.ntfy = 'own')
+   OR EXISTS (
+     SELECT 1
+     FROM date_routes dr
+     JOIN birthdays b ON b.id = dr.birthday_id
+     JOIN kinds sk ON sk.id = b.kind_id
+     LEFT JOIN kind_overrides ko ON ko.birthday_id = b.id AND ko.user_id = sqlc.arg(user_id)::bigint
+     LEFT JOIN kinds vk ON vk.user_id = sqlc.arg(user_id)::bigint AND lower(vk.name) = lower(sk.name)
+                       AND sk.user_id IS NOT NULL AND b.owner_id <> sqlc.arg(user_id)::bigint
+     WHERE dr.user_id = sqlc.arg(user_id)::bigint AND dr.ntfy = 'own'
+       AND (b.owner_id = sqlc.arg(user_id)::bigint
+            OR EXISTS (SELECT 1 FROM birthday_shares s WHERE s.birthday_id = b.id AND s.email = sqlc.arg(viewer_email)::text))
+       AND k.id = CASE WHEN b.owner_id = sqlc.arg(user_id)::bigint THEN sk.id
+                       WHEN ko.kind_id IS NOT NULL THEN ko.kind_id
+                       WHEN sk.user_id IS NULL THEN sk.id
+                       WHEN vk.id IS NOT NULL THEN vk.id ELSE 3 END)
+ORDER BY CASE WHEN k.id IN (1, 2) THEN 0 WHEN k.id = 3 THEN 2 ELSE 1 END,
+         CASE WHEN k.id IN (1, 2) THEN k.id END, lower(k.name), k.id;
 
 -- ---------------------------------------------------------------- jobs
 
