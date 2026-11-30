@@ -55,6 +55,16 @@ prints a WARN at about 80% of `maxmemory`. Redis isolation is key and command sc
 Host note: Redis wants `vm.overcommit_memory=1` for background saves under memory pressure. `install-data.sh install`
 writes a sysctl drop-in file named `99-platform-redis` and sets the live value; `verify` WARNs when either is wrong.
 
+## When to add PgBouncer
+
+Add a connection pooler (PgBouncer) at 15 apps (15 or more), or when `pg_conns` reaches 70% of `max_connections`, whichever comes
+first. The status page's Memory card shows the notice at the same trigger (page only, never a Discord alert), so the
+decision does not depend on anyone remembering this rule. Insertion is cheap: the `connection.env` host and port swap
+(see "Connection contract") points every app at the pooler without touching an app. Apps must follow the client
+rules before it goes in: no session `SET`, no advisory locks, no `LISTEN`/`NOTIFY`.
+
+<!-- limits-doc: PgBouncerApps=15 PgBouncerConnPct=70 -->
+
 ## App Redis ACL
 
 Each app gets a Redis user limited to its own keys (`~<app>:*`) with dangerous commands removed. `SCAN`,
