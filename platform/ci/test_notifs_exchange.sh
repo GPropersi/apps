@@ -2,7 +2,7 @@
 # Tests for the notifs-exchange helpers: notifs-apps.sh (only `notifs: true` apps are selected), notifs-exchange-name.sh
 # (the registrar-mode name) and oidc-claims.sh (claim values decoded from a token, the token never printed).
 # SC1091: sourced by relative path. SC2154: rc and out are set by run_cmd from lib.sh.
-# shellcheck disable=SC1091,SC2154
+# shellcheck disable=SC1091,SC2154,SC2016
 set -uo pipefail
 
 here="$(cd "$(dirname "$0")" && pwd)"
@@ -56,17 +56,43 @@ expect_rc "apps: usage" 2
 
 # the registrar-mode name
 name_sh="$here/notifs-exchange-name.sh"
-run_cmd "$name_sh" birthdays
+mkapp stem-app 'schema_version: 1\nname: stem-app\nnotifs: true\nnotifs_id: q7x2k9m3ab\ndisplay_name: Stem App\n'
+mkapp no-id 'schema_version: 1\nname: no-id\nnotifs: true\n'
+mkapp bad-id 'schema_version: 1\nname: bad-id\nnotifs_id: Bad-Id\n'
+in_repo_name() { ( cd "$repo" || exit 99; "$name_sh" "$@" ); }
+run_cmd in_repo_name stem-app
 expect_rc "name: simple" 0
-expect_eq "name: birthdays" "$out" "birthdays"
-run_cmd "$name_sh" my-app
-expect_eq "name: hyphen becomes underscore" "$out" "my_app"
-run_cmd "$name_sh" 'Bad Name'
+expect_eq "name: the stem, not the name" "$out" "q7x2k9m3ab"
+run_cmd in_repo_name no-id
+expect_rc "name: no notifs_id is refused, never the name" 1
+run_cmd in_repo_name bad-id
+expect_rc "name: an invalid notifs_id is refused" 1
+run_cmd in_repo_name missing-app
+expect_rc "name: an unknown app is refused" 1
+run_cmd in_repo_name 'Bad Name'
 expect_rc "name: refused name" 1
-run_cmd "$name_sh" a
+run_cmd in_repo_name a
 expect_rc "name: too short" 1
-run_cmd "$name_sh"
+run_cmd in_repo_name
 expect_rc "name: usage" 2
+run_cmd in_repo_name --display-name stem-app
+expect_rc "display: explicit display_name" 0
+expect_eq "display: the display_name" "$out" "Stem App"
+run_cmd in_repo_name --display-name no-id
+expect_rc "display: falls back to the name" 0
+expect_eq "display: the name" "$out" "no-id"
+mkapp bad-display 'schema_version: 1\nname: bad-display\ndisplay_name: "a\\rb"\n'
+run_cmd in_repo_name --display-name bad-display
+expect_rc "display: a control character is refused" 1
+run_cmd in_repo_name --display-name missing-app
+expect_rc "display: an unknown app is refused" 1
+run_cmd in_repo_name --display-name
+expect_rc "display: usage" 2
+
+# the workflow hands the action both the stem and the display name
+wf="$here/../../.github/workflows/notifs-exchange.yml"
+expect_eq "workflow: the action's name input is the stem output" "$(grep -c 'name: \${{ steps.name.outputs.name }}' "$wf")" "1"
+expect_eq "workflow: the action's display_name input is the display output" "$(grep -c 'display_name: \${{ steps.name.outputs.display }}' "$wf")" "1"
 
 # the claims
 claims_sh="$here/oidc-claims.sh"

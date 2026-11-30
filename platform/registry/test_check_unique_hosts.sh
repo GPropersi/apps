@@ -67,6 +67,51 @@ run_cmd "$checker" "$a" "$cases/noname/app.yaml"
 expect_rc "a file with no name fails" 1
 expect_out_has "no name: reason" "$cases/noname/app.yaml: cannot read name"
 
+# previous_names: another app may not take a name or hostname a different app used before; the app itself may reclaim it.
+pn() {
+  mkdir -p "$cases/$1"
+  printf 'schema_version: 1\nname: %s\n%bprevious_names:\n  - %s\n' "$2" "${4:-}" "$3" > "$cases/$1/app.yaml"
+  echo "$cases/$1/app.yaml"
+}
+r="$(pn r renamed oldname)"
+t="$(app t taker oldname)"
+run_cmd "$checker" "$r" "$a"
+expect_rc "a renamed app with a free previous name passes" 0
+run_cmd "$checker" "$r" "$(app t2 oldname)"
+expect_rc "an app named like another app's previous name fails" 1
+expect_out_has "name vs previous name: reason" "'oldname' is a previous name of app 'renamed' ($r)"
+run_cmd "$checker" "$r" "$t"
+expect_rc "an app serving at another app's previous name fails" 1
+expect_out_has "hostname vs previous name: reason" "$t: 'oldname' is a previous name of app 'renamed' ($r)"
+own="$(pn own renamed2 renamed2alias 'hostname: renamed2alias\n')"
+run_cmd "$checker" "$own"
+expect_rc "an app may use its own previous name as its hostname" 0
+
+# A rename in flight: the old app is still registered under its own name, which is the new app's previous name, and both
+# carry the same permanent notifs_id. That is not a clash; a different notifs_id (or none) still is, and so is a hostname.
+fl() { # <dir> <name> <previous> <notifs_id> [extra lines]
+  mkdir -p "$cases/$1"
+  printf 'schema_version: 1\nname: %s\nnotifs_id: %s\n%bprevious_names:\n  - %s\n' "$2" "$4" "${5:-}" "$3" > "$cases/$1/app.yaml"
+  echo "$cases/$1/app.yaml"
+}
+nw="$(fl new_fl newname oldfl idshared1)"
+od="$(app old_fl oldfl)"
+printf 'notifs_id: idshared1\n' >> "$od"
+run_cmd "$checker" "$nw" "$od"
+expect_rc "a rename in flight (same notifs_id) passes" 0
+od2="$(app old_fl2 oldfl)"
+printf 'notifs_id: idother001\n' >> "$od2"
+run_cmd "$checker" "$nw" "$od2"
+expect_rc "the old name with a different notifs_id still fails" 1
+expect_out_has "different notifs_id: reason" "'oldfl' is a previous name of app 'newname' ($nw)"
+od3="$(app old_fl3 oldfl)"
+run_cmd "$checker" "$nw" "$od3"
+expect_rc "the old name with no notifs_id still fails" 1
+od4="$(app old_fl4 other-app oldfl)"
+printf 'notifs_id: idshared1\n' >> "$od4"
+run_cmd "$checker" "$nw" "$od4"
+expect_rc "a hostname equal to the previous name still fails even with the same notifs_id" 1
+
 mkdir -p "$cases/bad"
 printf 'name: [oops\n\tbad\n' > "$cases/bad/app.yaml"
 run_cmd "$checker" "$cases/bad/app.yaml"

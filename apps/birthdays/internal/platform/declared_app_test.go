@@ -12,6 +12,8 @@ func TestDeclaredApp(t *testing.T) {
 		{"true", "name: demo\nnotifs: true\n", App{Name: "demo", Notifs: true}, false},
 		{"false", "name: demo\nnotifs: false\n", App{Name: "demo"}, false},
 		{"missing", "name: demo\n", App{Name: "demo"}, false},
+		{"notifs_id is read, not the name", "name: foo-bar\nnotifs: true\nnotifs_id: abc1234567\n", App{Name: "foo-bar", Notifs: true, NotifsID: "abc1234567"}, false},
+		{"notifs_id absent stays empty", "name: foo-bar\nnotifs: true\n", App{Name: "foo-bar", Notifs: true}, false},
 		{"empty", "", App{}, false},
 		{"garbage", "name: [", App{}, true},
 		{"wrong type", "name: demo\nnotifs: [a]\n", App{}, true},

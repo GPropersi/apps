@@ -2,7 +2,7 @@ name: Notifs exchange
 
 # Manual only. After the first deploy of an app that sets `notifs: true` in its app.yaml, an operator runs this workflow
 # (inputs: `app`, empty for every registered notifs app; `dry-run`). Per app it exchanges this run's GitHub OIDC token
-# with 4irl-notifs for a fresh delivery key (registrar mode: name -> apps_<name>) and writes the key set to the host
+# with 4irl-notifs for a fresh delivery key (registrar mode: the app's permanent notifs_id -> apps_<notifs_id>, with its display_name) and writes the key set to the host
 # through the restricted `notifs-key` command. Keys rotate on every exchange (the previous one stays valid for 24 h), so
 # after a failed write run it again within 24 h. It is a separate workflow on purpose: a failed exchange never breaks or
 # rolls back a deploy, and the registrar binding is exact on this one file, so this stable file is the identity.
@@ -88,8 +88,11 @@ jobs:
         env:
           APP: ${{ matrix.app }}
         run: |
+          # The registrar name is the app's permanent notifs_id (never its name); the display name is cosmetic.
           name="$(platform/ci/notifs-exchange-name.sh "$APP")"
+          display="$(platform/ci/notifs-exchange-name.sh --display-name "$APP")"
           echo "name=$name" >> "$GITHUB_OUTPUT"
+          echo "display=$display" >> "$GITHUB_OUTPUT"
       # The claim values come from decoding the OIDC token here, never from the action. The token is masked first.
       - name: Print the OIDC claims (dry run)
         if: inputs.dry-run
@@ -106,9 +109,10 @@ jobs:
       # continue-on-error is not used: a failed exchange fails this job (and only this workflow).
       - name: Exchange the OIDC token for a key
         id: notifs
-        uses: 4IRL/4irl-notifs/.github/actions/notifs-app@d4777689ebac53f2be4f2d1839d2323199a7f38e # 4irl-notifs main @ d477768
+        uses: 4IRL/4irl-notifs/.github/actions/notifs-app@9a8884da61998e672877ec6f9b42d05eaed0d1f3 # 4irl-notifs main @ 9a8884d (first pin with the display_name input)
         with:
           name: ${{ steps.name.outputs.name }}
+          display_name: ${{ steps.name.outputs.display }}
           delivery_url: ${{ vars.NOTIFS_DELIVERY_URL }}
           access_client_id: ${{ secrets.NOTIFS_ACCESS_CLIENT_ID }}
           access_client_secret: ${{ secrets.NOTIFS_ACCESS_CLIENT_SECRET }}

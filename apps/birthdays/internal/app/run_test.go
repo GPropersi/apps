@@ -1,6 +1,7 @@
 package app
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -263,6 +264,24 @@ func TestProductionDepsReadsTheReturnURL(t *testing.T) {
 	}
 }
 
+// The regression vector: the real embedded app.yaml keeps the app on the hub id it has always had.
+func TestProductionDepsResolvesTheHubIDFromTheEmbeddedAppYAML(t *testing.T) {
+	d, err := ProductionDeps("test", slog.New(slog.NewTextHandler(io.Discard, nil)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if d.NotifsAppID != "apps_birthdays" {
+		t.Fatalf("NotifsAppID = %q, want apps_birthdays", d.NotifsAppID)
+	}
+	declared, err := platform.DeclaredApp(appYAMLForTest)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if declared.NotifsID != "birthdays" {
+		t.Fatalf("embedded notifs_id = %q, want birthdays", declared.NotifsID)
+	}
+}
+
 func TestRunLogsTheReturnURL(t *testing.T) {
 	for _, c := range []struct {
 		name, value, reason string
@@ -356,6 +375,27 @@ func TestRunStartsAndServesWithNoNotifsFiles(t *testing.T) {
 			t.Fatalf("healthz = %d", resp.StatusCode)
 		}
 	})
+}
+
+func TestRunStartupLogCarriesTheAppNameAndNotifsAppID(t *testing.T) {
+	declared, err := platform.DeclaredApp(appYAMLForTest)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var buf bytes.Buffer
+	d, _ := fakeDeps(t, &fakeBackend{fakeStore: newFakeStore()}, true)
+	d.Logger = slog.New(slog.NewTextHandler(&buf, nil))
+	d.NotifsAppID = "apps_a0b0c0d0e0"
+	startRun(t, d, func(string) {})
+	var line string
+	for _, l := range strings.Split(buf.String(), "\n") {
+		if strings.Contains(l, `msg="server starting"`) {
+			line = l
+		}
+	}
+	if !strings.Contains(line, "app="+declared.Name+" ") || !strings.Contains(line, "notifs_app_id=apps_a0b0c0d0e0 ") {
+		t.Fatalf("startup log %q lacks app= and notifs_app_id=", line)
+	}
 }
 
 func TestRunServesThenShutsDownOnCancel(t *testing.T) {

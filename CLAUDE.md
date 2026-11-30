@@ -26,6 +26,9 @@ Design and phases live in the stronghold: `~/code/plans/stronghold/open/app-host
   `platform/backup/RUNBOOK.md` "Moving to a new server".
 - Every change reaches `main` through a PR with the `ci` check green; reviewer `GPropersi`.
 - Pin every dependency, image and action to an exact version (actions to a full commit SHA).
+- Tests never assert directly on DOM nodes or node lists (fake or real): a failing `assert.deepEqual` prints the whole
+  cyclic parent/document graph (~10 GB) and OOM-kills the host. Compare short strings, lengths or `a === b`
+  (`assert.ok`). Node tests run capped: `test_web.sh` passes `--memory`, ad hoc runs use `capped.sh`.
 - Tool pins: shellcheck is pinned in `platform/lint/SHELLCHECK_VERSION`. Go is forced by
   `GOTOOLCHAIN=go<GO_VERSION>` from `platform/jobs/GO_VERSION` (exported by `check-go.sh`, `test_go.sh` and
   every script that runs go), so there is no machine-wide Go pin to maintain and the shared system Go is never
@@ -61,8 +64,11 @@ Design and phases live in the stronghold: `~/code/plans/stronghold/open/app-host
   | Tests the change since `BASE` needs, per `platform/test/areas.map` (default `BASE=origin/main`; same `TEST_*` knobs as `make test`; a `.github/**`-only change runs just the lint and ci tests, and the selected files' images and Go toolchain are prewarmed once before the run) | `make test-changed` |
   | One app's tests | `make test-app APP=<name>` |
   | Regenerate embedded installer payloads | `make embed` |
-  | List registered apps (registry only, offline) | `make app-ls` |
-  | Scaffold a new app from a template, offline: no network, ssh or `platform new-db`; refusals leave `apps/` unchanged | `make app-new NAME=<name> PURPOSE="<one line>" [TEMPLATE=go-react] [OWNER=gpropersi]` |
+  | List registered apps with display name and hub `app_id` (registry only, offline) | `make app-ls` |
+  | Find the app behind an id, ntfy topic, name, old name, display name, hostname, container or database name, offline (exit 0 one match, 1 none, 2 ambiguous) | `make app-which Q=<text>` |
+  | Scaffold a new app from a template, offline: no network, ssh or `platform new-db`; refusals leave `apps/` unchanged | `make app-new NAME=<name> PURPOSE="<one line>" [TEMPLATE=go-react] [OWNER=gpropersi] [DISPLAY_NAME="<text>"]` (also generates the permanent `notifs_id`) |
+  | Change only an app's public hostname, offline: no network, ssh or host call; refusals leave `apps/` unchanged; prints the post-merge notes | `make app-rehost APP=<name> HOSTNAME=<label>` |
+  | Rename an app in the repo (folder, name, code and web names; old name goes to `previous_names`; `notifs_id` kept) and print the ordered live-server checklist, offline: no network, ssh, docker or host call; refusals leave `apps/` unchanged | `make app-rename OLD=<name> NEW=<name> [HOSTNAME=<label>] [DISPLAY_NAME="<text>"]` |
   | Regenerate sqlc Go code with the pinned generator image (`TEMPLATE=<name>` or `APP=<name>`, exactly one; needs docker) | `make app-sqlc TEMPLATE=go-react` |
   | Live host: registered apps plus live state; needs the passwordless sudo the other `host-*` targets use (you run it; `HOST` required) | `make host-app-ls HOST=<alias>` |
   | Live host: deploy identity installer (you run it; also runnable from a worktree to install branch code before merge; `HOST` required) | `make host-deploy-user HOST=<alias> ARGS="install --pubkey-file PATH"` |
@@ -71,6 +77,7 @@ Design and phases live in the stronghold: `~/code/plans/stronghold/open/app-host
   | Live host: write `/etc/platform/access.env` from `ACCESS_TEAM_DOMAIN` / `ACCESS_AUD` in the environment, else the GitHub `production` environment variables; idempotent, `--force` to replace different values, `--check` is read-only (you run it; `HOST` required) | `make host-access-env HOST=<alias> ARGS="--check"` |
   | Live host: shared Postgres and Redis installer (you run it; `HOST` required) | `make host-data HOST=<alias> ARGS="install"` |
   | Live host: jobs runner installer, incl. the explicit `testapp-up` / `testapp-down` (you run it; also runnable from a worktree to install branch code before merge; `HOST` required) | `make host-jobs HOST=<alias> ARGS="install"` |
+  | Live host: status page, alerter and collector-timer installer; `verify` is read-only (you run it; `HOST` required) | `make host-status HOST=<alias> ARGS="install"` |
   | Live host: nightly backup installer and checks, incl. `run-now` and `init-repo` (you run it; `HOST` required) | `make host-backup HOST=<alias> ARGS="install"` |
   | Live host: restore from the backup, runs `restore.sh` as root over ssh (you run it; `HOST` required) | `make host-restore HOST=<alias> ARGS="list"` |
   | Live host: DESTRUCTIVE admin-only app removal, runs `rm-db.sh` as root over ssh; remove `apps/<name>/` by PR first (you run it; `HOST` required) | `make host-app-rm HOST=<alias> ARGS="<app> --confirm <app> [--stop]"` |
@@ -80,7 +87,7 @@ Design and phases live in the stronghold: `~/code/plans/stronghold/open/app-host
 - **Issue labels:** n/a
 - **PR reviewer:** `GPropersi`
 - **Worktree policy:** `build-only`
-- **Worktree allowed targets:** `help, lint, test, test-changed, test-app, embed, app-ls, app-new, app-sqlc, host-app-ls, host-deploy-user, host-jobs`
+- **Worktree allowed targets:** `help, lint, test, test-changed, test-app, embed, app-ls, app-which, app-new, app-rehost, app-rename, app-sqlc, host-app-ls, host-deploy-user, host-jobs`
 - **Worktree link:** `n/a`
 - **Worktree setup:** `n/a`
 - **Worktree teardown:** `n/a`

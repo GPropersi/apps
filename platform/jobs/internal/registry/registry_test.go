@@ -86,6 +86,38 @@ func TestHostnameRejectMessages(t *testing.T) {
 	}
 }
 
+// The notifications identity keys: accepted by the runner's parser so an app.yaml carrying them is not disabled, and
+// notifs_id is never required here (only `make lint` requires it).
+func TestNotifsIdentityKeysAreAccepted(t *testing.T) {
+	for name, content := range map[string]string{
+		"no notifs_id":     base,
+		"notifs_id":        base + "notifs_id: abc1234567\n",
+		"display_name":     base + "display_name: Chores & Co.\n",
+		"all three keys":   base + "notifs_id: abc1234567\ndisplay_name: Chores\nprevious_names:\n  - old-chores\n  - older\n",
+		"previous_names 1": base + "previous_names:\n  - old-chores\n",
+	} {
+		if _, err := parse(t, content); err != nil {
+			t.Errorf("%s: rejected: %v", name, err)
+		}
+	}
+}
+
+func TestPreviousNamesRejects(t *testing.T) {
+	for name, c := range map[string][2]string{
+		"scalar value":     {"previous_names: old-chores\n", "previous_names must be a list of names, not a scalar"},
+		"empty list":       {"previous_names:\n", "previous_names is present but has no entries"},
+		"duplicate":        {"previous_names:\n  - old-chores\n  - old-chores\n", "duplicate previous_names entry 'old-chores'"},
+		"the current name": {"previous_names:\n  - chores\n", "previous_names entry 'chores' is the current name"},
+		"bad shape":        {"previous_names:\n  - Old_Chores\n", "previous_names entry 'Old_Chores' must match"},
+		"a map item":       {"previous_names:\n  - name: old\n", "previous_names items must be plain names"},
+	} {
+		_, err := parse(t, base+c[0])
+		if err == nil || !strings.Contains(err.Error(), c[1]) {
+			t.Errorf("%s: err = %v, want substring %q", name, err, c[1])
+		}
+	}
+}
+
 func TestScalarKeyUnknownKeyFailsClosed(t *testing.T) {
 	v := &validator{}
 	v.scalarKey("chores", "bogus", &yaml.Node{Kind: yaml.ScalarNode, Value: "x"}, &App{})
@@ -96,7 +128,7 @@ func TestScalarKeyUnknownKeyFailsClosed(t *testing.T) {
 
 func TestEveryTopKeyHasARule(t *testing.T) {
 	for _, k := range topKeys {
-		if k == "jobs" || k == "volumes" {
+		if k == "jobs" || k == "volumes" || k == "previous_names" {
 			continue
 		}
 		v := &validator{}

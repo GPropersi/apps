@@ -38,7 +38,7 @@ var (
 	memCapRE   = regexp.MustCompile(`^[1-9][0-9]{0,2}m$`)
 	portRE     = regexp.MustCompile(`^[1-9][0-9]{0,4}$`)
 	healthRE   = regexp.MustCompile(`^/[A-Za-z0-9._~/%-]*$`)
-	topKeys    = []string{"schema_version", "name", "owner", "purpose", "template", "memory_cap", "port", "health_path", "access", "notifs", "hostname", "jobs", "volumes"}
+	topKeys    = []string{"schema_version", "name", "owner", "purpose", "template", "memory_cap", "port", "health_path", "access", "notifs", "hostname", "notifs_id", "display_name", "previous_names", "jobs", "volumes"}
 	topReqd    = []string{"schema_version", "name", "owner", "purpose", "template", "memory_cap", "port"}
 	jobKeys    = []string{"name", "schedule", "timeout", "catch_up"}
 	volKeys    = []string{"name", "path"}
@@ -187,10 +187,13 @@ func ParseApp(dir string, b []byte) (*App, error) {
 	app := &App{}
 	for _, k := range topKeys {
 		n, ok := top[k]
-		if !ok || k == "jobs" || k == "volumes" {
+		if !ok || k == "jobs" || k == "volumes" || k == "previous_names" {
 			continue
 		}
 		v.scalarKey(dir, k, n, app)
+	}
+	if n, ok := top["previous_names"]; ok {
+		v.previousNames(dir, n)
 	}
 	if n, ok := top["volumes"]; ok {
 		v.volumes(n)
@@ -368,6 +371,9 @@ func (v *validator) scalarKey(dir, k string, n *yaml.Node, app *App) {
 		if val != "true" && val != "false" {
 			v.errf("notifs '%s' must be true or false", val)
 		}
+	case "notifs_id", "display_name":
+		// Accepted as plain scalars and otherwise ignored by the runner: the shell validator (the deploy-time and lint
+		// authority) checks their shape, and only `make lint` requires notifs_id.
 	case "access":
 		if !contains(accessVals, val) {
 			v.errf("access '%s' must be family, public or restricted", val)
@@ -383,6 +389,36 @@ func (v *validator) scalarKey(dir, k string, n *yaml.Node, app *App) {
 		}
 	default:
 		v.errf("internal: no rule for key %s", k)
+	}
+}
+
+// previousNames validates the optional `previous_names` list with the shell validator's rules: a non-empty list of
+// plain app names, none equal to the current name, none repeated.
+func (v *validator) previousNames(dir string, n *yaml.Node) {
+	if n.Kind == yaml.ScalarNode && n.Value == "" && !quoted(n) || (n.Kind == yaml.SequenceNode && len(n.Content) == 0) {
+		v.errf("previous_names is present but has no entries (omit the key instead)")
+		return
+	}
+	if n.Kind != yaml.SequenceNode {
+		v.errf("previous_names must be a list of names, not a scalar")
+		return
+	}
+	seen := map[string]bool{}
+	for _, item := range n.Content {
+		if item.Kind != yaml.ScalarNode {
+			v.errf("previous_names items must be plain names, not maps")
+			continue
+		}
+		switch {
+		case !appRE.MatchString(item.Value):
+			v.errf("previous_names entry '%s' must match %s", item.Value, appRE)
+		case item.Value == dir:
+			v.errf("previous_names entry '%s' is the current name", item.Value)
+		case seen[item.Value]:
+			v.errf("duplicate previous_names entry '%s'", item.Value)
+		default:
+			seen[item.Value] = true
+		}
 	}
 }
 

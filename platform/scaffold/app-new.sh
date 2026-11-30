@@ -2,8 +2,11 @@
 # app-new.sh: scaffold apps/<name>/ from a template under templates/. Offline: no network, ssh or `platform new-db`
 # call, and no git against the real repository (git runs only inside a throwaway scratch work tree).
 #
-#   platform/scaffold/app-new.sh NAME --purpose "<one line>" [--template T] [--owner O]
-#   make app-new NAME=<name> PURPOSE="<one line>" [TEMPLATE=go-react] [OWNER=gpropersi]
+#   platform/scaffold/app-new.sh NAME --purpose "<one line>" [--template T] [--owner O] [--display-name D]
+#   make app-new NAME=<name> PURPOSE="<one line>" [TEMPLATE=go-react] [OWNER=gpropersi] [DISPLAY_NAME="<text>"]
+#
+# Every new app gets a permanent random `notifs_id` (10 characters, ^[a-z][a-z0-9]{9}$, regenerated on a collision with
+# any existing app's id) whether or not it will use notifications, and a `display_name` (default: NAME).
 #
 # Exit 0: apps/<name>/ was created. Exit 1: refused or failed; apps/ is exactly as before. Exit 2: usage.
 #
@@ -26,6 +29,9 @@ unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE GIT_OBJECT_DIRECTORY GIT_COMMON_DIR G
 export GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1
 
 here="$(cd "$(dirname "$0")" && pwd)"
+# SC1091: sourced by relative path.
+# shellcheck source=../lib/yaml-subset.sh disable=SC1091
+. "$here/../lib/yaml-subset.sh"
 repo="$(cd "$here/../.." && pwd)"
 apps="$repo/apps"
 templates="$repo/templates"
@@ -33,7 +39,7 @@ placeholder="tmpl""goreact"
 
 die() { echo "app-new: $*" >&2; exit 1; }
 usage() {
-  echo "usage: app-new.sh NAME --purpose \"<one line>\" [--template T] [--owner O]" >&2
+  echo "usage: app-new.sh NAME --purpose \"<one line>\" [--template T] [--owner O] [--display-name D]" >&2
   exit 2
 }
 
@@ -41,13 +47,15 @@ name=""
 template="go-react"
 owner="gpropersi"
 purpose=""
+display_name=""
 have_purpose=0
 while [ $# -gt 0 ]; do
   case "$1" in
     --template) [ $# -ge 2 ] || usage; template="$2"; shift 2 ;;
     --owner) [ $# -ge 2 ] || usage; owner="$2"; shift 2 ;;
     --purpose) [ $# -ge 2 ] || usage; purpose="$2"; have_purpose=1; shift 2 ;;
-    -h | --help) sed -n '2,23p' "$0"; exit 0 ;;
+    --display-name) [ $# -ge 2 ] || usage; display_name="$2"; shift 2 ;;
+    -h | --help) sed -n '2,26p' "$0"; exit 0 ;;
     -*) echo "app-new: unknown argument: $1" >&2; usage ;;
     *) [ -z "$name" ] || usage; name="$1"; shift ;;
   esac
@@ -57,8 +65,9 @@ if [ "$have_purpose" -ne 1 ] || [[ "$purpose" =~ ^[[:space:]]*$ ]]; then
   echo "app-new: --purpose (PURPOSE=) is required: one line saying what the app is for" >&2
   usage
 fi
-case "$purpose$owner" in
-  *$'\n'* | *$'\r'*) die "owner and purpose must be a single line" ;;
+[ -n "$display_name" ] || display_name="$name"
+case "$purpose$owner$display_name" in
+  *$'\n'* | *$'\r'*) die "owner, purpose and display name must be a single line" ;;
   *) ;;
 esac
 # owner and purpose are written as plain YAML scalars: no control characters, no leading YAML syntax character, and no
@@ -100,8 +109,8 @@ fi
 stub_yaml() {
   mkdir -p -- "$1"
   {
-    printf 'schema_version: 1\nname: %s\nowner: %s\npurpose: %s\ntemplate: %s\nmemory_cap: 64m\nport: 8080\n' \
-      "$name" "$owner" "$purpose" "$2"
+    printf 'schema_version: 1\nname: %s\nowner: %s\npurpose: %s\ntemplate: %s\nmemory_cap: 64m\nport: 8080\ndisplay_name: %s\n' \
+      "$name" "$owner" "$purpose" "$2" "$display_name"
   } > "$1/app.yaml"
 }
 
@@ -117,6 +126,7 @@ stub_yaml "$pre/$name" "go-react"
 
 [ ! -e "$apps/$name" ] && [ ! -L "$apps/$name" ] || die "refused: apps/$name/ already exists"
 pg_name="${name//-/_}"
+existing_ids=" "
 if [ -d "$apps" ]; then
   for yaml in "$apps"/*/app.yaml; do
     [ -f "$yaml" ] || continue
@@ -125,8 +135,42 @@ if [ -d "$apps" ]; then
     if [ "$existing" = "$name" ] || [ "${existing//-/_}" = "$pg_name" ]; then
       die "refused: the name '$name' (Postgres identifier '$pg_name') is already declared by ${yaml#"$repo"/}"
     fi
+    # A name an app used before a rename stays reserved for that app, and its notifs_id stays taken.
+    flat_existing="$(mktemp)" || die "cannot create a temp file"
+    if ys_flatten < "$yaml" > "$flat_existing" 2> /dev/null; then
+      if ys_list "$flat_existing" previous_names | grep -qxF -- "$name"; then
+        rm -f "$flat_existing"
+        die "refused: the name '$name' is a previous name of '$existing' (${yaml#"$repo"/})"
+      fi
+      existing_ids="$existing_ids$(ys_get "$flat_existing" notifs_id) "
+    fi
+    rm -f "$flat_existing"
   done
 fi
+
+# new_notifs_id: a random ^[a-z][a-z0-9]{9}$ id not already taken by an app. APP_NEW_ID_CANDIDATES (a space-separated
+# list consumed first, honoured only with APP_NEW_TEST=1) is the test seam that forces a collision; whatever it yields is validated like a random one.
+candidates=""
+[ "${APP_NEW_TEST-}" = "1" ] && candidates="${APP_NEW_ID_CANDIDATES-}" # the seam is inert unless a test opts in
+new_notifs_id() {
+  local id first rest
+  for _ in 1 2 3 4 5 6 7 8 9 10; do
+    if [ -n "$candidates" ]; then
+      id="${candidates%% *}"
+      case "$candidates" in *" "*) candidates="${candidates#* }" ;; *) candidates="" ;; esac
+    else
+      first="$(head -c 512 /dev/urandom | LC_ALL=C tr -dc '[:lower:]')"
+      rest="$(head -c 1024 /dev/urandom | LC_ALL=C tr -dc 'a-z0-9')"
+      id="${first:0:1}${rest:0:9}"
+    fi
+    [[ "$id" =~ ^[a-z][a-z0-9]{9}$ ]] || continue
+    case "$existing_ids" in *" $id "*) continue ;; *) ;; esac
+    printf '%s\n' "$id"
+    return 0
+  done
+  return 1
+}
+notifs_id="$(new_notifs_id)" || die "could not generate a free notifs_id"
 
 # ---- 2. the template ----
 available=""
@@ -169,12 +213,14 @@ while IFS= read -r p; do
 done < <(find "$tmpapp" -depth -name "*$placeholder*")
 
 # owner and purpose; the values travel through the environment so no character in them is shell or sed syntax.
-OWNER_V="$owner" PURPOSE_V="$purpose" awk '
+OWNER_V="$owner" PURPOSE_V="$purpose" ID_V="$notifs_id" DISPLAY_V="$display_name" awk '
   /^owner:/ { print "owner: " ENVIRON["OWNER_V"]; o++; next }
   /^purpose:/ { print "purpose: " ENVIRON["PURPOSE_V"]; p++; next }
+  /^notifs_id:/ { print "notifs_id: " ENVIRON["ID_V"]; n++; next }
+  /^display_name:/ { print "display_name: " ENVIRON["DISPLAY_V"]; d++; next }
   { print }
-  END { exit (o == 1 && p == 1) ? 0 : 1 }' "$tmpapp/app.yaml" > "$tmpapp/app.yaml.new" \
-  || die "the template's app.yaml must carry exactly one owner: and one purpose: line"
+  END { exit (o == 1 && p == 1 && n == 1 && d == 1) ? 0 : 1 }' "$tmpapp/app.yaml" > "$tmpapp/app.yaml.new" \
+  || die "the template's app.yaml must carry exactly one owner:, purpose:, notifs_id: and display_name: line"
 mv -- "$tmpapp/app.yaml.new" "$tmpapp/app.yaml" || die "writing app.yaml failed"
 
 # No placeholder may survive in any file (binary files included) or path, in any case or spacing variant.
@@ -223,7 +269,8 @@ tmpapp=""
 claimed=""
 
 cat << EOF
-app-new: created apps/$name/ from templates/$template (owner $owner).
+app-new: created apps/$name/ from templates/$template (owner $owner, display name '$display_name', notifs_id $notifs_id).
+The notifs_id is permanent: never edit it (make lint refuses a change). It is the hub id apps_$notifs_id if the app ever sets notifs: true.
 Next steps:
   1. make test-app APP=$name                 run the new app's own tests
   2. git add apps/$name && make lint         the lints read tracked files only

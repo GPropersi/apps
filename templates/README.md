@@ -52,8 +52,9 @@ in `app.yaml` (default false). Only those apps get a `dak_` key written to the h
 after the platform's manual notifs-exchange workflow has run. The files do not exist on a first deploy, and the app
 must be healthy without them.
 
-Use `platform.NewNotifsClient(platform.NotifsSecretsDir, appID)` with `appID` from `platform.NotifsAppID(<app name>)`
-(`birthdays` -> `apps_birthdays`). It re-reads the files on every call, so a rotated key needs no restart; construct it
+Use `platform.NewNotifsClient(platform.NotifsSecretsDir, appID)` with `appID` from `platform.NotifsAppID(<notifs_id>)`
+with the `notifs_id` read from the embedded `app.yaml` (`platform.DeclaredApp`), never the app name (`abc1234567` ->
+`apps_abc1234567`; a missing or invalid `notifs_id` is an error, so notifs stays off). It re-reads the files on every call, so a rotated key needs no restart; construct it
 freely, and call `Configured()` (no network) only where a missing key should fail the run, such as a scheduled scan,
 before queueing work. Errors are `ErrNotifsUnconfigured`, `ErrNotifsRetryable` (network or 5xx) and `*NotifsError`
 (`Status`, delivery-api's message); it logs the operation, status and duration, never a key, email or URL.

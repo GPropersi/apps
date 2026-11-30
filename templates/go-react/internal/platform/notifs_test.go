@@ -148,6 +148,31 @@ func TestNotifsSendHeadersBodyAndResult(t *testing.T) {
 	}
 }
 
+func TestNotifsLogLinesCarryAppAndNotifsAppID(t *testing.T) {
+	srv := newNotifsServer(t)
+	srv.set(http.StatusAccepted, `{"message":{"message_id":"m1"}}`)
+	c, _, buf := newTestNotifs(t, srv)
+	c.AppName = "birthdays"
+	if _, err := c.Send(context.Background(), Message{Channel: "all", IdempotencyKey: "k", Recipient: testNotifsEmail}); err != nil {
+		t.Fatal(err)
+	}
+	// A failed call (unconfigured) logs the same two attributes.
+	bad := NewNotifsClient(t.TempDir(), "apps_birthdays")
+	bad.Logger, bad.AppName = c.Logger, "birthdays"
+	if _, err := bad.Send(context.Background(), Message{Channel: "all", IdempotencyKey: "k", Recipient: testNotifsEmail}); err == nil {
+		t.Fatal("an unconfigured client sent")
+	}
+	lines := strings.Split(strings.TrimSpace(buf.String()), "\n")
+	if len(lines) != 2 {
+		t.Fatalf("got %d log lines, want 2: %q", len(lines), buf.String())
+	}
+	for _, l := range lines {
+		if !strings.Contains(l, "app=birthdays ") || !strings.Contains(l, "notifs_app_id=apps_birthdays") {
+			t.Fatalf("log line %q lacks app= and notifs_app_id=", l)
+		}
+	}
+}
+
 func TestNotifsSendAcceptedWithUnreadableBodyIsStillSuccess(t *testing.T) {
 	srv := newNotifsServer(t)
 	srv.set(http.StatusAccepted, `not json`)
@@ -537,17 +562,17 @@ func TestNotifsAppIDFixture(t *testing.T) {
 		if strings.TrimSpace(line) == "" || strings.HasPrefix(line, "#") {
 			continue
 		}
-		name, want, ok := strings.Cut(line, "\t")
+		stem, want, ok := strings.Cut(line, "\t")
 		if !ok {
 			t.Fatalf("fixture line %q has no tab", line)
 		}
-		got, err := NotifsAppID(name)
+		got, err := NotifsAppID(stem)
 		if want == "REFUSED" {
 			if err == nil {
-				t.Errorf("%q: accepted as %q, want refused", name, got)
+				t.Errorf("%q: accepted as %q, want refused", stem, got)
 			}
 		} else if err != nil || got != want {
-			t.Errorf("%q: got %q, %v, want %q", name, got, err, want)
+			t.Errorf("%q: got %q, %v, want %q", stem, got, err, want)
 		}
 		checked++
 	}

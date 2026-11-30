@@ -81,6 +81,22 @@ expect_out_has_text "$(cat "$S/apps/demo/internal/app/run.go")" '"github.com/gpr
 expect_out_has_text "$(cat "$S/apps/demo/internal/app/run.go")" 'app_demo "github.com/gpropersi/apps/apps/demo"' "demo: import alias is the identifier"
 expect_eq "demo: nothing but the new app was added" "$(ls -A "$S/apps" | tr '\n' ' ')" "README.md demo "
 expect_eq "demo: no temp leftovers" "$(leftovers)" ""
+demo_id="$(sed -n 's/^notifs_id: //p' "$S/apps/demo/app.yaml")"
+if [[ "$demo_id" =~ ^[a-z][a-z0-9]{9}$ ]]; then _pass; else _fail "demo: notifs_id is 10 chars ^[a-z][a-z0-9]{9}\$ (got '$demo_id')"; fi
+expect_eq "demo: the template's sample id was replaced" "$(grep -c 'a0b0c0d0e0' "$S/apps/demo/app.yaml")" "0"
+expect_eq "demo: display_name defaults to the name" "$(sed -n 's/^display_name: //p' "$S/apps/demo/app.yaml")" "demo"
+expect_eq "demo: exactly one notifs_id line" "$(grep -c '^notifs_id:' "$S/apps/demo/app.yaml")" "1"
+expect_out_has "demo: the output names the permanent id" "notifs_id $demo_id"
+
+# A second app gets its own id; a forced collision with an existing id is regenerated; --display-name is honored.
+run_cmd env APP_NEW_TEST=1 "APP_NEW_ID_CANDIDATES=$demo_id zz9yy8xx7w" "$app_new" idcollide --purpose "Id collision" --display-name "Id Collide"
+expect_rc "id collision: scaffolded" 0
+expect_eq "id collision: the colliding candidate is skipped" "$(sed -n 's/^notifs_id: //p' "$S/apps/idcollide/app.yaml")" "zz9yy8xx7w"
+expect_eq "id collision: display name" "$(sed -n 's/^display_name: //p' "$S/apps/idcollide/app.yaml")" "Id Collide"
+run_cmd env APP_NEW_TEST=1 "APP_NEW_ID_CANDIDATES=Bad-Id $demo_id" "$app_new" idbad --purpose "Bad candidates"
+expect_rc "invalid and taken candidates fall back to a random id" 0
+bad_id="$(sed -n 's/^notifs_id: //p' "$S/apps/idbad/app.yaml")"
+if [[ "$bad_id" =~ ^[a-z][a-z0-9]{9}$ ]] && [ "$bad_id" != "$demo_id" ]; then _pass; else _fail "idbad: a valid fresh random id (got '$bad_id')"; fi
 if cmp -s -- "$S/apps/demo/Dockerfile" "$tpl/Dockerfile"; then _pass; else _fail "demo: Dockerfile copied unchanged"; fi
 if diff -r -q -- "$tpl/internal/platform" "$S/apps/demo/internal/platform" > /dev/null; then _pass; else _fail "demo: helper package byte-identical"; fi
 
@@ -139,6 +155,8 @@ printf 'name: taken-name\n' > "$S/apps/dirname/app.yaml"
 refuse "name declared by another app.yaml" 1 "already declared by apps/dirname/app.yaml" taken-name --purpose "x"
 printf 'name: dup_one\n' > "$S/apps/dirname/app.yaml"
 refuse "Postgres identifier already used by another app.yaml" 1 "already declared by apps/dirname/app.yaml" dup-one --purpose "x"
+printf 'name: renamed-app\nprevious_names:\n  - old-name\n' > "$S/apps/dirname/app.yaml"
+refuse "a previous name of another app" 1 "is a previous name of 'renamed-app' (apps/dirname/app.yaml)" old-name --purpose "x"
 rm -r "$S/apps/dirname"
 
 # A templates/ directory without an app.yaml is not a template (and is not listed as available).
