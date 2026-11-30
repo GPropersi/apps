@@ -1,5 +1,5 @@
 .DEFAULT_GOAL := help
-.PHONY: help lint test test-changed test-app embed app-ls app-sqlc app-new host-app-ls host-deploy-user host-claude-access host-verify-egress host-ingress host-access-env host-data host-jobs host-backup host-restore host-app-rm host-verify-ingress
+.PHONY: help lint test test-changed test-app embed app-ls app-which app-sqlc app-new app-rehost app-rename host-app-ls host-deploy-user host-claude-access host-verify-egress host-ingress host-access-env host-data host-jobs host-status host-backup host-restore host-app-rm host-verify-ingress
 
 # Live-host targets (host-*) stream a script to the app host over SSH. HOST (an ssh alias) is required, with no
 # default alias; ARGS is passed to the script. They are for you to run, never inside a worktree.
@@ -26,6 +26,7 @@ lint: ## Public-repo hygiene, embedded-payload drift check, app.yaml registry va
 	@platform/lint/embed-payloads.sh --check
 	@platform/registry/validate-tracked.sh
 	@platform/lint/check-apps.sh
+	@platform/lint/check-notifs-ids.sh
 	@platform/lint/check-test-classes.sh
 	@platform/lint/check-workflows.sh
 	@platform/lint/check-template-copies.sh
@@ -78,6 +79,10 @@ host-jobs: ## LIVE: jobs runner installer (HOST=<alias> ARGS="install | verify |
 	@[ -n "$$HOST" ] || { echo 'usage: make host-jobs HOST=<ssh-alias> [ARGS="install | status | verify | testapp-up | testapp-down"]' >&2; exit 2; }
 	@platform/host/install-jobs.sh $${ARGS:-status} --host "$$HOST"
 
+host-status: ## LIVE: status page, alerter and collector installer (HOST=<alias> ARGS="install | verify"; default status)
+	@[ -n "$$HOST" ] || { echo 'usage: make host-status HOST=<ssh-alias> [ARGS="install | status | verify"]' >&2; exit 2; }
+	@platform/host/install-status.sh $${ARGS:-status} --host "$$HOST"
+
 host-backup: ## LIVE: nightly backup installer (HOST=<alias> ARGS="install | restore-only | verify | run-now | init-repo"; default status)
 	@[ -n "$$HOST" ] || { echo 'usage: make host-backup HOST=<ssh-alias> [ARGS="install | restore-only | status | verify | run-now | init-repo"]' >&2; exit 2; }
 	@platform/host/install-backup.sh $${ARGS:-status} --host "$$HOST"
@@ -95,6 +100,11 @@ host-app-rm: ## LIVE, DESTRUCTIVE: remove a retired app completely over ssh as r
 app-ls: ## List the registered apps (apps/*/app.yaml), registry only and offline; ignores HOST
 	@platform/registry/app-ls.sh
 
+app-which: ## Find the app behind an id, topic, name, old name, hostname, container or database name, offline (Q=<text>); exit 0 one match, 1 none, 2 ambiguous
+	@# Only a value given on the make command line counts: an ambient Q in the shell environment is ignored (fail closed).
+	@[ "$(origin Q)" = "command line" ] && [ -n "$$Q" ] || { echo 'usage: make app-which Q=<text>' >&2; exit 2; }
+	@platform/registry/app-which.sh -- "$$Q"
+
 app-sqlc: ## Regenerate the sqlc Go code with the pinned generator image (TEMPLATE=<name> for templates/<name>, or APP=<name> for apps/<name>; exactly one)
 	@bad() { echo 'usage: make app-sqlc TEMPLATE=<name> | APP=<name> (lowercase letters, digits, hyphens; 2-31 characters, starting with a letter; exactly one)' >&2; exit 2; }; \
 	if [ -n "$$TEMPLATE" ] && [ -n "$$APP" ]; then bad; fi; \
@@ -105,13 +115,27 @@ app-sqlc: ## Regenerate the sqlc Go code with the pinned generator image (TEMPLA
 	[ -f "$$base/$$name/sqlc.yaml" ] || { echo "app-sqlc: no $$base/$$name/sqlc.yaml found" >&2; exit 1; }; \
 	docker run --rm --user "$$(id -u):$$(id -g)" --network none -v "$$PWD/$$base/$$name:/src" -w /src $(SQLC_IMAGE) generate
 
-app-new: ## Scaffold apps/<name>/ from a template, offline (NAME=<name> PURPOSE="<one line>" [TEMPLATE=go-react] [OWNER=gpropersi]); refusals leave apps/ unchanged
-	@# Only values given on the make command line count: an ambient NAME, OWNER, PURPOSE or TEMPLATE in the shell environment is ignored (fail closed).
-	@[ "$(origin NAME)" = "command line" ] && [ "$(origin PURPOSE)" = "command line" ] && [ -n "$$NAME" ] && [ -n "$$PURPOSE" ] || { echo 'usage: make app-new NAME=<name> PURPOSE="<one line>" [TEMPLATE=go-react] [OWNER=gpropersi]' >&2; exit 2; }
-	@tpl=go-react; owner=gpropersi; \
+app-new: ## Scaffold apps/<name>/ from a template, offline (NAME=<name> PURPOSE="<one line>" [TEMPLATE=go-react] [OWNER=gpropersi] [DISPLAY_NAME="<text>"]); refusals leave apps/ unchanged
+	@# Only values given on the make command line count: an ambient NAME, OWNER, PURPOSE, TEMPLATE or DISPLAY_NAME in the shell environment is ignored (fail closed).
+	@[ "$(origin NAME)" = "command line" ] && [ "$(origin PURPOSE)" = "command line" ] && [ -n "$$NAME" ] && [ -n "$$PURPOSE" ] || { echo 'usage: make app-new NAME=<name> PURPOSE="<one line>" [TEMPLATE=go-react] [OWNER=gpropersi] [DISPLAY_NAME="<text>"]' >&2; exit 2; }
+	@tpl=go-react; owner=gpropersi; display=""; \
 	if [ "$(origin TEMPLATE)" = "command line" ]; then tpl="$$TEMPLATE"; fi; \
 	if [ "$(origin OWNER)" = "command line" ]; then owner="$$OWNER"; fi; \
-	platform/scaffold/app-new.sh "$$NAME" --template "$$tpl" --owner "$$owner" --purpose "$$PURPOSE"
+	if [ "$(origin DISPLAY_NAME)" = "command line" ]; then display="$$DISPLAY_NAME"; fi; \
+	platform/scaffold/app-new.sh "$$NAME" --template "$$tpl" --owner "$$owner" --purpose "$$PURPOSE" --display-name "$$display"
+
+app-rehost: ## Change only an app's public hostname, offline (APP=<name> HOSTNAME=<label>); refusals leave apps/ unchanged
+	@# Only values given on the make command line count: an ambient APP or HOSTNAME (HOSTNAME is set in most shells) is ignored (fail closed).
+	@[ "$(origin APP)" = "command line" ] && [ "$(origin HOSTNAME)" = "command line" ] && [ -n "$$APP" ] && [ -n "$$HOSTNAME" ] || { echo 'usage: make app-rehost APP=<name> HOSTNAME=<label>' >&2; exit 2; }
+	@platform/scaffold/app-rehost.sh "$$APP" --hostname "$$HOSTNAME"
+
+app-rename: ## Rename an app in the repo and print the ordered live-server checklist, offline (OLD=<name> NEW=<name> [HOSTNAME=<label>] [DISPLAY_NAME=<text>]); refusals leave apps/ unchanged
+	@# Only values given on the make command line count: an ambient OLD, NEW, HOSTNAME or DISPLAY_NAME in the shell environment is ignored (fail closed).
+	@[ "$(origin OLD)" = "command line" ] && [ "$(origin NEW)" = "command line" ] && [ -n "$$OLD" ] && [ -n "$$NEW" ] || { echo 'usage: make app-rename OLD=<name> NEW=<name> [HOSTNAME=<label>] [DISPLAY_NAME=<text>]' >&2; exit 2; }
+	@set -- "$$OLD" "$$NEW"; \
+	if [ "$(origin HOSTNAME)" = "command line" ]; then set -- "$$@" --hostname "$$HOSTNAME"; fi; \
+	if [ "$(origin DISPLAY_NAME)" = "command line" ]; then set -- "$$@" --display-name "$$DISPLAY_NAME"; fi; \
+	platform/scaffold/app-rename.sh "$$@"
 
 host-app-ls: ## LIVE: registered apps plus live container state over ssh (HOST=<alias>; needs the passwordless sudo the other host-* targets use)
 	@[ -n "$$HOST" ] || { echo 'usage: make host-app-ls HOST=<ssh-alias>' >&2; exit 2; }

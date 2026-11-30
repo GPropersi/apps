@@ -19,12 +19,17 @@ here="$(cd "$(dirname "$0")" && pwd)"
 APP_RE='^[a-z][a-z0-9-]{1,30}$'
 JOB_RE='^[a-z][a-z0-9_-]{0,62}$'
 TEMPLATES=" go-react go-htmx fastapi-react flask node-hono "
-TOP_KEYS=" schema_version name owner purpose template memory_cap port health_path access notifs hostname jobs volumes "
+TOP_KEYS=" schema_version name owner purpose template memory_cap port health_path access notifs hostname notifs_id display_name previous_names jobs volumes "
 TOP_REQUIRED="schema_version name owner purpose template memory_cap port"
 JOB_KEYS=" name schedule timeout catch_up "
 VOL_KEYS=" name path "
 VOL_NAME_RE='^[a-z][a-z0-9-]{0,30}$'
 VOL_PATH_RE='^/data(/[a-z0-9._-]+)*$'
+# notifs_id is the stem of the hub app_id (`apps_` + stem, at most 63 characters). It is never required here (only
+# `make lint` requires it), so a host-side deploy of an app.yaml without it is not refused at preflight.
+NOTIFS_ID_RE='^[a-z0-9][a-z0-9_]{0,57}$'
+# display_name: letters, digits, spaces and . , ' ! & + - only: the host's YAML-subset reader misreads or fails the rest.
+DISPLAY_NAME_RE="^[A-Za-z0-9][A-Za-z0-9 .,'!&+-]{0,59}\$"
 RESERVED_FILE="$here/reserved-names.txt"
 
 if [ "$#" -lt 1 ]; then
@@ -37,6 +42,9 @@ file=""
 flat=""
 stderr_file=""
 reserved=""
+xfiles=()
+xnames=()
+xprev=()
 trap 'rm -f "$flat" "$stderr_file"' EXIT
 
 err() {
@@ -326,11 +334,48 @@ check_volumes() {
   done <<< "$paths"
 }
 
+# display_name_ok <value>: the byte-wise (C locale) check, so a non-ASCII letter never matches a range.
+display_name_ok() {
+  local LC_ALL=C
+  [[ "$1" =~ $DISPLAY_NAME_RE ]]
+}
+
+# check_previous_names: a list of plain app names; none is the current name, none repeats.
+check_previous_names() {
+  local item current dupes
+  if [ -n "$(ys_get "$flat" previous_names)" ]; then
+    err "previous_names must be a list of names, not a scalar"
+    return
+  fi
+  if awk -F '\t' '$1 ~ /^previous_names\[[0-9]+\]/ { f = 1 } END { exit f ? 0 : 1 }' "$flat"; then
+    err "previous_names items must be plain names, not maps"
+    return
+  fi
+  if [ -z "$(ys_list "$flat" previous_names)" ]; then
+    err "previous_names is present but has no entries (omit the key instead)"
+    return
+  fi
+  current="$(ys_get "$flat" name)"
+  while IFS= read -r item; do
+    if ! [[ "$item" =~ $APP_RE ]]; then
+      err "previous_names entry '$item' must match $APP_RE"
+    elif [ "$item" = "$current" ]; then
+      err "previous_names entry '$item' is the current name"
+    fi
+  done < <(ys_list "$flat" previous_names)
+  dupes="$(ys_list "$flat" previous_names | sort | uniq -d | head -n 1)"
+  [ -z "$dupes" ] || err "duplicate previous_names entry '$dupes'"
+}
+
 check_scalar_keys() {
   local k v
   for k in $TOP_KEYS; do
     [ "$k" = jobs ] && continue
     [ "$k" = volumes ] && continue
+    if [ "$k" = previous_names ]; then
+      if ys_has "$flat" previous_names || has_below previous_names; then check_previous_names; fi
+      continue
+    fi
     ys_has "$flat" "$k" || continue
     if has_below "$k"; then
       err "$k must be a scalar value"
@@ -392,6 +437,12 @@ check_scalar_keys() {
           err "hostname '$v' equals name; omit hostname to serve at the name"
         fi
         ;;
+      notifs_id)
+        [[ "$v" =~ $NOTIFS_ID_RE ]] || err "notifs_id '$v' must match $NOTIFS_ID_RE"
+        ;;
+      display_name)
+        display_name_ok "$v" || err "display_name '$v' must be 1-60 characters: letters, digits, spaces and . , ' ! & + - only, starting with a letter or digit"
+        ;;
       *) err "internal: no rule for key $k" ;;
     esac
   done
@@ -427,6 +478,9 @@ validate_one() {
     return
   fi
   rm -f "$stderr_file"
+  xfiles+=("$file")
+  xnames+=("$(ys_get "$flat" name)")
+  xprev+=("$(ys_list "$flat" previous_names)")
   for k in $(top_keys); do
     case "$TOP_KEYS" in *" $k "*) ;; *) err "unknown key '$k'" ;; esac
   done
@@ -441,6 +495,20 @@ validate_one() {
 
 for f in "$@"; do
   validate_one "$f"
+done
+
+# Cross-file rule (only between files given in this run): no app lists another app's current name as a previous name.
+for i in "${!xfiles[@]}"; do
+  [ -n "${xprev[$i]}" ] || continue
+  while IFS= read -r item; do
+    for j in "${!xfiles[@]}"; do
+      [ "$i" != "$j" ] || continue
+      if [ -n "$item" ] && [ "$item" = "${xnames[$j]}" ]; then
+        file="${xfiles[$i]}"
+        err "previous_names entry '$item' is the current name of another app (${xfiles[$j]})"
+      fi
+    done
+  done <<< "${xprev[$i]}"
 done
 
 [ "$problems" -eq 0 ]

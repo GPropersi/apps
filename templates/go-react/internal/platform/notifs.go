@@ -31,7 +31,7 @@ const (
 	notifsMaxBodyBytes = 1 << 20
 	notifsMaxErrorText = 200
 
-	// NotifsAppIDPrefix is the registrar prefix: an app's notifs app_id is this plus its name with `-` as `_`. The
+	// NotifsAppIDPrefix is the registrar prefix: an app's notifs app_id is this plus its app.yaml `notifs_id`. The
 	// shell twin is platform/lib/notifs-app-id.sh; both read testdata/notifs-app-ids.txt.
 	NotifsAppIDPrefix = "apps_"
 )
@@ -44,7 +44,7 @@ var (
 	// a *NotifsError (errors.As) so the caller can log its status.
 	ErrNotifsRetryable = errors.New("platform: notifs call failed, retryable")
 
-	notifsNameRE  = regexp.MustCompile(`^[a-z][a-z0-9-]{1,30}$`)
+	notifsStemRE  = regexp.MustCompile(`^[a-z0-9][a-z0-9_]{0,57}$`)
 	notifsAppIDRE = regexp.MustCompile(`^[a-z0-9][a-z0-9_]{0,62}$`)
 )
 
@@ -65,15 +65,16 @@ func (e *NotifsError) Is(target error) bool {
 	return target == ErrNotifsRetryable && e.Status >= 500
 }
 
-// NotifsAppID maps an app name to its 4irl-notifs app_id (`birthdays` -> `apps_birthdays`, `my-app` ->
-// `apps_my_app`). A name the registry would refuse is an error.
-func NotifsAppID(name string) (string, error) {
-	if !notifsNameRE.MatchString(name) {
-		return "", errors.New("platform: invalid app name for notifs")
+// NotifsAppID maps an app's `notifs_id` stem (from app.yaml, never its name) to its 4irl-notifs app_id (`birthdays` ->
+// `apps_birthdays`, `abc1234567` -> `apps_abc1234567`). A stem the registry would refuse, including an empty one, is an
+// error: there is no fallback to the app name.
+func NotifsAppID(stem string) (string, error) {
+	if !notifsStemRE.MatchString(stem) {
+		return "", errors.New("platform: invalid notifs_id for notifs")
 	}
-	id := NotifsAppIDPrefix + strings.ReplaceAll(name, "-", "_")
+	id := NotifsAppIDPrefix + stem
 	if !notifsAppIDRE.MatchString(id) {
-		return "", errors.New("platform: invalid app name for notifs")
+		return "", errors.New("platform: invalid notifs_id for notifs")
 	}
 	return id, nil
 }
@@ -126,6 +127,9 @@ type NotifsClient struct {
 	appID  string
 	hc     *http.Client
 	Logger *slog.Logger // optional; slog.Default() when nil
+	// AppName is the app's registry name; every log line of the client carries it beside the notifs_app_id, so a
+	// line can be traced to an app by either ("-" is logged when empty).
+	AppName string
 }
 
 // NewNotifsClient returns a client reading the notifs-* files from secretsDir (NotifsSecretsDir in production) for
@@ -183,10 +187,15 @@ func (c *NotifsClient) Configured() error {
 }
 
 func (c *NotifsClient) logger() *slog.Logger {
+	base := slog.Default()
 	if c.Logger != nil {
-		return c.Logger
+		base = c.Logger
 	}
-	return slog.Default()
+	name := c.AppName
+	if name == "" {
+		name = "-"
+	}
+	return base.With("app", name, "notifs_app_id", c.appID)
 }
 
 // do sends one request. body is JSON-encoded (nil sends none). A 2xx answer returns its body; anything else is an

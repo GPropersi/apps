@@ -8,6 +8,7 @@ schema does not list (a typo is an error, never ignored).
 | `validate-app-yaml.sh <file>...` | Validator. Exit 0 valid, 1 invalid (one `file: reason` line per problem), 2 usage. |
 | `validate-tracked.sh` | Validates every tracked `apps/*/app.yaml` of the current repo; passes with none. Run by `make lint`. |
 | `app-ls.sh [--live-from FILE]` | App listing behind `make app-ls` (registry only, offline) and `make host-app-ls HOST=<alias>` (registry joined with `platform ls` output). |
+| `app-which.sh <text>` | Lookup behind `make app-which Q=<text>` (offline): which app an id, topic, name, old name, address or database name belongs to ("Finding an app from an id" below). |
 | `reserved-names.txt` | Refused app names. Also read on the host by `platform new-db`, and embedded by the jobs runner (`platform/jobs/internal/registry/reserved-names.txt` must be an exact copy; a Go test fails on drift). |
 | `app.yaml.example` | A valid example. Copy it to `apps/<name>/app.yaml` and edit. |
 | `test_*.sh` | Offline tests (`make test`). |
@@ -28,12 +29,24 @@ The file is written in the small YAML subset read by `platform/lib/yaml-subset.s
 | `port` | yes | Integer 1 to 65535, unquoted. |
 | `health_path` | no | Starts with `/`; only letters, digits and `. _ ~ / % -` after it. Also gates routing: keep it cheap, unauthenticated and answering 2xx or 3xx within 3s, because Traefik probes it every 5s and a failing or slow response drops the app to the down page until it recovers. |
 | `access` | no | `family` (default when absent), `public` or `restricted`. Records intent only: no email lists belong in the file. |
+| `notifs_id` | lint (every app) | The app's permanent 4irl-notifs id: `^[a-z][a-z0-9]{9}$` for new apps (`make app-new` generates it; legacy stems `^[a-z0-9][a-z0-9_]{0,57}$` such as `birthdays` are kept). The hub app_id is `apps_<notifs_id>`, never derived from the name, so a rename does not touch the hub. Immutable: `make lint` (`check-notifs-ids.sh`) refuses a change or removal against the merge base, and a duplicate. Validators accept it as optional so the host can be reinstalled before the first app carries one. |
+| `display_name` | no | Human-readable name (1-60 characters from letters, digits, space and `.,'!&+-`, starting with a letter or digit), default the name. Sent to 4irl-notifs by the notifs-exchange workflow; cosmetic and editable. |
+| `previous_names` | no | List of names the app used before a rename. Each is a valid app name, never the current name, and no other app may use it as its name or hostname (an app may reclaim its own). |
 | `notifs` | no | `true` or `false` (default `false`), unquoted. `true` opts the app in to 4irl-notifs: only then does `platform notifs-key <app>` accept a key for it (see `../data/README.md`). The jobs runner accepts and ignores it. Anything else (`yes`, `1`, a quoted value) is an error. |
 | `hostname` | no | Public web address label: the app is served at `Host(<hostname>.<domain>)`. Must match `^[a-z][a-z0-9-]{1,30}$`, not be reserved, and not equal the app's own `name` (omit the key to serve at the name). Unique across apps and not another app's name, enforced by `make lint` and deploy. Absent = served at `name`. Internal ids (router, service, container, DB, registry dir) stay on `name`. Rollout order: the host installers are re-run before any app sets it. |
 | `jobs` | no | A non-empty list of maps (below). |
 | `volumes` | no | A non-empty list of 1 to 4 maps (below). |
 
 Unknown top-level keys, duplicate keys and wrong types are errors.
+
+### Choosing `memory_cap`
+
+Set the cap to about twice the app's peak working set. The status page shows only the current used figure and cap of
+each app, so note the highest used value you see over a week and double it. Below `16m` or above `512m` the
+validator already refuses. The page flags an app at 90% or more of its cap as near-cap (a note on the page only, never
+a Discord alert); when you see it, raise `memory_cap`.
+
+<!-- limits-doc: AppNearCapPct=90 -->
 
 ### `jobs[]`
 
@@ -92,6 +105,11 @@ Rollout order: `deploy.sh` hard-requires the host claims lock (`make host-data .
 deploy and rollback, not only apps that set `hostname:`. On a host that already runs the platform, re-run
 `host-data`, then `host-deploy-user`, then `host-ingress` (in that order) before the next app deploy.
 
+A rename in flight is not a claim clash: while `make app-rename`'s old app is still registered on the host, its name equals
+the new app's `previous_names` entry; the checker allows exactly that case (the old app's own name, and both entries carry the
+same `notifs_id`; because `notifs_id` is public in this repo, a reviewer treats a `notifs_id` shared by two apps as a rename in
+flight and checks it is one). Re-run `make host-deploy-user` (the embedded checker changed) before the first rename deploy.
+
 The runner reads `/var/lib/platform/registry/<app>/app.yaml` and reloads when it changes. Step 10's deploy writes
 that file atomically (temp file, then rename) and removes the directory when an app is removed. The file must pass
 `validate-app-yaml.sh`, and `name` must equal the directory name. The name `jobs` is reserved and cannot be an app.
@@ -112,10 +130,37 @@ error line on stderr and no rows, so an empty rc-0 result never hides a failure.
 
 ## `app-ls.sh` table
 
-Columns `APP OWNER TEMPLATE MEM ACCESS STATE`. STATE is `-` offline; with live input it is `<state>` or
+Columns `APP DISPLAY_NAME APP_ID OWNER TEMPLATE MEM ACCESS STATE`. DISPLAY_NAME is the `display_name` key (default the
+name); APP_ID is `apps_<notifs_id>`, or `-` for an app with no `notifs_id`. STATE is `-` offline; with live input it is `<state>` or
 `<state> (<health>)` when health is not `none` (`running (unhealthy)`), `not deployed` for a registered app with no
 live row, and `UNREGISTERED` for a live app with no `app.yaml` (listed, exit 1). An invalid `app.yaml` or malformed
 live input prints an error, exits 1 and prints no table.
+
+## Finding an app from an id
+
+The hub id is random (`apps_<notifs_id>`), so a notification topic or a log line does not read as an app name. `make app-which
+Q=<text>` answers "which app is this?" offline from `apps/*/app.yaml`. It accepts:
+
+| Input | Example form |
+|---|---|
+| app name, or a previous name | `chores`, `oldname` |
+| display name (case-insensitive) | `Chore Chart` |
+| `notifs_id` stem, or full `app_id` | `a0b0c0d0e0`, `apps_a0b0c0d0e0` |
+| ntfy topic | `<app_id>-<person_hash>-<channel>`, `<app_id>-broadcast` |
+| hub destination name | `<app_id>_<suffix>` |
+| heartbeat path | `/v1/heartbeats/<app_id>/<name>` |
+| hostname label, or full host | `tasks`, `tasks.<domain>` |
+| container name | `app-<name>` |
+| database or role name | the name with `-` as `_` |
+
+It prints one block per match (name, display name, `app_id`, hostname, previous names, `app.yaml` path) and exits 0 for
+one match, 1 with `no app matches <text>` for none, 2 listing every match when ambiguous (for example two apps with the
+same display name). Matching is an exact token match, never a substring (`foo` does not match `foo-bar`); a direct match
+beats a derived one (topic, destination, heartbeat), so an `app_id` that is also the start of a longer id's destination
+name resolves to its owner. A full host needs the form `<label>.<domain>` with at least two dots after the label's
+own part (a public domain), and only the label is compared. `app-which` and `make app-ls` show the `app_id` of any app
+that carries a `notifs_id`; the status page shows it only for an app with `notifs: true`. An invalid `app.yaml` prints the error and exits 1. The status page shows each notifs app's
+display name and `app_id`; old names are not on the page, use this lookup for those.
 
 ## Secrets mounts
 

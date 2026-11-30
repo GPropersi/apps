@@ -82,7 +82,7 @@ func TestNtfyWithAHyphenatedAppNameUsesItVerbatimInTheLinkAndTheTitle(t *testing
 	rec := e.do(ntfyPost("/api/notify/ntfy"))
 	var got ntfyBody
 	decode(t, rec.Body.String(), &got)
-	if got.SetupURL != "https://notifs-setup.4irl.app/?app=apps_my_app&user=u-1&name=my-app" {
+	if got.SetupURL != "https://notifs-setup.4irl.app/?app=apps_q7x2k9m3ab&user=u-1&name=my-app" {
 		t.Fatalf("setup_url = %q", got.SetupURL)
 	}
 	if rec := e.do(ntfyPost("/api/notify/ntfy/test")); rec.Code != 200 {

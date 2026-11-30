@@ -104,13 +104,15 @@ func productionNotifs(appYAML []byte, logger *slog.Logger) (platform.Notifier, s
 	if !app.Notifs {
 		return nil, ""
 	}
-	appID, err := platform.NotifsAppID(app.Name)
+	// The hub id comes from app.yaml `notifs_id`, never from the name, and a missing or malformed id disables notifs.
+	appID, err := platform.NotifsAppID(app.NotifsID)
 	if err != nil {
-		logger.Error("notifs disabled", "step", "notifs_app_id", "error", err)
+		logger.Error("notifs disabled", "step", "notifs_app_id", "error", err, "reason", "app.yaml has no valid notifs_id")
 		return nil, ""
 	}
 	nc := platform.NewNotifsClient(platform.NotifsSecretsDir, appID)
 	nc.Logger = logger
+	nc.AppName = app.Name
 	return nc, appID
 }
 
@@ -183,10 +185,15 @@ func Run(ctx context.Context, d Deps) error {
 
 	srv := &Server{Store: backend, Queue: queue, Jobs: jobsHandler, Static: d.Static, Logger: log,
 		Auth: auth.Middleware, EmailOf: auth.EmailOf, Tx: backend, Notifs: d.Notifs, NotifsAppID: d.NotifsAppID}
+	appName, logAppID := "-", "-"
 	if app, err := platform.DeclaredApp(d.AppYAML); err != nil {
 		log.Error("notifs disabled", "step", "declared_app", "error", err) // fail closed: routes stay off
 	} else {
 		srv.NotifsEnabled, srv.NotifsName = app.Notifs, app.Name
+		appName = app.Name
+	}
+	if d.NotifsAppID != "" {
+		logAppID = d.NotifsAppID
 	}
 	httpSrv := &http.Server{
 		Handler:           srv.Handler(),
@@ -200,8 +207,8 @@ func Run(ctx context.Context, d Deps) error {
 		return fmt.Errorf("startup: listen: %w", err)
 	}
 
-	log.Info("server starting", "version", d.Version, "addr", d.Addr, "migrations_applied", applied,
-		"startup_ms", time.Since(started).Milliseconds())
+	log.Info("server starting", "app", appName, "notifs_app_id", logAppID, "version", d.Version, "addr", d.Addr,
+		"migrations_applied", applied, "startup_ms", time.Since(started).Milliseconds())
 	serveErr := make(chan error, 1)
 	go func() { serveErr <- httpSrv.Serve(ln) }()
 

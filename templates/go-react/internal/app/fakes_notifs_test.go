@@ -216,11 +216,19 @@ type notifsEnv struct {
 	clock *testClock
 }
 
+// notifsTestStems maps a test app name to its fixed `notifs_id` stem. The stem is independent of the name (the real app
+// reads it from app.yaml), so a name such as "my-app" has an id that is not derived from it.
+var notifsTestStems = map[string]string{"demo": "demo", "my-app": "q7x2k9m3ab"}
+
 func newNotifsEnv(t *testing.T, name string) *notifsEnv {
 	t.Helper()
+	stem, ok := notifsTestStems[name]
+	if !ok {
+		t.Fatalf("no notifs_id stem for test app %q: add it to notifsTestStems", name)
+	}
 	n, logs, clock := newFakeNotifs(), &logBuf{}, newTestClock()
 	hn := newHarnessWith(t, func(s *Server) {
-		s.NotifsEnabled, s.NotifsName, s.NotifsAppID = true, name, "apps_"+strings.ReplaceAll(name, "-", "_")
+		s.NotifsEnabled, s.NotifsName, s.NotifsAppID = true, name, "apps_"+stem
 		s.Notifs = n
 		s.Logger = slog.New(slog.NewTextHandler(io.MultiWriter(logs), nil))
 		s.Now = clock.now

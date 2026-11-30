@@ -431,6 +431,72 @@ expect_rc "an invalid file and a hostname clash together fail" 1
 expect_out_has "both failing: the invalid reason" "unknown key 'colour'"
 expect_out_has "both failing: the clash" "'dup' is also claimed by app 'q1'"
 
+# ---- notifs_id, display_name, previous_names ----
+# ident_case <dir> <name> <extra lines>: a minimal valid app.yaml plus extra top-level lines; echoes the path.
+ident_case() {
+  mkdir -p "$cases/$1/$2"
+  printf 'schema_version: 1\nname: %s\nowner: alice\npurpose: p\ntemplate: go-react\nmemory_cap: 64m\nport: 8080\n%b' "$2" "$3" > "$cases/$1/$2/app.yaml"
+  echo "$cases/$1/$2/app.yaml"
+}
+f="$(ident_case idok one 'notifs_id: a1b2c3d4e5\ndisplay_name: One App!\nprevious_names:\n  - uno\n  - eins\n')"
+run_cmd "$validator" "$f"
+expect_rc "notifs_id, display_name and previous_names validate" 0
+f="$(ident_case idlegacy one 'notifs_id: my_app\n')"
+run_cmd "$validator" "$f"
+expect_rc "a legacy notifs_id stem validates" 0
+f="$(ident_case idbad one 'notifs_id: Bad-Id\n')"
+run_cmd "$validator" "$f"
+expect_rc "an invalid notifs_id is refused" 1
+expect_out_has "an invalid notifs_id: reason" "notifs_id 'Bad-Id' must match"
+f="$(ident_case dnbad one 'display_name: "Bad <name>"\n')"
+run_cmd "$validator" "$f"
+expect_rc "a display_name with markup characters is refused" 1
+expect_out_has "a display_name with markup: reason" "display_name"
+f="$(ident_case pnself one 'previous_names:\n  - one\n')"
+run_cmd "$validator" "$f"
+expect_rc "a previous name equal to the current name is refused" 1
+expect_out_has "previous = current: reason" "is the current name"
+f="$(ident_case pndup one 'previous_names:\n  - uno\n  - uno\n')"
+run_cmd "$validator" "$f"
+expect_rc "a duplicate previous name is refused" 1
+expect_out_has "duplicate previous name: reason" "duplicate previous_names entry 'uno'"
+f="$(ident_case pnscalar one 'previous_names: uno\n')"
+run_cmd "$validator" "$f"
+expect_rc "a scalar previous_names is refused" 1
+expect_out_has "scalar previous_names: reason" "must be a list"
+f="$(ident_case pnbadname one 'previous_names:\n  - Bad_Name\n')"
+run_cmd "$validator" "$f"
+expect_rc "an invalid previous name is refused" 1
+expect_out_has "invalid previous name: reason" "previous_names entry 'Bad_Name' must match"
+# display_name: one case per refused character, and each allowed punctuation character accepted.
+dn_case() { # <label> <printf-escaped value> <want rc>
+  local file
+  file="$(ident_case "dn$RANDOM" one "$(printf 'display_name: %b\\n' "$2")")"
+  run_cmd "$validator" "$file"
+  expect_rc "display_name $1" "$3"
+}
+dn_case 'with a double quote' 'a"b' 1
+dn_case 'with a hash' 'Chores #1' 1
+dn_case 'with a backslash' 'a\\\\b' 1
+dn_case 'with a colon' 'a: b' 1
+dn_case 'with a less-than' 'a<b' 1
+dn_case 'with a greater-than' 'a>b' 1
+dn_case 'with a tab' 'a\tb' 1
+dn_case 'with a non-ASCII letter' 'caf\xc3\xa9' 1
+dn_case 'with a leading space' '" lead"' 1
+dn_case 'of 61 characters' "$(printf 'a%.0s' $(seq 61))" 1
+dn_case 'empty' '""' 1
+dn_case 'of 60 characters' "$(printf 'a%.0s' $(seq 60))" 0
+for ch in . ',' "'" '!' '&' + -; do
+  dn_case "with the allowed character $ch" "ab${ch}cd" 0
+done
+# Across apps: one app's previous name may not be another app's current name.
+f1="$(ident_case xa alpha 'previous_names:\n  - beta\n')"
+f2="$(ident_case xb beta '')"
+run_cmd "$validator" "$f1" "$f2"
+expect_rc "a previous name that is another app's name is refused" 1
+expect_out_has "cross-app previous name: reason" "previous_names entry 'beta' is the current name of another app"
+
 mkdir -p "$T_TMP/notgit"
 run_cmd bash -c "cd '$T_TMP/notgit' && GIT_CEILING_DIRECTORIES='$T_TMP' '$tracked'"
 expect_rc "outside a git repo fails closed" 1

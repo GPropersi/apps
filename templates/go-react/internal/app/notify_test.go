@@ -203,18 +203,22 @@ func TestProductionNotifsFailsClosed(t *testing.T) {
 	}{
 		"absent":         {"name: demo\n", "", true},
 		"false":          {"name: demo\nnotifs: false\n", "", true},
-		"true":           {"name: demo-app\nnotifs: true\n", "apps_demo_app", false},
+		"true":           {"name: demo-app\nnotifs: true\nnotifs_id: demo\n", "apps_demo", false},
 		"unparsable":     {": : :", "", true},
-		"invalid name":   {"name: Bad_Name!\nnotifs: true\n", "", true},
-		"missing name":   {"notifs: true\n", "", true},
+		"invalid id":     {"name: demo\nnotifs: true\nnotifs_id: Bad-Id!\n", "", true},
+		"missing name":   {"notifs: true\nnotifs_id: demo\n", "apps_demo", false},
 		"wrong type":     {"name: demo\nnotifs: [1]\n", "", true},
 		"template yaml":  {string(appYAMLForTest), "", true},
 		"notifs as text": {"name: demo\nnotifs: \"yes please\"\n", "", true},
+		// The id is the stem, never the name: a name that differs from the stem must not leak into the app_id.
+		"name differs from the stem": {"name: foo-bar\nnotifs: true\nnotifs_id: abc1234567\n", "apps_abc1234567", false},
+		// No notifs_id means no id: nothing is derived from the name, so notifs stays disabled.
+		"notifs true but no notifs_id": {"name: foo-bar\nnotifs: true\n", "", true},
 	} {
 		if name == "template yaml" && strings.Contains("\n"+c.yaml, "\nnotifs: true\n") {
 			// A scaffold test appends `notifs: true` to the template's app.yaml (platform/scaffold/test_app_new.sh), and an
-			// app opts in the same way: the flag-on result is the contract, an app_<name> id with a notifier.
-			c.wantNil, c.wantID = false, "apps_"+strings.ReplaceAll(declaredName(c.yaml), "-", "_")
+			// app opts in the same way: the flag-on result is the contract, the app_id of its own notifs_id with a notifier.
+			c.wantNil, c.wantID = false, "apps_"+declaredNotifsID(c.yaml)
 		}
 		n, id := productionNotifs([]byte(c.yaml), log)
 		if (n == nil) != c.wantNil || id != c.wantID {
@@ -223,10 +227,28 @@ func TestProductionNotifsFailsClosed(t *testing.T) {
 	}
 }
 
-// declaredName reads the top-level `name:` line of an app.yaml text.
-func declaredName(yaml string) string {
+// A notifs app with no notifs_id logs `notifs disabled` with the reason, builds no client and derives nothing from the name.
+func TestProductionNotifsWithoutAnIDLogsTheReasonAndStaysOff(t *testing.T) {
+	var sb strings.Builder
+	n, id := productionNotifs([]byte("name: foo-bar\nnotifs: true\n"), slog.New(slog.NewTextHandler(&sb, nil)))
+	if n != nil || id != "" {
+		t.Fatalf("notifier nil=%v appID=%q, want nil and empty", n == nil, id)
+	}
+	logged := sb.String()
+	for _, want := range []string{"notifs disabled", "app.yaml has no valid notifs_id"} {
+		if !strings.Contains(logged, want) {
+			t.Errorf("log %q lacks %q", logged, want)
+		}
+	}
+	if strings.Contains(logged, "apps_foo") {
+		t.Errorf("log %q names an id derived from the app name", logged)
+	}
+}
+
+// declaredNotifsID reads the top-level `notifs_id:` line of an app.yaml text.
+func declaredNotifsID(yaml string) string {
 	for _, line := range strings.Split(yaml, "\n") {
-		if v, ok := strings.CutPrefix(line, "name: "); ok {
+		if v, ok := strings.CutPrefix(line, "notifs_id: "); ok {
 			return strings.TrimSpace(v)
 		}
 	}

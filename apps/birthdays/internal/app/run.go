@@ -19,11 +19,7 @@ import (
 // ListenAddr is the container port; it matches app.yaml `port` and the Dockerfile EXPOSE.
 const ListenAddr = ":8080"
 
-const (
-	shutdownTimeout = 10 * time.Second
-	// appName is the registry name of this app (app.yaml `name`); its 4irl-notifs app_id is derived from it.
-	appName = "birthdays"
-)
+const shutdownTimeout = 10 * time.Second
 
 // Auth is the identity gate: the middleware that answers 401 without a valid identity, and the reader of the identity
 // it established.
@@ -59,12 +55,18 @@ func ProductionDeps(version string, logger *slog.Logger) (Deps, error) {
 	if err != nil {
 		return Deps{}, fmt.Errorf("static files: %w", err)
 	}
-	appID, err := platform.NotifsAppID(appName)
+	// The hub id is the embedded app.yaml's `notifs_id`, never derived from the name; a missing or bad one fails startup.
+	declared, err := platform.DeclaredApp(app_birthdays.AppYAML)
+	if err != nil {
+		return Deps{}, fmt.Errorf("declared app: %w", err)
+	}
+	appID, err := platform.NotifsAppID(declared.NotifsID)
 	if err != nil {
 		return Deps{}, fmt.Errorf("notifs app id: %w", err)
 	}
 	nc := platform.NewNotifsClient(platform.NotifsSecretsDir, appID)
 	nc.Logger = logger
+	nc.AppName = declared.Name
 	returnURL, returnReason := returnURLFromEnv(os.Getenv)
 	return Deps{
 		Notifs:                nc,
@@ -196,7 +198,15 @@ func Run(ctx context.Context, d Deps) error {
 	if returnLog == "" {
 		returnLog = "unset"
 	}
-	startAttrs := []any{"version", d.Version, "addr", d.Addr, "migrations_applied", applied,
+	appName := "-"
+	if declared, err := platform.DeclaredApp(d.AppYAML); err == nil {
+		appName = declared.Name
+	}
+	logAppID := "-"
+	if d.NotifsAppID != "" {
+		logAppID = d.NotifsAppID
+	}
+	startAttrs := []any{"app", appName, "notifs_app_id", logAppID, "version", d.Version, "addr", d.Addr, "migrations_applied", applied,
 		"startup_ms", time.Since(started).Milliseconds(), "return_url", returnLog, "return_url_reason", d.NotifsReturnURLReason}
 	log.Info("server starting", startAttrs...)
 	serveErr := make(chan error, 1)
