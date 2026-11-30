@@ -70,7 +70,7 @@ if [ "${INSTALL_STATUS_TESTING:-}" != "1" ]; then
 fi
 
 # shellcheck disable=SC2034 # maintained by make embed; this installer writes no stamp file (see the header)
-readonly INSTALLER_STAMP=29330091790b15be
+readonly INSTALLER_STAMP=f9490581469e31dd
 readonly JOBS_GID=64324
 readonly PAGE_UID=65532
 readonly PROJECT="platform-status"
@@ -2955,7 +2955,7 @@ func appItem(m Model, a AppView, domain string, stalePill func() Pill) AppItem {
 		pct := a.MemCurrent.Val * 100 / a.MemCap.Val
 		it.HasMeter = true
 		it.MemPct = int(min(pct, 100))
-		it.MemLabel = fmt.Sprintf("%d%% of cap", pct)
+		it.MemLabel = fmt.Sprintf("%d%% of memory cap", pct)
 	}
 
 	if a.Health != Stale {

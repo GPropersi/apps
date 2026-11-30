@@ -119,7 +119,7 @@ const pill = (cls, text) => ({ class: cls, icon: '●', text });
 function app(name, health, href) {
   return {
     key: name, name, href: href || '', pill: pill(health.toLowerCase(), health), ids: '', last_seen: '', info: 'Deployed [[time:2026-11-27T22:05:00Z|dt]] · v1',
-    has_meter: true, mem_pct: 40, mem_label: '40% of cap', notes: [], runs_label: 'Recent runs (1)', runs_err: '',
+    has_meter: true, mem_pct: 40, mem_label: '40% of memory cap', notes: [], runs_label: 'Recent runs (1)', runs_err: '',
     runs: [{ started: '[[time:2026-11-28T15:00:04Z|dt]]', job: 'scan', result: 'ok', took: '1.2 s' }]
   };
 }
