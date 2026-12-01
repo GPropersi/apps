@@ -15,6 +15,7 @@
 # must hold a .platform-backup-root sentinel file before staging/ is wiped.
 # restore.sh reads the same names except PLATFORM_BACKUP_DEADLINE_SECS:
 #   PLATFORM_BACKUP_ENV_FILE            /etc/platform/backup.env
+#   PLATFORM_BACKUP_NOTIFS_DIR          /var/lib/platform/notifs   (the four notifs hub key files; read at send time)
 #   PLATFORM_BACKUP_ENV_OWNER           0:0   (numeric uid:gid the env file must have; mode 0600 and no-symlink never relax)
 #   PLATFORM_BACKUP_ROOT                /var/lib/platform/backup   (staging/ and restore/)
 #   PLATFORM_BACKUP_STATE_DIR           /var/lib/platform/backup-status   (last-run.tsv)
@@ -36,7 +37,7 @@ set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 
-ENV_KEYS=(RESTIC_REPOSITORY RESTIC_PASSWORD AWS_ACCESS_KEY_ID AWS_SECRET_ACCESS_KEY AWS_DEFAULT_REGION DISCORD_WEBHOOK)
+ENV_KEYS=(RESTIC_REPOSITORY RESTIC_PASSWORD AWS_ACCESS_KEY_ID AWS_SECRET_ACCESS_KEY AWS_DEFAULT_REGION)
 RESTIC_REPOSITORY=""
 RESTIC_PASSWORD=""
 AWS_ACCESS_KEY_ID=""
@@ -44,7 +45,20 @@ AWS_SECRET_ACCESS_KEY=""
 # Exported for restic and the S3 SDK (via ENV_KEYS) and set by read_backup_env, so shellcheck sees no direct use.
 # shellcheck disable=SC2034
 AWS_DEFAULT_REGION=""
-DISCORD_WEBHOOK=""
+
+# The platform's notifs hub key set (identity apps_platform), written by platform-notifs-key.sh into HUB_DIR. These three
+# regexes are textually identical to the ones in platform/data/platform-notifs-key.sh (a test keeps them in step): root
+# re-validates what the deploy login may have written before it builds a curl config from it.
+readonly KEY_RE='^dak_[A-Za-z0-9_-]{43}$'
+readonly CRED_RE='^[^[:space:]]{1,512}$'
+readonly URL_RE='^https://[^[:space:]]{1,500}$'
+HUB_KEY=""
+HUB_CID=""
+HUB_CSEC=""
+HUB_BASE=""
+HUB_HOST=""
+HUB_APP_ID=apps_platform
+HUB_BODY_MAX=4000
 
 # Phases run in order after env and lock. Each entry is a function that returns 0 on success; it runs its external
 # calls through timed. A function named phase_<name> has the label <name> with _ shown as - (failed_phase, logs); a
@@ -98,6 +112,8 @@ FAIL_DETAIL=""
 SNAPSHOT_ID=""
 PRE_SNAP_COUNT=""
 NOTIFY_ENABLED=0
+# 1 once phase_lock holds the flock (its only write site): only a run that held the lock sends a heartbeat.
+LOCK_ACQUIRED=0
 WARNINGS=()
 WINDOW_OK=0
 WINDOW_START=""
@@ -122,7 +138,8 @@ window_file() { printf '%s/window.env' "$SCRIPT_DIR"; }
 # mask_text <text>: replaces every secret value with *** (values loaded from backup.env; empty values skipped).
 mask_text() {
   local s="$1" v
-  for v in "$RESTIC_REPOSITORY" "$RESTIC_PASSWORD" "$AWS_ACCESS_KEY_ID" "$AWS_SECRET_ACCESS_KEY" "$DISCORD_WEBHOOK"; do
+  for v in "$RESTIC_REPOSITORY" "$RESTIC_PASSWORD" "$AWS_ACCESS_KEY_ID" "$AWS_SECRET_ACCESS_KEY" "$HUB_KEY" "$HUB_CSEC" \
+    "$HUB_CID" "$HUB_BASE" "$HUB_HOST"; do
     if [ -n "$v" ]; then s=${s//"$v"/***}; fi
   done
   printf '%s' "$s"
@@ -208,6 +225,7 @@ gate_test_overrides() {
 load_overrides() {
   gate_test_overrides
   ov_path ENV_FILE PLATFORM_BACKUP_ENV_FILE /etc/platform/backup.env
+  ov_path HUB_DIR PLATFORM_BACKUP_NOTIFS_DIR /var/lib/platform/notifs
   ov_path BACKUP_ROOT PLATFORM_BACKUP_ROOT /var/lib/platform/backup
   ov_path STATE_DIR PLATFORM_BACKUP_STATE_DIR /var/lib/platform/backup-status
   ov_path LOG_DIR PLATFORM_BACKUP_LOG_DIR /var/log/platform-backup
@@ -246,7 +264,7 @@ load_overrides() {
 read_backup_env() {
   local f="$1" want_owner="$2" line key val st n=0 seen=" " k
   ENV_READ_ERROR=""
-  for k in RESTIC_REPOSITORY RESTIC_PASSWORD AWS_ACCESS_KEY_ID AWS_SECRET_ACCESS_KEY AWS_DEFAULT_REGION DISCORD_WEBHOOK; do
+  for k in RESTIC_REPOSITORY RESTIC_PASSWORD AWS_ACCESS_KEY_ID AWS_SECRET_ACCESS_KEY AWS_DEFAULT_REGION; do
     printf -v "$k" '%s' ""
   done
   if [ -L "$f" ]; then ENV_READ_ERROR="env file is a symlink"; return 1; fi
@@ -262,8 +280,8 @@ read_backup_env() {
     key="${line%%=*}"
     val="${line#*=}"
     case "$key" in
-      RESTIC_REPOSITORY | RESTIC_PASSWORD | AWS_ACCESS_KEY_ID | AWS_SECRET_ACCESS_KEY | AWS_DEFAULT_REGION | DISCORD_WEBHOOK) ;;
-      *) ENV_READ_ERROR="env file line $n has an unknown key"; return 1 ;;
+      RESTIC_REPOSITORY | RESTIC_PASSWORD | AWS_ACCESS_KEY_ID | AWS_SECRET_ACCESS_KEY | AWS_DEFAULT_REGION) ;;
+      *) ENV_READ_ERROR="env file line $n has an unknown or removed key: remove this key (alerts go through the notifs hub, not backup.env)"; return 1 ;;
     esac
     case "$seen" in *" $key "*) ENV_READ_ERROR="env file repeats key $key"; return 1 ;; esac
     case "$val" in '"'* | "'"*) ENV_READ_ERROR="env file value for $key starts with a quote"; return 1 ;; esac
@@ -293,30 +311,181 @@ json_escape() {
   printf '%s' "$s"
 }
 
-# notify <ok|failed> <text>: Discord post. Never changes the run's exit code.
-notify() {
-  local status="$1" text="$2" payload cfg hook rc=0 err
-  text="platform-backup $status: $(mask_text "$text")"
-  if [ "${#text}" -gt 1900 ]; then text="${text:0:1900}..."; fi
+# hub_read_file <name>: the content of one key file into REPLY (one trailing newline dropped); returns 1 when the file is
+# missing, a symlink, not a regular file or empty. The caller validates the value.
+hub_read_file() {
+  local f="$HUB_DIR/$1" v
+  if [ -L "$f" ] || [ ! -f "$f" ]; then return 1; fi
+  v="$(cat -- "$f" 2> /dev/null; printf x)" || return 1
+  v="${v%x}"
+  v="${v%$'\n'}"
+  if [ -z "$v" ]; then return 1; fi
+  REPLY="$v"
+}
+
+# hub_load_key: read and re-validate the four key files (root must not build a curl config from what the deploy login may
+# have written). Any failure clears every HUB_* value and returns 1 ("no hub key"). Never logs a value.
+hub_load_key() {
+  local k c s b h
+  HUB_KEY="" HUB_CID="" HUB_CSEC="" HUB_BASE="" HUB_HOST=""
+  if [ -L "$HUB_DIR" ] || [ ! -d "$HUB_DIR" ]; then return 1; fi
+  hub_read_file notifs-key && k="$REPLY" || return 1
+  hub_read_file notifs-access-client-id && c="$REPLY" || return 1
+  hub_read_file notifs-access-client-secret && s="$REPLY" || return 1
+  hub_read_file notifs-base-url && b="$REPLY" || return 1
+  [[ "$k" =~ $KEY_RE ]] || return 1
+  [[ "$c" =~ $CRED_RE ]] || return 1
+  [[ "$s" =~ $CRED_RE ]] || return 1
+  [[ "$b" =~ $URL_RE ]] || return 1
+  b="${b%/}"
+  h="${b#https://}"
+  h="${h%%/*}"
+  HUB_KEY="$k" HUB_CID="$c" HUB_CSEC="$s" HUB_BASE="$b" HUB_HOST="$h"
+  return 0
+}
+
+# hub_clean_body <text>: the display body. Control characters other than LF become a space, invalid UTF-8 becomes ?, then
+# the text is cut by bytes at a rune boundary to at most HUB_BODY_MAX. The caller masks first (a cut could split a secret).
+# Byte-wise in the C locale; only the first HUB_BODY_MAX+3 bytes are looked at (a rune is at most 4 bytes).
+hub_clean_body() {
+  local LC_ALL=C s="$1" out="" i=0 n b b2 len j ok cp cut
+  s="${s:0:$((HUB_BODY_MAX + 3))}"
+  n=${#s}
+  while [ "$i" -lt "$n" ]; do
+    printf -v b '%d' "'${s:i:1}"
+    b=$((b & 255))
+    if [ "$b" -eq 10 ]; then out="$out"$'\n'; i=$((i + 1)); continue; fi
+    if [ "$b" -lt 32 ] || [ "$b" -eq 127 ]; then out="$out "; i=$((i + 1)); continue; fi
+    if [ "$b" -lt 128 ]; then out="$out${s:i:1}"; i=$((i + 1)); continue; fi
+    len=0
+    if [ "$b" -ge 194 ] && [ "$b" -le 223 ]; then len=2
+    elif [ "$b" -ge 224 ] && [ "$b" -le 239 ]; then len=3
+    elif [ "$b" -ge 240 ] && [ "$b" -le 244 ]; then len=4
+    fi
+    ok=0
+    if [ "$len" -gt 0 ] && [ $((i + len)) -le "$n" ]; then
+      ok=1
+      for ((j = 1; j < len; j++)); do
+        printf -v cp '%d' "'${s:i+j:1}"
+        cp=$((cp & 255))
+        if [ "$cp" -lt 128 ] || [ "$cp" -gt 191 ]; then ok=0; fi
+        if [ "$j" -eq 1 ]; then b2=$cp; fi
+      done
+      if [ "$ok" -eq 1 ]; then
+        if [ "$b" -eq 224 ] && [ "$b2" -lt 160 ]; then ok=0; fi
+        if [ "$b" -eq 237 ] && [ "$b2" -gt 159 ]; then ok=0; fi
+        if [ "$b" -eq 240 ] && [ "$b2" -lt 144 ]; then ok=0; fi
+        if [ "$b" -eq 244 ] && [ "$b2" -gt 143 ]; then ok=0; fi
+      fi
+    fi
+    if [ "$ok" -eq 0 ]; then out="$out?"; i=$((i + 1)); continue; fi
+    if [ "$len" -eq 2 ] && [ "$b" -eq 194 ] && [ "$b2" -le 159 ]; then
+      out="$out " # C1 control (U+0080-U+009F)
+    else
+      out="$out${s:i:len}"
+    fi
+    i=$((i + len))
+  done
+  if [ "${#out}" -gt "$HUB_BODY_MAX" ]; then
+    cut=$HUB_BODY_MAX
+    while [ "$cut" -gt 0 ]; do
+      printf -v b '%d' "'${out:cut:1}"
+      b=$((b & 255))
+      if [ "$b" -ge 128 ] && [ "$b" -le 191 ]; then cut=$((cut - 1)); else break; fi
+    done
+    out="${out:0:cut}"
+  fi
+  if [ -z "$out" ]; then out="(no text)"; fi
+  printf '%s' "$out"
+}
+
+# hub_idem_key <ok|failed>: backup:<RUN_START_EPOCH>:<status>, bytes outside [A-Za-z0-9._:-] replaced by _ per component,
+# the whole cut to 200 (the hub's rule). Fixed once per run (RUN_START_EPOCH), so a retry reuses it.
+hub_idem_key() {
+  local LC_ALL=C e="${RUN_START_EPOCH:-0}" s="$1" k
+  e="${e//[^A-Za-z0-9._:-]/_}"
+  s="${s//[^A-Za-z0-9._:-]/_}"
+  k="backup:$e:$s"
+  printf '%s' "${k:0:200}"
+}
+
+# hub_write_cfg <cfg-file> <url>: the 0600 curl config holding the URL and the credential headers (never argv). Values are
+# validated by hub_load_key; backslash and double quote are escaped anyway.
+hub_write_cfg() {
+  local cfg="$1" url="$2" key cid csec
+  url=${url//\\/\\\\}
+  url=${url//\"/\\\"}
+  key=${HUB_KEY//\\/\\\\}
+  key=${key//\"/\\\"}
+  cid=${HUB_CID//\\/\\\\}
+  cid=${cid//\"/\\\"}
+  csec=${HUB_CSEC//\\/\\\\}
+  csec=${csec//\"/\\\"}
+  (
+    umask 077
+    printf 'url = "%s"\n' "$url"
+    printf 'header = "Authorization: Bearer %s"\n' "$key"
+    printf 'header = "CF-Access-Client-Id: %s"\n' "$cid"
+    printf 'header = "CF-Access-Client-Secret: %s"\n' "$csec"
+  ) > "$cfg"
+}
+
+# hub_post <label> <cfg-file> <data-file>: one hub call under timed_fixed. curl prints only the HTTP status (-w), the body
+# goes to /dev/null; no -f (Access answers a bad token with a 302 that -f would treat as success). A transport failure or
+# any non-2xx status is logged and returns 1; the caller never lets that change the exit code.
+hub_post() {
+  local label="$1" cfg="$2" data="$3" rc=0 code="" err
+  timed_fixed "$label" "$NOTIFY_PHASE_SECS" curl -sS --max-time 30 -o /dev/null -w '%{http_code}\n' -X POST \
+    -H 'Content-Type: application/json' --data-binary "@$data" -K "$cfg" || rc=$?
+  code="$(grep -E '^[0-9]{3}$' "$TIMED_LAST_FILE" 2> /dev/null | tail -n 1 || true)"
+  if [ "$rc" -ne 0 ] || [[ ! "$code" =~ ^2[0-9][0-9]$ ]]; then
+    err="$(grep -vE '^[0-9]{3}$' "$TIMED_LAST_FILE" 2> /dev/null | tr '\n' ' ' || true)"
+    log "$label: hub POST failed http=${code:-none}$([ "$rc" -ne 0 ] && printf ' rc=%s' "$rc") err=$(mask_text "$err")"
+    return 1
+  fi
+  log "$label: hub POST ok http=$code"
+  return 0
+}
+
+# hub_workdir: make sure $WORK exists (the on_exit cleanup removes it).
+hub_workdir() {
   if [ -z "$WORK" ] || [ ! -d "$WORK" ]; then
-    WORK="$(mktemp -d)" || { log "notify: cannot create a work dir; webhook not sent"; return 0; }
+    WORK="$(mktemp -d)" || return 1
     TIMED_LAST_FILE="$WORK/timed-last"
   fi
+  return 0
+}
+
+# notify <ok|failed> <text>: the run notice through the notifs hub (POST /v1/messages, app apps_platform, channel backup).
+# Never changes the run's exit code. No key files (or any that fail validation) means nothing is sent; there is no
+# direct fallback.
+notify() {
+  local status="$1" text="$2" payload cfg body
+  if ! hub_workdir; then log "notify: cannot create a work dir; nothing sent"; return 0; fi
+  if ! hub_load_key; then log "notify: no hub key, nothing sent"; return 0; fi
+  body="$(hub_clean_body "$(mask_text "$text")")"
   payload="$WORK/payload.json"
   cfg="$WORK/curl.cfg"
-  printf '{"content":"%s","allowed_mentions":{"parse":[]}}' "$(json_escape "$text")" > "$payload" \
-    || { log "notify: cannot write the payload; webhook not sent"; return 0; }
-  # The webhook URL is a secret: it goes through a 0600 curl config file, never argv (ps shows argv).
-  hook=${DISCORD_WEBHOOK//\\/\\\\}
-  hook=${hook//\"/\\\"}
-  (umask 077 && printf 'url = "%s"\n' "$hook" > "$cfg") \
-    || { log "notify: cannot write the curl config; webhook not sent"; return 0; }
-  timed_fixed notify "$NOTIFY_PHASE_SECS" curl -fsS --max-time 30 -o /dev/null -K "$cfg" \
-    -H 'Content-Type: application/json' --data-binary "@$payload" || rc=$?
-  if [ "$rc" -ne 0 ]; then
-    err="$(tr '\n' ' ' < "$TIMED_LAST_FILE" 2>/dev/null || true)"
-    log "notify: webhook POST failed rc=$rc err=$(mask_text "$err")"
-  fi
+  printf '{"app_id":"%s","channel":"backup","idempotency_key":"%s","payload":{},"display":{"title":"platform-backup %s","body":"%s"}}' \
+    "$HUB_APP_ID" "$(hub_idem_key "$status")" "$status" "$(json_escape "$body")" > "$payload" \
+    || { log "notify: cannot write the payload; nothing sent"; return 0; }
+  hub_write_cfg "$cfg" "$HUB_BASE/v1/messages" || { log "notify: cannot write the curl config; nothing sent"; return 0; }
+  hub_post notify "$cfg" "$payload" || true
+  return 0
+}
+
+# heartbeat <ok|failed>: POST /v1/heartbeats/apps_platform/backup (success) or .../backup/fail. Best effort, never
+# changes the exit code; sent only by a run that held the lock (the caller checks LOCK_ACQUIRED).
+heartbeat() {
+  local status="$1" cfg empty path="/v1/heartbeats/$HUB_APP_ID/backup"
+  if [ "$status" != ok ]; then path="$path/fail"; fi
+  if ! hub_workdir; then log "heartbeat: cannot create a work dir; nothing sent"; return 0; fi
+  if ! hub_load_key; then log "heartbeat: no hub key, nothing sent"; return 0; fi
+  cfg="$WORK/curl-heartbeat.cfg"
+  empty="$WORK/empty.body"
+  : > "$empty" || { log "heartbeat: cannot write the empty body; nothing sent"; return 0; }
+  hub_write_cfg "$cfg" "$HUB_BASE$path" || { log "heartbeat: cannot write the curl config; nothing sent"; return 0; }
+  hub_post heartbeat "$cfg" "$empty" || true
   return 0
 }
 
@@ -504,7 +673,7 @@ on_exit() {
   dur=$(($(now_epoch) - RUN_START_EPOCH))
   log "run end mode=$RUN_MODE result=$result rc=$rc dur=${dur}s${FAIL_PHASE:+ failed_phase=$FAIL_PHASE}${FAIL_MSG:+ msg=$FAIL_MSG}"
   write_state "$result"
-  if [ "$NOTIFY_ENABLED" -eq 1 ] && [ -n "$DISCORD_WEBHOOK" ]; then
+  if [ "$NOTIFY_ENABLED" -eq 1 ]; then
     if [ "$result" = ok ]; then
       text="$RUN_MODE run ok in ${dur}s, snapshot ${SNAPSHOT_ID:--}${DB_COUNT:+, databases $DB_COUNT}"
     else
@@ -516,6 +685,9 @@ on_exit() {
       for w in "${WARNINGS[@]}"; do text="$text $w;"; done
     fi
     notify "$result" "$text"
+    # The heartbeat only from a run that held the lock: a lock-held or never-locked run sends the message but no ping
+    # (a stuck lock surfaces through the hub's missed-ping alert after grace).
+    if [ "$LOCK_ACQUIRED" -eq 1 ]; then heartbeat "$result"; fi
   fi
   if [ -n "$WORK" ] && [ -d "$WORK" ]; then rm -rf -- "$WORK"; fi
   exit "$rc"
@@ -523,7 +695,7 @@ on_exit() {
 
 # ---- framework phases ----
 
-# phase_env: read and validate backup.env. Failure: state failed (failed_phase=env), exit 2, NO webhook call.
+# phase_env: read and validate backup.env. Failure: state failed (failed_phase=env), exit 2, NO hub message or heartbeat.
 phase_env() {
   local k missing=""
   CUR_PHASE="env"
@@ -584,6 +756,7 @@ phase_lock() {
     log "state lock-held"
     die_phase lock 1 "another backup or restore holds the lock"
   fi
+  LOCK_ACQUIRED=1
   log "phase=lock end rc=0"
 }
 

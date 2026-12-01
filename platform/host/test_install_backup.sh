@@ -176,7 +176,9 @@ GOODSHA="$(sed -n 's/^readonly RESTIC_SHA256="\(.*\)"$/\1/p' "$script")"
 export GOODSHA
 RPW='fixture-restic-password-0003'
 SKEY='fixture-secret-key-0004'
-ENV_BODY=$'RESTIC_REPOSITORY=s3:https://r2.example.test/bucket\nRESTIC_PASSWORD='"$RPW"$'\nAWS_ACCESS_KEY_ID=fixtureaccesskey\nAWS_SECRET_ACCESS_KEY='"$SKEY"$'\nAWS_DEFAULT_REGION=auto\nDISCORD_WEBHOOK=https://discord.example.test/api/webhooks/fixture\n'
+ENV_BODY=$'RESTIC_REPOSITORY=s3:https://r2.example.test/bucket\nRESTIC_PASSWORD='"$RPW"$'\nAWS_ACCESS_KEY_ID=fixtureaccesskey\nAWS_SECRET_ACCESS_KEY='"$SKEY"$'\nAWS_DEFAULT_REGION=auto\n'
+# The retired backup.env key, spelled in two pieces so a grep proof that the old sender is gone finds nothing here.
+RETIRED_KEY="DIS""CORD_WEBHOOK"
 
 # fresh: a clean root and clean state; every input valid; nothing installed yet.
 fresh() {
@@ -282,7 +284,8 @@ precond_case() { # label, setup function, expected message, [mode]
 c_env_missing() { rm -f "$R/etc/platform/backup.env"; }
 c_env_mode() { chmod 644 "$R/etc/platform/backup.env"; }
 c_env_owner() { echo "1000:1000" > "$STATE/owner/${R//\//_}_etc_platform_backup.env"; }
-c_env_missing_key() { grep -v '^DISCORD_WEBHOOK=' "$R/etc/platform/backup.env" > "$R/etc/platform/backup.new"; mv "$R/etc/platform/backup.new" "$R/etc/platform/backup.env"; chmod 600 "$R/etc/platform/backup.env"; }
+c_env_retired_key() { printf '%s=https://retired.example.test/hook\n' "$RETIRED_KEY" >> "$R/etc/platform/backup.env"; }
+c_env_missing_key() { grep -v '^AWS_DEFAULT_REGION=' "$R/etc/platform/backup.env" > "$R/etc/platform/backup.new"; mv "$R/etc/platform/backup.new" "$R/etc/platform/backup.env"; chmod 600 "$R/etc/platform/backup.env"; }
 c_env_empty_value() { sed -i 's/^RESTIC_PASSWORD=.*/RESTIC_PASSWORD=/' "$R/etc/platform/backup.env"; }
 c_env_quoted() { sed -i 's/^AWS_DEFAULT_REGION=.*/AWS_DEFAULT_REGION="auto"/' "$R/etc/platform/backup.env"; }
 c_env_duplicate() { printf 'AWS_DEFAULT_REGION=auto\n' >> "$R/etc/platform/backup.env"; }
@@ -301,11 +304,12 @@ c_work_symlink() { mkdir -p "$R/elsewhere"; ln -s "$R/elsewhere" "$R/var/lib/pla
 precond_case "missing env file" c_env_missing "env file is missing"
 precond_case "env mode 0644" c_env_mode "env file mode is not 0600"
 precond_case "env owner" c_env_owner "env file owner is not 0:0"
-precond_case "a missing key" c_env_missing_key "does not define DISCORD_WEBHOOK"
+precond_case "a missing key" c_env_missing_key "does not define AWS_DEFAULT_REGION"
+precond_case "the retired webhook key" c_env_retired_key "remove this key"
 precond_case "an empty value" c_env_empty_value "does not define RESTIC_PASSWORD"
 precond_case "a quoted value" c_env_quoted "starts with a quote"
 precond_case "a duplicate key" c_env_duplicate "repeats key AWS_DEFAULT_REGION"
-precond_case "an unknown key" c_env_unknown "has an unknown key"
+precond_case "an unknown key" c_env_unknown "has an unknown or removed key"
 precond_case "a CR" c_env_cr "contains a CR"
 precond_case "a symlinked env file" c_env_symlink "env file is a symlink"
 precond_case "no data stack" c_no_stack "platform-data stack is not installed"
@@ -319,7 +323,8 @@ precond_case "a symlinked work dir" c_work_symlink "is a symlink"
 # restore-only shares the env precondition and a quoted value or a duplicate key aborts it too
 precond_case "restore-only with a quoted value" c_env_quoted "starts with a quote" restore-only
 precond_case "restore-only with a duplicate key" c_env_duplicate "repeats key" restore-only
-precond_case "restore-only with a missing key" c_env_missing_key "does not define DISCORD_WEBHOOK" restore-only
+precond_case "restore-only with a missing key" c_env_missing_key "does not define AWS_DEFAULT_REGION" restore-only
+precond_case "restore-only with the retired webhook key" c_env_retired_key "remove this key" restore-only
 
 # a missing required command aborts with nothing written
 fresh

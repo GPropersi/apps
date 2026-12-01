@@ -11,7 +11,8 @@
 # No real credentials: every secret below is a fake marker string.
 # SC2016: stub and case bodies are single-quoted on purpose. SC1091: lib.sh is sourced by relative path.
 # SC2154: $out and $rc are set by run_cmd in lib.sh. SC2034: some fixture variables are only read by sub-functions.
-# shellcheck disable=SC1091,SC2016,SC2034,SC2154
+# SC2119/SC2120: mkhub takes optional skip names, passed from eval'd case setup strings.
+# shellcheck disable=SC1091,SC2016,SC2034,SC2119,SC2120,SC2154
 set -uo pipefail
 
 here="$(cd "$(dirname "$0")" && pwd)"
@@ -31,24 +32,46 @@ fi
 
 PW_SECRET='Pw+/=Zq9xSecretMarker'
 AWS_SECRET='sk+/=testsecretmarker0002'
-HOOK_SECRET='https://discord.example.test/api/webhooks/111/tokenmarker'
+# The retired backup.env key, spelled in two pieces so a grep proof that the old sender is gone finds nothing here.
+RETIRED_KEY="DIS""CORD_WEBHOOK"
+HUB_KEY_V="dak_$(printf 'K%.0s' $(seq 1 43))"
+HUB_CID_V='cidmarker0001.access'
+HUB_CSEC_V='csecretmarker0002sec'
+HUB_BASE_V='https://hub-host.example.test'
+HUB_HOST_V='hub-host.example.test'
 
 # ---- stubs ----
 
-# curl: logs argv, copies the --data-binary @file payload and the -K config for inspection, and fails (exit 22,
-# stderr from $CASE_DIR/curl.fail) when that file exists.
+# curl (the notifs hub): logs argv, reads the URL from the -K config (the hub URL and the credential headers never ride
+# argv), appends "<path>" to $CASE_DIR/hub-calls, and copies the config and the --data-binary @file body per call kind:
+# /v1/messages -> curl.cfg + payload.json, /v1/heartbeats/... -> hb.cfg + hb.body. Failure injection (exit 22, stderr text from the file, "000" on stdout like curl -w): curl.fail (every
+# call), curl.fail.msg (messages only), curl.fail.hb (heartbeats only). A file curl.code holds the HTTP status printed by
+# -w (default 202).
 cat > "$STUB_BIN/curl" <<'EOF'
 #!/usr/bin/env bash
 printf 'curl' >> "$CALL_LOG"
 for a in "$@"; do printf ' %s' "$a" >> "$CALL_LOG"; done
 printf '\n' >> "$CALL_LOG"
 prev=""
+cfg=""
+data=""
 for a in "$@"; do
-  case "$a" in @*) cp "${a#@}" "$CASE_DIR/payload.json" ;; esac
-  if [ "$prev" = "-K" ]; then cp "$a" "$CASE_DIR/curl.cfg"; fi
+  case "$a" in @*) data="${a#@}" ;; esac
+  if [ "$prev" = "-K" ]; then cfg="$a"; fi
   prev="$a"
 done
-if [ -f "$CASE_DIR/curl.fail" ]; then cat "$CASE_DIR/curl.fail" >&2; exit 22; fi
+url="$(sed -n 's/^url = "\(.*\)"$/\1/p' "$cfg")"
+case "$url" in
+  */v1/messages) kind=msg; cp "$cfg" "$CASE_DIR/curl.cfg"; cp "$data" "$CASE_DIR/payload.json" ;;
+  */v1/heartbeats/*) kind=hb; cp "$cfg" "$CASE_DIR/hb.cfg"; cp "$data" "$CASE_DIR/hb.body" ;;
+  *) kind=other ;;
+esac
+stat -c %a "$cfg" >> "$CASE_DIR/cfg-modes"
+printf '%s\n' "$url" | sed 's#^https\?://[^/]*##' >> "$CASE_DIR/hub-calls"
+for f in curl.fail "curl.fail.$kind"; do
+  if [ -f "$CASE_DIR/$f" ]; then cat "$CASE_DIR/$f" >&2; printf '000\n'; exit 22; fi
+done
+if [ -f "$CASE_DIR/curl.code" ]; then cat "$CASE_DIR/curl.code"; else printf '202\n'; fi
 exit 0
 EOF
 chmod +x "$STUB_BIN/curl"
@@ -216,13 +239,28 @@ mkenv() { # [skip-key...]: a complete valid backup.env minus the named keys
     "RESTIC_PASSWORD=$PW_SECRET" \
     "AWS_ACCESS_KEY_ID=TESTKEYIDMARKER0001" \
     "AWS_SECRET_ACCESS_KEY=$AWS_SECRET" \
-    "AWS_DEFAULT_REGION=auto" \
-    "DISCORD_WEBHOOK=$HOOK_SECRET"; do
+    "AWS_DEFAULT_REGION=auto"; do
     key="${kv%%=*}"
     for skip in "$@"; do if [ "$key" = "$skip" ]; then continue 2; fi; done
     printf '%s\n' "$kv" >> "$f"
   done
   chmod 600 "$f"
+}
+
+mkhub() { # [skip-file...]: the four hub key files in $C/notifs (0640, like platform-notifs-key.sh writes them) minus the named ones
+  local d="$C/notifs" n skip
+  rm -rf "$d"
+  mkdir -p "$d"
+  for n in notifs-key notifs-access-client-id notifs-access-client-secret notifs-base-url; do
+    for skip in "$@"; do if [ "$n" = "$skip" ]; then continue 2; fi; done
+    case "$n" in
+      notifs-key) printf '%s' "$HUB_KEY_V" > "$d/$n" ;;
+      notifs-access-client-id) printf '%s' "$HUB_CID_V" > "$d/$n" ;;
+      notifs-access-client-secret) printf '%s' "$HUB_CSEC_V" > "$d/$n" ;;
+      *) printf '%s' "$HUB_BASE_V" > "$d/$n" ;;
+    esac
+    chmod 640 "$d/$n"
+  done
 }
 
 new_case() {
@@ -244,6 +282,7 @@ new_case() {
   export PLATFORM_BACKUP_JOBS_REDIS_FILE="$C/jobs-redis.pw"
   export PLATFORM_BACKUP_PG_ADMIN_FILE="$C/pg.pw"
   export PLATFORM_BACKUP_REDIS_ADMIN_FILE="$C/redis.pw"
+  export PLATFORM_BACKUP_NOTIFS_DIR="$C/notifs"
   unset PLATFORM_BACKUP_DEADLINE_SECS PLATFORM_BACKUP_PG_CONTAINER PLATFORM_BACKUP_REDIS_CONTAINER
   # the sentinel that lets prepare_staging wipe this (non-production) backup root
   mkdir -p "$C/root"
@@ -253,6 +292,7 @@ new_case() {
   printf '04:00' > "$HHMM"
   printf 'BACKUP_WINDOW_START=03:30\nBACKUP_WINDOW_END=05:00\nBACKUP_WINDOW_TZ=America/Los_Angeles\n' > "$WINF"
   mkenv
+  mkhub
   # Fixtures for the real data phases (section 13): two databases, the two data volumes, a Redis that saves at once.
   printf 'app_one\napp_two\n' > "$C/dblist"
   printf 'platform-data-postgres\nplatform-data-redis\n' > "$C/volumes"
@@ -320,7 +360,9 @@ wait_for_text() { # <file> <fixed-string>
 }
 
 state() { awk -F'\t' -v n="$1" '{print $n}' "$C/status/last-run.tsv" 2> /dev/null; }
-ncurl() { grep -c '^curl ' "$CALL_LOG" || true; }
+ncurl() { if [ -f "$C/hub-calls" ]; then grep -c '^/v1/messages$' "$C/hub-calls" || true; else echo 0; fi; } # hub messages only
+nbeat() { if [ -f "$C/hub-calls" ]; then grep -c '^/v1/heartbeats/' "$C/hub-calls" || true; else echo 0; fi; } # heartbeat calls only
+ncallsall() { grep -c '^curl ' "$CALL_LOG" || true; }
 payload() { cat "$C/payload.json" 2> /dev/null || true; }
 logtext() { cat "$C"/logs/*.log 2> /dev/null || true; }
 expect_absent() { if [ ! -e "$2" ]; then _pass; else _fail "$1" "unexpectedly exists: $2"; fi; }
@@ -363,9 +405,26 @@ expect_eq "log file mode 0640" "$(stat -c %a "$C"/logs/*.log)" "640"
 expect_eq "state dir mode 0755" "$(stat -c %a "$C/status")" "755"
 expect_eq "state file mode 0644" "$(stat -c %a "$C/status/last-run.tsv")" "644"
 expect_absent "state is not under the 0700 backup root" "$C/root/last-run.tsv"
-expect_calls_has "curl is the webhook path" "curl -fsS --max-time 30"
-expect_calls_lacks "webhook URL never on argv" "tokenmarker"
-if grep -qF "tokenmarker" "$C/curl.cfg"; then _pass; else _fail "webhook URL reaches curl through the config file"; fi
+expect_calls_has "curl is the hub path" "curl -sS --max-time 30"
+expect_calls_lacks "hub host never on argv" "$HUB_HOST_V"
+expect_calls_lacks "hub key never on argv" "$HUB_KEY_V"
+expect_calls_lacks "access client secret never on argv" "$HUB_CSEC_V"
+expect_calls_lacks "access client id never on argv" "$HUB_CID_V"
+expect_calls_lacks "bearer header never on argv" "Authorization"
+expect_text_has "hub URL in the config" "$(cat "$C/curl.cfg")" "url = \"$HUB_BASE_V/v1/messages\""
+expect_text_has "bearer header in the config" "$(cat "$C/curl.cfg")" "header = \"Authorization: Bearer $HUB_KEY_V\""
+expect_text_has "access id header in the config" "$(cat "$C/curl.cfg")" "header = \"CF-Access-Client-Id: $HUB_CID_V\""
+expect_text_has "access secret header in the config" "$(cat "$C/curl.cfg")" "header = \"CF-Access-Client-Secret: $HUB_CSEC_V\""
+expect_eq "every -K config (message and heartbeat) was 0600" "$(sort -u "$C/cfg-modes" | tr '\n' ' ')" "600 "
+expect_text_has "message JSON: app, channel, empty payload" "$(payload)" '"app_id":"apps_platform","channel":"backup"'
+expect_text_has "message JSON: stable idempotency key from RUN_START_EPOCH" "$(payload)" '"idempotency_key":"backup:1000:ok"'
+expect_text_has "message JSON: empty payload object and title" "$(payload)" '"payload":{},"display":{"title":"platform-backup ok"'
+expect_eq "heartbeat: one success ping" "$(nbeat)" "1"
+expect_eq "heartbeat: the success URL" "$(grep '^/v1/heartbeats/' "$C/hub-calls")" "/v1/heartbeats/apps_platform/backup"
+expect_text_has "heartbeat: own config URL" "$(cat "$C/hb.cfg")" "url = \"$HUB_BASE_V/v1/heartbeats/apps_platform/backup\""
+expect_eq "heartbeat: empty body" "$(wc -c < "$C/hb.body" | tr -d ' ')" "0"
+expect_text_has "heartbeat: log line with the status" "$(logtext)" "heartbeat: hub POST ok http=202"
+expect_text_has "message: log line with the status" "$(logtext)" "notify: hub POST ok http=202"
 
 # ---------------------------------------------------------------------------------------------------------------
 # 1. Missing keys
@@ -376,15 +435,17 @@ expect_rc "missing key exits 2" 2
 expect_out_has "message names the missing key" "FATAL: missing required env var(s): RESTIC_PASSWORD"
 expect_eq "state failed" "$(state 3)" "failed"
 expect_eq "state failed_phase=env" "$(state 5)" "env"
-expect_eq "no webhook call" "$(ncurl)" "0"
+expect_eq "env failure: no hub message" "$(ncurl)" "0"
+expect_eq "env failure: no heartbeat" "$(nbeat)" "0"
 expect_absent_or_empty "no stub is called on an env failure" "$CALL_LOG"
 expect_absent "no phase runs after an env failure" "$C/never-ran"
 
 new_case
-mkenv RESTIC_REPOSITORY DISCORD_WEBHOOK
+mkenv RESTIC_REPOSITORY AWS_DEFAULT_REGION
 run_case 'main nightly'
 expect_rc "two missing keys exit 2" 2
-expect_out_has "message lists every missing key" "FATAL: missing required env var(s): RESTIC_REPOSITORY DISCORD_WEBHOOK"
+expect_out_has "message lists every missing key" "FATAL: missing required env var(s): RESTIC_REPOSITORY AWS_DEFAULT_REGION"
+expect_out_lacks "the required-env message no longer names the retired webhook key" "WEBHOOK"
 
 new_case
 mkenv RESTIC_PASSWORD
@@ -396,7 +457,7 @@ expect_out_has "caller-supplied key still reported missing" "RESTIC_PASSWORD"
 new_case
 run_case 'main nightly'
 expect_rc "positive control: complete env accepted" 0
-expect_eq "positive control: webhook called on success" "$(ncurl)" "1"
+expect_eq "positive control: hub message sent on success" "$(ncurl)" "1"
 
 # ---------------------------------------------------------------------------------------------------------------
 # 2. Literal reader
@@ -406,7 +467,7 @@ marker="$C/marker"
   printf '# comment line\n\n'
   printf 'RESTIC_REPOSITORY=s3:https://acct.example.test/bucket\n'
   printf 'RESTIC_PASSWORD=a=b/c+d$(touch %s)`touch %s.bt`\n' "$marker" "$marker"
-  printf 'AWS_ACCESS_KEY_ID=TESTKEYIDMARKER0001\nAWS_SECRET_ACCESS_KEY=%s\nAWS_DEFAULT_REGION=auto\nDISCORD_WEBHOOK=%s\n' "$AWS_SECRET" "$HOOK_SECRET"
+  printf 'AWS_ACCESS_KEY_ID=TESTKEYIDMARKER0001\nAWS_SECRET_ACCESS_KEY=%s\nAWS_DEFAULT_REGION=auto\n' "$AWS_SECRET"
 } > "$C/backup.env"
 chmod 600 "$C/backup.env"
 run_case 'PHASES=(ph_dump); main nightly'
@@ -424,7 +485,7 @@ export PLATFORM_BACKUP_ENV_FILE="$C/linked.env"
 run_case 'main nightly'
 expect_rc "symlinked env file refused" 2
 expect_eq "symlink: failed_phase=env" "$(state 5)" "env"
-expect_eq "symlink: no webhook" "$(ncurl)" "0"
+expect_eq "symlink: no hub message" "$(ncurl)" "0"
 
 new_case
 chmod 640 "$C/backup.env"
@@ -463,9 +524,9 @@ expect_rc "owner set to the file's real uid:gid is accepted" 0
 
 # ---------------------------------------------------------------------------------------------------------------
 # 3. Grammar
-bad_lines=('RESTIC_PASSWORD="quoted"' "RESTIC_PASSWORD='quoted'" 'NOT_A_KEY=1' 'RESTIC_PASSWORD=dup' 'novalueline' $'RESTIC_REPOSITORY=has-cr\r')
-bad_labels=("leading double quote" "leading single quote" "unknown key" "duplicate key" "line without =" "CR in a value")
-bad_msgs=("value for RESTIC_PASSWORD starts with a quote" "value for RESTIC_PASSWORD starts with a quote" "has an unknown key" "repeats key RESTIC_PASSWORD" "has no =" "contains a CR")
+bad_lines=('RESTIC_PASSWORD="quoted"' "RESTIC_PASSWORD='quoted'" 'NOT_A_KEY=1' 'RESTIC_PASSWORD=dup' 'novalueline' $'RESTIC_REPOSITORY=has-cr\r' "$RETIRED_KEY=https://retired.example.test/hook")
+bad_labels=("leading double quote" "leading single quote" "unknown key" "duplicate key" "line without =" "CR in a value" "retired webhook key")
+bad_msgs=("value for RESTIC_PASSWORD starts with a quote" "value for RESTIC_PASSWORD starts with a quote" "has an unknown or removed key" "repeats key RESTIC_PASSWORD" "has no =" "contains a CR" "remove this key")
 for i in "${!bad_lines[@]}"; do
   new_case
   mkenv
@@ -477,7 +538,8 @@ for i in "${!bad_lines[@]}"; do
   expect_out_has "grammar: ${bad_labels[$i]} refused for the right reason" "FATAL: env file"
   expect_out_has "grammar: ${bad_labels[$i]} message" "${bad_msgs[$i]}"
   expect_eq "grammar: ${bad_labels[$i]} -> failed_phase=env" "$(state 5)" "env"
-  expect_eq "grammar: ${bad_labels[$i]} -> no webhook" "$(ncurl)" "0"
+  expect_eq "grammar: ${bad_labels[$i]} -> no hub message" "$(ncurl)" "0"
+  expect_eq "grammar: ${bad_labels[$i]} -> no heartbeat" "$(nbeat)" "0"
 done
 new_case
 { printf '\n# a comment\n\n'; cat "$C/backup.env"; printf '\n# trailing comment\n'; } > "$C/with-extras.env"
@@ -509,56 +571,213 @@ for v in "s3:https://acct.example.test/bucket" "TESTKEYIDMARKER0001"; do
   expect_text_lacks "no plain '$v' in the log file" "$(logtext)" "$v"
   expect_text_lacks "no plain '$v' in the curl payload" "$(payload)" "$v"
 done
-expect_text_has "masked error text reaches the Discord message" "$(payload)" "wrong password ***"
+expect_text_has "masked error text reaches the hub message" "$(payload)" "wrong password ***"
 expect_text_has "failure message names the phase" "$(payload)" "FAILED at phase ph_restic"
 expect_eq "state failed_phase is the restic phase" "$(state 5)" "ph_restic"
 expect_eq "exactly one failure notify" "$(ncurl)" "1"
+expect_eq "failure after the lock: one heartbeat" "$(nbeat)" "1"
+expect_eq "failure after the lock: the /fail URL" "$(grep '^/v1/heartbeats/' "$C/hub-calls")" "/v1/heartbeats/apps_platform/backup/fail"
+expect_eq "failure heartbeat: empty body" "$(wc -c < "$C/hb.body" | tr -d ' ')" "0"
+expect_text_has "failure message JSON: failed idempotency key" "$(payload)" '"idempotency_key":"backup:1000:failed"'
+expect_text_has "failure message JSON: failed title" "$(payload)" '"title":"platform-backup failed"'
+for v in "$HUB_KEY_V" "$HUB_CSEC_V" "$HUB_CID_V" "$HUB_BASE_V" "$HUB_HOST_V"; do
+  expect_text_lacks "hub value '${v:0:12}...' never in the log" "$(logtext)" "$v"
+  expect_out_lacks "hub value '${v:0:12}...' never on stdout" "$v"
+done
+expect_calls_has "message call has the JSON content type on argv (not a secret)" "Content-Type: application/json"
+
+# drift guard: the validation regexes in backup.sh are textually identical to the helper's
+for name in KEY_RE CRED_RE URL_RE; do
+  expect_eq "$name is identical in backup.sh and platform-notifs-key.sh" \
+    "$(grep -F "readonly $name=" "$here/backup.sh")" "$(grep -F "readonly $name=" "$here/../data/platform-notifs-key.sh")"
+  if grep -qF "readonly $name=" "$here/backup.sh"; then _pass; else _fail "$name is declared in backup.sh"; fi
+done
 
 # ---------------------------------------------------------------------------------------------------------------
-# 5. JSON body
+# 5. Hub message body, idempotency key, validation of the key files
 new_case
 if [ "$HAVE_PY" -eq 1 ]; then
-  export HOOK="$HOOK_SECRET"
-  export TXT=$'quote " backslash \\ newline\nline2 tab\tend @everyone ctrl\001x'
-  run_case 'DISCORD_WEBHOOK="$HOOK"; WORK="$(mktemp -d)"; TIMED_LAST_FILE="$WORK/t"; notify ok "$TXT"'
+  export TXT=$'quote " backslash \\ newline\nline2 tab\tend @everyone ctrl\001x esc\033y caf\303\251'
+  run_case 'load_overrides; RUN_START_EPOCH=1234; notify ok "$TXT"'
   expect_rc "notify runs" 0
   rc=0
   out="$(python3 -I -c '
 import json, os, sys
-d = json.load(open(sys.argv[1]))
-assert d["allowed_mentions"] == {"parse": []}, d
-assert d["content"] == "platform-backup ok: " + os.environ["TXT"], repr(d["content"])
+d = json.load(open(sys.argv[1], encoding="utf-8"))
+assert d["app_id"] == "apps_platform", d
+assert d["channel"] == "backup", d
+assert d["idempotency_key"] == "backup:1234:ok", d
+assert d["payload"] == {}, d
+assert d["display"]["title"] == "platform-backup ok", d
+want = "".join(" " if (ord(c) < 32 and c != "\n") or ord(c) == 127 else c for c in os.environ["TXT"])
+assert d["display"]["body"] == want, repr(d["display"]["body"])
+assert sorted(d) == ["app_id", "channel", "display", "idempotency_key", "payload"], sorted(d)
 print("json-ok")
 ' "$C/payload.json" 2>&1)" || rc=$?
-  expect_rc "a real JSON parser accepts the body, allowed_mentions.parse empty, text round-trips" 0
+  expect_rc "a real JSON parser accepts the message: fields, control characters replaced, text round-trips" 0
   expect_out_has "json parser verdict" "json-ok"
 fi
 
-# notify text with & (patsub_replacement) and backslash, and a webhook value with backslash and quote
+# text with & (patsub_replacement) and a backslash
 new_case
-export HOOK2='https://h.example.test/a\b"c' TXT2='x & y \ z &'
-run_case 'DISCORD_WEBHOOK="$HOOK2"; notify ok "$TXT2"'
+export TXT2='x & y \ z &'
+run_case 'load_overrides; notify ok "$TXT2"'
 expect_rc "notify with & and backslash runs" 0
-expect_text_has "& and backslash are escaped in the payload" "$(payload)" 'platform-backup ok: x & y \\ z &'
-expect_text_has "webhook backslash and quote are escaped in the curl config" "$(cat "$C/curl.cfg" 2> /dev/null)" 'url = "https://h.example.test/a\\b\"c"'
-expect_calls_lacks "webhook value never on argv" "h.example.test"
+expect_text_has "& and backslash are escaped in the payload" "$(payload)" '"body":"x & y \\ z &"'
+
+# an empty text still sends a message, with a placeholder body
+new_case
+run_case 'load_overrides; notify ok ""'
+expect_rc "notify with an empty text runs" 0
+expect_text_has "an empty cleaned body becomes a placeholder" "$(payload)" '"body":"(no text)"'
+
+# mask and cut: key, secret, host in the text; ESC and an invalid byte; over-long
+new_case
+export TXT3
+TXT3="leak $HUB_KEY_V and $HUB_CSEC_V at $HUB_BASE_V host $HUB_HOST_V $(printf 'esc\033bad\377 ok')$(printf 'x%.0s' $(seq 1 5000))"
+run_case 'load_overrides; notify failed "$TXT3"'
+expect_rc "notify with secret-shaped over-long text runs" 0
+expect_eq "positive control: one message sent" "$(ncurl)" "1"
+for v in "$HUB_KEY_V" "$HUB_CSEC_V" "$HUB_BASE_V" "$HUB_HOST_V"; do
+  expect_text_lacks "masked: '${v:0:10}...' not in the body" "$(payload)" "$v"
+done
+expect_text_has "masked values show as ***" "$(payload)" "leak *** and *** at *** host ***"
+if [ "$HAVE_PY" -eq 1 ]; then
+  rc=0
+  out="$(python3 -I -c '
+import json, sys
+d = json.load(open(sys.argv[1], encoding="utf-8"))
+b = d["display"]["body"]
+assert len(b.encode("utf-8")) <= 4000, len(b.encode("utf-8"))
+assert len(b.encode("utf-8")) >= 3990, len(b.encode("utf-8"))
+assert "\x1b" not in b, "esc"
+assert "esc bad? ok" in b, repr(b[:120])
+print("cut-ok")
+' "$C/payload.json" 2>&1)" || rc=$?
+  expect_rc "the body is within 4000 bytes, ESC replaced by a space, invalid UTF-8 by ?" 0
+  expect_out_has "cut verdict" "cut-ok"
+fi
+
+# a cut inside a multibyte rune drops the whole rune
+new_case
+export TXT4
+TXT4="$(printf 'a'; printf '\303\251%.0s' $(seq 1 3000))"
+run_case 'load_overrides; notify ok "$TXT4"'
+if [ "$HAVE_PY" -eq 1 ]; then
+  rc=0
+  out="$(python3 -I -c '
+import json, sys
+d = json.load(open(sys.argv[1], encoding="utf-8"))
+b = d["display"]["body"]
+n = len(b.encode("utf-8"))
+assert n <= 4000 and n >= 3998, n
+assert set(b[1:]) == {"é"}, "rune cut"
+print("rune-ok")
+' "$C/payload.json" 2>&1)" || rc=$?
+  expect_rc "the cut lands on a rune boundary" 0
+  expect_out_has "rune verdict" "rune-ok"
+fi
+
+# idempotency key: RUN_START_EPOCH based, sanitised per component, within 200 chars
+new_case
+run_case 'load_overrides; RUN_START_EPOCH="a b/c"; hub_idem_key failed; echo; RUN_START_EPOCH="$(printf "x%.0s" $(seq 1 300))"; hub_idem_key ok | wc -c; RUN_START_EPOCH=77; hub_idem_key ok; echo; hub_idem_key ok'
+expect_rc "idempotency key helper runs" 0
+expect_out_has "bytes outside the allowed set become _" "backup:a_b_c:failed"
+expect_out_has "the key is cut to 200 characters" "200"
+expect_eq "a retry reuses the same key" "$(grep -c '^backup:77:ok$' <<< "$out")" "2"
+if [[ "$(grep '^backup:77:ok$' <<< "$out" | head -n 1)" =~ ^[A-Za-z0-9._:-]{1,200}$ ]]; then _pass; else _fail "key charset"; fi
+
+# key files that fail validation, or are missing, mean "no hub key": nothing sent, rc unchanged
+hubfail_case() { # <label> <setup-body>
+  new_case
+  eval "$2"
+  run_case 'PHASES=(ph_ok); main nightly'
+  expect_rc "$1: the run result is unchanged" 0
+  expect_eq "$1: state ok" "$(state 3)" "ok"
+  expect_eq "$1: no hub message" "$(ncurl)" "0"
+  expect_eq "$1: no heartbeat" "$(nbeat)" "0"
+  expect_eq "$1: no curl at all" "$(ncallsall)" "0"
+  expect_out_has "$1: logs no hub key" "notify: no hub key, nothing sent"
+  expect_out_has "$1: heartbeat logs no hub key" "heartbeat: no hub key, nothing sent"
+  expect_out_lacks "$1: key never printed" "$HUB_KEY_V"
+}
+for f in notifs-key notifs-access-client-id notifs-access-client-secret notifs-base-url; do
+  hubfail_case "missing $f" 'mkhub '"$f"
+done
+hubfail_case "missing key directory" 'rm -rf "$C/notifs"'
+hubfail_case "empty key file" ': > "$C/notifs/notifs-key"'
+hubfail_case "key not dak_ shaped" 'printf "dak_short" > "$C/notifs/notifs-key"'
+hubfail_case "key with trailing garbage" 'printf "%sZZ" "$HUB_KEY_V" > "$C/notifs/notifs-key"'
+hubfail_case "client id with a space" 'printf "a b" > "$C/notifs/notifs-access-client-id"'
+hubfail_case "client secret with a newline inside" 'printf "a\nb" > "$C/notifs/notifs-access-client-secret"'
+hubfail_case "base URL not https" 'printf "http://hub.example.test" > "$C/notifs/notifs-base-url"'
+hubfail_case "symlinked key file" 'rm "$C/notifs/notifs-key"; printf "%s" "$HUB_KEY_V" > "$C/real-key"; ln -s "$C/real-key" "$C/notifs/notifs-key"'
+hubfail_case "symlinked base URL file" 'rm "$C/notifs/notifs-base-url"; printf "%s" "$HUB_BASE_V" > "$C/real-url"; ln -s "$C/real-url" "$C/notifs/notifs-base-url"'
+hubfail_case "key file is a directory" 'rm "$C/notifs/notifs-key"; mkdir "$C/notifs/notifs-key"'
+hubfail_case "key directory is a symlink" 'mv "$C/notifs" "$C/notifs-real"; ln -s "$C/notifs-real" "$C/notifs"'
+
+# a trailing newline in a key file is tolerated; backslash and double quote in a credential are escaped in the config
+new_case
+printf '%s\n' "$HUB_KEY_V" > "$C/notifs/notifs-key"
+printf '%s' 'cid\x"y' > "$C/notifs/notifs-access-client-id"
+printf '%s' 's"q\\z' > "$C/notifs/notifs-access-client-secret"
+printf '%s/\n' "$HUB_BASE_V" > "$C/notifs/notifs-base-url"
+run_case 'PHASES=(ph_ok); main nightly'
+expect_rc "escape case: run ok" 0
+expect_eq "escape case: message sent" "$(ncurl)" "1"
+expect_text_has "the client id is escaped in the config" "$(cat "$C/curl.cfg")" 'header = "CF-Access-Client-Id: cid\\x\"y"'
+expect_text_has "the client secret is escaped in the config" "$(cat "$C/curl.cfg")" 'header = "CF-Access-Client-Secret: s\"q\\\\z"'
+expect_text_has "a trailing slash on the base URL is dropped" "$(cat "$C/curl.cfg")" "url = \"$HUB_BASE_V/v1/messages\""
+expect_text_has "the key with a trailing newline still sends" "$(cat "$C/curl.cfg")" "Bearer $HUB_KEY_V\""
+expect_calls_lacks "escaped credential never on argv" 'cid'
+expect_text_lacks "the raw client id is masked in the log" "$(logtext)" 'cid\x"y'
 
 # ---------------------------------------------------------------------------------------------------------------
-# 6. Webhook failure leaves the exit code alone
-new_case
-printf 'curl: (22) HTTP 404 for %s\n' "$HOOK_SECRET" > "$C/curl.fail"
-run_case 'PHASES=(ph_ok); main nightly'
-expect_rc "webhook failure does not change the exit code" 0
-expect_eq "positive control: curl was called" "$(ncurl)" "1"
-expect_eq "state still ok" "$(state 3)" "ok"
-expect_text_has "failure logged with rc" "$(logtext)" "notify: webhook POST failed rc=22"
-expect_text_has "curl error text logged, masked" "$(logtext)" "curl: (22) HTTP 404 for ***"
-expect_text_lacks "webhook URL not logged in plain" "$(logtext)" "$HOOK_SECRET"
+# 6. Hub failure leaves the exit code alone
+for kind in curl.fail curl.fail.msg curl.fail.hb; do
+  new_case
+  printf 'curl: (22) denied key %s id %s secret %s url %s host %s\n' "$HUB_KEY_V" "$HUB_CID_V" "$HUB_CSEC_V" "$HUB_BASE_V" "$HUB_HOST_V" > "$C/$kind"
+  run_case 'PHASES=(ph_ok); main nightly'
+  expect_rc "$kind: a hub failure does not change the exit code" 0
+  expect_eq "$kind: positive control: the message was attempted" "$(ncurl)" "1"
+  expect_eq "$kind: positive control: the heartbeat was attempted" "$(nbeat)" "1"
+  expect_eq "$kind: state still ok" "$(state 3)" "ok"
+  case "$kind" in
+    curl.fail | curl.fail.msg) expect_text_has "$kind: message failure logged with http and rc" "$(logtext)" "notify: hub POST failed http=000 rc=22" ;;
+    *) expect_text_has "$kind: message ok" "$(logtext)" "notify: hub POST ok http=202" ;;
+  esac
+  case "$kind" in
+    curl.fail | curl.fail.hb) expect_text_has "$kind: heartbeat failure logged with http and rc" "$(logtext)" "heartbeat: hub POST failed http=000 rc=22" ;;
+    *) expect_text_has "$kind: heartbeat ok" "$(logtext)" "heartbeat: hub POST ok http=202" ;;
+  esac
+  expect_text_has "$kind: curl error text is logged, masked" "$(logtext)" "curl: (22) denied key *** id *** secret *** url *** host ***"
+  for v in "$HUB_KEY_V" "$HUB_CID_V" "$HUB_CSEC_V" "$HUB_BASE_V" "$HUB_HOST_V"; do
+    expect_text_lacks "$kind: '${v:0:10}...' not in the log file" "$(logtext)" "$v"
+    expect_out_lacks "$kind: '${v:0:10}...' not on stdout" "$v"
+  done
+  expect_eq "$kind: nothing written to the status file but the run result" "$(state 5)" "-"
+done
 new_case
 printf 'curl: (22) HTTP 404\n' > "$C/curl.fail"
 printf '1' > "$C/fail_restic-backup"
 run_case 'PHASES=(ph_restic); main nightly'
-expect_rc "a failed run with a failed webhook still exits 1" 1
+expect_rc "a failed run with a failed hub still exits 1" 1
+
+# a 302 from Access (curl -f would call it success) is a failure by its code and changes nothing
+new_case
+printf '302\n' > "$C/curl.code"
+run_case 'PHASES=(ph_ok); main nightly'
+expect_rc "a 302 reply does not change the exit code" 0
+expect_eq "302: state ok" "$(state 3)" "ok"
+expect_text_has "302: the message is logged as failed with its code" "$(logtext)" "notify: hub POST failed http=302"
+expect_text_has "302: the heartbeat is logged as failed with its code" "$(logtext)" "heartbeat: hub POST failed http=302"
+expect_text_lacks "302: no rc for a non-transport failure" "$(logtext)" "http=302 rc="
+for code in 401 403 404 500; do
+  new_case
+  printf '%s\n' "$code" > "$C/curl.code"
+  run_case 'PHASES=(ph_restic); main nightly'
+  expect_text_has "$code: logged as failed" "$(logtext)" "notify: hub POST failed http=$code"
+done
 
 # ---------------------------------------------------------------------------------------------------------------
 # 7. Lock
@@ -572,14 +791,41 @@ expect_eq "lock: state failed" "$(state 3)" "failed"
 expect_eq "lock: failed_phase=lock" "$(state 5)" "lock"
 expect_out_has "lock-held logged" "state lock-held"
 expect_eq "lock: exactly one notify" "$(ncurl)" "1"
+expect_eq "lock held: the failure message is sent" "$(grep -c 'FAILED at phase lock' <<< "$(payload)")" "1"
+expect_eq "lock held: no heartbeat (LOCK_ACQUIRED stays 0)" "$(nbeat)" "0"
 expect_absent "no phase runs when the lock is held" "$C/never-ran"
 pkill -P "$holder" 2> /dev/null
 kill "$holder" 2> /dev/null
 wait "$holder" 2> /dev/null
 t_reset_calls
+: > "$C/hub-calls"
 run_case 'PHASES=(ph_never); main nightly'
 expect_rc "positive control: lock free again, run proceeds" 0
 expect_present "positive control: phase ran once the lock was free" "$C/never-ran"
+expect_eq "positive control: a run that holds the lock pings once" "$(nbeat)" "1"
+
+# the lock file cannot be opened: failure message, no heartbeat
+new_case
+export PLATFORM_BACKUP_LOCK="$C/no-such-dir/lock"
+run_case 'PHASES=(ph_never); main nightly'
+expect_rc "lock open failure exits 1" 1
+expect_eq "lock open failure: failed_phase=lock" "$(state 5)" "lock"
+expect_eq "lock open failure: failure message sent" "$(ncurl)" "1"
+expect_eq "lock open failure: no heartbeat" "$(nbeat)" "0"
+
+# a signal during the lock phase, and one between the env phase and the lock phase: failure message, no heartbeat
+new_case
+run_case 'phase_lock() { CUR_PHASE=lock; kill -TERM "$BASHPID"; sleep 2; }; main nightly'
+expect_rc "signal during the lock phase exits 1" 1
+expect_eq "signal during the lock phase: failed_phase=lock" "$(state 5)" "lock"
+expect_eq "signal during the lock phase: failure message sent" "$(ncurl)" "1"
+expect_eq "signal during the lock phase: no heartbeat" "$(nbeat)" "0"
+new_case
+run_case 'phase_lock() { kill -TERM "$BASHPID"; sleep 2; }; main nightly'
+expect_rc "signal between the env phase and the lock phase exits 1" 1
+expect_eq "signal before the lock phase: failed_phase=env" "$(state 5)" "env"
+expect_eq "signal before the lock phase: failure message sent" "$(ncurl)" "1"
+expect_eq "signal before the lock phase: no heartbeat" "$(nbeat)" "0"
 
 # ---------------------------------------------------------------------------------------------------------------
 # 8. timed: timeout, rc passthrough, clamp
@@ -629,7 +875,7 @@ expect_out_has "deadline exceeded message" "deadline exceeded"
 expect_eq "deadline: exactly one failure notify" "$(ncurl)" "1"
 expect_out_has "exempt: notify keeps its own 30s bound with the deadline exhausted" "phase=notify start timeout=30s"
 expect_eq "exempt: state still written" "$(state 3)" "failed"
-expect_text_has "deadline text in the Discord message" "$(payload)" "deadline exceeded"
+expect_text_has "deadline text in the hub message" "$(payload)" "deadline exceeded"
 
 new_case
 export ADV_TO=1050 PLATFORM_BACKUP_DEADLINE_SECS=100
@@ -797,6 +1043,7 @@ run_case 'PHASES=(ph_ok); main manual'
 expect_rc "manual outside window ok" 0
 expect_text_lacks "manual: no start warning" "$(payload)" "started outside backup window"
 expect_eq "manual: positive control, notify was sent" "$(ncurl)" "1"
+expect_eq "manual: a run that held the lock pings too" "$(nbeat)" "1"
 
 new_case
 export HHMM_TO=05:10
@@ -904,7 +1151,8 @@ expect_eq "staging root 0700 and staging 0700 at backup time" "$(tr '\n' ' ' < "
 expect_absent "staging wiped after a fully successful run" "$C/root/staging"
 expect_calls_lacks "no password in any argv" "$PW_SECRET"
 expect_calls_lacks "no AWS secret in any argv" "$AWS_SECRET"
-expect_calls_lacks "no webhook in any argv" "tokenmarker"
+expect_calls_lacks "no hub key in any argv" "$HUB_KEY_V"
+expect_calls_lacks "no hub host in any argv" "$HUB_HOST_V"
 expect_eq "positive control: restic saw the password through its environment" "$(cat "$C/restic-saw")" "$PW_SECRET"
 
 new_case
@@ -1266,7 +1514,7 @@ printf '1' > "$C/fail_app_volumes"
 run_real 'main nightly'
 expect_rc "a failing app-volume listing fails the run" 1
 expect_eq "listing failure: failed_phase=app-volumes" "$(state 5)" "app-volumes"
-expect_text_has "listing failure: the failure notice goes to Discord" "$(payload)" "FAILED at phase app-volumes"
+expect_text_has "listing failure: the failure notice goes to the hub" "$(payload)" "FAILED at phase app-volumes"
 expect_calls_lacks "listing failure: restic backup never ran" "restic backup"
 new_case
 printf 'app_alpha_files alpha\napp_alpha_cache alpha\n' > "$C/app_volumes"
