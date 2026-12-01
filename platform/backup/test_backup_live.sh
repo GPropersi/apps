@@ -184,7 +184,7 @@ run_restore() {
   timeout 900 env "${SHARED[@]}" "${RESTOREOV[@]}" bash "$here/restore.sh" "$@" > "$out_file" 2>&1
 }
 
-# ---- stubs: getent (deploy only), chown-stub (records), stat (reports the recorded owner), curl (Discord) ----
+# ---- stubs: getent (deploy only), chown-stub (records), stat (reports the recorded owner), curl (hub calls) ----
 
 {
   printf '#!/usr/bin/env bash\n'
@@ -324,7 +324,6 @@ timeout 60 env RESTIC_REPOSITORY="$repo" RESTIC_PASSWORD="$restic_pw" restic ini
   printf 'AWS_ACCESS_KEY_ID=dummy-access-key\n'
   printf 'AWS_SECRET_ACCESS_KEY=dummy-secret-key\n'
   printf 'AWS_DEFAULT_REGION=auto\n'
-  printf 'DISCORD_WEBHOOK=https://hook.invalid/test\n'
 } > "$envf"
 chmod 0600 "$envf"
 mkdir -p "$broot" "$blog"

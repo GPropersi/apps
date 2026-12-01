@@ -45,16 +45,21 @@ set -euo pipefail
 
 export LC_ALL=C
 
-ENV_KEYS=(RESTIC_REPOSITORY RESTIC_PASSWORD AWS_ACCESS_KEY_ID AWS_SECRET_ACCESS_KEY AWS_DEFAULT_REGION DISCORD_WEBHOOK)
+ENV_KEYS=(RESTIC_REPOSITORY RESTIC_PASSWORD AWS_ACCESS_KEY_ID AWS_SECRET_ACCESS_KEY AWS_DEFAULT_REGION)
 RESTIC_REPOSITORY=""
 RESTIC_PASSWORD=""
 AWS_ACCESS_KEY_ID=""
 AWS_SECRET_ACCESS_KEY=""
-# RESTIC_* and AWS_* are exported for restic and the S3 SDK (DISCORD_WEBHOOK is never exported: a restore does not use it,
-# it is only masked in logs). All are set by read_backup_env, so shellcheck sees no direct use.
+# RESTIC_* and AWS_* are exported for restic and the S3 SDK. All are set by read_backup_env, so shellcheck sees no
+# direct use.
 # shellcheck disable=SC2034
 AWS_DEFAULT_REGION=""
-DISCORD_WEBHOOK=""
+# Never set here (a restore sends no hub message): declared empty so mask_text stays textually identical to backup.sh's.
+HUB_KEY=""
+HUB_CID=""
+HUB_CSEC=""
+HUB_BASE=""
+HUB_HOST=""
 ENV_READ_ERROR=""
 
 SCRUB_ENV=(RESTIC_PASSWORD_FILE RESTIC_PASSWORD_COMMAND RESTIC_REPOSITORY_FILE RESTIC_FROM_REPOSITORY
@@ -114,7 +119,8 @@ REDIS_MOUNT=""
 # mask_text <text>: replaces every secret value with *** (values loaded from backup.env; empty values skipped).
 mask_text() {
   local s="$1" v
-  for v in "$RESTIC_REPOSITORY" "$RESTIC_PASSWORD" "$AWS_ACCESS_KEY_ID" "$AWS_SECRET_ACCESS_KEY" "$DISCORD_WEBHOOK"; do
+  for v in "$RESTIC_REPOSITORY" "$RESTIC_PASSWORD" "$AWS_ACCESS_KEY_ID" "$AWS_SECRET_ACCESS_KEY" "$HUB_KEY" "$HUB_CSEC" \
+    "$HUB_CID" "$HUB_BASE" "$HUB_HOST"; do
     if [ -n "$v" ]; then s=${s//"$v"/***}; fi
   done
   printf '%s' "$s"
@@ -232,7 +238,7 @@ load_overrides() {
 read_backup_env() {
   local f="$1" want_owner="$2" line key val st n=0 seen=" " k
   ENV_READ_ERROR=""
-  for k in RESTIC_REPOSITORY RESTIC_PASSWORD AWS_ACCESS_KEY_ID AWS_SECRET_ACCESS_KEY AWS_DEFAULT_REGION DISCORD_WEBHOOK; do
+  for k in RESTIC_REPOSITORY RESTIC_PASSWORD AWS_ACCESS_KEY_ID AWS_SECRET_ACCESS_KEY AWS_DEFAULT_REGION; do
     printf -v "$k" '%s' ""
   done
   if [ -L "$f" ]; then ENV_READ_ERROR="env file is a symlink"; return 1; fi
@@ -248,8 +254,8 @@ read_backup_env() {
     key="${line%%=*}"
     val="${line#*=}"
     case "$key" in
-      RESTIC_REPOSITORY | RESTIC_PASSWORD | AWS_ACCESS_KEY_ID | AWS_SECRET_ACCESS_KEY | AWS_DEFAULT_REGION | DISCORD_WEBHOOK) ;;
-      *) ENV_READ_ERROR="env file line $n has an unknown key"; return 1 ;;
+      RESTIC_REPOSITORY | RESTIC_PASSWORD | AWS_ACCESS_KEY_ID | AWS_SECRET_ACCESS_KEY | AWS_DEFAULT_REGION) ;;
+      *) ENV_READ_ERROR="env file line $n has an unknown or removed key: remove this key (alerts go through the notifs hub, not backup.env)"; return 1 ;;
     esac
     case "$seen" in *" $key "*) ENV_READ_ERROR="env file repeats key $key"; return 1 ;; esac
     case "$val" in '"'* | "'"*) ENV_READ_ERROR="env file value for $key starts with a quote"; return 1 ;; esac
@@ -470,7 +476,6 @@ load_env() {
     exit 2
   fi
   export RESTIC_REPOSITORY RESTIC_PASSWORD AWS_ACCESS_KEY_ID AWS_SECRET_ACCESS_KEY AWS_DEFAULT_REGION
-  export -n DISCORD_WEBHOOK
 }
 
 # take_lock: flock -n on the lock backup.sh uses (fd 9, held until exit).

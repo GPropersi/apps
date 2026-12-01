@@ -8,7 +8,7 @@ exit 1) while a backup runs.
 
 1. In the Cloudflare dashboard create **one** R2 bucket for backups.
 2. Create an **Object Read & Write** API token scoped to that bucket only (no account-wide access).
-3. Note the bucket's S3 endpoint, the token's access key id and secret, and create a Discord webhook for the alerts.
+3. Note the bucket's S3 endpoint, the token's access key id and secret. Alerts need no webhook here: they go through the notifs hub (see `README.md`, "Hub notice and heartbeat").
 4. Write `/etc/platform/backup.env` yourself (the installer never writes it). Values are literal: write `KEY=value`
    with **no quotes** (the reader refuses a leading quote, a carriage return, an unknown key and a duplicate key):
 
@@ -23,8 +23,9 @@ exit 1) while a backup runs.
    AWS_ACCESS_KEY_ID=<token access key id>
    AWS_SECRET_ACCESS_KEY=<token secret>
    AWS_DEFAULT_REGION=auto
-   DISCORD_WEBHOOK=<webhook url>
    ```
+
+   The reader refuses any other key (a leftover webhook line is refused with "remove this key").
 
 5. Initialise the repository once (an explicit installer mode, never automatic): `make host-backup HOST=<alias>
    ARGS="init-repo"`.
@@ -108,9 +109,9 @@ not in a volume.
 The runner Redis password (`/etc/platform/jobs-redis.password`, `root:64324 0640`) is in every nightly once the runner
 is installed, and `restore.sh full` puts it back. It only works as a pair with `users.acl` (restored from the Redis
 copy in the same snapshot): the ACL line carries the hash of that password, so restoring one without the other leaves
-the runner failing `WRONGPASS`. Restore both from the same snapshot. `/etc/platform/jobs.env` is intentionally NOT
-backed up (it holds the Discord webhook, like `backup.env`): after a restore recreate it per `platform/jobs/README.md`,
-then run `host-jobs install`.
+the runner failing `WRONGPASS`. Restore both from the same snapshot. The hub key files under `/var/lib/platform/notifs`
+are intentionally NOT backed up (the notifs exchange re-delivers them): after a restore run `host-data install`,
+let the exchange deliver the key, then run `host-jobs install`.
 
 ## 4. Rebuilt-host order (a whole new machine)
 
@@ -147,7 +148,7 @@ Use this to move to a bigger or different machine (or to rebuild after losing th
 above; apps come back by redeploying them from CI, and their data comes back from the backup.
 
 1. **Have the secrets ready from the password manager:** the restic password and the `backup.env` values (R2 access
-   key id and secret, bucket endpoint, Discord webhook). Nothing else is needed from the old host.
+   key id and secret, bucket endpoint). Nothing else is needed from the old host.
 2. **Admin passwords:** these stay out of GitHub by decision. On a first install you create the Postgres and Redis admin
    password files by hand; on a move, `restore.sh host-files` (step 3 above) writes them back from the snapshot, and
    `full` refuses unless they match it. They are read only at first start and are already in every snapshot, so a

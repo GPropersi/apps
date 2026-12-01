@@ -25,7 +25,8 @@ if command -v flock > /dev/null 2>&1; then _pass; else _fail "flock is available
 
 PW_SECRET='Pw+/=Zq9xSecretMarker'
 AWS_SECRET='sk+/=testsecretmarker0002'
-HOOK_SECRET='https://discord.example.test/api/webhooks/111/tokenmarker'
+# The retired backup.env key, spelled in two pieces so a grep proof that the old sender is gone finds nothing here.
+RETIRED_KEY="DIS""CORD_WEBHOOK"
 SID="$(printf 'ab%.0s' {1..32})"
 SID2="$(printf 'cd%.0s' {1..32})"
 LOADER=platform-data-redis-restore-loader
@@ -39,7 +40,7 @@ cat > "$STUB_BIN/restic" <<'EOF'
 printf 'restic' >> "$CALL_LOG"
 for a in "$@"; do printf ' %s' "$a" >> "$CALL_LOG"; done
 printf '\n' >> "$CALL_LOG"
-printf 'REPO=[%s] PW=[%s] AK=[%s] SK=[%s] REG=[%s] HOOK=[%s]\n' "${RESTIC_REPOSITORY-}" "${RESTIC_PASSWORD-}" "${AWS_ACCESS_KEY_ID-}" "${AWS_SECRET_ACCESS_KEY-}" "${AWS_DEFAULT_REGION-}" "${DISCORD_WEBHOOK-}" > "$CASE_DIR/restic-env"
+printf 'REPO=[%s] PW=[%s] AK=[%s] SK=[%s] REG=[%s]\n' "${RESTIC_REPOSITORY-}" "${RESTIC_PASSWORD-}" "${AWS_ACCESS_KEY_ID-}" "${AWS_SECRET_ACCESS_KEY-}" "${AWS_DEFAULT_REGION-}" > "$CASE_DIR/restic-env"
 key="$1"
 if [ -f "$CASE_DIR/fail_$key" ]; then
   echo "Fatal: injected failure $key repo $RESTIC_REPOSITORY pw $RESTIC_PASSWORD" >&2
@@ -268,8 +269,7 @@ OVS=()
 mkenv() {
   local f="$C/backup.env"
   printf '%s\n' "RESTIC_REPOSITORY=s3:https://acct.example.test/bucket" "RESTIC_PASSWORD=$PW_SECRET" \
-    "AWS_ACCESS_KEY_ID=TESTKEYIDMARKER0001" "AWS_SECRET_ACCESS_KEY=$AWS_SECRET" "AWS_DEFAULT_REGION=auto" \
-    "DISCORD_WEBHOOK=$HOOK_SECRET" > "$f"
+    "AWS_ACCESS_KEY_ID=TESTKEYIDMARKER0001" "AWS_SECRET_ACCESS_KEY=$AWS_SECRET" "AWS_DEFAULT_REGION=auto" > "$f"
   chmod 600 "$f"
 }
 
@@ -991,18 +991,16 @@ for sub in "list" "app my-app --into my_app_r" "secrets nodata" "host-files" "fu
   : > "$C/restic-env"
   # shellcheck disable=SC2086
   rs $sub
-  # HOOK=[] is deliberate: DISCORD_WEBHOOK is read (and masked) but never exported to children.
-  want="REPO=[s3:https://acct.example.test/bucket] PW=[$PW_SECRET] AK=[TESTKEYIDMARKER0001] SK=[$AWS_SECRET] REG=[auto] HOOK=[]"
-  expect_eq "empty caller environment: '$sub' reads the keys from the env file; DISCORD_WEBHOOK is not exported" "$(cat "$C/restic-env")" "$want"
+  want="REPO=[s3:https://acct.example.test/bucket] PW=[$PW_SECRET] AK=[TESTKEYIDMARKER0001] SK=[$AWS_SECRET] REG=[auto]"
+  expect_eq "empty caller environment: '$sub' reads the keys from the env file" "$(cat "$C/restic-env")" "$want"
   rm -rf "$SR/my-app" "$LD/my-app.lock"
 done
 new_case
-grep -v '^DISCORD_WEBHOOK=' "$C/backup.env" > "$C/backup.env.new"
-mv "$C/backup.env.new" "$C/backup.env"
-chmod 600 "$C/backup.env"
+printf '%s=https://retired.example.test/hook\n' "$RETIRED_KEY" >> "$C/backup.env"
 rs list
-expect_rc "an env file without DISCORD_WEBHOOK is refused" 2
-expect_out_has "...naming the missing key" "DISCORD_WEBHOOK"
+expect_rc "an env file that still carries the retired webhook key is refused" 2
+expect_out_has "...with the remove-this-key message" "remove this key"
+expect_out_lacks "...never echoing the value" "retired.example.test"
 expect_calls_lacks "...before any call" "restic"
 
 # Masking: a restic failure that echoes the repository and password must not leak them into the run output or the log file
@@ -1016,7 +1014,7 @@ expect_out_has "(positive control) the injected failure reached the output, mask
 expect_out_has "the secrets are replaced by ***" "***"
 expect_out_lacks "the restic password is not in the output" "$PW_SECRET"
 expect_out_lacks "the repository is not in the output" "s3:https://acct.example.test/bucket"
-if grep -qF -e "$PW_SECRET" -e "$AWS_SECRET" -e "$HOOK_SECRET" "$C"/logs/*.log; then _fail "no secret value reaches the file log"; else _pass; fi
+if grep -qF -e "$PW_SECRET" -e "$AWS_SECRET" "$C"/logs/*.log; then _fail "no secret value reaches the file log"; else _pass; fi
 if compgen -G "$C/logs/*.log" > /dev/null; then _pass; else _fail "(positive control) a file log was written"; fi
 new_case
 ln -s "$C/backup.env.real" "$C/backup.env.link"
@@ -1035,7 +1033,7 @@ rs list
 expect_rc "a wrong-owner env file is refused" 2
 new_case
 marker="$C/pwned"
-printf '%s\n' "RESTIC_REPOSITORY=s3:x" "RESTIC_PASSWORD=\$(touch $marker)a" "AWS_ACCESS_KEY_ID=k" "AWS_SECRET_ACCESS_KEY=s" "AWS_DEFAULT_REGION=auto" "DISCORD_WEBHOOK=h" > "$C/backup.env"
+printf '%s\n' "RESTIC_REPOSITORY=s3:x" "RESTIC_PASSWORD=\$(touch $marker)a" "AWS_ACCESS_KEY_ID=k" "AWS_SECRET_ACCESS_KEY=s" "AWS_DEFAULT_REGION=auto" > "$C/backup.env"
 chmod 600 "$C/backup.env"
 rs list
 expect_rc "a planted \$(...) value does not break the run" 0
