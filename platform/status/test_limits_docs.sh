@@ -22,11 +22,14 @@ quoted=(AppNearCapPct PgBouncerApps PgBouncerConnPct)
 # go_val <name>: the integer a constant is set to in limits.go (empty when absent).
 go_val() { sed -n "s/^[[:space:]]*$1[[:space:]]*=[[:space:]]*\([0-9][0-9]*\)\([[:space:]].*\)\{0,1\}$/\1/p" "$limits" | head -n 1; }
 
+# Neither helper below lets a reader exit before its writer is done (no `head -n 1`, no `grep -q` at the end of a pipe):
+# under pipefail the writer then dies on a broken pipe and the pipeline fails even though it matched, which CI hit as a
+# different assertion failing each run.
 # doc_marker <file> <name>: the value the file's limits-doc marker gives <name> (empty when absent).
-doc_marker() { grep -o "<!-- limits-doc:[^>]*-->" "$1" | grep -o "\\b$2=[0-9]*" | head -n 1 | cut -d= -f2; }
+doc_marker() { grep -o "<!-- limits-doc:[^>]*-->" "$1" | grep -o "\\b$2=[0-9]*" | sed -n 1p | cut -d= -f2; }
 
 # prose <file> <regex> : the doc's prose (marker lines excluded) matches.
-prose() { grep -v "limits-doc:" "$1" | grep -qE "$2"; }
+prose() { grep -v "limits-doc:" "$1" | grep -E "$2" > /dev/null; }
 
 for f in "$limits" "$reg_doc" "$data_doc"; do
   [ -f "$f" ] || { echo "FAIL: missing $f"; exit 1; }
