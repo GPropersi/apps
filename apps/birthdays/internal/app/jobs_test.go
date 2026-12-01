@@ -1,6 +1,7 @@
 package app
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -240,6 +241,141 @@ func TestScanTwiceQueuesOnce(t *testing.T) {
 	f.scan(t)
 	if len(f.q.calls) != 1 {
 		t.Fatalf("queued %d, want 1 (the duplicate key is a no-op)", len(f.q.calls))
+	}
+}
+
+func TestScanCollapsesOffsetsDueTogether(t *testing.T) {
+	// Today is 2026-11-20; the date is today, so offset 1 (due yesterday, inside the catch-up window) and 0 are both due.
+	f := newScanFx(t, 2026, 11, 20, 7)
+	f.add(11, 20, 1, 0)
+	f.scan(t)
+	if got := strings.Join(f.keys(), ","); got != "rem-1-1-2026-11-20-0" {
+		t.Fatalf("queued %q, want only the nearest offset", got)
+	}
+	if len(f.store.remSent) != 1 || f.store.remSent[0].OffsetDays != 1 || f.store.remSent[0].Outcome != "skipped" {
+		t.Fatalf("recorded %v, want one skipped row for offset 1", f.store.remSent)
+	}
+}
+
+func TestScanSupersededOffsetStaysSkipped(t *testing.T) {
+	f := newScanFx(t, 2026, 11, 20, 7)
+	f.add(11, 20, 1, 0)
+	f.scan(t)
+	// The kept reminder is recorded as sent; the next scan must not resurrect the superseded one.
+	f.store.remSent = append(f.store.remSent, fSent{BirthdayID: 1, UserID: 1, Occurrence: Date{2026, 11, 20}, OffsetDays: 0, Outcome: "sent"})
+	f.q.calls = nil
+	f.scan(t)
+	if len(f.q.calls) != 0 || len(f.store.remSent) != 2 {
+		t.Fatalf("second scan queued %v and recorded %v, want nothing new", f.keys(), f.store.remSent)
+	}
+}
+
+func TestScanCollapsesPerBirthday(t *testing.T) {
+	f := newScanFx(t, 2026, 11, 20, 7)
+	f.add(11, 20, 1, 0)
+	f.add(11, 21, 1) // a different date, due on its own
+	f.scan(t)
+	if got := strings.Join(f.keys(), ","); got != "rem-1-1-2026-11-20-0,rem-2-1-2026-11-21-1" {
+		t.Fatalf("queued %q", got)
+	}
+}
+
+func TestScanKeepsTheNearestOfThreeDueOffsets(t *testing.T) {
+	// Today is 2026-11-20; a date on the 21st with offsets 3, 2 and 1 is due on the 18th, 19th and 20th: all inside the window.
+	f := newScanFx(t, 2026, 11, 20, 7)
+	f.add(11, 21, 3, 2, 1)
+	f.scan(t)
+	if got := strings.Join(f.keys(), ","); got != "rem-1-1-2026-11-21-1" {
+		t.Fatalf("queued %q, want only offset 1", got)
+	}
+	var skipped []int16
+	for _, r := range f.store.remSent {
+		if r.Outcome != "skipped" {
+			t.Fatalf("row %+v, want only skipped rows", r)
+		}
+		skipped = append(skipped, r.OffsetDays)
+	}
+	if len(skipped) != 2 || skipped[0] != 2 || skipped[1] != 3 {
+		t.Fatalf("skipped offsets = %v, want [2 3]", skipped)
+	}
+}
+
+func TestScanCollapsesPerViewer(t *testing.T) {
+	f := newScanFx(t, 2026, 11, 20, 7)
+	f.add(11, 20, 1, 0)
+	f.store.users["kim@example.test"] = db.User{ID: 2, Email: "kim@example.test", NtfyUserID: pgtype.Text{String: "nu2", Valid: true}}
+	f.store.reminders = append(f.store.reminders, fReminder{BirthdayID: 1, UserID: 2, Offsets: []int16{1, 0}})
+	f.scan(t)
+	if got := strings.Join(f.keys(), ","); got != "rem-1-1-2026-11-20-0,rem-1-2-2026-11-20-0" {
+		t.Fatalf("queued %q, want each viewer's own nearest offset", got)
+	}
+	if len(f.store.remSent) != 2 {
+		t.Fatalf("recorded %v, want one skipped row per viewer", f.store.remSent)
+	}
+	for i, uid := range []int64{1, 2} {
+		if r := f.store.remSent[i]; r.UserID != uid || r.OffsetDays != 1 || r.Outcome != "skipped" {
+			t.Fatalf("row %d = %+v, want a skipped offset 1 row for user %d", i, r, uid)
+		}
+	}
+}
+
+func TestScanWithTheNearestOffsetAlreadyResolved(t *testing.T) {
+	cases := []struct {
+		name     string
+		resolved int16
+		outcome  string
+		wantKey  string
+	}{
+		{"nearest sent", 0, "sent", "rem-1-1-2026-11-20-1"},
+		{"older failed", 1, "failed", "rem-1-1-2026-11-20-0"},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			f := newScanFx(t, 2026, 11, 20, 7)
+			f.add(11, 20, 1, 0)
+			f.store.remSent = []fSent{{BirthdayID: 1, UserID: 1, Occurrence: Date{2026, 11, 20}, OffsetDays: c.resolved, Outcome: c.outcome}}
+			f.scan(t)
+			if got := strings.Join(f.keys(), ","); got != c.wantKey {
+				t.Fatalf("queued %q, want %q", got, c.wantKey)
+			}
+			if len(f.store.remSent) != 1 || f.store.remSent[0].Outcome != c.outcome {
+				t.Fatalf("rows = %+v, want only the pre-existing row, never written twice", f.store.remSent)
+			}
+		})
+	}
+}
+
+func TestScanLogsTheSupersededCount(t *testing.T) {
+	f := newScanFx(t, 2026, 11, 20, 7)
+	var buf bytes.Buffer
+	f.j.Logger = slog.New(slog.NewTextHandler(&buf, nil))
+	f.add(11, 20, 1, 0)
+	f.scan(t)
+	out := buf.String()
+	for _, want := range []string{"superseded=1", "kept_offset=0"} {
+		if !strings.Contains(out, want) {
+			t.Errorf("scan log lacks %q: %s", want, out)
+		}
+	}
+}
+
+func TestScanSupersedeRecordFailureQueuesNothing(t *testing.T) {
+	f := newScanFx(t, 2026, 11, 20, 7)
+	f.store.failRemSent = errors.New("db down")
+	f.add(11, 20, 1, 0)
+	if err := f.j.ReminderScan(context.Background(), platform.JobRequest{}); err == nil {
+		t.Fatal("scan returned nil, want the record error")
+	}
+	if len(f.q.calls) != 0 {
+		t.Fatalf("queued %v, want nothing when the superseded row could not be recorded", f.keys())
+	}
+	f.store.failRemSent = nil
+	f.scan(t)
+	if got := strings.Join(f.keys(), ","); got != "rem-1-1-2026-11-20-0" {
+		t.Fatalf("after recovery queued %q, want the nearest offset", got)
+	}
+	if len(f.store.remSent) != 1 || f.store.remSent[0].OffsetDays != 1 || f.store.remSent[0].Outcome != "skipped" {
+		t.Fatalf("after recovery recorded %v, want one skipped row for offset 1", f.store.remSent)
 	}
 }
 
@@ -546,6 +682,28 @@ func TestSendExistingRowIsANoOp(t *testing.T) {
 	f.wantCalls()
 	if len(f.store.remSent) != 1 || f.store.remSent[0].Outcome != "failed" {
 		t.Fatalf("rows = %+v", f.store.remSent)
+	}
+}
+
+func TestSendRecordLogsAZeroRowInsert(t *testing.T) {
+	f := newSendFx(t)
+	var buf bytes.Buffer
+	f.j.Logger = slog.New(slog.NewTextHandler(&buf, nil))
+	// The scan superseded this offset after the job's alreadyRecorded check: the row exists when the job records.
+	f.store.remSent = []fSent{{BirthdayID: 1, UserID: 1, Occurrence: Date{2026, 11, 21}, OffsetDays: 1, Outcome: "skipped"}}
+	qid := f.qid
+	req := platform.JobRequest{RunID: "R1", Job: "send-reminder", Trigger: "queue", QueueID: &qid}
+	if err := f.j.record(context.Background(), req, f.p, Date{2026, 11, 21}, "sent", "", func(string, ...any) {}); err != nil {
+		t.Fatal(err)
+	}
+	out := buf.String()
+	for _, want := range []string{"already recorded", "key=rem-1-1-2026-11-21-1", "wanted=sent"} {
+		if !strings.Contains(out, want) {
+			t.Errorf("log lacks %q: %s", want, out)
+		}
+	}
+	if len(f.store.remSent) != 1 || f.store.remSent[0].Outcome != "skipped" {
+		t.Fatalf("rows = %+v, want the existing row untouched", f.store.remSent)
 	}
 }
 
