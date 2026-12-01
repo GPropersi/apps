@@ -442,7 +442,8 @@ describe("session handling", () => {
     mount({ "GET /api/me": () => html(200), "GET /api/birthdays": () => html(200) });
     const alert = (await screen.findByText("Your sign-in has expired.")).closest(".alert") as HTMLElement;
     expect(alert).toHaveTextContent("Your birthday details are still here.");
-    expect(screen.getByRole("button", { name: "Reload" })).toHaveFocus();
+    // The banner text commits before App's focus effect runs (a passive effect, run in a later task), so wait for it.
+    await waitFor(() => expect(screen.getByRole("button", { name: "Reload" })).toHaveFocus());
     expect(nameInput()).toBeDisabled();
     expect(addButton()).toBeDisabled();
   });
