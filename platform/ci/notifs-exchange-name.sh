@@ -30,6 +30,14 @@ app="$1"
 [[ "$app" =~ ^[a-z][a-z0-9-]{1,30}$ ]] || { echo "notifs-exchange-name: refused app name" >&2; exit 1; }
 yaml="apps/$app/app.yaml"
 
+# The platform's own identity (apps_platform) has no app.yaml: the literal name `platform` is its stem and `Platform` its
+# display name. An app directory can never take that name (it would mint the platform's id), so refuse one.
+if [ "$app" = platform ]; then
+  [ ! -e "$yaml" ] || { echo "notifs-exchange-name: apps/platform exists; the name platform is reserved for the platform identity" >&2; exit 1; }
+  if [ "$mode" = stem ]; then printf 'platform\n'; else printf 'Platform\n'; fi
+  exit 0
+fi
+
 if [ "$mode" = stem ]; then
   stem="$(notifs_stem "$yaml")" || { echo "notifs-exchange-name: $yaml has no usable notifs_id" >&2; exit 1; }
   printf '%s\n' "$stem"

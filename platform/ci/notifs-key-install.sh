@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # notifs-key-install.sh: hand one app's freshly exchanged 4irl-notifs key to the host and check the receipt.
 #
-#   platform/ci/notifs-key-install.sh <app>
+#   platform/ci/notifs-key-install.sh <app>        (an app's key: `notifs-key <app>` on the host)
+#   platform/ci/notifs-key-install.sh platform     (the platform's key: `platform-notifs-key` on the host)
 #
 # Environment (never argv): NOTIFS_KEY, NOTIFS_ACCESS_CLIENT_ID, NOTIFS_ACCESS_CLIENT_SECRET, NOTIFS_BASE_URL,
 # DEPLOY_HOST (the tailnet name of the host) and DRY_RUN (`true` or `false`; anything else is refused).
@@ -13,10 +14,16 @@
 set -uo pipefail
 
 if [ "$#" -ne 1 ]; then
-  echo "usage: notifs-key-install.sh <app>" >&2
+  echo "usage: notifs-key-install.sh <app|platform>" >&2
   exit 2
 fi
 app="$1"
+# The platform target (no app argument on the host side): the restricted `platform-notifs-key` verb takes no arguments.
+if [ "$app" = platform ]; then
+  host_verb=(platform-notifs-key)
+else
+  host_verb=(notifs-key "$app")
+fi
 
 case "${DRY_RUN-}" in
   true)
@@ -41,7 +48,7 @@ fi
 
 local_hash="$(printf '%s' "$NOTIFS_KEY" | sha256sum | cut -d' ' -f1)"
 rc=0
-host_hash="$(printf '%s\n%s\n%s\n%s\n' "$NOTIFS_KEY" "$NOTIFS_ACCESS_CLIENT_ID" "$NOTIFS_ACCESS_CLIENT_SECRET" "$NOTIFS_BASE_URL" | tailscale ssh "deploy@${DEPLOY_HOST}" notifs-key "$app")" || rc=$?
+host_hash="$(printf '%s\n%s\n%s\n%s\n' "$NOTIFS_KEY" "$NOTIFS_ACCESS_CLIENT_ID" "$NOTIFS_ACCESS_CLIENT_SECRET" "$NOTIFS_BASE_URL" | tailscale ssh "deploy@${DEPLOY_HOST}" "${host_verb[@]}")" || rc=$?
 if [ "$rc" -ne 0 ]; then
   echo "notifs-key-install: the host refused the key for $app (rc=$rc); run the exchange again within 24 h" >&2
   exit 1

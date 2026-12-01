@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # notifs-resolve.sh: the apps notifs-exchange.yml fans out over, written as step outputs.
 #
-#   platform/ci/notifs-resolve.sh <app>      run from the repo root; <app> is one app name, or "" for every notifs app
+#   platform/ci/notifs-resolve.sh <app>      run from the repo root; <app> is one app name, "" for every notifs app, or
+#                                            `platform` for the platform's own identity (no app.yaml; apps=["platform"])
 #
 # Takes the registered apps (resolve-apps.sh dispatch: `all` for an empty input, else the named tracked app) and keeps
 # only those with `notifs: true` (notifs-apps.sh). Appends `apps=<json array>` and `has_apps=true|false` to the file
@@ -18,6 +19,14 @@ if [ "$#" -ne 1 ]; then
 fi
 app="$1"
 out="${GITHUB_OUTPUT:-/dev/stdout}"
+
+# The platform's own identity is not a registered app: the explicit input `platform` fans out to exactly that target.
+if [ "$app" = platform ]; then
+  echo 'apps=["platform"]' >> "$out"
+  echo "has_apps=true" >> "$out"
+  echo "resolve: exchanging the platform identity"
+  exit 0
+fi
 
 target="$app"
 [ -n "$target" ] || target=all

@@ -58,7 +58,7 @@ writes a sysctl drop-in file named `99-platform-redis` and sets the live value; 
 ## When to add PgBouncer
 
 Add a connection pooler (PgBouncer) at 15 apps (15 or more), or when `pg_conns` reaches 70% of `max_connections`, whichever comes
-first. The status page's Memory card shows the notice at the same trigger (page only, never a Discord alert), so the
+first. The status page's Memory card shows the notice at the same trigger (page only, never an alert), so the
 decision does not depend on anyone remembering this rule. Insertion is cheap: the `connection.env` host and port swap
 (see "Connection contract") points every app at the pooler without touching an app. Apps must follow the client
 rules before it goes in: no session `SET`, no advisory locks, no `LISTEN`/`NOTIFY`.
@@ -103,6 +103,17 @@ into place with the key last, and prints only `sha256(key)`. The write behaviour
 (not the reserved-names list, which a registered app already passed). A refusal writes nothing; a failure during the
 final rename phase names the failing file and may leave new credentials beside the old key, and the next successful
 run converges. Logs: start and end with rc and duration per phase, never the key or the credentials.
+
+### Platform key directory
+
+The platform's own hub identity (`apps_platform`, shared by the status alerter, the jobs runner and the nightly backup)
+has its own key set in `/var/lib/platform/notifs/` (owner deploy, group 64324, setgid `2750`; files `0640`, the same
+four names as above), created by `install-data.sh` and mounted read-only as a directory into the platform senders
+(never a single file: the installer replaces files by rename). `platform platform-notifs-key` (no arguments, the same 4
+stdin lines) runs `/opt/platform/data/platform-notifs-key.sh`, which has the same shape checks, lock (`platform-notifs.lock`),
+temp-file-then-rename writes with the key last and sha256-only output as `notifs-key.sh`, with no registry check, and
+never touches `/var/lib/platform/secrets/<app>/`. `install` and `verify` always check the directory (owner, group, mode)
+and check the four files only when present, so an empty directory is valid before the first exchange.
 
 ## Reserved key namespace
 

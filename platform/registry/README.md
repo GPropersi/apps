@@ -44,7 +44,7 @@ Unknown top-level keys, duplicate keys and wrong types are errors.
 Set the cap to about twice the app's peak working set. The status page shows only the current used figure and cap of
 each app, so note the highest used value you see over a week and double it. Below `16m` or above `512m` the
 validator already refuses. The page flags an app at 90% or more of its cap as near-cap (a note on the page only, never
-a Discord alert); when you see it, raise `memory_cap`.
+an alert); when you see it, raise `memory_cap`.
 
 <!-- limits-doc: AppNearCapPct=90 -->
 

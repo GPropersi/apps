@@ -42,7 +42,7 @@ export LC_ALL=C
 # sshd, useradd and friends live in /usr/sbin, which a non-root ssh user's PATH lacks
 export PATH="$PATH:/usr/sbin:/sbin"
 
-readonly INSTALLER_STAMP=03fb54c9a061817c
+readonly INSTALLER_STAMP=2cd584b310745fea
 readonly DEPLOY_USER="deploy"
 readonly DISPATCHER_PATH="/usr/local/bin/platform"
 readonly WRAPPER_PATH="/usr/local/bin/platform-login"
@@ -110,9 +110,9 @@ payload_platform_sh() {
 # a case allowlist. This script is the only guard for the deploy identity, so it fails closed:
 # anything not explicitly accepted is rejected.
 #
-# Exit codes: 0 accepted and done, 1 accepted but failed (the helper is not installed for deploy, rollback, new-db and
-# notifs-key; or `current` found an unreadable or malformed tag file), 2 rejected. deploy, rollback, new-db and
-# notifs-key (stdin: 4 key lines) hand over to their
+# Exit codes: 0 accepted and done, 1 accepted but failed (the helper is not installed for deploy, rollback, new-db,
+# notifs-key and platform-notifs-key; or `current` found an unreadable or malformed tag file), 2 rejected (including any
+# argument to platform-notifs-key). deploy, rollback, new-db, notifs-key and platform-notifs-key (stdin: 4 key lines) hand over to their
 # helper, whose exit code is the result. `current <app>` is the one read-only arm without a helper.
 # `stamps` (no arguments) prints the four installer stamps as `<name><TAB><value>` lines, exit 0.
 set -euo pipefail
@@ -126,6 +126,7 @@ readonly TAG_RE='^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$'
 # Installed by install-data.sh (a fixed path: the dispatcher takes no override, it is the deploy identity's only guard).
 readonly NEW_DB_HELPER='/opt/platform/data/new-db.sh'
 readonly NOTIFS_KEY_HELPER='/opt/platform/data/notifs-key.sh'
+readonly PLATFORM_NOTIFS_KEY_HELPER='/opt/platform/data/platform-notifs-key.sh'
 # Installed by install-deploy-user.sh (fixed paths, no override, for the same reason).
 readonly DEPLOY_HELPER='/opt/platform/deploy/deploy.sh'
 readonly DEPLOY_STATE_DIR='/var/lib/platform/deploy'
@@ -135,7 +136,7 @@ readonly STAMPS_OWNER_UID=0
 
 usage() {
   cat >&2 <<'EOF'
-usage: platform deploy <app> <tag> | rollback <app> | current <app> | new-db <app> | notifs-key <app> | ls | stamps
+usage: platform deploy <app> <tag> | rollback <app> | current <app> | new-db <app> | notifs-key <app> | platform-notifs-key | ls | stamps
 EOF
 }
 
@@ -329,6 +330,16 @@ case "$sub" in
     fi
     # Scrubbed environment (the helper honours NOTIFS_KEY_* test overrides); stdin (the 4 key lines) passes through.
     exec env -i "PATH=$PATH" "HOME=${HOME:-/}" LC_ALL=C "$NOTIFS_KEY_HELPER" "${words[1]}"
+    ;;
+  platform-notifs-key)
+    need_args 0
+    if [ ! -f "$PLATFORM_NOTIFS_KEY_HELPER" ] || [ ! -x "$PLATFORM_NOTIFS_KEY_HELPER" ]; then
+      logger -t platform "platform-notifs-key helper missing: $PLATFORM_NOTIFS_KEY_HELPER" || true
+      echo "platform: platform-notifs-key is not installed on this host: run \`make host-data HOST=<alias> ARGS=install\`" >&2
+      exit 1
+    fi
+    # Scrubbed environment (the helper honours PLATFORM_NOTIFS_* test overrides); stdin (the 4 key lines) passes through.
+    exec env -i "PATH=$PATH" "HOME=${HOME:-/}" LC_ALL=C "$PLATFORM_NOTIFS_KEY_HELPER"
     ;;
   ls)
     need_args 0

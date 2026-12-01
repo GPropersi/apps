@@ -9,6 +9,10 @@ name: Notifs exchange
 # `dry-run` runs only the exchange and prints the OIDC claims (workflow_ref, ref, environment) for the one-time approval;
 # it writes nothing. The deploy chain's rules apply (`make lint`, check-workflows.sh): main guard on the job that holds the
 # environment, values reach steps through env: only, a pinned SHA for every action. See apps/README.md, "Notifications".
+# Input `app` = `platform` exchanges the platform's own identity (apps_platform, shared by the status alerter, the jobs
+# runner and the backup) instead of an app: it also plans or applies platform/notifs/manifest.json (`platform-apply`) and
+# installs the key through the `platform-notifs-key` verb. The operator creates the hub destination first;
+# `platform-apply` is refused unless `destination-ready` is also set (the operator's confirmation that it exists).
 
 on:
   workflow_dispatch:
@@ -20,6 +24,16 @@ on:
         default: ""
       dry-run:
         description: "Exchange only: print the OIDC claims, write nothing"
+        type: boolean
+        required: false
+        default: false
+      platform-apply:
+        description: "Target `platform` only: apply the hub manifest (false: print the plan only; the key is minted either way)"
+        type: boolean
+        required: false
+        default: false
+      destination-ready:
+        description: "Target `platform` with platform-apply only: confirm the hub destination apps_platform_discord already exists with its real webhook"
         type: boolean
         required: false
         default: false
@@ -83,6 +97,18 @@ jobs:
             echo "notifs-exchange: the repository variable PLATFORM_DEPLOY_HOST is empty; set it before running" >&2
             exit 1
           fi
+      - name: Require the hub destination before a platform apply
+        env:
+          APP: ${{ matrix.app }}
+          PLATFORM_APPLY: ${{ inputs.platform-apply }}
+          DESTINATION_READY: ${{ inputs.destination-ready }}
+        run: |
+          # The apply sends an inert PLATFORM_DISCORD_WEBHOOK marker; if the destination did not exist yet it could be created
+          # with that marker as its webhook. Refuse unless the operator confirms the destination exists first.
+          if [ "$APP" = platform ] && [ "$PLATFORM_APPLY" = true ] && [ "$DESTINATION_READY" != true ]; then
+            echo "notifs-exchange: platform-apply needs destination-ready=true: create the hub destination apps_platform_discord (with its real webhook) first" >&2
+            exit 1
+          fi
       - name: Derive the registrar name
         id: name
         env:
@@ -109,9 +135,17 @@ jobs:
       # continue-on-error is not used: a failed exchange fails this job (and only this workflow).
       - name: Exchange the OIDC token for a key
         id: notifs
-        uses: 4IRL/4irl-notifs/.github/actions/notifs-app@9a8884da61998e672877ec6f9b42d05eaed0d1f3 # 4irl-notifs main @ 9a8884d (first pin with the display_name input)
+        uses: 4IRL/4irl-notifs/.github/actions/notifs-app@53d5a76e4176be7073c7a2c04d5611e9bb45c278 # 4irl-notifs main @ 53d5a76 (display_name and manifest apply)
+        env:
+          # The platform manifest declares the destination's webhook as an {env: NAME} reference and the apply step refuses an
+          # empty value. This is an inert marker, never the webhook: the operator creates the destination (and enters the
+          # webhook through the hub's secret path) before the first platform exchange, and an existing destination's secret
+          # is never re-sent (no --resend-secrets), so the marker is never stored.
+          PLATFORM_DISCORD_WEBHOOK: not-the-webhook-the-hub-holds-it
         with:
           name: ${{ steps.name.outputs.name }}
+          manifest: ${{ matrix.app == 'platform' && 'platform/notifs/manifest.json' || '' }}
+          apply: ${{ inputs.platform-apply && 'true' || 'false' }}
           display_name: ${{ steps.name.outputs.display }}
           delivery_url: ${{ vars.NOTIFS_DELIVERY_URL }}
           access_client_id: ${{ secrets.NOTIFS_ACCESS_CLIENT_ID }}

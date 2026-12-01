@@ -60,4 +60,5 @@ platform/lint/**	lint,ci,scaffold,templates
 platform/scaffold/**	scaffold,templates,lint
 templates/**	scaffold,templates,lint,registry
 platform/ci/**	ci
+platform/notifs/**	ci,lint
 **	all

@@ -60,6 +60,15 @@ mkapp stem-app 'schema_version: 1\nname: stem-app\nnotifs: true\nnotifs_id: q7x2
 mkapp no-id 'schema_version: 1\nname: no-id\nnotifs: true\n'
 mkapp bad-id 'schema_version: 1\nname: bad-id\nnotifs_id: Bad-Id\n'
 in_repo_name() { ( cd "$repo" || exit 99; "$name_sh" "$@" ); }
+run_cmd in_repo_name platform
+expect_rc "name: the platform identity needs no app.yaml" 0
+expect_eq "name: the platform stem" "$out" "platform"
+run_cmd in_repo_name --display-name platform
+expect_eq "display: the platform display name" "$out" "Platform"
+mkapp platform 'schema_version: 1\nname: platform\nnotifs_id: q7x2k9m3ac\n'
+run_cmd in_repo_name platform
+expect_rc "name: an apps/platform directory is refused (reserved)" 1
+rm -rf "$repo/apps/platform"
 run_cmd in_repo_name stem-app
 expect_rc "name: simple" 0
 expect_eq "name: the stem, not the name" "$out" "q7x2k9m3ab"
@@ -93,6 +102,13 @@ expect_rc "display: usage" 2
 wf="$here/../../.github/workflows/notifs-exchange.yml"
 expect_eq "workflow: the action's name input is the stem output" "$(grep -c 'name: \${{ steps.name.outputs.name }}' "$wf")" "1"
 expect_eq "workflow: the action's display_name input is the display output" "$(grep -c 'display_name: \${{ steps.name.outputs.display }}' "$wf")" "1"
+expect_eq "workflow: the platform manifest path is passed for the platform target only" "$(grep -c "manifest: \${{ matrix.app == 'platform' && 'platform/notifs/manifest.json' || '' }}" "$wf")" "1"
+expect_eq "workflow: the apply input follows platform-apply" "$(grep -c "apply: \${{ inputs.platform-apply && 'true' || 'false' }}" "$wf")" "1"
+expect_eq "workflow: the action is pinned to the Step 1 SHA" "$(grep -c 'notifs-app@53d5a76e4176be7073c7a2c04d5611e9bb45c278' "$wf")" "1"
+expect_eq "workflow: the webhook env is an inert marker, not a secret" "$(grep -c 'PLATFORM_DISCORD_WEBHOOK: not-the-webhook' "$wf")" "1"
+expect_eq "workflow: a platform apply is gated on destination-ready" "$(grep -c 'DESTINATION_READY: \${{ inputs.destination-ready }}' "$wf")" "1"
+expect_eq "workflow: the destination preflight runs before the exchange" "$(awk '/Require the hub destination/{p=NR} /id: notifs/{e=NR} END{print (p>0 && p<e) ? "ok" : "bad"}' "$wf")" "ok"
+expect_eq "workflow: still manual-only" "$(grep -cE '^  (push|pull_request|schedule|pull_request_target):' "$wf")" "0"
 
 # the claims
 claims_sh="$here/oidc-claims.sh"
