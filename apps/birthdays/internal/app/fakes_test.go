@@ -144,7 +144,7 @@ func (s *fakeStore) InTx(_ context.Context, fn func(db.Querier) error) error {
 		failListKindRoutes:  s.failListKindRoutes, failUpsertDateRoute: s.failUpsertDateRoute,
 		failDeleteDateRoute: s.failDeleteDateRoute, failListDateRoutes: s.failListDateRoutes,
 		failCountDests: s.failCountDests, failListOwnTopics: s.failListOwnTopics,
-			failListReminderRules: s.failListReminderRules, inTx: true, rereadGone: s.rereadGone}
+		failListReminderRules: s.failListReminderRules, inTx: true, rereadGone: s.rereadGone}
 	s.logCall("tx-begin")
 	defer s.logCall("tx-end")
 	for k, v := range s.users {
