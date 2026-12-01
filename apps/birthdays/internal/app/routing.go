@@ -13,8 +13,9 @@ import (
 	"github.com/gpropersi/apps/apps/birthdays/internal/app/db"
 )
 
-// The stored routing rules: where a viewer wants each kind's (or one date's) reminders to go. Nothing on the send path
-// reads them yet (jobs.go is untouched), so a rule changes no send.
+// The stored routing rules: where a viewer wants each kind's (or one date's) reminders to go. SendReminder (jobs.go)
+// reads them through ListReminderRules and plans each envelope in route.go: date rule, else the kind rule for the
+// viewer-effective kind, else the default.
 
 // ruleBody is a validated rule body: ntfy is off, main or own; ids are distinct and ascending.
 type ruleBody struct {

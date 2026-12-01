@@ -238,33 +238,42 @@ func (j *Jobs) SendReminder(ctx context.Context, req platform.JobRequest) error 
 		return j.record(ctx, req, p, occ, "skipped", "date_changed", logf)
 	}
 
+	rules, err := j.Store.ListReminderRules(ctx, db.ListReminderRulesParams{UserID: p.UserID, BirthdayID: p.BirthdayID, KindID: rc.KindID})
+	if err != nil {
+		return fmt.Errorf("list reminder rules: %w", err)
+	}
+	rt := resolveReminderRoute(rules)
+	baseLogf := logf
+	logf = func(outcome string, attrs ...any) {
+		baseLogf(outcome, append(attrs, "rule", rt.Source, "ntfy", rt.Ntfy)...)
+	}
+	switch rt.Ntfy {
+	case "off", "main", "own":
+	default:
+		// Impossible under the DB CHECK; planEnvelope fails closed to no_route. Keep this list equal to planEnvelope's modes.
+		log.Error("send-reminder: unknown ntfy mode", "key", key, "rule", rt.Source, "ntfy", rt.Ntfy)
+	}
 	dests, err := j.Store.ListDestinations(ctx, p.UserID)
 	if err != nil {
 		return fmt.Errorf("list destinations: %w", err)
 	}
-	var personal []int64
-	var localByNotifs = map[int64]int64{}
-	kindByNotifs := map[int64]string{}
-	for _, d := range dests {
-		if !d.Stale {
-			personal = append(personal, d.NotifsID)
-			localByNotifs[d.NotifsID] = d.ID
-			kindByNotifs[d.NotifsID] = d.Kind
-		}
-	}
 	hasNtfy := rc.NtfyUserID.Valid && rc.NtfyUserID.String != ""
-	if !hasNtfy && len(personal) == 0 {
+	ids, localByNotifs, kindByNotifs := routeTargets(rt, dests)
+	env, skip := planEnvelope(rt, rc.KindID, ids, hasNtfy)
+	if skip == "nowhere_to_send" {
 		logf("nowhere_to_send")
 		return nil
+	}
+	if skip != "" {
+		return j.record(ctx, req, p, occ, "skipped", skip, logf)
 	}
 
 	days := DaysUntil(today, occ)
 	title, body := reminderWording(rc.Name, rc.KindID, rc.KindName, reminderCount(yearPtr(rc.Year), rc.Yearly, occ), occ, days)
-	send := func(ids []int64) error {
-		m := platform.Message{Channel: "all", IdempotencyKey: key, Recipient: rc.Email, Title: title, Body: body,
-			Via: viaOf(hasNtfy, len(ids) > 0)}
-		if len(ids) > 0 {
-			m.PersonalDestinationIDs = ids
+	send := func(e envelope) error {
+		m := platform.Message{Channel: e.Channel, IdempotencyKey: key, Recipient: rc.Email, Title: title, Body: body, Via: e.Via}
+		if len(e.IDs) > 0 {
+			m.PersonalDestinationIDs = e.IDs
 		}
 		_, err := j.Notifs.Send(ctx, m)
 		return err
@@ -274,7 +283,7 @@ func (j *Jobs) SendReminder(ctx context.Context, req platform.JobRequest) error 
 		return j.record(ctx, req, p, occ, "failed", "status_"+strconv.Itoa(platform.NotifsStatus(err)), logf)
 	}
 
-	err = send(personal)
+	err = send(env)
 	if err == nil {
 		return j.record(ctx, req, p, occ, "sent", "", logf)
 	}
@@ -284,14 +293,14 @@ func (j *Jobs) SendReminder(ctx context.Context, req platform.JobRequest) error 
 			logf("error", "step", "ensure_publisher", "status", platform.NotifsStatus(perr))
 			return perr
 		}
-		err = send(personal)
+		err = send(env)
 		if err == nil {
 			return j.record(ctx, req, p, occ, "sent", "", logf)
 		}
 		if platform.IsNotifsMsg(err, platform.MsgNoPersonalDst) {
 			// Call four is the lookup; no retry after a mint. Settle the staling, then error for the runner's retry.
-			if len(personal) > 0 {
-				if _, lerr := j.staleUndeliverable(ctx, rc.Email, p.UserID, personal, localByNotifs); lerr != nil {
+			if len(env.IDs) > 0 {
+				if _, lerr := j.staleUndeliverable(ctx, rc.Email, p.UserID, env.IDs, localByNotifs); lerr != nil {
 					return lerr
 				}
 			}
@@ -300,24 +309,29 @@ func (j *Jobs) SendReminder(ctx context.Context, req platform.JobRequest) error 
 		}
 		return j.classify(err, failed, logf)
 	case platform.IsNotifsMsg(err, platform.MsgNoPersonalDst):
-		if len(personal) == 0 {
+		if len(env.IDs) == 0 {
 			return failed(err) // nothing of ours to stale, the 422 is unexplained
 		}
-		res, lerr := j.staleUndeliverable(ctx, rc.Email, p.UserID, personal, localByNotifs)
+		res, lerr := j.staleUndeliverable(ctx, rc.Email, p.UserID, env.IDs, localByNotifs)
 		if lerr != nil {
 			return lerr
 		}
 		if len(res.Removed)+len(res.Staled) == 0 {
 			return failed(err) // the 422 is unexplained
 		}
-		if len(res.Survivors) == 0 && !hasNtfy {
+		// Re-plan from the same rule with the survivors.
+		env, skip = planEnvelope(rt, rc.KindID, res.Survivors, hasNtfy)
+		if skip == "nowhere_to_send" {
 			logf("nowhere_to_send", "removed", len(res.Removed), "staled", len(res.Staled))
 			return nil
 		}
-		if len(res.Survivors) == 0 {
+		if skip != "" {
+			return j.record(ctx, req, p, occ, "skipped", skip, logf)
+		}
+		if len(res.Survivors) == 0 && env.Via == "ntfy" {
 			body += "\n" + fallbackWarning(res.Removed, res.Staled, kindByNotifs)
 		}
-		err = send(res.Survivors)
+		err = send(env)
 		switch {
 		case err == nil:
 			return j.record(ctx, req, p, occ, "sent", "", logf)
@@ -342,17 +356,6 @@ func (j *Jobs) classify(err error, failed func(error) error, logf func(string, .
 	}
 	logf("error", "status", platform.NotifsStatus(err))
 	return err
-}
-
-func viaOf(ntfy, personal bool) string {
-	switch {
-	case ntfy && personal:
-		return "both"
-	case personal:
-		return "personal"
-	default:
-		return "ntfy"
-	}
 }
 
 // ordinal is the English ordinal of n (1st, 2nd, 3rd, 4th, 11th-13th, 21st, 101st, 111th).
