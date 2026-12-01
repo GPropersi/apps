@@ -16,7 +16,8 @@
 #   the `deploy` group (install-deploy-user.sh creates it): the dynamic/ directory is root:deploy 1775 so the deploy user
 #   can write its own app-<app>.yml route files but cannot replace or delete root's dynamic.yml
 #   a group with gid 64321 that has no members, is no account's primary group and is not the Docker socket's group
-#   (the supervisor connectors get that gid through group_add in compose.yaml and so can read the token; nobody else can)
+#   (the supervisor connectors get that gid through group_add in compose.yaml and so can read the token; nobody else
+#   can)
 # Traefik has no Docker provider and no Docker socket: routes come only from files in the dynamic/ directory. The
 # Docker socket's group id is still read with stat (never a docker call), only to refuse a token group that equals it.
 #
@@ -37,8 +38,8 @@
 #   install   checks every precondition first (token file, domain, token group) and runs no docker
 #             command until they all pass; then places the files root-owned under /opt/platform/ingress, removes the
 #             retired ingress-proxy network and docker-gid.env if present, creates the network, brings the stack up
-#             (--remove-orphans drops a live socket-proxy container and any retired `cloudflared` connector container) and waits (bounded) for every container to be
-#             healthy. Idempotent: a second run with unchanged inputs reports "already:" for every item and makes no
+#             (--remove-orphans drops a live socket-proxy container and any retired `cloudflared` connector
+#             container) and waits (bounded) for every container to be healthy. Idempotent: a second run with unchanged inputs reports "already:" for every item and makes no
 #             mutating docker call.
 #   status    report every check (PASS/FAIL), exit 0
 #   verify    the same checks, exit 1 on any FAIL
@@ -74,7 +75,7 @@ export LC_ALL=C
 # groupadd, getent and friends live in /usr/sbin, which a non-root ssh user's PATH lacks
 export PATH="$PATH:/usr/sbin:/sbin"
 
-readonly INSTALLER_STAMP=bc70dea38250f732
+readonly INSTALLER_STAMP=9e007d6438fe5796
 # The dedicated token group. Fixed, chosen without knowledge of the host's group database; it must equal the numeric
 # group_add of the supervisor connectors in compose.yaml (the test suite compares the two).
 readonly TOKEN_GID=64321
@@ -163,7 +164,8 @@ payload_compose_yaml() {
 # cloudflared.
 #
 # Connectors: `cloudflared-blue` and `cloudflared-green` are the permanent overlap pair (self-updating supervisor
-# image); only one runs outside an overlap. Every command names its service (never a bare `up`); see the ingress README runbook.
+# image); only one runs outside an overlap. Every command names its service (never a bare `up`); see the ingress README
+# runbook.
 #
 # Rules this file keeps (platform/ingress/test_ingress_stack.sh enforces them):
 # - It stays inside a small YAML subset (block style only) so the tests can read it without a YAML library.

@@ -394,7 +394,8 @@ ins() { run_cmd "$script" "$@"; }
 # up_words: the service words of every logged `compose up -d --remove-orphans` call, one call per line.
 up_words() { sed -n 's/^docker .* up -d --remove-orphans\(.*\)$/\1/p' "$CALL_LOG" | sed 's/^ *//'; }
 
-# expect_up_names <label> <name>...: exactly one up call, whose service words (whole words) are exactly <name>... in order. A bare up (no service words) fails.
+# expect_up_names <label> <name>...: exactly one up call, whose service words (whole words) are exactly <name>... in
+# order. A bare up (no service words) fails.
 expect_up_names() {
   local label="$1" want got n
   shift
@@ -985,7 +986,7 @@ vcase "a payload file is missing" v_missing_file "down-page index.html missing"
 vcase "the compose project cannot be read" v_ps_fail "cannot read the state of the compose project"
 vcase "the token file mode drifted" v_token_perm "token file: token file uid:gid/mode is '0:64321 600'"
 
-# ---- the connector model: active, idle, legacy, overlap ----
+# ---- the connector model: active, idle, overlap ----
 
 # mkps <svc|state|health>...: the ps fixture is the two healthy base services plus these connector rows, and the stack
 # counts as already created (the stub's ps returns nothing until stack_up exists).
@@ -998,7 +999,7 @@ mkps() {
 v_blue_unhealthy() { mkps "cloudflared-blue|running|unhealthy"; }
 v_unknown_service() { mkps "cloudflared-blue|running|healthy" "cloudflared-purple|running|healthy"; }
 v_token_green() { mkps "cloudflared-blue|running|healthy" "cloudflared-green|exited|"; printf '["TUNNEL_TOKEN=%s"] ["tunnel"]\n' "$TOKEN" > "$STATE/envcmd_$GR"; }
-v_token_exited_blue() { mkps "cloudflared-green|running|healthy" "cloudflared-blue|exited|";printf '["TUNNEL_TOKEN=%s"] ["tunnel"]\n' "$TOKEN" > "$STATE/envcmd_$CF"; }
+v_token_exited_blue() { mkps "cloudflared-green|running|healthy" "cloudflared-blue|exited|"; printf '["TUNNEL_TOKEN=%s"] ["tunnel"]\n' "$TOKEN" > "$STATE/envcmd_$CF"; }
 v_overlap_status() { mkps "cloudflared-blue|running|healthy" "cloudflared-green|running|healthy"; }
 vcase "(f) blue is running but unhealthy" v_blue_unhealthy "FAIL: $CF is unhealthy"
 vcase "(f) an unhealthy only connector leaves no healthy one" v_blue_unhealthy "FAIL: no running connector"

@@ -8,7 +8,8 @@
 # cloudflared.
 #
 # Connectors: `cloudflared-blue` and `cloudflared-green` are the permanent overlap pair (self-updating supervisor
-# image); only one runs outside an overlap. Every command names its service (never a bare `up`); see the ingress README runbook.
+# image); only one runs outside an overlap. Every command names its service (never a bare `up`); see the ingress README
+# runbook.
 #
 # Rules this file keeps (platform/ingress/test_ingress_stack.sh enforces them):
 # - It stays inside a small YAML subset (block style only) so the tests can read it without a YAML library.
