@@ -643,6 +643,8 @@ expect_eq "UpdateOwnedBirthday with yearly true and no year succeeds" "$(dbq "SE
 # The reminder queries carry the flag the scan and the send path read.
 oo2_id="$(dbq "$(gen_query insertBirthday "$owner_id" "'OO rem'" 6 4 2030 NULL false)" | head -n 1 | cut -d '|' -f 1)"
 dbq "INSERT INTO reminder_settings (birthday_id, user_id, offsets) VALUES ($oo2_id, $owner_id, '{1}')" > /dev/null
+# The pre-filter keeps a candidate only when its viewer can receive something: the owner needs an ntfy id here.
+dbq "UPDATE users SET ntfy_user_id = 'nu-owner' WHERE id = $owner_id" > /dev/null
 expect_eq "ListReminderCandidates carries year and yearly = f for a one-off" "$(dbq "$(gen_query listReminderCandidates)" | grep "^$oo2_id|")" "$oo2_id|$owner_id|{1}|6|4|2030|f"
 expect_eq "GetReminderContext carries year and yearly = f for a one-off" "$(dbq "$(gen_query getReminderContext "$owner_id" "$oo2_id")" | cut -d '|' -f 1-5)" "OO rem|6|4|2030|f"
 expect_eq "GetReminderContext carries the Birthday kind id and name by default" "$(dbq "$(gen_query getReminderContext "$owner_id" "$oo2_id")" | cut -d '|' -f 6-7)" "1|Birthday"
@@ -652,6 +654,63 @@ expect_eq "GetReminderContext carries a custom kind's id and name" "$(dbq "$(gen
 dbq "DELETE FROM birthdays WHERE id = $oo2_id" > /dev/null # later cascade counts expect the earlier fixtures only
 dbq "DELETE FROM birthdays WHERE name IN ('OO', 'OO q') OR id = ${oo_old%|*}" > /dev/null
 dbq "DELETE FROM kinds WHERE id = $rk_kind" > /dev/null
+dbq "UPDATE users SET ntfy_user_id = NULL WHERE id = $owner_id" > /dev/null
+
+# ListReminderCandidates pre-filter: a viewer stays only with a non-stale destination, a non-empty ntfy id, a date rule for that birthday or a kind
+# rule for that candidate's viewer-effective kind (same CASE as GetViewerBirthday); a rule for anything else never keeps it.
+pf_u="$(dbq "INSERT INTO users (email) VALUES ('pf@example.test') RETURNING id" | head -n 1)"
+pf_b="$(dbq "$(gen_query insertBirthday "$owner_id" "'PF one'" 6 5 2030 NULL false)" | head -n 1 | cut -d '|' -f 1)"
+pf_b2="$(dbq "$(gen_query insertBirthday "$owner_id" "'PF two'" 6 6 2030 NULL false)" | head -n 1 | cut -d '|' -f 1)"
+dbq "INSERT INTO birthday_shares (birthday_id, email) VALUES ($pf_b, 'pf@example.test')" > /dev/null
+dbq "INSERT INTO reminder_settings (birthday_id, user_id, offsets) VALUES ($pf_b, $pf_u, '{1}')" > /dev/null
+pf_in() { dbq "$(gen_query listReminderCandidates)" | grep -c "^$pf_b|$pf_u|"; }
+pf_reset() {
+  dbq "DELETE FROM destinations WHERE user_id = $pf_u; DELETE FROM kind_routes WHERE user_id = $pf_u; DELETE FROM date_routes WHERE user_id = $pf_u; DELETE FROM kind_overrides WHERE user_id = $pf_u; UPDATE users SET ntfy_user_id = NULL WHERE id = $pf_u; UPDATE birthdays SET kind_id = 1 WHERE id = $pf_b; DELETE FROM kinds WHERE name IN ('pf gym', 'PF GYM')" > /dev/null
+}
+pf_reset
+expect_eq "pre-filter: a viewer with no destination, ntfy id or rule is excluded" "$(pf_in)" 0
+dbq "INSERT INTO destinations (user_id, notifs_id, kind, label, hint, stale) VALUES ($pf_u, 951, 'discord', 'pf', 'abc', true)" > /dev/null
+expect_eq "pre-filter: a stale-only destination is excluded" "$(pf_in)" 0
+dbq "UPDATE destinations SET stale = false WHERE user_id = $pf_u" > /dev/null
+expect_eq "pre-filter: a non-stale destination keeps the viewer" "$(pf_in)" 1
+pf_reset
+dbq "UPDATE users SET ntfy_user_id = '' WHERE id = $pf_u" > /dev/null
+expect_eq "pre-filter: an empty-string ntfy id is excluded" "$(pf_in)" 0
+dbq "UPDATE users SET ntfy_user_id = 'nu-pf' WHERE id = $pf_u" > /dev/null
+expect_eq "pre-filter: an ntfy id keeps the viewer" "$(pf_in)" 1
+pf_reset
+dbq "INSERT INTO date_routes (user_id, birthday_id, ntfy, destination_ids) VALUES ($pf_u, $pf_b2, 'off', '{}')" > /dev/null
+expect_eq "pre-filter: a date rule for a different birthday is excluded" "$(pf_in)" 0
+dbq "INSERT INTO date_routes (user_id, birthday_id, ntfy, destination_ids) VALUES ($pf_u, $pf_b, 'off', '{}')" > /dev/null
+expect_eq "pre-filter: a date rule for this birthday keeps the viewer" "$(pf_in)" 1
+pf_reset
+dbq "INSERT INTO kind_routes (user_id, kind_id, ntfy, destination_ids) VALUES ($pf_u, 2, 'off', '{}'), ($pf_u, 3, 'off', '{}')" > /dev/null
+expect_eq "pre-filter: a rule for another kind (and an Other kinds rule on a Birthday) is excluded" "$(pf_in)" 0
+dbq "INSERT INTO kind_routes (user_id, kind_id, ntfy, destination_ids) VALUES ($pf_u, 1, 'own', '{}')" > /dev/null
+expect_eq "pre-filter: a rule for this date's viewer-effective kind keeps the viewer" "$(pf_in)" 1
+pf_reset
+dbq "INSERT INTO kind_overrides (user_id, birthday_id, kind_id) VALUES ($pf_u, $pf_b, 2)" > /dev/null
+dbq "INSERT INTO kind_routes (user_id, kind_id, ntfy, destination_ids) VALUES ($pf_u, 1, 'off', '{}')" > /dev/null
+expect_eq "pre-filter: after a re-file the owner's stored kind rule is excluded" "$(pf_in)" 0
+dbq "INSERT INTO kind_routes (user_id, kind_id, ntfy, destination_ids) VALUES ($pf_u, 2, 'off', '{}')" > /dev/null
+expect_eq "pre-filter: after a re-file the re-filed kind's rule keeps the viewer" "$(pf_in)" 1
+pf_reset
+pf_ok="$(dbq "INSERT INTO kinds (user_id, name) VALUES ($owner_id, 'pf gym') RETURNING id" | head -n 1)"
+pf_vk="$(dbq "INSERT INTO kinds (user_id, name) VALUES ($pf_u, 'PF GYM') RETURNING id" | head -n 1)"
+dbq "UPDATE birthdays SET kind_id = $pf_ok WHERE id = $pf_b" > /dev/null
+dbq "INSERT INTO kind_routes (user_id, kind_id, ntfy, destination_ids) VALUES ($pf_u, $pf_ok, 'off', '{}')" > /dev/null
+expect_eq "pre-filter: after a name-match the owner's custom kind rule is excluded" "$(pf_in)" 0
+dbq "INSERT INTO kind_routes (user_id, kind_id, ntfy, destination_ids) VALUES ($pf_u, $pf_vk, 'off', '{}')" > /dev/null
+expect_eq "pre-filter: after a name-match the viewer's own same-name kind rule keeps the viewer" "$(pf_in)" 1
+dbq "DELETE FROM kind_routes WHERE user_id = $pf_u AND kind_id = $pf_vk" > /dev/null
+dbq "DELETE FROM kinds WHERE id = $pf_vk" > /dev/null
+expect_eq "pre-filter: with no name-match the owner's custom kind rule is still excluded" "$(pf_in)" 0
+dbq "INSERT INTO kind_routes (user_id, kind_id, ntfy, destination_ids) VALUES ($pf_u, 3, 'off', '{}')" > /dev/null
+expect_eq "pre-filter: with no name-match the Other kinds rule keeps the viewer" "$(pf_in)" 1
+pf_reset
+dbq "DELETE FROM users WHERE id = $pf_u" > /dev/null # cascades the viewer's settings and rules
+dbq "DELETE FROM birthdays WHERE id IN ($pf_b, $pf_b2)" > /dev/null
+dbq "DELETE FROM kinds WHERE id = $pf_ok" > /dev/null
 
 # Cascades. Deleting a user removes what hangs off the user FK (their settings, gifts, destinations, sent records) while
 # the birthday they were shared on survives; deleting a birthday removes its shares, settings, gifts and sent records.

@@ -74,6 +74,9 @@ type Querier interface {
 	// ---------------------------------------------------------------- shares (owner-scoped, except the recipient's own removal)
 	ListOwnedShares(ctx context.Context, arg ListOwnedSharesParams) ([]string, error)
 	// Every reminder setting with the birthday's date; the scan applies the date rules in Go.
+	// Pre-filter: keep a viewer only when they can receive something (a non-stale destination or an ntfy id) or hold a
+	// rule that applies to this very date (its date rule, or the kind rule for the viewer-effective kind; same CASE as
+	// GetViewerBirthday).
 	ListReminderCandidates(ctx context.Context) ([]ListReminderCandidatesRow, error)
 	// The rules that could apply to one reminder: the viewer's date rule for the birthday and their kind rule for the
 	// viewer-effective kind (at most one of each).

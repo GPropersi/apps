@@ -1128,6 +1128,19 @@ const listReminderCandidates = `-- name: ListReminderCandidates :many
 SELECT rs.birthday_id, rs.user_id, rs.offsets, b.month, b.day, b.year, b.yearly
 FROM reminder_settings rs
 JOIN birthdays b ON b.id = rs.birthday_id
+JOIN users u ON u.id = rs.user_id
+JOIN kinds sk ON sk.id = b.kind_id
+LEFT JOIN kinds vk ON vk.user_id = rs.user_id AND lower(vk.name) = lower(sk.name)
+                  AND sk.user_id IS NOT NULL AND b.owner_id <> rs.user_id
+LEFT JOIN kind_overrides ko ON ko.birthday_id = b.id AND ko.user_id = rs.user_id
+WHERE EXISTS (SELECT 1 FROM destinations d WHERE d.user_id = rs.user_id AND NOT d.stale)
+   OR COALESCE(u.ntfy_user_id, '') <> ''
+   OR EXISTS (SELECT 1 FROM date_routes dr WHERE dr.user_id = rs.user_id AND dr.birthday_id = rs.birthday_id)
+   OR EXISTS (SELECT 1 FROM kind_routes kr WHERE kr.user_id = rs.user_id
+              AND kr.kind_id = CASE WHEN b.owner_id = rs.user_id THEN sk.id
+                                    WHEN ko.kind_id IS NOT NULL THEN ko.kind_id
+                                    WHEN sk.user_id IS NULL THEN sk.id
+                                    WHEN vk.id IS NOT NULL THEN vk.id ELSE 3 END)
 ORDER BY rs.birthday_id, rs.user_id
 `
 
@@ -1142,6 +1155,9 @@ type ListReminderCandidatesRow struct {
 }
 
 // Every reminder setting with the birthday's date; the scan applies the date rules in Go.
+// Pre-filter: keep a viewer only when they can receive something (a non-stale destination or an ntfy id) or hold a
+// rule that applies to this very date (its date rule, or the kind rule for the viewer-effective kind; same CASE as
+// GetViewerBirthday).
 func (q *Queries) ListReminderCandidates(ctx context.Context) ([]ListReminderCandidatesRow, error) {
 	rows, err := q.db.Query(ctx, listReminderCandidates)
 	if err != nil {

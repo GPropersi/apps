@@ -98,7 +98,8 @@ type scanFx struct {
 func newScanFx(t *testing.T, y int, m time.Month, d, h int) *scanFx {
 	t.Helper()
 	store := newFakeStore()
-	store.users["sam@example.test"] = db.User{ID: 1, Email: "sam@example.test"}
+	// The scan pre-filter drops a viewer who can receive nothing, so the fixture user needs an ntfy id.
+	store.users["sam@example.test"] = db.User{ID: 1, Email: "sam@example.test", NtfyUserID: pgtype.Text{String: "nu1", Valid: true}}
 	f := &scanFx{store: store, q: &fakeQueue{}, n: &fakeSender{}}
 	f.j = newJobs(store)
 	f.j.Queue, f.j.Notifs, f.j.Now = f.q, f.n, laClock(t, y, m, d, h)
