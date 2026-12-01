@@ -11,18 +11,17 @@
 # Host-side inputs (you create them; the installer never writes a secret):
 #   /etc/platform/ingress.env     PLATFORM_DOMAIN=<domain> (make host-ingress)
 #   /etc/platform/access.env      ACCESS_TEAM_DOMAIN= and ACCESS_AUD= (make host-access-env)
-#   /etc/platform/jobs.env        root:64324 0640, DISCORD_WEBHOOK=https://... (make host-jobs). It only seeds
-#                                 /etc/platform/status.env when that file is absent; an existing status.env is kept.
+#   /var/lib/platform/notifs      the hub key directory, deploy:64324 2750 (make host-data); the four key files are written
+#                                 by the notifs exchange. An empty directory is fine: the alerter logs "no key" and sends
+#                                 nothing until the key arrives.
 #   the `platform` network, the ingress stack (the dynamic/ directory), /var/lib/platform/jobs-status and
 #   /var/lib/platform/backup-status (make host-jobs, make host-backup)
 # The installer itself creates (as root, explicit owners and modes, never relying on umask):
 #   /opt/platform/status                      root:root 0755: collect.sh 0755, compose.yaml 0644, inputs.sha256 0600
 #   /var/lib/platform/status                  root:root 0755 (the collector's snapshots)
 #   /var/lib/platform/status-state            65532:65532 0755 (the alerter's alerts.tsv)
-#   /etc/platform/status.env                  root:64324 0640 (seeded from jobs.env when absent; value never printed)
 #   /etc/platform/status-page/                root:root 0755, holding access.env root:65532 0640 (a copy of access.env)
-#   /etc/platform/status-alerter/             root:root 0755, holding status.env root:64324 0640 (a copy of status.env)
-#   the two directories (not single files) are what the containers mount, because the installer replaces the copies by
+#   the directories (not single files) are what the containers mount, because the installer replaces the copies by
 #   temp file + rename and a single-file bind mount would keep the old inode.
 #   /etc/systemd/system/platform-status-collect.service and .timer (0644), then daemon-reload and `enable --now` of the timer
 #
@@ -70,7 +69,7 @@ if [ "${INSTALL_STATUS_TESTING:-}" != "1" ]; then
 fi
 
 # shellcheck disable=SC2034 # maintained by make embed; this installer writes no stamp file (see the header)
-readonly INSTALLER_STAMP=f9490581469e31dd
+readonly INSTALLER_STAMP=f4afd0797635146c
 readonly JOBS_GID=64324
 readonly PAGE_UID=65532
 readonly PROJECT="platform-status"
@@ -93,10 +92,9 @@ BACKUP_STATUS_DIR="$VAR_DIR/backup-status"
 JOBS_STATUS_DIR="$VAR_DIR/jobs-status"
 ETC_DIR="$ROOT/etc/platform"
 PAGE_DIR="$ETC_DIR/status-page"
-ALERT_DIR="$ETC_DIR/status-alerter"
+NOTIFS_DIR="$VAR_DIR/notifs"
+readonly NOTIFS_KEY_FILES="notifs-key notifs-access-client-id notifs-access-client-secret notifs-base-url"
 ACCESS_SRC="$ETC_DIR/access.env"
-JOBS_ENV="$ETC_DIR/jobs.env"
-STATUS_ENV="$ETC_DIR/status.env"
 INGRESS_ENV="$ETC_DIR/ingress.env"
 DYNAMIC_DIR="$ROOT/opt/platform/ingress/dynamic"
 ROUTE_FILE="$DYNAMIC_DIR/status.yml"
@@ -123,7 +121,6 @@ TMP=""
 STATUS_TAG=""
 DOMAIN=""
 ACCESS_HASH=""
-STATUS_ENV_HASH=""
 
 info() { printf '%s\n' "$1"; }
 err() { printf '%s\n' "$1" >&2; }
@@ -211,7 +208,7 @@ ENV GOTOOLCHAIN=local
 WORKDIR /src
 COPY go.mod go.sum ./
 RUN go mod download
-COPY alert.go alerter.go alertstate.go discord.go health.go limits.go main.go model.go parse.go server.go view.go ./
+COPY alert.go alerter.go alertstate.go hub.go health.go limits.go main.go model.go parse.go server.go view.go ./
 COPY internal/platform/access.go internal/platform/support.go ./internal/platform/
 COPY templates/page.html ./templates/
 COPY static/status.css static/status.js ./static/
@@ -290,7 +287,8 @@ type Alert struct {
 	Rule     string // rule key, or "app"
 	Key      string // the app name for per-app rules, else the rule key
 	Recovery bool
-	Message  string // already prefixed with "platform-status: "
+	Message  string    // already prefixed with "platform-status: "
+	At       time.Time // the tick's now (the state-change time), set by the alerter before sending; the idempotency key uses it
 }
 
 type verdict int
@@ -555,7 +553,7 @@ import (
 type AlertConfig struct {
 	ServeConfig        // StatusDir, BackupDir, JobsDir (read-only mounts)
 	StateDir    string // alerts.tsv lives here (read-write)
-	EnvFile     string // status.env, the webhook
+	KeyDir      string // the hub key directory (four files, re-read on every send; may be empty)
 	PageURL     string // the page's /healthz
 	Interval    time.Duration
 }
@@ -577,7 +575,7 @@ func LoadAlertConfig(getenv func(string) string) (AlertConfig, error) {
 	return AlertConfig{
 		ServeConfig: sc,
 		StateDir:    def("STATUS_STATE_DIR", "/var/lib/platform/status-state"),
-		EnvFile:     def("STATUS_ENV_FILE", "/etc/platform/status-alerter/status.env"),
+		KeyDir:      def("STATUS_KEY_DIR", "/var/lib/platform/notifs"),
 		PageURL:     def("STATUS_PAGE_URL", "http://platform-status:8080/healthz"),
 		Interval:    AlerterTick,
 	}, nil
@@ -671,7 +669,7 @@ func ProbePage(ctx context.Context, client *http.Client, url string) string {
 // Alerter is the 30 s loop: read the files, probe the page, Evaluate, send, persist.
 type Alerter struct {
 	cfg    AlertConfig
-	sink   *Discord
+	sink   *Hub
 	client *http.Client
 	now    func() time.Time
 	logf   func(string, ...any)
@@ -681,7 +679,7 @@ type Alerter struct {
 }
 
 // NewAlerter loads the persisted state and returns the alerter.
-func NewAlerter(cfg AlertConfig, sink *Discord, now func() time.Time, logf func(string, ...any)) *Alerter {
+func NewAlerter(cfg AlertConfig, sink *Hub, now func() time.Time, logf func(string, ...any)) *Alerter {
 	return &Alerter{
 		cfg: cfg, sink: sink, client: noRedirectClient(), now: now, logf: logf,
 		state: LoadAlertState(cfg.StateDir, logf),
@@ -706,7 +704,8 @@ func (a *Alerter) Tick(ctx context.Context) {
 	// Queue (non-blocking), then persist. A shutdown flushes the queue (RunAlert); only a hard kill between the
 	// persist and the post loses an alert (the state then says alerted, so it is not repeated).
 	for _, al := range alerts {
-		a.sink.Send(al.Message)
+		al.At = now
+		a.sink.SendAlert(al)
 	}
 	if err := SaveAlertState(a.cfg.StateDir, a.state); err != nil {
 		a.logf("state file=%s write failed: %v: will retry next tick", stateFileName, err)
@@ -786,18 +785,18 @@ func (a *Alerter) safeTick(ctx context.Context) {
 	a.Tick(ctx)
 }
 
-// RunAlert is the `alert` subcommand. A missing or malformed status.env is an error naming the file, not the value.
+// RunAlert is the `alert` subcommand. A missing key is not an error: the alerter starts, evaluates and persists state,
+// logs `no key` and sends nothing until the key files appear (they are re-read on every send).
 func RunAlert(ctx context.Context, getenv func(string) string, version string) error {
 	cfg, err := LoadAlertConfig(getenv)
 	if err != nil {
 		return err
 	}
-	hook, err := LoadEnv(cfg.EnvFile)
-	if err != nil {
-		return err
-	}
 	logf := log.Printf
-	sink := NewDiscord(logf, hook, nil)
+	if _, err := LoadHubConfig(cfg.KeyDir); err != nil {
+		logf("notify no key, nothing sent until the key files appear in the key directory")
+	}
+	sink := NewHub(logf, cfg.KeyDir, nil)
 	done := make(chan struct{})
 	go func() { sink.Run(ctx); close(done) }()
 	a := NewAlerter(cfg, sink, time.Now, logf)
@@ -1026,8 +1025,8 @@ PLATFORM_PAYLOAD_EOF
 }
 # END-PAYLOAD platform/status/alertstate.go
 
-# BEGIN-PAYLOAD platform/status/discord.go
-payload_discord_go() {
+# BEGIN-PAYLOAD platform/status/hub.go
+payload_hub_go() {
   cat <<'PLATFORM_PAYLOAD_EOF'
 package main
 
@@ -1041,225 +1040,427 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"path/filepath"
+	"sort"
+	"strconv"
 	"strings"
 	"time"
 	"unicode"
 	"unicode/utf8"
 )
 
-// The Discord sender mirrors platform/jobs/internal/notify (Go's internal rule keeps that package out of reach) and
-// is held to the same cases: the webhook never reaches a log or a message, mentions are disabled (the empty
-// allowed_mentions.parse list, so an app name never pings), the text is prefixed, masked and cut, a post has a 30 s
-// timeout, and a failed post only logs.
+// The hub sender mirrors platform/jobs/internal/notify (Go's internal rule keeps that package out of reach) minus the
+// collapse, which the alerter never had: it delivers the alerter's state-change alerts to the notifs hub as the platform
+// sender `apps_platform`, channel `status`. There is no webhook path and no fallback: a missing key sends nothing
+// (logged), a hub outage retries a few times and then drops with a log line. The key, the Access client secret and the
+// base URL never reach a log or a message, and a failed post never stops the next delivery.
 
 const (
-	// PostTimeout bounds one webhook post.
-	PostTimeout = 30 * time.Second
-	// MaxText is the longest message sent, in characters.
-	MaxText = 1900
-	// WebhookKey is the one key status.env may hold.
-	WebhookKey = "DISCORD_WEBHOOK"
+	// PostTimeout bounds one hub request.
+	PostTimeout = 10 * time.Second
+	// MaxBody is the longest display body sent, in bytes (the hub's display.body limit).
+	MaxBody = 4000
+	// HubTitle is the display title of every message.
+	HubTitle = "platform-status"
+	// HubAppID and HubChannel identify the sender to the hub.
+	HubAppID   = "apps_platform"
+	HubChannel = "status"
 
+	// Key files inside the key directory (the platform-notifs-key helper writes exactly these four).
+	keyFile      = "notifs-key"
+	clientIDFile = "notifs-access-client-id"
+	secretFile   = "notifs-access-client-secret"
+	baseURLFile  = "notifs-base-url"
+
+	maxKeyLen    = 200
+	maxReplyBody = 1 << 20
 	queueLen     = 64
-	maxEnvBytes  = 8192
-	envFileLabel = "status.env"
+	maxRetries   = 3
 )
 
-// PostFunc sends one JSON body to the webhook.
-type PostFunc func(ctx context.Context, body []byte) error
+// backoffs are the waits before retry 1, 2 and 3 (the same idempotency key is reused).
+var backoffs = [maxRetries]time.Duration{5 * time.Second, 30 * time.Second, 30 * time.Second}
 
-// Discord is the alert sink. Send never blocks: a message is queued and Run posts it.
-type Discord struct {
-	logf    func(format string, args ...any)
-	webhook string
-	post    PostFunc
-	out     chan string
+// ErrUnconfigured means a key file is missing or empty (or the base URL is not an absolute https URL). No request is
+// made.
+var ErrUnconfigured = errors.New("hub is not configured")
+
+// HubConfig is what the four key files hold right now.
+type HubConfig struct {
+	Key, ClientID, ClientSecret, BaseURL string
 }
 
-// NewDiscord returns a sink that posts to webhook over client (nil gets a client with the 30 s timeout).
-func NewDiscord(logf func(string, ...any), webhook string, client *http.Client) *Discord {
-	if client == nil {
-		client = &http.Client{Timeout: PostTimeout}
+func (c HubConfig) host() string {
+	u, err := url.Parse(c.BaseURL)
+	if err != nil {
+		return ""
 	}
-	// Never follow a redirect: a 307/308 would re-POST the alert (and the webhook path) elsewhere.
-	client.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
-	d := NewDiscordWithPost(logf, webhook, nil)
-	d.post = func(ctx context.Context, body []byte) error {
-		req, err := http.NewRequestWithContext(ctx, http.MethodPost, webhook, bytes.NewReader(body))
+	return u.Host
+}
+
+// secrets are the values masked out of every log line and body.
+func (c HubConfig) secrets() []string {
+	return []string{c.Key, c.ClientID, c.ClientSecret, c.BaseURL, c.host()}
+}
+
+// LoadHubConfig reads the four files from dir. Any missing or empty file is ErrUnconfigured.
+func LoadHubConfig(dir string) (HubConfig, error) {
+	read := func(name string) string {
+		b, err := os.ReadFile(filepath.Join(dir, name))
 		if err != nil {
-			return fmt.Errorf("build request: %s", d.mask(err.Error()))
+			return ""
+		}
+		return strings.TrimSpace(string(b))
+	}
+	c := HubConfig{Key: read(keyFile), ClientID: read(clientIDFile), ClientSecret: read(secretFile), BaseURL: read(baseURLFile)}
+	if c.Key == "" || c.ClientID == "" || c.ClientSecret == "" || c.BaseURL == "" {
+		return HubConfig{}, ErrUnconfigured
+	}
+	u, err := url.Parse(c.BaseURL)
+	if err != nil || u.Host == "" || u.Scheme != "https" {
+		return HubConfig{}, ErrUnconfigured
+	}
+	c.BaseURL = strings.TrimRight(c.BaseURL, "/")
+	return c, nil
+}
+
+// HubReply is the part of the hub's answer the sender looks at.
+type HubReply struct {
+	Status     int
+	RetryAfter string
+	Body       []byte
+}
+
+// PostFunc sends one JSON body to POST {base}/v1/messages with cfg's credentials. A transport failure is an error.
+type PostFunc func(ctx context.Context, cfg HubConfig, body []byte) (HubReply, error)
+
+type hubItem struct {
+	text string
+	idem string
+}
+
+// Hub is the alert sink. SendAlert never blocks: a message is queued and Run delivers it.
+type Hub struct {
+	logf   func(format string, args ...any)
+	keyDir string
+	post   PostFunc
+	out    chan hubItem
+	// after is the wait source for backoffs and the post timeout (tests replace it with a fake clock).
+	after func(time.Duration) <-chan time.Time
+}
+
+// NewHub returns a Hub that reads credentials from keyDir on every send and posts over client (nil gets a plain
+// client). Redirects are never followed whatever the client says.
+func NewHub(logf func(string, ...any), keyDir string, client *http.Client) *Hub {
+	c := http.Client{}
+	if client != nil {
+		c = *client
+	}
+	c.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
+	return NewHubWithPost(logf, keyDir, func(ctx context.Context, cfg HubConfig, body []byte) (HubReply, error) {
+		req, err := http.NewRequestWithContext(ctx, http.MethodPost, cfg.BaseURL+"/v1/messages", bytes.NewReader(body))
+		if err != nil {
+			return HubReply{}, errors.New("build request failed")
 		}
 		req.Header.Set("Content-Type", "application/json")
-		resp, err := client.Do(req)
+		req.Header.Set("Accept", "application/json")
+		req.Header.Set("Authorization", "Bearer "+cfg.Key)
+		req.Header.Set("CF-Access-Client-Id", cfg.ClientID)
+		req.Header.Set("CF-Access-Client-Secret", cfg.ClientSecret)
+		resp, err := c.Do(req)
 		if err != nil {
-			return fmt.Errorf("post: %s", d.mask(err.Error())) // a transport error carries the URL
+			return HubReply{}, err // the caller masks the text: a transport error names the URL
 		}
 		defer resp.Body.Close()
-		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
-		if resp.StatusCode < 200 || resp.StatusCode > 299 {
-			return fmt.Errorf("webhook answered http %d", resp.StatusCode)
-		}
-		return nil
-	}
-	return d
+		data, _ := io.ReadAll(io.LimitReader(resp.Body, maxReplyBody))
+		return HubReply{Status: resp.StatusCode, RetryAfter: resp.Header.Get("Retry-After"), Body: data}, nil
+	})
 }
 
-// NewDiscordWithPost returns a sink that delivers through post (tests).
-func NewDiscordWithPost(logf func(string, ...any), webhook string, post PostFunc) *Discord {
+// NewHubWithPost returns a Hub that delivers through post (tests).
+func NewHubWithPost(logf func(string, ...any), keyDir string, post PostFunc) *Hub {
 	if logf == nil {
 		logf = func(string, ...any) {}
 	}
-	return &Discord{logf: logf, webhook: webhook, post: post, out: make(chan string, queueLen)}
+	return &Hub{logf: logf, keyDir: keyDir, post: post, out: make(chan hubItem, queueLen), after: time.After}
 }
 
-// mask removes the webhook URL and control characters, and cuts the text to MaxText characters.
-func (d *Discord) mask(s string) string {
+// sanitize makes s safe for the hub body: invalid UTF-8 becomes "?", control characters other than LF become a space,
+// every secret value is replaced by ***, and the text is cut by bytes at a rune boundary to MaxBody.
+func sanitize(s string, secrets []string) string {
 	s = strings.ToValidUTF8(s, "?")
-	if d.webhook != "" {
-		s = strings.ReplaceAll(s, d.webhook, "***")
-	}
 	s = strings.Map(func(r rune) rune {
 		if unicode.IsControl(r) && r != '\n' {
 			return ' '
 		}
 		return r
 	}, s)
+	s = maskValues(s, secrets)
 	s = strings.TrimSpace(s)
-	if utf8.RuneCountInString(s) > MaxText {
-		s = string([]rune(s)[:MaxText])
+	if len(s) > MaxBody {
+		cut := MaxBody
+		for cut > 0 && !utf8.RuneStart(s[cut]) {
+			cut--
+		}
+		s = s[:cut]
+	}
+	if s == "" {
+		return "(no text)"
 	}
 	return s
 }
 
-// Send queues one state-change alert (never collapsed). A full queue drops the message and logs it.
-func (d *Discord) Send(msg string) {
+// maskValues replaces each non-empty secret (longest first, so a URL is masked before its host) with ***.
+func maskValues(s string, secrets []string) string {
+	list := make([]string, 0, len(secrets))
+	for _, v := range secrets {
+		if v != "" {
+			list = append(list, v)
+		}
+	}
+	sort.Slice(list, func(i, j int) bool { return len(list[i]) > len(list[j]) })
+	for _, v := range list {
+		s = strings.ReplaceAll(s, v, "***")
+	}
+	return s
+}
+
+// idemPart makes one idempotency-key component safe: bytes outside [A-Za-z0-9._:-] become "_".
+func idemPart(s string) string {
+	b := []byte(s)
+	for i, c := range b {
+		ok := c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9' || c == '.' || c == '_' || c == ':' || c == '-'
+		if !ok {
+			b[i] = '_'
+		}
+	}
+	return string(b)
+}
+
+// idemKey is status:<rule>:<key>:<recovery|alert>:<unix seconds of the state change>, every component sanitised and
+// the whole cut to 200 (the tail, which carries the kind and the time, is kept).
+func idemKey(al Alert) string {
+	kind := "alert"
+	if al.Recovery {
+		kind = "recovery"
+	}
+	k := strings.Join([]string{"status", idemPart(al.Rule), idemPart(al.Key), kind, strconv.FormatInt(al.At.Unix(), 10)}, ":")
+	if len(k) > maxKeyLen {
+		const tail = 60
+		k = k[:maxKeyLen-tail] + k[len(k)-tail:]
+	}
+	return k
+}
+
+// SendAlert queues one state-change alert (never collapsed). The idempotency key is built here, once, from the tick's
+// time, so every retry reuses it. A full queue drops the message and logs it.
+func (h *Hub) SendAlert(al Alert) {
+	if al.At.IsZero() {
+		// a caller that forgot the state-change time must not key every alert of a rule to year 1 (the hub would
+		// de-duplicate them all)
+		al.At = time.Now().UTC()
+	}
+	msg := al.Message
 	if !strings.HasPrefix(msg, alertPrefix) {
 		msg = alertPrefix + msg
 	}
-	text := d.mask(msg)
 	select {
-	case d.out <- text:
+	case h.out <- hubItem{text: msg, idem: idemKey(al)}:
 	default:
-		d.logf("notify dropped queue_full=%d", queueLen)
+		h.logf("notify dropped queue_full=%d", queueLen)
 	}
 }
 
-// Run delivers queued messages until ctx ends.
-func (d *Discord) Run(ctx context.Context) {
+// Run delivers queued messages until ctx ends. A shutdown does not abort a delivery already started (the delivery runs
+// on a context detached from ctx), so one in a retry loop can outlast the shutdown by up to the whole retry budget
+// (about 105 s). The real bound is RunAlert's: it waits FlushTimeout (8 s) for Run, then calls Flush and exits, so a
+// delivery still retrying at that point is abandoned with the process.
+func (h *Hub) Run(ctx context.Context) {
 	for {
 		select {
 		case <-ctx.Done():
 			return
-		case text := <-d.out:
-			// A shutdown signal does not abort a post already started: it is bounded by PostTimeout.
-			d.deliver(context.WithoutCancel(ctx), text)
+		case it := <-h.out:
+			h.deliver(context.WithoutCancel(ctx), it)
 		}
 	}
 }
 
-// Flush delivers what is still queued, bounded by ctx; messages left when ctx ends are logged as dropped. RunAlert
-// calls it after Run returns on shutdown, so an alert queued in the last tick is not lost to a redeploy.
-func (d *Discord) Flush(ctx context.Context) {
+// Flush delivers what is still queued, bounded by ctx; messages left when ctx ends are logged as dropped (with the
+// count). RunAlert calls it after Run returns on shutdown, so an alert queued in the last tick is not lost to a redeploy.
+func (h *Hub) Flush(ctx context.Context) {
+	dropped := 0
 	for {
 		select {
-		case text := <-d.out:
+		case it := <-h.out:
 			if ctx.Err() != nil {
-				d.logf("notify dropped at shutdown")
+				dropped++
 				continue
 			}
-			d.deliver(ctx, text)
+			h.deliver(ctx, it)
 		default:
+			if dropped > 0 {
+				h.logf("notify dropped at shutdown count=%d", dropped)
+			}
 			return
 		}
 	}
 }
 
-func (d *Discord) deliver(ctx context.Context, text string) {
-	body, err := json.Marshal(map[string]any{
-		"content":          text,
-		"allowed_mentions": map[string]any{"parse": []string{}},
-	})
-	if err != nil {
-		d.logf("notify marshal_failed err=%q", err.Error())
-		return
-	}
-	pctx, cancel := context.WithTimeout(ctx, PostTimeout)
-	defer cancel()
-	start := time.Now()
-	err = d.safePost(pctx, body)
-	dur := time.Since(start).Milliseconds()
-	if err != nil {
-		// A failed post never stops the next delivery and never affects evaluation.
-		d.logf("notify post rc=fail dur=%dms err=%q", dur, d.mask(err.Error()))
-		return
-	}
-	d.logf("notify post rc=ok dur=%dms", dur)
-}
-
-// safePost turns a panic in the post into an error.
-func (d *Discord) safePost(ctx context.Context, body []byte) (err error) {
+// deliver sends one message with bounded retries. It never panics out and never logs a key, URL or body.
+func (h *Hub) deliver(ctx context.Context, it hubItem) {
+	var cfg HubConfig
 	defer func() {
 		if r := recover(); r != nil {
-			err = fmt.Errorf("post panicked: %v", r)
+			h.logf("notify dropped reason=post_panicked err=%q", sanitize(fmt.Sprint(r), cfg.secrets()))
 		}
 	}()
-	return d.post(ctx, body)
-}
-
-// validWebhookURL fails closed: the value must parse as an https URL with a host and no embedded credentials.
-func validWebhookURL(v string) bool {
-	u, err := url.Parse(v)
-	return err == nil && u.Scheme == "https" && u.Host != "" && u.User == nil
-}
-
-// LoadEnv reads status.env as literal KEY=VALUE lines (no quoting, no expansion). It allows exactly one key,
-// DISCORD_WEBHOOK, with an https:// value; blank lines and # comments are skipped. Any other key, a duplicate, a
-// malformed line or a missing key is an error, so the alerter refuses to start. Errors never include the value and
-// name the file.
-func LoadEnv(path string) (string, error) {
-	f, err := os.Open(path)
+	cfg, err := LoadHubConfig(h.keyDir)
 	if err != nil {
-		return "", fmt.Errorf("%s: %w", envFileLabel, err)
+		h.logf("notify no key, nothing sent")
+		return
 	}
-	defer f.Close()
-	b, err := io.ReadAll(io.LimitReader(f, maxEnvBytes+1))
-	if err != nil {
-		return "", fmt.Errorf("%s: %w", envFileLabel, err)
+	retries := 0
+	reread := false
+	// retry waits for the next backoff (or the Retry-After if smaller); false means give up.
+	retry := func(reason string, ra time.Duration) bool {
+		if retries >= maxRetries {
+			h.logf("notify dropped reason=%s retries_exhausted=%d", reason, maxRetries)
+			return false
+		}
+		wait := backoffs[retries]
+		if ra >= 0 && ra < wait {
+			wait = ra
+		}
+		retries++
+		h.logf("notify retry reason=%s attempt=%d wait=%s", reason, retries, wait)
+		select {
+		case <-h.after(wait):
+			return true
+		case <-ctx.Done():
+			h.logf("notify dropped reason=shutdown")
+			return false
+		}
 	}
-	if len(b) > maxEnvBytes {
-		return "", errors.New(envFileLabel + ": file is too large")
-	}
-	var hook string
-	seen := false
-	for i, line := range strings.Split(string(b), "\n") {
-		line = strings.TrimSuffix(line, "\r")
-		if strings.TrimSpace(line) == "" || strings.HasPrefix(strings.TrimSpace(line), "#") {
+	for {
+		body, err := json.Marshal(map[string]any{
+			"app_id":          HubAppID,
+			"channel":         HubChannel,
+			"idempotency_key": it.idem,
+			"payload":         map[string]any{},
+			"display":         map[string]string{"title": HubTitle, "body": sanitize(it.text, cfg.secrets())},
+		})
+		if err != nil {
+			h.logf("notify dropped reason=marshal_failed")
+			return
+		}
+		start := time.Now()
+		rep, err := h.attempt(ctx, cfg, body)
+		dur := time.Since(start).Milliseconds()
+		if err != nil {
+			if ctx.Err() != nil {
+				h.logf("notify dropped reason=shutdown")
+				return
+			}
+			if !retry("post_failed err="+strconv.Quote(sanitize(err.Error(), cfg.secrets())), -1) {
+				return
+			}
 			continue
 		}
-		k, v, ok := strings.Cut(line, "=")
-		if !ok {
-			return "", fmt.Errorf("%s: line %d is not KEY=VALUE", envFileLabel, i+1)
+		st := rep.Status
+		switch {
+		case st >= 200 && st < 300:
+			if unrouted(rep.Body) {
+				h.logf("notify unrouted status=%d", st)
+			} else {
+				h.logf("notify post rc=ok status=%d dur=%dms", st, dur)
+			}
+			return
+		case st >= 300 && st < 400:
+			h.logf("notify dropped reason=access rejected status=%d", st)
+			return
+		case st == http.StatusUnauthorized:
+			if reread {
+				h.logf("notify dropped reason=key rejected status=%d", st)
+				return
+			}
+			reread = true
+			fresh, err := LoadHubConfig(h.keyDir)
+			if err != nil {
+				h.logf("notify no key, nothing sent")
+				return
+			}
+			cfg = fresh
+		case st == http.StatusRequestTimeout || st >= 500:
+			if !retry(fmt.Sprintf("status=%d", st), -1) {
+				return
+			}
+		case st == http.StatusTooManyRequests:
+			ra, has := retryAfter(rep.RetryAfter)
+			if !has {
+				h.logf("notify dropped reason=rate limited status=%d", st)
+				return
+			}
+			if !retry(fmt.Sprintf("status=%d", st), ra) {
+				return
+			}
+		default:
+			h.logf("notify dropped reason=rejected status=%d", st)
+			return
 		}
-		if k != WebhookKey {
-			return "", fmt.Errorf("%s: line %d has an unexpected key (only %s is allowed)", envFileLabel, i+1, WebhookKey)
-		}
-		if seen {
-			return "", fmt.Errorf("%s: line %d repeats %s", envFileLabel, i+1, WebhookKey)
-		}
-		seen = true
-		if !strings.HasPrefix(v, "https://") || strings.ContainsAny(v, " \t\"'") || len(v) <= len("https://") || !validWebhookURL(v) {
-			return "", fmt.Errorf("%s: %s must be an https:// URL without spaces or quotes", envFileLabel, WebhookKey)
-		}
-		hook = v
 	}
-	if !seen {
-		return "", fmt.Errorf("%s: %s is missing", envFileLabel, WebhookKey)
+}
+
+// attempt makes one request bounded by PostTimeout.
+func (h *Hub) attempt(ctx context.Context, cfg HubConfig, body []byte) (HubReply, error) {
+	pctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	deadline := h.after(PostTimeout)
+	done := make(chan struct{})
+	defer close(done)
+	go func() {
+		select {
+		case <-deadline:
+			cancel()
+		case <-done:
+		}
+	}()
+	return h.post(pctx, cfg, body)
+}
+
+// retryAfter parses a Retry-After in seconds. has is false when the header is absent; an unreadable value counts as
+// present and waits the full backoff (-1).
+func retryAfter(v string) (time.Duration, bool) {
+	v = strings.TrimSpace(v)
+	if v == "" {
+		return 0, false
 	}
-	return hook, nil
+	secs, err := strconv.Atoi(v)
+	if err != nil || secs < 0 {
+		return -1, true
+	}
+	if secs > 3600 {
+		secs = 3600 // clamped again to the backoff by the caller; keeps Duration math safe
+	}
+	return time.Duration(secs) * time.Second, true
+}
+
+// unrouted reports whether a 2xx answer says the message matched no route (accepted, but not delivered).
+func unrouted(body []byte) bool {
+	var r struct {
+		Status  string `json:"status"`
+		Message struct {
+			Status string `json:"status"`
+		} `json:"message"`
+	}
+	if json.Unmarshal(body, &r) != nil {
+		return false
+	}
+	return r.Status == "unrouted" || r.Message.Status == "unrouted"
 }
 PLATFORM_PAYLOAD_EOF
 }
-# END-PAYLOAD platform/status/discord.go
+# END-PAYLOAD platform/status/hub.go
 
 # BEGIN-PAYLOAD platform/status/health.go
 payload_health_go() {
@@ -1582,7 +1783,7 @@ PLATFORM_PAYLOAD_EOF
 payload_main_go() {
   cat <<'PLATFORM_PAYLOAD_EOF'
 // Command status is the platform status page and alerter: one binary with the subcommands `serve`, `alert` and
-// `healthcheck`. `serve` is the page and its JSON feed, `alert` the Discord alerter, `healthcheck alerter|page` the container health checks.
+// `healthcheck`. `serve` is the page and its JSON feed, `alert` the hub alerter, `healthcheck alerter|page` the container health checks.
 package main
 
 import (
@@ -4166,12 +4367,13 @@ payload_compose_yaml() {
 # - /var/lib/platform/status (the collector's snapshot), /var/lib/platform/backup-status and /var/lib/platform/jobs-status:
 #   read-only in both containers.
 # - /etc/platform/status-page/ holds the page's copy of access.env (root:65532 0640, the page's primary gid) and is
-#   mounted into the page only; /etc/platform/status-alerter/ holds the alerter's copy of status.env (root:64324 0640,
-#   read through group_add 64324) and is mounted into the alerter only. Both are mounted as directories, never as the
-#   single file: the installer replaces its copies by temp file + rename, and a single-file bind mount would keep the
-#   old inode.
+#   mounted into the page only. It is mounted as a directory, never as the single file: the installer replaces its copy
+#   by temp file + rename, and a single-file bind mount would keep the old inode.
+# - /var/lib/platform/notifs is the hub key directory (deploy:64324 2750, four files written by the notifs exchange),
+#   mounted read-only into the alerter only, as a DIRECTORY for the same reason; the alerter re-reads the files on every
+#   send (read through group_add 64324) and an empty directory just means "no key yet".
 # - /var/lib/platform/status-state is the one writable mount (the alerter's alerts.tsv, 65532:65532 0755).
-# The alerter's defaults (STATUS_ENV_FILE=/etc/platform/status-alerter/status.env, STATUS_STATE_DIR=/var/lib/platform/status-state,
+# The alerter's defaults (STATUS_KEY_DIR=/var/lib/platform/notifs, STATUS_STATE_DIR=/var/lib/platform/status-state,
 # STATUS_PAGE_URL=http://platform-status:8080/healthz, healthcheck URL http://127.0.0.1:8080/healthz) match this file, so
 # nothing but GOMEMLIMIT and PLATFORM_DOMAIN is set here.
 #
@@ -4235,7 +4437,7 @@ services:
       - /var/lib/platform/backup-status:/var/lib/platform/backup-status:ro
       - /var/lib/platform/jobs-status:/var/lib/platform/jobs-status:ro
       - /var/lib/platform/status-state:/var/lib/platform/status-state
-      - /etc/platform/status-alerter:/etc/platform/status-alerter:ro
+      - /var/lib/platform/notifs:/var/lib/platform/notifs:ro
     tmpfs:
       - /tmp
     user: "65532:65532"
@@ -4797,8 +4999,8 @@ Dockerfile payload_Dockerfile
 alert.go payload_alert_go
 alerter.go payload_alerter_go
 alertstate.go payload_alertstate_go
-discord.go payload_discord_go
 health.go payload_health_go
+hub.go payload_hub_go
 limits.go payload_limits_go
 main.go payload_main_go
 model.go payload_model_go
@@ -4863,9 +5065,8 @@ chk_paths() {
   chk_path_kind "snapshot directory" "$SNAP_DIR"
   chk_path_kind "state directory" "$STATE_DIR"
   chk_path_kind "status-page input directory" "$PAGE_DIR"
-  chk_path_kind "status-alerter input directory" "$ALERT_DIR"
   local p
-  for p in "$ROUTE_FILE" "$UNIT_DIR/$SERVICE_UNIT" "$UNIT_DIR/$TIMER_UNIT" "$PAGE_DIR/access.env" "$ALERT_DIR/status.env"; do
+  for p in "$ROUTE_FILE" "$UNIT_DIR/$SERVICE_UNIT" "$UNIT_DIR/$TIMER_UNIT" "$PAGE_DIR/access.env"; do
     chk_file_kind "$p"
     chk_file_kind "$p.new"
   done
@@ -4915,32 +5116,36 @@ chk_regular() {
   if ! priv test -s "$p"; then echo "$label is empty: $p"; return 1; fi
 }
 
-# chk_webhook_file <label> <path>: one DISCORD_WEBHOOK=https://... line and nothing else (the value is never printed).
-chk_webhook_file() {
-  local raw line n=0 bad=0
-  chk_regular "$1" "$2" || return 0
-  raw="$(priv cat -- "$2" 2>/dev/null)" || { echo "cannot read $1: $2"; return 0; }
-  while IFS= read -r line; do
-    [ -n "$line" ] || continue
-    [[ "$line" != \#* ]] || continue
-    n=$((n + 1))
-    if [[ "$line" =~ ^DISCORD_WEBHOOK=https://[^[:space:]\"\']+$ ]]; then :; else bad=1; fi
-  done <<<"$raw"
-  [ "$n" -eq 1 ] && [ "$bad" -eq 0 ] || echo "$1 ($2) must hold exactly one line DISCORD_WEBHOOK=https://<url> (no spaces or quotes, no other key, no repeat)"
-}
+deploy_uid() { getent passwd deploy | cut -d: -f3; }
 
-# chk_webhook_source: the file the alerter's copy comes from: status.env when present, else the jobs.env it is seeded from.
-chk_webhook_source() {
-  if priv test -e "$STATUS_ENV" || priv test -L "$STATUS_ENV"; then
-    chk_webhook_file "status.env" "$STATUS_ENV"
-    if ! priv test -L "$STATUS_ENV" && priv test -f "$STATUS_ENV"; then
-      [ "$(file_meta "$STATUS_ENV")" = "0:$JOBS_GID 640" ] || echo "status.env uid:gid/mode is '$(file_meta "$STATUS_ENV")', want '0:$JOBS_GID 640' (fix: sudo chown root:$JOBS_GID $STATUS_ENV && sudo chmod 0640 $STATUS_ENV)"
-    fi
-  elif priv test -e "$JOBS_ENV"; then
-    chk_webhook_file "jobs.env" "$JOBS_ENV"
-  else
-    echo "no webhook source: $STATUS_ENV and $JOBS_ENV are both missing (run \`make host-jobs HOST=<alias> ARGS=install\` after creating jobs.env, or create status.env with one line DISCORD_WEBHOOK=https://...)"
+# chk_notifs_dir: the hub key directory (made by install-data.sh as deploy:JOBS_GID 2750). The directory is always
+# checked; the four files only when present, so a freshly created empty directory passes (no key delivered yet: the
+# alerter logs "no key" and sends nothing until the notifs exchange fills it).
+chk_notifs_dir() {
+  local uid meta nf
+  if [ -L "$NOTIFS_DIR" ]; then
+    echo "the hub key directory $NOTIFS_DIR is a symlink"
+    return 0
   fi
+  if [ ! -d "$NOTIFS_DIR" ]; then
+    echo "the hub key directory $NOTIFS_DIR is missing or not a directory (run \`make host-data HOST=<alias> ARGS=install\`)"
+    return 0
+  fi
+  uid="$(deploy_uid 2>/dev/null || true)"
+  if ! [[ "$uid" =~ ^[0-9]+$ ]]; then
+    echo "the deploy user was not found, so the owner of the hub key directory $NOTIFS_DIR cannot be verified"
+    return 0
+  fi
+  meta="$(file_meta "$NOTIFS_DIR")" || meta="unreadable"
+  [ "$meta" = "$uid:$JOBS_GID 2750" ] || echo "$NOTIFS_DIR uid:gid/mode is '$meta', want '$uid:$JOBS_GID 2750' (owner deploy, group $JOBS_GID, setgid, mode 2750)"
+  for nf in $NOTIFS_KEY_FILES; do
+    if priv test -L "$NOTIFS_DIR/$nf"; then
+      echo "$NOTIFS_DIR/$nf is a symlink"
+    elif priv test -e "$NOTIFS_DIR/$nf"; then
+      meta="$(file_meta "$NOTIFS_DIR/$nf")" || meta="unreadable"
+      [ "$meta" = "$uid:$JOBS_GID 640" ] || echo "$NOTIFS_DIR/$nf uid:gid/mode is '$meta', want '$uid:$JOBS_GID 640' (owner deploy, group $JOBS_GID, mode 0640)"
+    fi
+  done
 }
 
 # chk_access_source: /etc/platform/access.env holds exactly ACCESS_TEAM_DOMAIN and ACCESS_AUD (values never printed).
@@ -5008,8 +5213,9 @@ print_instructions() {
   err "Prerequisites are installed by their own targets, never here:"
   err "  make host-ingress HOST=<alias> ARGS=install       (the route directory, ingress.env)"
   err "  make host-access-env HOST=<alias>                  (access.env)"
-  err "  make host-jobs HOST=<alias> ARGS=install           (jobs.env, jobs-status; jobs.env seeds status.env)"
+  err "  make host-jobs HOST=<alias> ARGS=install           (jobs-status)"
   err "  make host-backup HOST=<alias> ARGS=install         (backup-status)"
+  err "  make host-data HOST=<alias> ARGS=install           (the hub key directory $NOTIFS_DIR; filled by the notifs exchange)"
 }
 
 # ---- file helpers ----
@@ -5107,15 +5313,15 @@ snapshot_age() {
 # sha_file <path>: hex sha256 of the file (empty when unreadable).
 sha_file() { priv sha256sum -- "$1" 2>/dev/null | cut -d ' ' -f 1 || true; }
 
-wanted_record() { printf 'access.env=%s\nstatus.env=%s\n' "$ACCESS_HASH" "$STATUS_ENV_HASH"; }
+wanted_record() { printf 'access.env=%s\n' "$ACCESS_HASH"; }
 
 do_install() {
-  local problems line have_image=0 age cur svc force_list=() existed
+  local problems line have_image=0 age cur svc force_list=()
   require_privilege
   prepare_sources
   image_present "$IMAGE_REPO:$STATUS_TAG" && have_image=1
 
-  problems="$(chk_network; chk_paths; chk_existing_dirs; chk_domain; chk_access_source; chk_webhook_source)"
+  problems="$(chk_network; chk_paths; chk_existing_dirs; chk_domain; chk_access_source; chk_notifs_dir)"
   # Disk space and the build network matter only when a build will run.
   if [ "$have_image" -eq 0 ]; then
     problems+=$'\n'"$(chk_disk)"
@@ -5138,18 +5344,6 @@ do_install() {
   ensure_dir "$STATE_DIR" "$PAGE_UID" "$PAGE_UID" 755
   ensure_dir "$ETC_DIR" 0 0 755
   ensure_dir "$PAGE_DIR" 0 0 755
-  ensure_dir "$ALERT_DIR" 0 0 755
-
-  # status.env: seeded from jobs.env only when absent (never overwritten; the value is copied by install, never printed).
-  if ! priv test -e "$STATUS_ENV"; then
-    # via a temp name plus rename, so an interrupted seed never leaves a partial status.env
-    priv install -m 0640 -o root -g "$JOBS_GID" -- "$JOBS_ENV" "$STATUS_ENV.new"
-    priv mv -f -T -- "$STATUS_ENV.new" "$STATUS_ENV"
-    info "changed: $STATUS_ENV (seeded from $JOBS_ENV)"
-    CHANGED=1
-  else
-    info "already: $STATUS_ENV"
-  fi
 
   payload_collect_sh > "$TMP/collect.sh"
   place_file "$TMP/collect.sh" "$INSTALL_DIR/collect.sh" 755
@@ -5170,9 +5364,8 @@ do_install() {
     info "already: $TIMER_UNIT active"
   fi
 
-  # The two input copies, then the route file.
+  # The page's input copy, then the route file (the alerter's hub key directory is owned by install-data.sh, not copied).
   place_file "$ACCESS_SRC" "$PAGE_DIR/access.env" 640 "$PAGE_UID"
-  place_file "$STATUS_ENV" "$ALERT_DIR/status.env" 640 "$JOBS_GID"
   render_route "$TMP/status.yml"
   place_file "$TMP/status.yml" "$ROUTE_FILE" 644
 
@@ -5182,21 +5375,22 @@ do_install() {
   fi
 
   ACCESS_HASH="$(sha_file "$PAGE_DIR/access.env")"
-  STATUS_ENV_HASH="$(sha_file "$ALERT_DIR/status.env")"
-  [ -n "$ACCESS_HASH" ] && [ -n "$STATUS_ENV_HASH" ] || die "cannot hash the input copies"
+  [ -n "$ACCESS_HASH" ] || die "cannot hash the input copy"
   cur="$(priv cat -- "$RECORD" 2>/dev/null || true)"
-  # A container whose input copy differs from the one recorded as applied is recreated, after the plain `up` (which creates
-  # absent containers and applies image changes). The record is written only after both are healthy, so a run that failed
-  # between the copy and the start finds the record stale and converges.
-  for svc in "$PAGE_CTR:access.env=$ACCESS_HASH" "$ALERT_CTR:status.env=$STATUS_ENV_HASH"; do
-    existed=0
-    dk inspect --format '{{.Config.Image}}' "${svc%%:*}" >/dev/null 2>&1 && existed=1
-    if [ "$existed" -eq 1 ] && ! grep -qxF -- "${svc#*:}" <<<"$cur"; then force_list+=("${svc%%:*}"); fi
-  done
+  # The page container is recreated when its access.env copy differs from the one recorded as applied, after the plain `up`
+  # (which creates absent containers and applies image and compose changes, so the alerter picks up a key-directory mount
+  # change that way: its key files are re-read on every send and need no recreate). The record is written only after both
+  # are healthy, so a run that failed between the copy and the start finds the record stale and converges.
+  if dk inspect --format '{{.Config.Image}}' "$PAGE_CTR" >/dev/null 2>&1 && ! grep -qxF -- "access.env=$ACCESS_HASH" <<<"$cur"; then
+    force_list+=("$PAGE_CTR")
+  fi
+  # No record means a first install that never turned healthy: recreate an alerter that exists too, since a plain `up`
+  # leaves an unhealthy container as it is.
+  if [ -z "$cur" ] && dk inspect --format '{{.Config.Image}}' "$ALERT_CTR" >/dev/null 2>&1; then force_list+=("$ALERT_CTR"); fi
   compose up -d --remove-orphans || die "docker compose up failed"
   for svc in "${force_list[@]}"; do
     compose up -d --force-recreate --no-deps "$svc" || die "docker compose up --force-recreate $svc failed"
-    info "changed: $svc recreated (its input copy changed)"
+    info "changed: $svc recreated (its input copy changed or no record of a healthy install)"
     CHANGED=1
   done
   wait_healthy
@@ -5308,14 +5502,10 @@ do_checks() {
   check_meta "snapshot directory" "$SNAP_DIR" "0:0 755" || true
   check_meta "state directory" "$STATE_DIR" "$PAGE_UID:$PAGE_UID 755" || true
   check_meta "status-page input directory" "$PAGE_DIR" "0:0 755" || true
-  check_meta "status-alerter input directory" "$ALERT_DIR" "0:0 755" || true
   check_meta "status-page access.env" "$PAGE_DIR/access.env" "0:$PAGE_UID 640" || true
-  check_meta "status-alerter status.env" "$ALERT_DIR/status.env" "0:$JOBS_GID 640" || true
-  check_meta "status.env" "$STATUS_ENV" "0:$JOBS_GID 640" || true
+  run_check "hub key directory" chk_notifs_dir
   check_copy "access.env" "$ACCESS_SRC" "$PAGE_DIR/access.env"
-  check_copy "status.env" "$STATUS_ENV" "$ALERT_DIR/status.env"
   ACCESS_HASH="$(sha_file "$PAGE_DIR/access.env")"
-  STATUS_ENV_HASH="$(sha_file "$ALERT_DIR/status.env")"
   check_meta "inputs.sha256" "$RECORD" "0:0 600" || true
   run_check "inputs.sha256 matches the input copies" chk_record
   run_check "network $NETWORK" chk_network
@@ -5337,6 +5527,20 @@ do_checks() {
   if image_present "$IMAGE_REPO:$STATUS_TAG"; then pass "image $IMAGE_REPO:$STATUS_TAG exists"; else fail "image $IMAGE_REPO:$STATUS_TAG is missing (source hash drift; run install)"; fi
   container_checks "$PAGE_CTR"
   container_checks "$ALERT_CTR"
+  alerter_mount_check
+}
+
+# alerter_mount_check: the alerter mounts the hub key directory read-only as a directory (a single-file mount goes stale).
+# shellcheck disable=SC2016 # the {{ }} docker templates are literal on purpose
+alerter_mount_check() {
+  local out gadd
+  gadd="$(dk inspect --format '{{.HostConfig.GroupAdd}}' "$ALERT_CTR" 2>/dev/null || echo "inspect-failed")"
+  if [ "$gadd" = "[$JOBS_GID]" ]; then pass "$ALERT_CTR runs with group $JOBS_GID (reads the hub key directory)"
+  else fail "$ALERT_CTR HostConfig.GroupAdd is '$gadd', want '[$JOBS_GID]' (run install)"; fi
+  out="$(dk inspect --format '{{range .Mounts}}{{.Source}}|{{.Destination}}|{{.RW}}{{"\n"}}{{end}}' "$ALERT_CTR" 2>/dev/null || echo "inspect-failed")"
+  if [ "$out" = "inspect-failed" ]; then fail "cannot inspect the mounts of $ALERT_CTR"
+  elif grep -qxF "$NOTIFS_DIR|/var/lib/platform/notifs|false" <<<"$out"; then pass "$ALERT_CTR mounts the hub key directory read-only"
+  else fail "the hub key directory $NOTIFS_DIR is not mounted read-only at /var/lib/platform/notifs in $ALERT_CTR (run install)"; fi
 }
 
 do_report() {

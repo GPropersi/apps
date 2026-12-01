@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"fmt"
+	"log"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -22,7 +23,7 @@ type fx struct {
 	page   string
 	logs   *strings.Builder
 	alerts *Alerter
-	sink   *Discord
+	sink   *Hub
 }
 
 func newFx(t *testing.T, w *world) *fx {
@@ -46,7 +47,7 @@ func newFx(t *testing.T, w *world) *fx {
 
 // start (re)creates the alerter from whatever alerts.tsv holds: a process restart.
 func (f *fx) start() {
-	f.sink = NewDiscordWithPost(nil, testHook, nil)
+	f.sink = NewHubWithPost(nil, filepath.Join(f.root, "nokeys"), nil)
 	f.alerts = NewAlerter(f.cfg, f.sink, func() time.Time { return f.now }, func(format string, a ...any) {
 		f.logs.WriteString(fmt.Sprintf(format, a...) + "\n")
 	})
@@ -190,7 +191,7 @@ func TestAlerterDockerUnknownIsOneAlert(t *testing.T) {
 
 func TestAlerterEvaluationSurvivesPanickingPost(t *testing.T) {
 	f := newFx(t, newWorld(downApp()))
-	f.sink = NewDiscordWithPost(nil, testHook, func(context.Context, []byte) error { panic("post exploded") })
+	f.sink = NewHubWithPost(nil, writeKeys(t), func(context.Context, HubConfig, []byte) (HubReply, error) { panic("post exploded") })
 	f.alerts.sink = f.sink
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
@@ -377,8 +378,8 @@ func TestAlerterTickLogsDecisions(t *testing.T) {
 			t.Errorf("the log lacks %q:\n%s", frag, l)
 		}
 	}
-	if strings.Contains(l, testHook) {
-		t.Error("the webhook must never be logged")
+	if strings.Contains(l, testKey) {
+		t.Error("the key must never be logged")
 	}
 }
 
@@ -403,3 +404,130 @@ func TestProbePage(t *testing.T) {
 		t.Fatalf("a closed server must be PageFail, got %q", got)
 	}
 }
+
+// useRealHub swaps the fixture's sink for a hub that posts through the stub, reading keys from dir.
+func (f *fx) useRealHub(dir string, s *stub) *Hub {
+	f.sink = NewHubWithPost(nil, dir, s.post)
+	f.alerts.sink = f.sink
+	return f.sink
+}
+
+func TestAlerterIdempotencyKeysUseTickTimePerStateChange(t *testing.T) {
+	f := newFx(t, newWorld(downApp()))
+	f.tick()
+	f.now = f.now.Add(30 * time.Second)
+	f.publish()
+	downAt := f.now
+	f.alerts.Tick(context.Background())
+	f.w.apps = []string{okApp("web")}
+	f.now = f.now.Add(30 * time.Second)
+	f.publish()
+	upAt := f.now
+	f.alerts.Tick(context.Background())
+	items := drainItems(f.sink)
+	if len(items) != 2 {
+		t.Fatalf("want a down and a recovery, got %d", len(items))
+	}
+	if want := fmt.Sprintf("status:app:web:alert:%d", downAt.Unix()); items[0].idem != want {
+		t.Fatalf("down key %q want %q", items[0].idem, want)
+	}
+	if want := fmt.Sprintf("status:app:web:recovery:%d", upAt.Unix()); items[1].idem != want {
+		t.Fatalf("recovery key %q want %q", items[1].idem, want)
+	}
+}
+
+func TestAlerterMissingKeySendsNothingKeepsStateAndLaterRecoveryIsSent(t *testing.T) {
+	f := newFx(t, newWorld(downApp()))
+	s := &stub{}
+	keyDir := t.TempDir() // empty: no key yet
+	hl := &syncLog{}
+	hub := NewHubWithPost(hl.logf, keyDir, s.post)
+	f.sink = hub
+	f.alerts.sink = hub
+	// Tick directly and never drain: the queued down alert must reach the hub's delivery path (f.tick drains it).
+	for i := 0; i < 2; i++ {
+		f.now = f.now.Add(30 * time.Second)
+		f.publish()
+		f.alerts.Tick(context.Background())
+	}
+	if len(hub.out) != 1 {
+		t.Fatalf("the down alert must be queued before the flush, got %d", len(hub.out))
+	}
+	hub.Flush(context.Background())
+	if len(hub.out) != 0 {
+		t.Fatalf("the flush must consume the queued alert, %d left", len(hub.out))
+	}
+	if !strings.Contains(hl.String(), "no key") {
+		t.Fatalf("the hub must log the missing key: %q", hl.String())
+	}
+	if s.count() != 0 {
+		t.Fatalf("with no key nothing is sent, got %d posts", s.count())
+	}
+	b, err := os.ReadFile(filepath.Join(f.cfg.StateDir, stateFileName))
+	if err != nil || !strings.Contains(string(b), "app\tweb\talerted\t1") {
+		t.Fatalf("alerts.tsv must still record the alert: %v\n%s", err, b)
+	}
+	// the key returns; the down alert is lost for good, the recovery for that change is still sent
+	writeKeyFiles(t, keyDir, testKey, testBase)
+	f.w.apps = []string{okApp("web")}
+	f.alerts.Tick(context.Background()) // (f.tick drains the queue, which would hide the recovery)
+	f.now = f.now.Add(30 * time.Second)
+	f.publish()
+	f.alerts.Tick(context.Background())
+	hub.Flush(context.Background())
+	if s.count() != 1 {
+		t.Fatalf("exactly the orphan recovery is sent, got %d posts", s.count())
+	}
+	if body := parseBody(t, s.bodies[0]); !strings.Contains(body.Display.Body, "web recovered") || !strings.Contains(body.Idem, ":recovery:") {
+		t.Fatalf("not the recovery: %s", s.bodies[0])
+	}
+}
+
+// This test swaps the global log output and flags, so no test in this package may call t.Parallel (a parallel test
+// logging through `log` would race with it and pollute the capture).
+func TestRunAlertWithEmptyKeyDirRunsCleanlyAndLogsNoKey(t *testing.T) {
+	root := t.TempDir()
+	keyDir := filepath.Join(root, "notifs")
+	state := filepath.Join(root, "state")
+	for _, d := range []string{keyDir, state} {
+		if err := os.MkdirAll(d, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	env := map[string]string{
+		"STATUS_KEY_DIR": keyDir, "STATUS_STATE_DIR": state,
+		"STATUS_DIR": filepath.Join(root, "s"), "STATUS_BACKUP_DIR": filepath.Join(root, "b"), "STATUS_JOBS_DIR": filepath.Join(root, "j"),
+		"STATUS_PAGE_URL": "http://127.0.0.1:1/healthz",
+	}
+	var out syncLog
+	prev := log.Writer()
+	prevFlags := log.Flags()
+	log.SetOutput(logWriter{&out})
+	log.SetFlags(0)
+	defer func() { log.SetOutput(prev); log.SetFlags(prevFlags) }()
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+	// stop the alerter as soon as the first tick has persisted its state (poll, no fixed window)
+	go func() {
+		for ctx.Err() == nil {
+			if _, err := os.Stat(filepath.Join(state, stateFileName)); err == nil {
+				cancel()
+				return
+			}
+			time.Sleep(10 * time.Millisecond)
+		}
+	}()
+	if err := RunAlert(ctx, func(k string) string { return env[k] }, "test"); err != nil {
+		t.Fatalf("a missing key is not an error: %v", err)
+	}
+	if !strings.Contains(out.String(), "no key") || !strings.Contains(out.String(), "alert start") {
+		t.Fatalf("the alerter must start and log the missing key: %q", out.String())
+	}
+	if _, err := os.Stat(filepath.Join(state, stateFileName)); err != nil {
+		t.Fatalf("the alerter must still persist state: %v", err)
+	}
+}
+
+type logWriter struct{ l *syncLog }
+
+func (w logWriter) Write(p []byte) (int, error) { w.l.logf("%s", p); return len(p), nil }

@@ -22,10 +22,10 @@ jobs_dir="$here/../jobs"
 # are read-only directories, never single files; only the alerter has the one read-write mount.
 page_ro="/var/lib/platform/status /var/lib/platform/backup-status /var/lib/platform/jobs-status /etc/platform/status-page"
 page_rw=""
-alerter_ro="/var/lib/platform/status /var/lib/platform/backup-status /var/lib/platform/jobs-status /etc/platform/status-alerter"
+alerter_ro="/var/lib/platform/status /var/lib/platform/backup-status /var/lib/platform/jobs-status /var/lib/platform/notifs"
 alerter_rw="/var/lib/platform/status-state"
 page_input=/etc/platform/status-page
-alerter_input=/etc/platform/status-alerter
+alerter_input=/var/lib/platform/notifs
 
 REASONS=()
 r() { REASONS+=("$*"); }
@@ -107,9 +107,9 @@ check_service() {
   [ "$(ys_list "$cf" "services/$s/tmpfs" | tr '\n' ' ')" = "/tmp " ] || r "$s: tmpfs must include /tmp and nothing else (read-only root)"
   [ "$(ys_get "$cf" "services/$s/user")" = "65532:65532" ] || r "$s: user must be 65532:65532"
   if [ "$grp" = yes ]; then
-    [ "$(ys_list "$cf" "services/$s/group_add" | tr '\n' ' ')" = "64324 " ] || r "$s: group_add must be exactly the status.env gid 64324"
+    [ "$(ys_list "$cf" "services/$s/group_add" | tr '\n' ' ')" = "64324 " ] || r "$s: group_add must be exactly the hub key directory gid 64324"
   else
-    ys_has "$cf" "services/$s/group_add" && r "$s: group_add is not allowed (only the alerter reads status.env)"
+    ys_has "$cf" "services/$s/group_add" && r "$s: group_add is not allowed (only the alerter reads the hub key directory)"
   fi
   [ "$(ys_list "$cf" "services/$s/networks" | tr '\n' ' ')" = "platform " ] || r "$s: networks must be exactly platform (got: $(ys_list "$cf" "services/$s/networks" | tr '\n' ' '))"
   ys_has "$cf" "services/$s/depends_on" && r "$s: depends_on is not allowed (a page that cannot start must still be alerted on)"
@@ -138,7 +138,7 @@ check_service() {
     [ -n "$v" ] || continue
     if [[ "$v" == *docker.sock* ]]; then r "$s: the docker socket is mounted ($v)"; fi
     if [[ "$v" == "$other_input"* ]]; then r "$s: mounts $other_input, the other container's input directory"; fi
-    if [[ "$v" == /etc/platform/status-page/* || "$v" == /etc/platform/status-alerter/* || "${v%%:*}" =~ \.[A-Za-z]+$ ]]; then
+    if [[ "$v" == /etc/platform/status-page/* || "$v" == /var/lib/platform/notifs/* || "${v%%:*}" =~ \.[A-Za-z]+$ ]]; then
       r "$s: single-file mount ($v): inputs are mounted as read-only directories (a rename-replaced file leaves a single-file mount stale)"
     fi
   done <<<"$mounts"
@@ -267,16 +267,16 @@ mutate "a writable page jobs mount" "$P: /var/lib/platform/jobs-status must be m
 mutate "a writable page input directory" "$P: /etc/platform/status-page must be mounted read-only" compose $P 2 sub 'status-page:ro$' 'status-page'
 mutate "an extra page write mount" "$P: volumes must be exactly the 4 expected mounts" compose $P 2 after '^      - /etc/platform/status-page' '      - /var/lib/platform/status-state:/var/lib/platform/status-state'
 mutate "the docker socket on the page" "$P: the docker socket is mounted" compose $P 2 after '^      - /etc/platform/status-page' '      - /var/run/docker.sock:/var/run/docker.sock:ro'
-mutate "the docker socket on the alerter" "$A: the docker socket is mounted" compose $A 2 after '^      - /etc/platform/status-alerter' '      - /var/run/docker.sock:/var/run/docker.sock:ro'
-mutate "the page mounts the alerter input directory" "$P: mounts /etc/platform/status-alerter, the other container's input directory" compose $P 2 after '^      - /etc/platform/status-page' '      - /etc/platform/status-alerter:/etc/platform/status-alerter:ro'
-mutate "the alerter mounts the page input directory" "$A: mounts /etc/platform/status-page, the other container's input directory" compose $A 2 after '^      - /etc/platform/status-alerter' '      - /etc/platform/status-page:/etc/platform/status-page:ro'
-mutate "a writable alerter input directory" "$A: /etc/platform/status-alerter must be mounted read-only" compose $A 2 sub 'status-alerter:ro$' 'status-alerter'
+mutate "the docker socket on the alerter" "$A: the docker socket is mounted" compose $A 2 after '^      - /var/lib/platform/notifs' '      - /var/run/docker.sock:/var/run/docker.sock:ro'
+mutate "the page mounts the hub key directory" "$P: mounts /var/lib/platform/notifs, the other container's input directory" compose $P 2 after '^      - /etc/platform/status-page' '      - /var/lib/platform/notifs:/var/lib/platform/notifs:ro'
+mutate "the alerter mounts the page input directory" "$A: mounts /etc/platform/status-page, the other container's input directory" compose $A 2 after '^      - /var/lib/platform/notifs' '      - /etc/platform/status-page:/etc/platform/status-page:ro'
+mutate "a writable hub key directory" "$A: /var/lib/platform/notifs must be mounted read-only" compose $A 2 sub 'notifs:ro$' 'notifs'
 mutate "a read-only alerter state mount" "$A: /var/lib/platform/status-state must be mounted read-write" compose $A 2 sub 'status-state$' 'status-state:ro'
 mutate "the alerter state mount removed" "$A: /var/lib/platform/status-state must be mounted read-write" compose $A 2 delete '^      - /var/lib/platform/status-state'
 mutate "a writable alerter status mount" "$A: /var/lib/platform/status must be mounted read-only" compose $A 2 replace '^      - /var/lib/platform/status:' '      - /var/lib/platform/status:/var/lib/platform/status'
 mutate "a single-file access.env mount on the page" "$P: single-file mount" compose $P 2 replace '^      - /etc/platform/status-page:' '      - /etc/platform/status-page/access.env:/etc/platform/status-page/access.env:ro'
-mutate "a single-file status.env mount on the alerter" "$A: single-file mount" compose $A 2 replace '^      - /etc/platform/status-alerter:' '      - /etc/platform/status-alerter/status.env:/etc/platform/status-alerter/status.env:ro'
-mutate "a single-file mount outside the input directories" "$A: single-file mount" compose $A 2 after '^      - /etc/platform/status-alerter' '      - /etc/platform/jobs.env:/etc/platform/jobs.env:ro'
+mutate "a single-file key mount on the alerter" "$A: single-file mount" compose $A 2 replace '^      - /var/lib/platform/notifs:' '      - /var/lib/platform/notifs/notifs-key:/var/lib/platform/notifs/notifs-key:ro'
+mutate "a single-file mount outside the input directories" "$A: single-file mount" compose $A 2 after '^      - /var/lib/platform/notifs' '      - /etc/platform/other.env:/etc/platform/other.env:ro'
 
 # ---- mutation cases: group_add and user ----
 
@@ -301,7 +301,7 @@ mutate "alerter mem_limit changed" "$A: mem_limit must be 32m" compose $A 2 repl
 mutate "page published port" "$P: ports is not allowed" compose $P 2 after '^    container_name:' '    ports:\n      - "8080:8080"'
 mutate "alerter published port" "$A: ports is not allowed" compose $A 2 after '^    container_name:' '    ports:\n      - "8081:8081"'
 mutate "page expose" "$P: expose is not allowed" compose $P 2 after '^    container_name:' '    expose:\n      - "8080"'
-mutate "page env_file" "$P: key 'env_file' is not allowed" compose $P 2 after '^    container_name:' '    env_file:\n      - /etc/platform/jobs.env'
+mutate "page env_file" "$P: key 'env_file' is not allowed" compose $P 2 after '^    container_name:' '    env_file:\n      - /etc/platform/other.env'
 mutate "page seccomp unconfined" "$P: security_opt must contain no-new-privileges:true and nothing else" compose $P 2 after '^      - no-new-privileges:true' '      - seccomp:unconfined'
 mutate "alerter volumes_from" "$A: key 'volumes_from' is not allowed" compose $A 2 after '^    container_name:' '    volumes_from:\n      - platform-status'
 mutate "alerter extra tmpfs" "$A: tmpfs must include /tmp and nothing else" compose $A 2 after '^      - /tmp$' '      - /run'
@@ -337,7 +337,7 @@ mutate "alerter unpinned image" "$A: image 'docker.io/library/busybox'" compose 
 mutate "page pull_policy removed" "$P: pull_policy must be never" compose $P 2 delete '^    pull_policy:'
 mutate "page container_name changed" "$P: container_name must be platform-status" compose $P 2 replace '^    container_name:' '    container_name: status'
 mutate "alerter command changed" "$A: command must be exactly: alert" compose $A 2 replace '^      - alert' '      - serve'
-mutate "a secret name in the environment" "a secret in the environment (DISCORD_WEBHOOK)" compose $A 2 after '^      GOMEMLIMIT:' '      DISCORD_WEBHOOK: x'
+mutate "a secret name in the environment" "a secret in the environment (NOTIFS_KEY)" compose $A 2 after '^      GOMEMLIMIT:' '      NOTIFS_KEY: x'
 mutate "a secret-looking value in the environment" "inline token or credential-looking value" compose $P 2 after '^      GOMEMLIMIT:' "      LOG_LEVEL: $(printf '%s%s' ey JhbGciOiJIUzI1NiJ9)"
 mutate "an extra environment key" "$P: environment must be exactly GOMEMLIMIT and PLATFORM_DOMAIN" compose $P 2 after '^      GOMEMLIMIT:' '      LOG_LEVEL: debug'
 mutate "GOMEMLIMIT changed" "$A: GOMEMLIMIT must be 24MiB" compose $A 2 replace '^      GOMEMLIMIT:' '      GOMEMLIMIT: 48MiB'

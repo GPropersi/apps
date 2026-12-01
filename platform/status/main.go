@@ -1,5 +1,5 @@
 // Command status is the platform status page and alerter: one binary with the subcommands `serve`, `alert` and
-// `healthcheck`. `serve` is the page and its JSON feed, `alert` the Discord alerter, `healthcheck alerter|page` the container health checks.
+// `healthcheck`. `serve` is the page and its JSON feed, `alert` the hub alerter, `healthcheck alerter|page` the container health checks.
 package main
 
 import (

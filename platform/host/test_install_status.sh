@@ -4,7 +4,7 @@
 # are stateful stubs on PATH (owners are recorded by the chown, install and mv stubs and reported by the stat stub; modes are
 # real). No docker, systemd, network or real host is touched; the real image build is covered by test_status_image.sh.
 #
-# No routable address literals and no real webhook: the fixture values below are fake strings.
+# No routable address literals and no real key: the fixture values below are fake strings.
 # SC2016: stub bodies are single-quoted on purpose. SC1091: lib.sh is sourced by relative path.
 # SC2154: $out and $rc are set by run_cmd in lib.sh.
 # shellcheck disable=SC1091,SC2016,SC2034,SC2154
@@ -110,6 +110,13 @@ case "$fmt" in
   '%u:%g %a') echo "$ug $(/usr/bin/stat -c '%a' -- "$path")" ;;
   *) /usr/bin/stat -c "$fmt" -- "$path" ;;
 esac
+EOF
+
+mkstub getent <<'EOF'
+case "$1" in
+  passwd) [ "${2:-}" = deploy ] || exit 2; [ ! -f "$STATE/no_deploy_user" ] || exit 2; echo "deploy:x:1001:1001::/home/deploy:/bin/bash"; exit 0 ;;
+esac
+exit 2
 EOF
 
 mkstub ssh <<'EOF'
@@ -218,6 +225,10 @@ case "$sub" in
       *State.Status*) cat "$S/state_$name" 2>/dev/null || echo "running|healthy" ;;
       *Config.Image*) cat "$S/cimg_$name" ;;
       *Labels*) cat "$S/labels_$name" 2>/dev/null ;;
+      *GroupAdd*) cat "$S/groupadd_$name" 2>/dev/null || echo "[64324]" ;;
+      *Mounts*)
+        if [ -f "$S/mounts_$name" ]; then cat "$S/mounts_$name"
+        else printf '%s/var/lib/platform/notifs|/var/lib/platform/notifs|false\n' "${INSTALL_STATUS_ROOT:-}"; fi ;;
     esac
     exit 0 ;;
 esac
@@ -226,8 +237,7 @@ EOF
 
 # ---- fixtures ----
 
-HOOK='https://example.test/hook/fixture'
-HOOK2='https://example.test/hook/fixture-two'
+KEYVAL='dak_fixture_key_value_not_real'
 AUD="$(printf 'a%.0s' $(seq 1 64))"
 AUD2="$(printf 'b%.0s' $(seq 1 64))"
 NOW=1800000000
@@ -239,14 +249,14 @@ setowner() { mkdir -p "$STATE/owner"; echo "$2" > "$STATE/owner/${1//\//_}"; }
 fresh() {
   rm -rf "$T_TMP/root" "$STATE"
   R="$T_TMP/root"
-  mkdir -p "$R/etc/platform" "$R/etc/systemd/system" "$R/opt/platform/ingress/dynamic" "$R/var/lib/platform/jobs-status" "$R/var/lib/platform/backup-status" "$STATE/owner"
+  mkdir -p "$R/etc/platform" "$R/etc/systemd/system" "$R/opt/platform/ingress/dynamic" "$R/var/lib/platform/jobs-status" "$R/var/lib/platform/backup-status" "$R/var/lib/platform/notifs" "$STATE/owner"
   t_reset_calls
-  printf '%s\n' "DISCORD_WEBHOOK=$HOOK" > "$R/etc/platform/jobs.env"
   printf 'ACCESS_TEAM_DOMAIN=team.example.test\nACCESS_AUD=%s\n' "$AUD" > "$R/etc/platform/access.env"
   printf 'PLATFORM_DOMAIN=example.test\n' > "$R/etc/platform/ingress.env"
-  chmod 640 "$R/etc/platform/jobs.env"
   chmod 644 "$R/etc/platform/access.env" "$R/etc/platform/ingress.env"
-  setowner "$R/etc/platform/jobs.env" "0:64324"
+  # the hub key directory as install-data.sh leaves it: deploy:64324 2750, empty (no key delivered yet)
+  chmod 2750 "$R/var/lib/platform/notifs"
+  setowner "$R/var/lib/platform/notifs" "1001:64324"
   touch "$STATE/network_exists"
   : > "$STATE/images"
   SNAPDIR="$R/var/lib/platform/status"
@@ -293,17 +303,14 @@ fresh
 ins install
 expect_rc "install on a prepared host" 0
 expect_out_has "install reports done" "install-status: done (page and alerter healthy)"
-expect_out_lacks "the webhook value is never printed" "$HOOK"
-expect_calls_lacks "the webhook value is on no argv" "$HOOK"
+expect_eq "an empty hub key directory passes (no key delivered yet)" "$(find "$R/var/lib/platform/notifs" -mindepth 1 | wc -l | tr -d ' ')" "0"
+expect_out_lacks "the empty key directory is accepted: no key-directory problem is reported" "hub key directory"
+expect_eq "the hub key directory is left deploy:64324 2750" "$(meta "$R/var/lib/platform/notifs")" "1001:64324 2750"
 expect_eq "the snapshot directory is root:root 0755" "$(meta "$R/var/lib/platform/status")" "0:0 755"
 expect_eq "the state directory is 65532:65532 0755" "$(meta "$R/var/lib/platform/status-state")" "65532:65532 755"
 expect_eq "the install directory is root:root 0755" "$(meta "$R/opt/platform/status")" "0:0 755"
 expect_eq "the page input directory is a directory root:root 0755" "$(meta "$R/etc/platform/status-page")" "0:0 755"
-expect_eq "the alerter input directory is a directory root:root 0755" "$(meta "$R/etc/platform/status-alerter")" "0:0 755"
 expect_eq "the page's access.env copy is root:65532 0640" "$(meta "$R/etc/platform/status-page/access.env")" "0:65532 640"
-expect_eq "the alerter's status.env copy is root:64324 0640" "$(meta "$R/etc/platform/status-alerter/status.env")" "0:64324 640"
-expect_eq "status.env is seeded root:64324 0640" "$(meta "$R/etc/platform/status.env")" "0:64324 640"
-expect_eq "the seeded status.env equals jobs.env" "$(cat "$R/etc/platform/status.env")" "DISCORD_WEBHOOK=$HOOK"
 expect_eq "collect.sh is root:root 0755" "$(meta "$R/opt/platform/status/collect.sh")" "0:0 755"
 expect_eq "compose.yaml is root:root 0644" "$(meta "$R/opt/platform/status/compose.yaml")" "0:0 644"
 expect_eq "the route file is root:root 0644" "$(meta "$R/opt/platform/ingress/dynamic/status.yml")" "0:0 644"
@@ -338,7 +345,6 @@ t_reset_calls
 ins verify
 expect_rc "verify on a clean install" 0
 expect_out_has "verify passes" "install-status: all checks passed"
-expect_out_lacks "verify never prints the webhook" "$HOOK"
 for mut in "install -" "mv " "chown " "systemctl enable" "systemctl start" "systemctl daemon-reload" "compose -p platform-status -f $R/opt/platform/status/compose.yaml up" "docker build" "docker pull"; do
   expect_calls_lacks "verify is read-only: no '$mut'" "$mut"
 done
@@ -362,9 +368,12 @@ m_alerter_down() { printf 'exited|\n' > "$STATE/state_platform-alerter"; }
 m_route_gone() { rm -f "$R/opt/platform/ingress/dynamic/status.yml"; }
 m_route_edited() { printf '      priority: 1\n' >> "$R/opt/platform/ingress/dynamic/status.yml"; }
 m_access_changed() { printf 'ACCESS_TEAM_DOMAIN=team.example.test\nACCESS_AUD=%s\n' "$AUD2" > "$R/etc/platform/access.env"; }
-m_status_changed() { printf 'DISCORD_WEBHOOK=%s\n' "$HOOK2" > "$R/etc/platform/status.env"; }
 m_copy_edited() { printf 'ACCESS_TEAM_DOMAIN=team.example.test\nACCESS_AUD=%s\n' "$AUD2" > "$R/etc/platform/status-page/access.env"; }
-m_copy_mode() { chmod 644 "$R/etc/platform/status-alerter/status.env"; }
+m_notifs_mode() { chmod 2770 "$R/var/lib/platform/notifs"; }
+m_notifs_gone() { rmdir "$R/var/lib/platform/notifs"; }
+m_notifs_unmounted() { printf '%s/var/lib/platform/notifs|/var/lib/platform/notifs|true\n' "$R" > "$STATE/mounts_platform-alerter"; }
+m_notifs_file_mounted() { printf '%s/var/lib/platform/notifs/notifs-key|/var/lib/platform/notifs/notifs-key|false\n' "$R" > "$STATE/mounts_platform-alerter"; }
+m_alerter_no_group() { printf '[]\n' > "$STATE/groupadd_platform-alerter"; }
 m_copy_owner() { setowner "$R/etc/platform/status-page/access.env" "0:0"; }
 m_state_owner() { setowner "$R/var/lib/platform/status-state" "0:0"; }
 m_apps_dash_state() { printf 'demo\t-\t-\t-\tabc\t2026-01-01T00:00:00Z\t-\t2000\tdemo\t-\t-\n' > "$SNAPDIR/apps.tsv"; }
@@ -388,9 +397,12 @@ vcase "the alerter is not running" m_alerter_down "platform-alerter is exited"
 vcase "the route file is missing" m_route_gone "route file"
 vcase "the route file was edited" m_route_edited "route file $R/opt/platform/ingress/dynamic/status.yml differs from the rendered template"
 vcase "access.env changed at the source" m_access_changed "access.env copy ($R/etc/platform/status-page/access.env) differs from its source"
-vcase "status.env changed at the source" m_status_changed "status.env copy ($R/etc/platform/status-alerter/status.env) differs from its source"
 vcase "the page's access.env copy was edited" m_copy_edited "access.env copy"
-vcase "the alerter copy has the wrong mode" m_copy_mode "status-alerter status.env uid:gid/mode is '0:64324 644', want '0:64324 640'"
+vcase "the hub key directory has the wrong mode" m_notifs_mode "uid:gid/mode is '1001:64324 2770', want '1001:64324 2750'"
+vcase "the hub key directory is missing" m_notifs_gone "the hub key directory $R/var/lib/platform/notifs is missing"
+vcase "the alerter mounts the key directory read-write" m_notifs_unmounted "is not mounted read-only at /var/lib/platform/notifs in platform-alerter"
+vcase "the alerter mounts a single key file" m_notifs_file_mounted "is not mounted read-only at /var/lib/platform/notifs in platform-alerter"
+vcase "the alerter lacks the key group" m_alerter_no_group "platform-alerter HostConfig.GroupAdd is '[]', want '[64324]'"
 vcase "the page copy has the wrong owner" m_copy_owner "status-page access.env uid:gid/mode is '0:0 640', want '0:65532 640'"
 vcase "the state directory has the wrong owner" m_state_owner "state directory uid:gid/mode is '0:0 755', want '65532:65532 755'"
 vcase "an app row has - in state" m_apps_dash_state "apps.tsv row demo has - in state"
@@ -411,7 +423,6 @@ vcase "the timer unit drifted" m_unit_edited "platform-status-collect.timer byte
 pcase() { # label, mutate function, expected text
   fresh
   "$1"
-  pre_status_env="$([ -e "$R/etc/platform/status.env" ] && echo yes || echo no)"
   ins install
   expect_rc "install refuses: $2" 1
   expect_out_has "the refusal names the cause: $2" "$3"
@@ -420,13 +431,17 @@ pcase() { # label, mutate function, expected text
   expect_calls_lacks "no build: $2" "docker build"
   expect_calls_lacks "no systemctl: $2" "systemctl"
   expect_calls_lacks "no install call: $2" "install -"
-  expect_out_lacks "the webhook is never printed: $2" "$HOOK"
-  expect_eq "no status.env was seeded: $2" "$([ -e "$R/etc/platform/status.env" ] && echo yes || echo no)" "$pre_status_env"
 }
-p_no_jobs_env() { rm -f "$R/etc/platform/jobs.env"; }
-p_bad_hook() { printf 'DISCORD_WEBHOOK=http://example.test/x\n' > "$R/etc/platform/jobs.env"; }
-p_two_keys() { printf 'DISCORD_WEBHOOK=https://example.test/x\nOTHER=1\n' > "$R/etc/platform/jobs.env"; }
-p_status_env_bad() { printf 'DISCORD_WEBHOOK=nope\n' > "$R/etc/platform/status.env"; chmod 640 "$R/etc/platform/status.env"; setowner "$R/etc/platform/status.env" "0:64324"; }
+p_notifs_gone() { rmdir "$R/var/lib/platform/notifs"; }
+p_notifs_mode() { chmod 2770 "$R/var/lib/platform/notifs"; }
+p_notifs_owner() { setowner "$R/var/lib/platform/notifs" "0:64324"; }
+p_notifs_gid() { setowner "$R/var/lib/platform/notifs" "1001:100"; }
+p_notifs_symlink() { rmdir "$R/var/lib/platform/notifs"; mkdir -p "$T_TMP/notifs-elsewhere"; ln -s "$T_TMP/notifs-elsewhere" "$R/var/lib/platform/notifs"; }
+p_notifs_file_mode() { printf 'x\n' > "$R/var/lib/platform/notifs/notifs-key"; chmod 600 "$R/var/lib/platform/notifs/notifs-key"; setowner "$R/var/lib/platform/notifs/notifs-key" "1001:64324"; }
+p_notifs_file_owner() { printf 'x\n' > "$R/var/lib/platform/notifs/notifs-key"; chmod 640 "$R/var/lib/platform/notifs/notifs-key"; setowner "$R/var/lib/platform/notifs/notifs-key" "0:64324"; }
+p_notifs_file_gid() { printf 'x\n' > "$R/var/lib/platform/notifs/notifs-key"; chmod 640 "$R/var/lib/platform/notifs/notifs-key"; setowner "$R/var/lib/platform/notifs/notifs-key" "1001:100"; }
+p_no_deploy_user() { touch "$STATE/no_deploy_user"; }
+p_notifs_file_symlink() { ln -s /nonexistent "$R/var/lib/platform/notifs/notifs-key"; }
 p_no_access() { rm -f "$R/etc/platform/access.env"; }
 p_bad_access() { printf 'ACCESS_TEAM_DOMAIN=team.example.test\n' > "$R/etc/platform/access.env"; }
 p_no_ingress_env() { rm -f "$R/etc/platform/ingress.env"; }
@@ -436,7 +451,6 @@ p_no_jobs_status() { rm -rf "$R/var/lib/platform/jobs-status"; }
 p_no_backup_status() { rm -rf "$R/var/lib/platform/backup-status"; }
 p_no_network() { rm -f "$STATE/network_exists"; }
 p_symlink_dir() { mkdir -p "$T_TMP/elsewhere"; ln -s "$T_TMP/elsewhere" "$R/etc/platform/status-page"; }
-p_file_dir() { : > "$R/etc/platform/status-alerter"; }
 p_route_dir() { mkdir -p "$R/opt/platform/ingress/dynamic/status.yml"; }
 p_route_new_dir() { mkdir -p "$R/opt/platform/ingress/dynamic/status.yml.new"; }
 p_route_symlink() { : > "$T_TMP/route-target"; ln -s "$T_TMP/route-target" "$R/opt/platform/ingress/dynamic/status.yml"; }
@@ -445,10 +459,16 @@ p_copy_symlink() { mkdir -p "$R/etc/platform/status-page"; : > "$T_TMP/copy-targ
 p_pull_fail() { touch "$STATE/pull_fail"; }
 p_moddl_fail() { touch "$STATE/moddl_fail"; }
 p_disk_low() { echo 100 > "$STATE/df_avail"; }
-pcase p_no_jobs_env "jobs.env missing" "jobs.env"
-pcase p_bad_hook "invalid webhook in jobs.env" "jobs.env ($R/etc/platform/jobs.env) must hold exactly one line DISCORD_WEBHOOK=https://"
-pcase p_two_keys "two keys in jobs.env" "jobs.env ($R/etc/platform/jobs.env) must hold exactly one line"
-pcase p_status_env_bad "invalid webhook in status.env" "status.env ($R/etc/platform/status.env) must hold exactly one line"
+pcase p_notifs_gone "the key directory missing" "the hub key directory $R/var/lib/platform/notifs is missing"
+pcase p_notifs_mode "the key directory has the wrong mode" "uid:gid/mode is '1001:64324 2770', want '1001:64324 2750'"
+pcase p_notifs_owner "the key directory has the wrong owner" "uid:gid/mode is '0:64324 2750', want '1001:64324 2750'"
+pcase p_notifs_gid "the key directory has the wrong gid" "uid:gid/mode is '1001:100 2750', want '1001:64324 2750'"
+pcase p_notifs_symlink "the key directory is a symlink" "is a symlink"
+pcase p_notifs_file_mode "a key file has the wrong mode" "notifs-key uid:gid/mode is"
+pcase p_notifs_file_owner "a key file has the wrong owner" "notifs-key uid:gid/mode is '0:64324 640', want '1001:64324 640'"
+pcase p_notifs_file_gid "a key file has the wrong gid" "notifs-key uid:gid/mode is '1001:100 640', want '1001:64324 640'"
+pcase p_no_deploy_user "the deploy user is unknown" "the deploy user was not found, so the owner of the hub key directory $R/var/lib/platform/notifs cannot be verified"
+pcase p_notifs_file_symlink "a key file is a symlink" "notifs-key is a symlink"
 pcase p_no_access "access.env missing" "access.env missing"
 pcase p_bad_access "access.env without ACCESS_AUD" "access.env ($R/etc/platform/access.env) must hold exactly"
 pcase p_no_ingress_env "ingress.env missing" "ingress.env is missing"
@@ -458,7 +478,6 @@ pcase p_no_jobs_status "jobs-status missing" "the jobs-status directory"
 pcase p_no_backup_status "backup-status missing" "the backup-status directory"
 pcase p_no_network "the platform network missing" "network platform is missing"
 pcase p_symlink_dir "a symlinked input directory" "status-page input directory is a symlink"
-pcase p_file_dir "a file in place of an input directory" "status-alerter input directory is not a directory"
 pcase p_route_dir "a directory in place of the route file" "$R/opt/platform/ingress/dynamic/status.yml is a directory"
 pcase p_route_new_dir "a directory in place of the route .new file" "$R/opt/platform/ingress/dynamic/status.yml.new is a directory"
 pcase p_route_symlink "a symlink in place of the route file" "$R/opt/platform/ingress/dynamic/status.yml is a symlink"
@@ -492,25 +511,6 @@ expect_rc "a failed build fails install" 1
 expect_out_has "the build failure is named" "the build of platform-status:"
 expect_eq "no container after a failed build" "$([ -e "$STATE/cimg_platform-status" ] && echo yes || echo no)" "no"
 
-# an existing status.env is kept and wins over jobs.env
-fresh
-printf 'DISCORD_WEBHOOK=%s\n' "$HOOK2" > "$R/etc/platform/status.env"
-chmod 640 "$R/etc/platform/status.env"
-setowner "$R/etc/platform/status.env" "0:64324"
-rm -f "$R/etc/platform/jobs.env"
-ins install
-expect_rc "install with status.env present and jobs.env absent" 0
-expect_eq "the alerter copy holds status.env" "$(cat "$R/etc/platform/status-alerter/status.env")" "DISCORD_WEBHOOK=$HOOK2"
-
-# a wrong owner or mode on an existing status.env is refused naming the file
-fresh
-printf 'DISCORD_WEBHOOK=%s\n' "$HOOK2" > "$R/etc/platform/status.env"
-chmod 644 "$R/etc/platform/status.env"
-ins install
-expect_rc "a world-readable status.env is refused" 1
-expect_out_has "the mode problem names status.env" "status.env uid:gid/mode is"
-expect_out_lacks "the refusal never prints the webhook" "$HOOK2"
-
 # ---- input changes recreate only the affected container ----
 
 installed
@@ -526,17 +526,21 @@ expect_calls_lacks "the alerter is never named in a recreate" "--no-deps platfor
 ins verify
 expect_rc "verify passes after the page recreate" 0
 
+# key files arriving later change nothing: no recreate, files are re-read per send
 installed
-printf 'DISCORD_WEBHOOK=%s\n' "$HOOK2" > "$R/etc/platform/status.env"
+for nf in notifs-key notifs-access-client-id notifs-access-client-secret notifs-base-url; do
+  printf '%s\n' "$KEYVAL" > "$R/var/lib/platform/notifs/$nf"
+  chmod 640 "$R/var/lib/platform/notifs/$nf"
+  setowner "$R/var/lib/platform/notifs/$nf" "1001:64324"
+done
 ins install
-expect_rc "install after status.env changed" 0
-expect_out_has "the alerter container is recreated" "changed: platform-alerter recreated"
-expect_out_lacks "the page is not recreated" "platform-status recreated"
-expect_calls_has "the recreate is of the alerter only" "--force-recreate --no-deps platform-alerter"
-expect_calls_lacks "the page is never named in a recreate" "--no-deps platform-status"
-expect_eq "the new webhook reached the alerter copy" "$(cat "$R/etc/platform/status-alerter/status.env")" "DISCORD_WEBHOOK=$HOOK2"
-expect_out_lacks "the new webhook is never printed" "$HOOK2"
-expect_calls_lacks "the new webhook is on no argv" "$HOOK2"
+expect_rc "install with the four key files present" 0
+only_already "delivered key files change nothing"
+expect_calls_lacks "no recreate when the key arrives" "--force-recreate"
+expect_out_lacks "the key value is never printed" "$KEYVAL"
+expect_calls_lacks "the key value is on no argv" "$KEYVAL"
+ins verify
+expect_rc "verify passes with the key files present" 0
 
 # a failure injected between the copy and the container start converges on the next run
 installed
