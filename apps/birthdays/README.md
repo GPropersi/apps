@@ -19,6 +19,20 @@ order, to `NOTIFS_RETURN_URL` if set, else `https://<APP_HOSTNAME>.<PLATFORM_DOM
 omitted. A value that is not a well-formed `https` URL (no userinfo, no port, at most 400 characters) is also omitted,
 and startup logs `return_url` and `return_url_reason` (empty when the URL was accepted).
 
+The link is built in one place and its query is sorted by key (`app`, `channel`, `name`, `return`, `user`) with
+`name=Dates`. Each own-topic kind the person chose adds one `channel=k<kind id>:<label>` param (Birthday, Anniversary,
+custom kinds by name, Other kinds last; at most 20; the label is the kind name cleaned and cut to 32 characters). With
+no own-topic rules there are no `channel` params. The same link is returned by the ntfy setup, the ntfy reset and
+`GET /api/routing`.
+
+### Target host (move banner)
+
+`GET /api/me` also returns `target_host`, the address the app is moving to for the web's move banner. It is
+`dates.<PLATFORM_DOMAIN>` only when `PLATFORM_DOMAIN` is a valid lower-case domain (two or more labels, at most 253
+characters, no port, path or scheme) and `APP_HOSTNAME` is a valid label (`^[a-z][a-z0-9-]{1,30}$`) other than `dates`.
+Otherwise it is `""` (unset, empty or malformed env, or the app already at `dates`), which hides the banner. It comes
+from env only, never the request Host, and startup logs it as `target_host`.
+
 ## Jobs
 
 Jobs follow [`platform/jobs/CONTRACT.md`](../../platform/jobs/CONTRACT.md).
@@ -68,8 +82,20 @@ Every date has a kind (Birthday, Anniversary or a custom one). Naming: the route
 - `DELETE /api/kinds/{id}` answers `204`. The body `{"target_kind_id": N}` moves that kind's dates to the target
   (Birthday, Anniversary or one of the caller's own custom kinds; never Other kinds or the kind itself). It is required
   only when the kind still has dates; otherwise `400 invalid_kind_target`.
-- `POST /api/birthdays/kind` with `{"ids": [...], "kind_id": N}` moves many of the caller's own dates to one kind, all
-  or nothing (at most 500 ids). This route has its own 16 KiB body cap; every other write keeps 4 KiB.
+  The delete also cleans up the caller's re-files and kind rules for that kind: with a target the re-files follow it,
+  without one they are removed, and the kind rules are removed either way (a refused delete changes none of them).
+- `POST /api/birthdays/kind` with `{"ids": [...], "kind_id": N}` moves many dates to one kind, all or nothing (at most
+  500 ids): an owned date's stored kind changes, a date shared with the caller gets their own re-file (the owner's
+  kind never moves). An invisible id is `404 not_found`, a bad target `400 invalid_kind_target` (checked first). This
+  route has its own 16 KiB body cap; every other write keeps 4 KiB.
+- `PUT /api/birthdays/{id}/kind` with `{"kind_id": N}` re-files one date and answers `200 {"birthday": ...}`: for the
+  owner it sets the stored kind, for a recipient it sets their own re-file. `DELETE /api/birthdays/{id}/kind` clears
+  the re-file (`204`, also when none exists). Errors: `404 not_found` (bad id or a date the caller cannot view; also a
+  date that vanished mid-write), `400 invalid_kind_target` (missing, null or non-integer `kind_id`, or Other kinds),
+  `404 kind_not_found` (a missing or foreign custom kind). A malformed body is `400` before the visibility `404`.
+- Every date response carries `kind_source`: `owner` (the caller owns it), `refiled` (the caller re-filed it) or
+  `default` (built-in identity, name-match or Other kinds). A recipient losing the share (unshare or self-remove) also
+  loses their re-file and date rule.
 - New error codes: `404 kind_not_found` (a missing or foreign id in a `/api/kinds/{id}` path), `400
   invalid_kind_target` (a missing, foreign or forbidden kind used as a target: create/PUT `kind_id`, bulk `kind_id`,
   delete `target_kind_id`), `403 builtin_kind_immutable`, `409 too_many_kinds`, `409 duplicate_kind`, `400
@@ -89,6 +115,41 @@ body's `year` is null or absent, and the DB CHECK `birthdays_one_off_needs_year`
 - Create and PUT take an optional `yearly`. Absent or `null` means yearly on create and no change on PUT. A non-boolean
   value is `400 invalid_date`.
 - These checks run right after the year-range and date checks, before `invalid_offsets` and `invalid_kind_target`.
+
+## Re-files and routing rules (storage)
+
+Migration `00006_routing.sql` adds three tables, all new (no existing table changes): `kind_overrides` (a viewer's
+re-file of a shared date into one of their kinds), `kind_routes` (a routing rule per kind) and `date_routes` (a routing
+rule per date). The viewer queries make a re-file win over the name-match and the built-in identity and report
+`kind_source` (`owner`, `refiled` or `default`). `destination_ids` hold local `destinations.id` values with no foreign key.
+Nothing on the send path reads the rules yet.
+
+Rollback is forward-fix only: if the previous binary is deployed after this migration, a kind delete fails at the NO
+ACTION foreign key for any kind referenced by `kind_overrides` or `kind_routes`. If a revert is unavoidable, purge those
+rows first (`DELETE FROM kind_overrides; DELETE FROM kind_routes;`).
+
+## Reminder routing (stored, not yet used for sending)
+
+Per-viewer rules for where reminders go. They are stored and listed only: the send path (`jobs.go`) never reads them, so
+a rule changes no send. With no rule stored, the default stays: all destinations plus the main ntfy topic.
+
+| Endpoint | Success | Errors |
+|---|---|---|
+| `GET /api/routing` | 200 `{"kind_rules": [...], "date_rules": [...], "setup_url": string or null}` | none beyond auth |
+| `PUT /api/kinds/{id}/routing` | 200 routing view | 404 `kind_not_found`, 400 `invalid_rule`, 404 `destination_not_found` |
+| `DELETE /api/kinds/{id}/routing` | 204 (also when no rule exists) | 404 `kind_not_found` |
+| `PUT /api/birthdays/{id}/routing` | 200 routing view | 404 `not_found`, 400 `invalid_rule`, 404 `destination_not_found` |
+| `DELETE /api/birthdays/{id}/routing` | 204 (also when no rule exists) | 404 `not_found` |
+
+- Rule body: `{"ntfy": "off" | "main" | "own", "destination_ids": [int, ...]}`, both keys required. `invalid_rule` covers a
+  malformed or non-object body, a missing, null or unknown `ntfy`, a missing, null or non-array `destination_ids`, an
+  element that is not an integer of at least 1, and more than 10 distinct ids. Duplicates are removed first and ids are
+  stored and returned ascending. An empty array is valid.
+- A kind id is 1, 2, 3 (Other kinds is routable) or the caller's own custom kind. A date must be visible to the caller.
+  Destinations must all be the caller's own (stale ones are accepted). A foreign or missing id is always 404, never 403.
+- Check order: path id, body, kind or date, destinations, then the write.
+- Only the caller's stored rules are listed (`kind_rules` by `kind_id`, `date_rules` by `birthday_id`, only for dates
+  still viewable). `setup_url` is null without an ntfy id; an own-topic rule is still stored then.
 
 ## Shared platform package
 

@@ -14,8 +14,14 @@ type Querier interface {
 	CountCustomKinds(ctx context.Context, userID int64) (int64, error)
 	CountDestinations(ctx context.Context, userID int64) (int64, error)
 	CountKindDates(ctx context.Context, arg CountKindDatesParams) (int64, error)
+	// How many of the (distinct) ids are the caller's own destinations rows.
+	CountOwnDestinationsByIds(ctx context.Context, arg CountOwnDestinationsByIdsParams) (int64, error)
 	CountOwnedBirthdays(ctx context.Context, ownerID int64) (int64, error)
 	CountViewerGifts(ctx context.Context, arg CountViewerGiftsParams) (int64, error)
+	DeleteDateRoute(ctx context.Context, arg DeleteDateRouteParams) error
+	DeleteKindOverride(ctx context.Context, arg DeleteKindOverrideParams) error
+	DeleteKindOverridesForKind(ctx context.Context, arg DeleteKindOverridesForKindParams) error
+	DeleteKindRoute(ctx context.Context, arg DeleteKindRouteParams) error
 	DeleteOwnDestination(ctx context.Context, arg DeleteOwnDestinationParams) (int64, error)
 	DeleteOwnGift(ctx context.Context, arg DeleteOwnGiftParams) (int64, error)
 	DeleteOwnGifts(ctx context.Context, arg DeleteOwnGiftsParams) error
@@ -25,6 +31,10 @@ type Querier interface {
 	DeleteOwnedBirthday(ctx context.Context, arg DeleteOwnedBirthdayParams) (int64, error)
 	DeleteOwnedKind(ctx context.Context, arg DeleteOwnedKindParams) (int64, error)
 	DeleteOwnedShare(ctx context.Context, arg DeleteOwnedShareParams) (int64, error)
+	// The date rule of the recipient with this email on one date.
+	DeleteRecipientDateRoute(ctx context.Context, arg DeleteRecipientDateRouteParams) error
+	// The re-file of the recipient with this email on one date (an unshare or a recipient's self-removal).
+	DeleteRecipientKindOverride(ctx context.Context, arg DeleteRecipientKindOverrideParams) error
 	DeleteSharedPersonGifts(ctx context.Context, arg DeleteSharedPersonGiftsParams) error
 	DeleteSharedPersonReminders(ctx context.Context, arg DeleteSharedPersonRemindersParams) error
 	DeleteViewerReminder(ctx context.Context, arg DeleteViewerReminderParams) (int64, error)
@@ -47,12 +57,19 @@ type Querier interface {
 	InsertOwnedShare(ctx context.Context, arg InsertOwnedShareParams) (int64, error)
 	InsertReminderSent(ctx context.Context, arg InsertReminderSentParams) (int64, error)
 	InsertViewerGift(ctx context.Context, arg InsertViewerGiftParams) (InsertViewerGiftRow, error)
+	// Only dates the user can still view (owner, or a share row for their email).
+	ListDateRoutes(ctx context.Context, arg ListDateRoutesParams) ([]ListDateRoutesRow, error)
 	// ---------------------------------------------------------------- notification destinations (owner-scoped)
 	ListDestinations(ctx context.Context, userID int64) ([]ListDestinationsRow, error)
+	ListKindRoutes(ctx context.Context, userID int64) ([]ListKindRoutesRow, error)
 	// ---------------------------------------------------------------- kinds (owner-scoped)
 	// Built-ins are user_id NULL (ids 1 Birthday, 2 Anniversary, 3 Other kinds). Other kinds (3) is never listed.
 	// A name clashes when any built-in name (Other kinds included) or one of the caller's customs matches it, case-insensitively.
 	ListKinds(ctx context.Context, userID int64) ([]ListKindsRow, error)
+	// The kinds that need an own-topic channel: a kind rule with ntfy 'own', or the viewer-effective kind (same CASE as the
+	// viewer queries, override first) of a viewable date with a date rule ntfy 'own'. Order: Birthday, Anniversary, the
+	// caller's custom kinds by lower(name), Other kinds last.
+	ListOwnTopicKinds(ctx context.Context, arg ListOwnTopicKindsParams) ([]ListOwnTopicKindsRow, error)
 	// ---------------------------------------------------------------- shares (owner-scoped, except the recipient's own removal)
 	ListOwnedShares(ctx context.Context, arg ListOwnedSharesParams) ([]string, error)
 	// Every reminder setting with the birthday's date; the scan applies the date rules in Go.
@@ -64,8 +81,9 @@ type Querier interface {
 	// ---------------------------------------------------------------- birthdays (viewer-scoped)
 	// Viewer-effective kind (ListViewerBirthdays and GetViewerBirthday share the same joins and column list): sk is the
 	// stored kind. The owner sees sk; another viewer sees sk when it is a built-in, else their own custom kind with the
-	// same name (case-insensitive, vk), else Other kinds (3). owner_kind_name is the stored kind's name (the handler blanks
-	// it for the owner).
+	// same name (case-insensitive, vk), else Other kinds (3). A non-owner's kind_overrides row (ko) wins over all of that.
+	// owner_kind_name is the stored kind's name (the handler blanks it for the owner). kind_source is 'owner', 'refiled'
+	// (an override row exists) or 'default'.
 	ListViewerBirthdays(ctx context.Context, arg ListViewerBirthdaysParams) ([]ListViewerBirthdaysRow, error)
 	// ---------------------------------------------------------------- gift ideas (viewer-scoped)
 	// The viewer's own ideas plus the shared ideas of other people, on a birthday the viewer can see.
@@ -80,6 +98,7 @@ type Querier interface {
 	// calls provision once (the second waits, then sees the stored id).
 	LockUserNtfy(ctx context.Context, userID int64) error
 	ReassignKindDates(ctx context.Context, arg ReassignKindDatesParams) (int64, error)
+	RepointKindOverrides(ctx context.Context, arg RepointKindOverridesParams) error
 	// Prefix search as a range (the ~>=~ / ~<~ operators use the text_pattern_ops index users_email_prefix_idx under any
 	// collation; there is no LIKE, so no escaping). COLLATE "C" keeps that index in the plan and gives byte order.
 	SearchUsersByEmailPrefix(ctx context.Context, arg SearchUsersByEmailPrefixParams) ([]string, error)
@@ -93,6 +112,11 @@ type Querier interface {
 	// self-rename succeeds) or when the kind is not the caller's own custom.
 	UpdateOwnedKind(ctx context.Context, arg UpdateOwnedKindParams) (UpdateOwnedKindRow, error)
 	UpdateSettings(ctx context.Context, arg UpdateSettingsParams) (User, error)
+	UpsertDateRoute(ctx context.Context, arg UpsertDateRouteParams) error
+	// ---------------------------------------------------------------- re-files and routing rules (viewer-scoped)
+	// Every query is keyed by the caller's users.id. destination_ids are local destinations.id values with no foreign key.
+	UpsertKindOverride(ctx context.Context, arg UpsertKindOverrideParams) error
+	UpsertKindRoute(ctx context.Context, arg UpsertKindRouteParams) error
 	// Access rule, used by every viewer-scoped query: a viewer sees birthday B iff B.owner_id = viewer id, or a
 	// birthday_shares row (B.id, viewer email) exists. No query takes a birthday id without the viewer. The viewer email is
 	// already trimmed and lowercased (ensureUser / EmailOf), so no query lowercases it.

@@ -65,7 +65,6 @@ func TestBulkKindRefusalsChangeNothing(t *testing.T) {
 		code   string
 	}{
 		{"foreign id", []int64{mine.ID, theirs.ID}, 404, "not_found"},
-		{"shared id", []int64{mine.ID, shared.ID}, 403, "not_owner"},
 		{"foreign and shared: 404 wins", []int64{shared.ID, theirs.ID, mine.ID}, 404, "not_found"},
 		{"missing id", []int64{mine.ID, 9999}, 404, "not_found"},
 		{"zero id", []int64{mine.ID, 0}, 404, "not_found"},
@@ -75,6 +74,9 @@ func TestBulkKindRefusalsChangeNothing(t *testing.T) {
 	for _, c := range cases {
 		hn.wantStatus(hn.as(alice, "POST", bulkPath, bulkBody(kindAnniversaryID, c.ids...)), c.status, c.code)
 		hn.wantKinds(kindBirthdayID, mine.ID, theirs.ID, shared.ID)
+	}
+	if len(hn.store.overrides) != 0 {
+		t.Errorf("a refused bulk stored %d overrides", len(hn.store.overrides))
 	}
 }
 

@@ -56,6 +56,8 @@ type Server struct {
 	NotifsAppID string
 	// NotifsReturnURL is the optional link back to this app that the setup page shows; empty omits the param.
 	NotifsReturnURL string
+	// TargetHost is the new-address host reported on /api/me ("" when hidden); config only, never the request Host.
+	TargetHost string
 	// Now is the clock for the test-send cooldown (nil means time.Now).
 	Now func() time.Time
 
@@ -97,11 +99,18 @@ func (s *Server) Handler() http.Handler {
 		write.Put("/birthdays/{id}/reminders", s.handlePutReminders)
 		write.Post("/birthdays/{id}/shares", s.handlePostShare)
 		write.Delete("/birthdays/{id}/shares", s.handleDeleteShare)
+		write.Put("/birthdays/{id}/kind", s.handlePutBirthdayKind)
+		write.Delete("/birthdays/{id}/kind", s.handleDeleteBirthdayKind)
 		write.Post("/birthdays/{id}/gifts", s.handlePostGift)
 		api.Get("/kinds", s.handleListKinds)
 		write.Post("/kinds", s.handleCreateKind)
 		write.Patch("/kinds/{id}", s.handlePatchKind)
 		write.Delete("/kinds/{id}", s.handleDeleteKind)
+		api.Get("/routing", s.handleGetRouting)
+		write.Put("/kinds/{id}/routing", s.handlePutKindRouting)
+		write.Delete("/kinds/{id}/routing", s.handleDeleteKindRouting)
+		write.Put("/birthdays/{id}/routing", s.handlePutBirthdayRouting)
+		write.Delete("/birthdays/{id}/routing", s.handleDeleteBirthdayRouting)
 		write.Patch("/gifts/{id}", s.handlePatchGift)
 		write.Delete("/gifts/{id}", s.handleDeleteGift)
 

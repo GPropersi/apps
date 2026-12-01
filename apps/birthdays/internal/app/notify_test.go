@@ -186,7 +186,7 @@ func TestNtfyPasswordIsReturnedOnceAndRepeatDoesNotReprovision(t *testing.T) {
 	if first.Password == nil || *first.Password != "pw-first-secret" || first.UserID != "ntfy-user-1" {
 		t.Fatalf("first provision = %+v", first)
 	}
-	if want := "https://notifs-setup.4irl.app/?app=apps_birthdays&user=ntfy-user-1&name=Birthdays"; first.SetupURL != want {
+	if want := plainSetupURL; first.SetupURL != want {
 		t.Fatalf("setup_url = %q, want %q", first.SetupURL, want)
 	}
 	if strings.Contains(first.SetupURL, "pw-") {
@@ -314,21 +314,22 @@ func TestNtfyFailuresAndLostStore(t *testing.T) {
 	})
 }
 
-const plainSetupURL = "https://notifs-setup.4irl.app/?app=apps_birthdays&user=ntfy-user-1&name=Birthdays"
+const plainSetupURL = "https://notifs-setup.4irl.app/?app=apps_birthdays&name=Dates&user=ntfy-user-1"
 
 func TestSetupURLReturnParam(t *testing.T) {
-	t.Run("empty return URL leaves the link unchanged", func(t *testing.T) {
+	t.Run("empty return URL gives no return param", func(t *testing.T) {
 		s := &Server{NotifsAppID: "apps_birthdays", NotifsReturnURL: ""}
-		if got := s.setupURL("ntfy-user-1"); got != plainSetupURL {
+		if got := s.setupURL("ntfy-user-1", nil); got != plainSetupURL {
 			t.Fatalf("setupURL = %q, want %q", got, plainSetupURL)
 		}
 	})
-	t.Run("return URL is appended last and round-trips", func(t *testing.T) {
+	t.Run("return URL is sorted in and round-trips", func(t *testing.T) {
 		v := "https://birthdays.example.test/?a=1&b=2#x y"
 		s := &Server{NotifsAppID: "apps_birthdays", NotifsReturnURL: v}
-		got := s.setupURL("ntfy-user-1")
-		if !strings.HasPrefix(got, plainSetupURL) || !strings.HasSuffix(got, "&return="+url.QueryEscape(v)) {
-			t.Fatalf("setupURL = %q", got)
+		got := s.setupURL("ntfy-user-1", nil)
+		want := "https://notifs-setup.4irl.app/?app=apps_birthdays&name=Dates&return=" + url.QueryEscape(v) + "&user=ntfy-user-1"
+		if got != want {
+			t.Fatalf("setupURL = %q, want %q", got, want)
 		}
 		u, err := url.Parse(got)
 		if err != nil {
@@ -350,7 +351,7 @@ func TestSetupURLReturnParamThroughHandlers(t *testing.T) {
 			t.Fatalf("%s: %v", name, err)
 		}
 		q := u.Query()
-		if q.Get("return") != want || q.Get("app") != "apps_birthdays" || q.Get("user") != "ntfy-user-1" || q.Get("name") != "Birthdays" {
+		if q.Get("return") != want || q.Get("app") != "apps_birthdays" || q.Get("user") != "ntfy-user-1" || q.Get("name") != "Dates" {
 			t.Fatalf("%s: setup_url = %q", name, setupURL)
 		}
 	}
@@ -383,7 +384,7 @@ func TestNtfyReset(t *testing.T) {
 		Settings notifySettings `json:"settings"`
 	}
 	decode(t, rec.Body.String(), &ok)
-	if ok.Password != "pw-reset-secret" || !strings.HasSuffix(ok.SetupURL, "&user=ntfy-user-1&name=Birthdays") || !ok.Settings.Ntfy {
+	if ok.Password != "pw-reset-secret" || ok.SetupURL != plainSetupURL || !ok.Settings.Ntfy {
 		t.Fatalf("reset = %+v", ok)
 	}
 	if rec.Header().Get("Cache-Control") != "no-store" {
