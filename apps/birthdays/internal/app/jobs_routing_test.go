@@ -36,7 +36,12 @@ func (f *sendFx) setKindRoute(kindID int64, ntfy string, localIDs ...int64) {
 // setDateRoute stores a date rule for the payload's user and birthday. The mode string is stored as given, so a test can
 // store one the API would reject (the fake does not enforce the DB CHECK).
 func (f *sendFx) setDateRoute(ntfy string, localIDs ...int64) {
-	f.store.dateRoutes = append(f.store.dateRoutes, fDateRoute{UserID: f.p.UserID, BirthdayID: f.p.BirthdayID, Ntfy: ntfy, DestIDs: localIDs})
+	f.setDateRouteFor(f.p.UserID, ntfy, localIDs...)
+}
+
+// setDateRouteFor stores a date rule for userID and the payload's birthday.
+func (f *sendFx) setDateRouteFor(userID int64, ntfy string, localIDs ...int64) {
+	f.store.dateRoutes = append(f.store.dateRoutes, fDateRoute{UserID: userID, BirthdayID: f.p.BirthdayID, Ntfy: ntfy, DestIDs: localIDs})
 }
 
 // refile files birthday 1 under kindID for the user.
@@ -333,10 +338,6 @@ func TestSendRouteSharedDatePerViewer(t *testing.T) {
 		f.mustRun()
 		f.wantEnvelope(1, "ntfy", "all", nil)
 	})
-}
-
-func (f *sendFx) setDateRouteFor(userID int64, ntfy string, localIDs ...int64) {
-	f.store.dateRoutes = append(f.store.dateRoutes, fDateRoute{UserID: userID, BirthdayID: 1, Ntfy: ntfy, DestIDs: localIDs})
 }
 
 func TestSendRouteStaleAndDeletedIDs(t *testing.T) {
