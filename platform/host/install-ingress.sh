@@ -16,7 +16,8 @@
 #   the `deploy` group (install-deploy-user.sh creates it): the dynamic/ directory is root:deploy 1775 so the deploy user
 #   can write its own app-<app>.yml route files but cannot replace or delete root's dynamic.yml
 #   a group with gid 64321 that has no members, is no account's primary group and is not the Docker socket's group
-#   (cloudflared gets that gid through group_add in compose.yaml and so can read the token; nobody else can)
+#   (the supervisor connectors get that gid through group_add in compose.yaml and so can read the token; nobody else
+#   can)
 # Traefik has no Docker provider and no Docker socket: routes come only from files in the dynamic/ directory. The
 # Docker socket's group id is still read with stat (never a docker call), only to refuse a token group that equals it.
 #
@@ -37,8 +38,8 @@
 #   install   checks every precondition first (token file, domain, token group) and runs no docker
 #             command until they all pass; then places the files root-owned under /opt/platform/ingress, removes the
 #             retired ingress-proxy network and docker-gid.env if present, creates the network, brings the stack up
-#             (--remove-orphans drops a live socket-proxy container) and waits (bounded) for every container to be
-#             healthy. Idempotent: a second run with unchanged inputs reports "already:" for every item and makes no
+#             (--remove-orphans drops a live socket-proxy container and any retired `cloudflared` connector
+#             container) and waits (bounded) for every container to be healthy. Idempotent: a second run with unchanged inputs reports "already:" for every item and makes no
 #             mutating docker call.
 #   status    report every check (PASS/FAIL), exit 0
 #   verify    the same checks, exit 1 on any FAIL
@@ -74,9 +75,9 @@ export LC_ALL=C
 # groupadd, getent and friends live in /usr/sbin, which a non-root ssh user's PATH lacks
 export PATH="$PATH:/usr/sbin:/sbin"
 
-readonly INSTALLER_STAMP=b2f8246f24b00e4c
+readonly INSTALLER_STAMP=9e007d6438fe5796
 # The dedicated token group. Fixed, chosen without knowledge of the host's group database; it must equal the numeric
-# group_add of cloudflared in compose.yaml (the test suite compares the two).
+# group_add of the supervisor connectors in compose.yaml (the test suite compares the two).
 readonly TOKEN_GID=64321
 readonly INSTALL_DIR="/opt/platform/ingress"
 # Where this installer records its INSTALLER_STAMP; the dispatcher's `stamps` command reads it back.
@@ -97,7 +98,7 @@ readonly AUD_RE='^[0-9a-f]{64}$'
 readonly PROJECT="platform-ingress"
 readonly NETWORK="platform"
 readonly BASE_SERVICES=(traefik down-page)
-readonly CONNECTORS=(cloudflared cloudflared-blue cloudflared-green)
+readonly CONNECTORS=(cloudflared-blue cloudflared-green)
 readonly DEFAULT_CONNECTOR="cloudflared-blue"
 readonly EDGE_NAME="region1.v2.argotunnel.com"
 readonly DOMAIN_RE='^([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]([a-z0-9-]{0,61}[a-z0-9])?$'
@@ -162,9 +163,9 @@ payload_compose_yaml() {
 # Host-side inputs (never written here): PLATFORM_DOMAIN (the env file), the tunnel token file mounted into
 # cloudflared.
 #
-# Connectors: `cloudflared` (official image) is the kept rollback definition. `cloudflared-blue` and
-# `cloudflared-green` are the permanent overlap pair (self-updating supervisor image); only one runs outside an
-# overlap. Every command names its service (never a bare `up`); see the ingress README runbook.
+# Connectors: `cloudflared-blue` and `cloudflared-green` are the permanent overlap pair (self-updating supervisor
+# image); only one runs outside an overlap. Every command names its service (never a bare `up`); see the ingress README
+# runbook.
 #
 # Rules this file keeps (platform/ingress/test_ingress_stack.sh enforces them):
 # - It stays inside a small YAML subset (block style only) so the tests can read it without a YAML library.
@@ -177,42 +178,6 @@ payload_compose_yaml() {
 name: platform-ingress
 
 services:
-  cloudflared:
-    image: docker.io/cloudflare/cloudflared:2026.11.0@sha256:b94b96edf2c9c4360f8879c8580cfaa99077f19c849ec595ca2f711b27d4f344
-    command:
-      - tunnel
-      - --no-autoupdate
-      - run
-    environment:
-      TUNNEL_TOKEN_FILE: /run/cloudflared/token
-      TUNNEL_METRICS: 127.0.0.1:20241
-    volumes:
-      - /etc/platform/cloudflared.token:/run/cloudflared/token:ro
-    user: "65532:65532"
-    # The dedicated token group (no members; the installer creates it with this fixed gid, token file is
-    # root:<gid> mode 0640).
-    group_add:
-      - "64321"
-    networks:
-      - platform
-    restart: unless-stopped
-    mem_limit: 128m
-    cap_drop:
-      - ALL
-    security_opt:
-      - no-new-privileges:true
-    read_only: true
-    healthcheck:
-      test:
-        - CMD
-        - cloudflared
-        - tunnel
-        - ready
-      interval: 30s
-      timeout: 5s
-      retries: 3
-      start_period: 20s
-
   cloudflared-blue:
     image: ghcr.io/gpropersi/cloudflared-supervisor:45649683873@sha256:dd629863d150e97e8e5af78f5053fe7ea75e5a130aec882d90c2c34860bcc367
     environment:
@@ -1241,7 +1206,7 @@ container_checks() {
         elif grep -q '^TRAEFIK_PROVIDERS_DOCKER' <<<"$envcmd"; then fail "$name has a TRAEFIK_PROVIDERS_DOCKER_* variable"
         else pass "$name has no Docker provider variable"; fi
         ;;
-      cloudflared | cloudflared-blue | cloudflared-green)
+      cloudflared-blue | cloudflared-green)
         # Runs for stopped containers too (inspect works on them). The token is compared inside this shell only: never printed, never passed in an argv.
         tok="$(priv cat -- "$ROOT$TOKEN_FILE" 2>/dev/null || true)"
         tok="${tok//[$' \t\r\n']/}"

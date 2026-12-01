@@ -8,7 +8,7 @@ here is **run by you**; Claude never touches the live host or the Cloudflare acc
 
 | File | Role |
 |---|---|
-| `compose.yaml` | The Compose project `platform-ingress`: three connector services (`cloudflared`, the official-image connector kept as the rollback path and stopped after the first cutover; `cloudflared-blue` and `cloudflared-green`, the self-updating supervisor image, one running at a time and the other idle), `traefik` (routes from files only, no Docker access) and `down-page`. Every connector reads its token from a host file. No published ports. Traefik is configured by `TRAEFIK_*` environment variables only; its healthcheck is `traefik healthcheck`. |
+| `compose.yaml` | The Compose project `platform-ingress`: two connector services (`cloudflared-blue` and `cloudflared-green`, the self-updating supervisor image, one running at a time and the other idle), `traefik` (routes from files only, no Docker access) and `down-page`. Every connector reads its token from a host file. No published ports. Traefik is configured by `TRAEFIK_*` environment variables only; its healthcheck is `traefik healthcheck`. |
 | `dynamic.yml` | Traefik file-provider config: the `/_jobs` deny router, the lowest-priority catch-all and the `errors` middleware. |
 | `down-page/index.html` | The static "this app is down or does not exist" page. |
 | `jobs-paths.table` | The `/_jobs` path variants the tests probe. |
@@ -103,7 +103,7 @@ root's `dynamic.yml`. The guard is `install-ingress.sh verify` (and `status`): i
 (that app's own router and service, no `priority`, `middlewares` or other key). Run it after any deploy-identity change.
 
 The token group is created by you, once, at the fixed gid `64321` (it must equal `group_add` of every connector service,
-`cloudflared`, `cloudflared-blue` and `cloudflared-green`, in `compose.yaml`). It must have **no members**, be **no
+`cloudflared-blue` and `cloudflared-green`, in `compose.yaml`). It must have **no members**, be **no
 account's primary group** and **not be the Docker socket's group**. The installer only verifies this, fail-closed, and prints the commands when something is missing:
 
 ```
@@ -182,17 +182,16 @@ Access gate is verified from outside by `make host-verify-ingress`; routing and 
 **Environment exposure.** Traefik has no Docker API access of any kind, so it cannot read any container's
 environment variables.
 
-## Connector runbook (blue, green and the old connector)
+## Connector runbook (blue and green)
 
-The stack defines three tunnel connectors. `cloudflared` is the official-image connector, kept defined and unchanged as
-the rollback path until the Pi's first real upgrade succeeds. `cloudflared-blue` and `cloudflared-green` run the
+The stack defines two tunnel connectors, `cloudflared-blue` and `cloudflared-green`. They run the
 self-updating supervisor image, each with its own state directory and metrics pair; exactly one runs at a time and the
 other is the idle colour. The installer (`install-ingress.sh`) creates both state directories and verifies the webhook
 file, but it never restarts or recreates a running connector: it starts `cloudflared-blue` only on a host where no
 connector runs. Every cutover below is a manual command that names one service.
 
 Placeholders: `<idle>` is the colour about to start, `<active>` the supervisor colour now serving, `<old>` the
-connector being retired (the legacy one at the first cutover, otherwise the previous colour), and `<colour>` is `blue`
+previous colour, `<new>` the colour that just started, and `<colour>` is `blue`
 or `green` inside a status path. In every command below the compose prefix is the installer's full project flags.
 
 **Never use** a bare `up`, a `restart` of a stopped service, `--force-recreate`, `rm` or `down` while a connector
@@ -219,21 +218,6 @@ echo "ready=$(sed -n 's/^ready=//p' "$f") age=$(( $(date +%s) - ${ts%.*} ))"
 
 Pass means `ready` is 4 or more and `age` is below 180. Repeat the command until it passes.
 
-### First cutover (legacy connector to the first supervisor colour)
-
-Start blue, wait for the readiness gate, then stop (never remove) the official-image connector, so its container stays
-as the rollback:
-
-```
-sudo docker compose -p platform-ingress -f /opt/platform/ingress/compose.yaml --env-file /etc/platform/ingress.env up -d cloudflared-blue
-```
-
-Wait for the readiness gate on `blue`, then:
-
-```
-sudo docker compose -p platform-ingress -f /opt/platform/ingress/compose.yaml --env-file /etc/platform/ingress.env stop cloudflared
-```
-
 ### Pin bump (every later image bump)
 
 Change the idle colour's image pin in `platform/ingress/compose.yaml` in the repo, run `make embed`, merge, then run the
@@ -250,23 +234,19 @@ Wait for the readiness gate on `<idle>`, then:
 sudo docker compose -p platform-ingress -f /opt/platform/ingress/compose.yaml --env-file /etc/platform/ingress.env stop <old>
 ```
 
-### Connector rollback before the first real upgrade
+### Connector rollback
 
-The stopped official-image container is still there, so no recreate is needed. Start it, wait for it to be healthy,
-then stop the supervisor colour that runs (`cloudflared-blue` here, or `cloudflared-green` when that is the active one):
-
-```
-sudo docker compose -p platform-ingress -f /opt/platform/ingress/compose.yaml --env-file /etc/platform/ingress.env up -d cloudflared
-```
+After a pin bump the previous colour keeps its old pin and its stopped container, so no recreate is needed. Start
+`<old>`, wait for the readiness gate on it, then stop `<new>`:
 
 ```
-sudo docker compose -p platform-ingress -f /opt/platform/ingress/compose.yaml --env-file /etc/platform/ingress.env ps cloudflared
+sudo docker compose -p platform-ingress -f /opt/platform/ingress/compose.yaml --env-file /etc/platform/ingress.env up -d <old>
 ```
 
-Wait until `ps` reports it healthy, then:
+Wait for the readiness gate on `<old>`, then:
 
 ```
-sudo docker compose -p platform-ingress -f /opt/platform/ingress/compose.yaml --env-file /etc/platform/ingress.env stop cloudflared-blue
+sudo docker compose -p platform-ingress -f /opt/platform/ingress/compose.yaml --env-file /etc/platform/ingress.env stop <new>
 ```
 
 ### Canary
@@ -281,10 +261,9 @@ sudo docker compose -p platform-ingress -f /opt/platform/ingress/compose.yaml --
 
 Get the new token from the tunnel's page in the Cloudflare dashboard, then on the Pi overwrite
 `/etc/platform/cloudflared.token` in place (keep owner `root:64321` and mode `0640`; `sudo tee` on the existing
-file keeps both). A rotation never touches the legacy connector and never restarts the active one: it runs the overlap
-onto the idle service. A connector reads the token file when it starts, so a plain start of the stopped idle container
-picks up the new token with no recreate. On a host running the supervisor, start `<idle>`, wait for the readiness gate,
-then stop `<old>`:
+file keeps both). A rotation never restarts the active connector: it runs the overlap onto the idle service. A connector
+reads the token file when it starts, so a plain start of the stopped idle container picks up the new token with no
+recreate. Start `<idle>`, wait for the readiness gate, then stop `<old>`:
 
 ```
 sudo docker compose -p platform-ingress -f /opt/platform/ingress/compose.yaml --env-file /etc/platform/ingress.env up -d <idle>
@@ -296,14 +275,13 @@ Wait for the readiness gate on `<idle>`, then:
 sudo docker compose -p platform-ingress -f /opt/platform/ingress/compose.yaml --env-file /etc/platform/ingress.env stop <old>
 ```
 
-A legacy-only host (before the first cutover) runs the first cutover above the same way. Then run
-`make host-ingress HOST=<alias> ARGS="verify"`. Revoke the old token in the dashboard.
+Then run `make host-ingress HOST=<alias> ARGS="verify"`. Revoke the old token in the dashboard.
 
 ## Rollback
 
 1. Stop the stack on the Pi, one named service at a time (the containers are stopped, not removed; the `platform`
    network stays (it is external to the stack, IPv6 off, and apps join it later); no firewall rule is touched). Stop the
-   connector that serves (`<active>`, one of the three connector services) first, then Traefik and the down page:
+   connector that serves (`<active>`, one of the two connector services) first, then Traefik and the down page:
    ```
    sudo docker compose -p platform-ingress -f /opt/platform/ingress/compose.yaml --env-file /etc/platform/ingress.env stop <active>
    sudo docker compose -p platform-ingress -f /opt/platform/ingress/compose.yaml --env-file /etc/platform/ingress.env stop traefik
