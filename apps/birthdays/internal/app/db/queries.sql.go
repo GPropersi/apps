@@ -1170,6 +1170,50 @@ func (q *Queries) ListReminderCandidates(ctx context.Context) ([]ListReminderCan
 	return items, nil
 }
 
+const listReminderRules = `-- name: ListReminderRules :many
+SELECT 'date'::text AS source, dr.ntfy, dr.destination_ids
+FROM date_routes dr
+WHERE dr.user_id = $1::bigint AND dr.birthday_id = $2::bigint
+UNION ALL
+SELECT 'kind'::text AS source, kr.ntfy, kr.destination_ids
+FROM kind_routes kr
+WHERE kr.user_id = $1::bigint AND kr.kind_id = $3::bigint
+`
+
+type ListReminderRulesParams struct {
+	UserID     int64
+	BirthdayID int64
+	KindID     int64
+}
+
+type ListReminderRulesRow struct {
+	Source         string
+	Ntfy           string
+	DestinationIds []int64
+}
+
+// The rules that could apply to one reminder: the viewer's date rule for the birthday and their kind rule for the
+// viewer-effective kind (at most one of each).
+func (q *Queries) ListReminderRules(ctx context.Context, arg ListReminderRulesParams) ([]ListReminderRulesRow, error) {
+	rows, err := q.db.Query(ctx, listReminderRules, arg.UserID, arg.BirthdayID, arg.KindID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListReminderRulesRow
+	for rows.Next() {
+		var i ListReminderRulesRow
+		if err := rows.Scan(&i.Source, &i.Ntfy, &i.DestinationIds); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const listRemindersSentSince = `-- name: ListRemindersSentSince :many
 SELECT birthday_id, user_id, occurrence, offset_days
 FROM reminders_sent

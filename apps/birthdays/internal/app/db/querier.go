@@ -75,6 +75,9 @@ type Querier interface {
 	ListOwnedShares(ctx context.Context, arg ListOwnedSharesParams) ([]string, error)
 	// Every reminder setting with the birthday's date; the scan applies the date rules in Go.
 	ListReminderCandidates(ctx context.Context) ([]ListReminderCandidatesRow, error)
+	// The rules that could apply to one reminder: the viewer's date rule for the birthday and their kind rule for the
+	// viewer-effective kind (at most one of each).
+	ListReminderRules(ctx context.Context, arg ListReminderRulesParams) ([]ListReminderRulesRow, error)
 	ListRemindersSentSince(ctx context.Context, since pgtype.Date) ([]ListRemindersSentSinceRow, error)
 	// Which of the ids the viewer can see (owner, or shared with their email) and whether each is theirs. An id with no
 	// access and an id that does not exist both return no row.

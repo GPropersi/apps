@@ -399,6 +399,17 @@ WHERE dr.user_id = sqlc.arg(user_id)::bigint
        OR EXISTS (SELECT 1 FROM birthday_shares s WHERE s.birthday_id = b.id AND s.email = sqlc.arg(viewer_email)::text))
 ORDER BY dr.birthday_id;
 
+-- name: ListReminderRules :many
+-- The rules that could apply to one reminder: the viewer's date rule for the birthday and their kind rule for the
+-- viewer-effective kind (at most one of each).
+SELECT 'date'::text AS source, dr.ntfy, dr.destination_ids
+FROM date_routes dr
+WHERE dr.user_id = sqlc.arg(user_id)::bigint AND dr.birthday_id = sqlc.arg(birthday_id)::bigint
+UNION ALL
+SELECT 'kind'::text AS source, kr.ntfy, kr.destination_ids
+FROM kind_routes kr
+WHERE kr.user_id = sqlc.arg(user_id)::bigint AND kr.kind_id = sqlc.arg(kind_id)::bigint;
+
 -- name: CountOwnDestinationsByIds :one
 -- How many of the (distinct) ids are the caller's own destinations rows.
 SELECT count(*)::bigint FROM destinations WHERE user_id = sqlc.arg(user_id)::bigint AND id = ANY(sqlc.arg(ids)::bigint[]);

@@ -582,6 +582,15 @@ dbq "$(gen_query upsertDateRoute "$other_id" 170 "'own'" "'{}'")" > /dev/null
 dbq "$(gen_query upsertDateRoute "$other_id" 171 "'main'" "'{}'")" > /dev/null
 expect_eq "ListOwnTopicKinds: no match falls back to Other kinds, and a 'main' date rule adds nothing" "$(topics "$other_id" $fe_o)" "3"
 
+dbq "$(gen_query upsertKindRoute "$owner_id" 2 "'main'" "'{$rt_d1}'")" > /dev/null
+expect_eq "ListReminderRules: the date row and the kind row both come back with their source" "$(dbq "$(gen_query listReminderRules "$owner_id" 170 2)" | sort | paste -sd ',' -)" "date|own|{$rt_d2},kind|main|{$rt_d1}"
+expect_eq "ListReminderRules: only the date row when no kind rule matches the kind" "$(dbq "$(gen_query listReminderRules "$owner_id" 170 "$kv_owner")" | paste -sd ',' -)" "date|own|{$rt_d2}"
+expect_eq "ListReminderRules: only the kind row when the date has no rule" "$(dbq "$(gen_query listReminderRules "$owner_id" 999 2)" | paste -sd ',' -)" "kind|main|{$rt_d1}"
+expect_eq "ListReminderRules: never another user's rows" "$(dbq "$(gen_query listReminderRules "$friend_id" 171 2)" | paste -sd ',' -)" ""
+expect_eq "ListReminderRules: the date row is read back as stored" "$(dbq "$(gen_query listReminderRules "$owner_id" 171 "$kv_owner")" | paste -sd ',' -)" "date|off|{$rt_d1,$rt_d2}"
+expect_eq "ListReminderRules: no rows when nothing is stored for the user and kind" "$(dbq "$(gen_query listReminderRules "$other_id" 999 2)" | paste -sd ',' -)" ""
+dbq "$(gen_query upsertKindRoute "$owner_id" 2 "'own'" "'{}'")" > /dev/null
+
 dbq "$(gen_query deleteDateRoute "$friend_id" 170)" > /dev/null
 expect_eq "DeleteDateRoute: removes that user's rule only" "$(dr_state)" "$owner_id:170:own:{$rt_d2},$owner_id:171:off:{$rt_d1,$rt_d2},$other_id:170:own:{},$other_id:171:main:{}"
 dbq "$(gen_query deleteRecipientDateRoute "'$fe_o'" 170)" > /dev/null

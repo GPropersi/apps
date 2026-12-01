@@ -236,6 +236,25 @@ func (s *fakeStore) ListDateRoutes(_ context.Context, a db.ListDateRoutesParams)
 	return out, nil
 }
 
+// ListReminderRules returns the viewer's date rule for the birthday, then their kind rule for the kind (at most one each).
+func (s *fakeStore) ListReminderRules(_ context.Context, a db.ListReminderRulesParams) ([]db.ListReminderRulesRow, error) {
+	if s.failListReminderRules != nil {
+		return nil, s.failListReminderRules
+	}
+	var out []db.ListReminderRulesRow
+	for _, r := range s.dateRoutes {
+		if r.UserID == a.UserID && r.BirthdayID == a.BirthdayID {
+			out = append(out, db.ListReminderRulesRow{Source: "date", Ntfy: r.Ntfy, DestinationIds: slices.Clone(r.DestIDs)})
+		}
+	}
+	for _, r := range s.kindRoutes {
+		if r.UserID == a.UserID && r.KindID == a.KindID {
+			out = append(out, db.ListReminderRulesRow{Source: "kind", Ntfy: r.Ntfy, DestinationIds: slices.Clone(r.DestIDs)})
+		}
+	}
+	return out, nil
+}
+
 func (s *fakeStore) CountOwnDestinationsByIds(_ context.Context, a db.CountOwnDestinationsByIdsParams) (int64, error) {
 	if s.failCountDests != nil {
 		return 0, s.failCountDests
