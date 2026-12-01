@@ -18,7 +18,7 @@ COPY internal/health/health.go ./internal/health/
 COPY internal/history/atomic.go internal/history/history.go internal/history/status.go ./internal/history/
 COPY internal/logx/logx.go ./internal/logx/
 COPY internal/mask/mask.go ./internal/mask/
-COPY internal/notify/discord.go internal/notify/env.go ./internal/notify/
+COPY internal/notify/hub.go ./internal/notify/
 COPY internal/queue/consumer.go internal/queue/envelope.go internal/queue/recover.go internal/queue/redisstate.go internal/queue/redisstore.go internal/queue/store.go internal/queue/take.go internal/queue/writes.go ./internal/queue/
 COPY internal/registry/registry.go internal/registry/reserved-names.txt ./internal/registry/
 COPY internal/sched/queue.go internal/sched/sched.go ./internal/sched/

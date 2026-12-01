@@ -13,29 +13,30 @@ installer (`platform/host/install-jobs.sh`, `make host-jobs`). The app-side cont
 
 | File | Job |
 |---|---|
-| `cmd/runner/` | the binary: `runner` mode (default) wires scheduler, queue consumer, status goroutine and the Discord notifier (used as both alerter and notifier); `healthcheck` mode exits 0 only when `runner.tsv` `heartbeat_at` is under 60s old |
+| `cmd/runner/` | the binary: `runner` mode (default) wires scheduler, queue consumer, status goroutine and the hub notifier (used as both alerter and notifier); `healthcheck` mode exits 0 only when `runner.tsv` `heartbeat_at` is under 60s old |
 | `Dockerfile` | multi-stage build, builder and final image pinned by digest (`GO_VERSION` is the builder tag), `CGO_ENABLED=0`, user `65532:65532`; the `COPY` list names the runner files explicitly |
 | `compose.yaml` | project `platform-jobs`, container `platform-jobs-runner`, unlabelled, on `platform` only, read-only root, `mem_limit 48m` |
 | `testapp/`, `Dockerfile.testapp` | a throwaway app implementing the `/_jobs` handler, started only by `install-jobs.sh testapp-up` |
 | `test_go.sh`, `test_jobs_live.sh`, `test_jobs_stack.sh` | Go unit tests, real-Redis test, compose and Dockerfile policy test |
 
-## Host paths and the two files you create
+## Host paths and the file you create
 
-The installer never writes these two files; create them as root before `install` (it lists them if missing). Each
-create command is guarded with `test -e ||`, so pasting it again never overwrites an existing file, and the webhook is
-typed into an editor (never into a command line, where shell history and `ps` would keep it):
+The installer never writes the password file; create it as root before `install` (it lists the command if missing).
+The create command is guarded with `test -e ||`, so pasting it again never overwrites an existing file:
 
     sudo install -d -m 0755 -o root -g root /etc/platform
-    sudo test -e /etc/platform/jobs.env || sudo install -m 0640 -o root -g 64324 /dev/null /etc/platform/jobs.env
-    sudoedit /etc/platform/jobs.env
     sudo test -e /etc/platform/jobs-redis.password || { sudo install -m 0640 -o root -g 64324 /dev/null /etc/platform/jobs-redis.password && openssl rand -hex 24 | sudo tee /etc/platform/jobs-redis.password >/dev/null; }
 
-`jobs.env` holds one line, `DISCORD_WEBHOOK=https://...`. A file that exists with the wrong owner or mode is fixed in
-place: `sudo chown root:64324 <file> && sudo chmod 0640 <file>`.
+A file that exists with the wrong owner or mode is fixed in place: `sudo chown root:64324 <file> && sudo chmod 0640 <file>`.
 
-`jobs-redis.password` may end in one newline (exactly one is stripped everywhere it is used). Both files are
-single-file mounts read once at runner start, so a change to either needs `make host-jobs HOST=<alias> ARGS=install`,
-which recreates the container (`verify` fails until you do).
+`jobs-redis.password` may end in one newline (exactly one is stripped everywhere it is used). It is a single-file mount
+read once at runner start, so a change to it needs `make host-jobs HOST=<alias> ARGS=install`, which recreates the
+container (`verify` fails until you do).
+
+The hub key directory `/var/lib/platform/notifs` (`deploy:64324 2750`) is made by `make host-data` and filled by the
+notifs exchange; `install` requires the directory (it may be empty) and checks the four files inside only when they
+exist (deploy-owned, `0640`). It is mounted as a directory because the key installer replaces the files by rename, and
+the runner re-reads them on every send, so rotating the key needs no recreate.
 
 Re-run `make host-jobs HOST=<alias> ARGS=install` after any merge that changes the runner sources, `compose.yaml` or
 `install-jobs.sh` itself. The installer writes `/opt/platform/stamps/jobs` only after the new runner is healthy, so
@@ -51,7 +52,7 @@ resolver in `/etc/platform/egress-allow.cidrs` (DNS only, see [`../host/README.m
 
 ## Run model
 
-One container, four goroutines: the status writer (15s heartbeat), the Discord notifier, the scheduler and the queue
+One container, four goroutines: the status writer (15s heartbeat), the hub notifier, the scheduler and the queue
 consumer. Any of them returning before shutdown stops the whole runner with exit code 1, so the restart policy brings
 it back instead of leaving it half-dead. On `SIGTERM` the scheduler and consumer wait for in-flight runs (up to the
 longest job timeout, 1h), then the notifier is stopped last so alerts from runs that finished meanwhile are sent. The
@@ -61,9 +62,9 @@ can take that long when a run is in flight, and docker only sends `SIGKILL` afte
 
 ## Alerts, `install` and `verify`
 
-Alerts go to the Discord webhook in `jobs.env` (see "Discord alerts" below). `install` checks every precondition before
-changing anything (network, data stack, Redis admin login, `window.env`, the two input files, job-secrets root, host
-paths; free disk and the build network only when an image build will run), builds the image when the source hash
+Alerts go to the notifs hub (see "Hub alerts" below). `install` checks every precondition before
+changing anything (network, data stack, Redis admin login, `window.env`, the hub key directory, the password file,
+job-secrets root, host paths; free disk and the build network only when an image build will run), builds the image when the source hash
 changed, applies the Redis `runner` user (when the password hash or the live rule differs), creates the host dirs,
 (re)creates the container and, once it is healthy, writes `/opt/platform/jobs/inputs.sha256`. A second `install` prints
 only `already:` lines. `verify` FAILs on image drift, ACL drift, path modes, an unhealthy container, a heartbeat older
@@ -113,7 +114,7 @@ the registry file and the image, and prints the commands to remove the secret an
 | `history` | `runs-*.tsv`, `jobs.tsv`, `runner.tsv` writers; the single status goroutine |
 | `sched` | scheduler: offsets, single-flight, cap, window rule, missed runs, registry reload |
 | `logx` | UTC-stamped one-line logger |
-| `notify` | Discord webhook notifier and alerts (rate limit, masking, no URL in logs) |
+| `notify` | hub notifier and alerts (collapse, queue, retries, masking, no key or URL in logs) |
 | `queue` | Redis queue consumer: drain, promote, recover, take; completion writes; parking; redis_state |
 
 Run the unit tests with `platform/jobs/test_go.sh` (pinned toolchain, `-race`).
@@ -201,13 +202,27 @@ All under `/var/lib/platform/jobs-status/`, formats as in the plan's "Shared con
   opts out with a loud skip, and is still a failure under `REQUIRE_DOCKER=1`. A run passes only if at least 20
   `TestLive/` subtests passed (fewer when `PJLIVE_RUN` filters).
 
-## Discord alerts
+## Hub alerts
 
-The webhook comes from `jobs.env`, a file with exactly one line `DISCORD_WEBHOOK=https://...` (comments and blank
-lines are allowed; the runner refuses to start on a duplicate or extra key, a non-https URL or a quoted value). The
-URL is masked in every alert and log line. Run-failure alerts (`failed`, `timeout`, `dead_lettered`) for the same
+Alerts go to the notifs hub as the platform sender `apps_platform`, channel `jobs`, with no `to:` (the hub routes by
+its route table to the platform destination). The credentials are the four key files in `/var/lib/platform/notifs`
+(`notifs-key`, `notifs-access-client-id`, `notifs-access-client-secret`, `notifs-base-url`, delivered by the notifs
+exchange through `platform platform-notifs-key`), mounted read-only as a directory and re-read on every send, so a
+rotation needs no restart. With no key files the runner still starts and runs jobs, and logs `notify no key, nothing
+sent` per message. There is no webhook path and no fallback: a hub outage retries a message 3 times (waits of 5 s,
+30 s, 30 s, same idempotency key) and then drops it with a log line; 429 without `Retry-After`, any redirect (Access
+rejected the token), 400, 403, 404, 409, 413 and 422 drop at once, 401 re-reads the key once, and a `202` with
+status `unrouted` is logged once. The body is cut to 4000 bytes, control characters other than LF become spaces,
+and the key, the Access pair and the base URL with its host are masked in every body and log line. Queue length is 64;
+a full queue drops and logs. Run-failure alerts (`failed`, `timeout`, `dead_lettered`) for the same
 app, job and result collapse to one per 15 minutes, with a "N more since HH:MMZ" count on the next one. State
 alerts (Redis down or ok, app parked or served again, OOM) are never collapsed: each change sends one.
+
+## Retired credential files
+
+The runner no longer reads or checks `/etc/platform/jobs.env` (it held the old Discord webhook). On a host installed
+before the move to the hub, delete it by hand (`sudo rm /etc/platform/jobs.env`), and rotate the Discord webhook once
+the hub holds it, because the old value stayed on disk in plaintext.
 
 ## Logging
 

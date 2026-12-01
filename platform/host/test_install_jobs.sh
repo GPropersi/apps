@@ -191,7 +191,7 @@ case "$sub" in
     want="platform-jobs-runner:$RUNNER_TAG"
     if [ "$force" -eq 1 ] || [ ! -f "$S/cimg_$RUNC" ] || [ "$(cat "$S/cimg_$RUNC")" != "$want" ]; then
       mkctr "$RUNC" "$want"
-      printf '%s|/opt/platform/backup|false\n%s|/etc/platform/jobs.env|false\n' "$BACKUP_PATH" "$ENV_PATH" > "$S/mounts_$RUNC"
+      printf '%s|/opt/platform/backup|false\n%s|/var/lib/platform/notifs|false\n' "$BACKUP_PATH" "$NOTIFS_PATH" > "$S/mounts_$RUNC"
       [ ! -f "$S/unhealthy_after_up" ] || printf 'running|unhealthy\n' > "$S/state_$RUNC"
     elif [[ "$(cat "$S/state_$RUNC" 2>/dev/null)" == exited* ]]; then
       # a plain `up` starts an exited container again
@@ -270,7 +270,7 @@ EOF
 
 RUNNER_PW='fixture-runner-redis-pw-0003'
 RUNNER_HASH="$(printf '%s' "$RUNNER_PW" | sha256sum | cut -d ' ' -f 1)"
-HOOK='https://example.test/hook/fixture'
+KEYVAL='dak_fixture-hub-key-not-real-0000000000000000000'
 RUNC=platform-jobs-runner
 TESTC=platform-jobs-testapp
 PGC=platform-data-postgres
@@ -286,10 +286,11 @@ fresh() {
   mkdir -p "$T_TMP/root/etc/platform" "$T_TMP/root/opt/platform/backup" "$T_TMP/root/var/lib/platform/job-secrets" "$STATE/owner"
   t_reset_calls
   R="$T_TMP/root"
-  printf '%s\n' "DISCORD_WEBHOOK=$HOOK" > "$R/etc/platform/jobs.env"
+  mkdir -p "$R/var/lib/platform/notifs"
   printf '%s\n' "$RUNNER_PW" > "$R/etc/platform/jobs-redis.password"
-  chmod 640 "$R/etc/platform/jobs.env" "$R/etc/platform/jobs-redis.password"
-  setowner "$R/etc/platform/jobs.env" "0:64324"
+  chmod 640 "$R/etc/platform/jobs-redis.password"
+  chmod 2750 "$R/var/lib/platform/notifs"
+  setowner "$R/var/lib/platform/notifs" "1001:64324"
   setowner "$R/etc/platform/jobs-redis.password" "0:64324"
   printf 'BACKUP_WINDOW_START=03:30\nBACKUP_WINDOW_END=05:00\nBACKUP_WINDOW_TZ=America/Los_Angeles\n' > "$R/opt/platform/backup/window.env"
   chmod 755 "$R/var/lib/platform" "$R/var/lib/platform/job-secrets"
@@ -300,8 +301,8 @@ fresh() {
   printf '%s\n' "$ACL_BASE" > "$STATE/acl_list"
   : > "$STATE/images"
   BACKUP_PATH="$R/opt/platform/backup"
-  ENV_PATH="$R/etc/platform/jobs.env"
-  export BACKUP_PATH ENV_PATH
+  NOTIFS_PATH="$R/var/lib/platform/notifs"
+  export BACKUP_PATH NOTIFS_PATH
   export INSTALL_JOBS_ROOT="$R"
   export INSTALL_JOBS_SUDO=fakesudo
   export INSTALL_JOBS_HEALTH_TIMEOUT=2
@@ -414,7 +415,8 @@ expect_eq "Go file basenames are unique across both groups" "$base_dups" ""
 # ---- 3. preconditions: every problem is reported together, nothing installed ----
 
 fresh
-rm -f "$STATE/network_exists" "$R/etc/platform/jobs.env" "$R/etc/platform/jobs-redis.password" "$R/opt/platform/backup/window.env"
+rm -f "$STATE/network_exists" "$R/etc/platform/jobs-redis.password" "$R/opt/platform/backup/window.env"
+rmdir "$R/var/lib/platform/notifs"
 touch "$STATE/absent_$RDC"
 echo 10 > "$STATE/df_avail"
 touch "$STATE/pull_fail"
@@ -423,11 +425,11 @@ expect_rc "install with every precondition missing" 1
 expect_out_has "reports the missing network" "network platform is missing"
 expect_out_has "reports the data stack" "the data stack is not healthy"
 expect_out_has "reports window.env" "window.env missing"
-expect_out_has "reports jobs.env" "jobs.env missing"
+expect_out_has "reports the hub key directory" "the hub key directory $R/var/lib/platform/notifs is missing"
 expect_out_has "reports the password file" "jobs-redis.password missing"
 expect_out_has "reports free disk" "free disk space"
 expect_out_has "reports the builder pull when the image is absent" "cannot pull the pinned builder image"
-expect_out_has "shows how to create the two files" "openssl rand -hex 24"
+expect_out_has "shows how to create the password file" "openssl rand -hex 24"
 expect_out_has "the create commands never overwrite an existing file" "sudo test -e"
 expect_out_has "an existing file with a wrong mode is fixed, not recreated" "sudo chmod 0640"
 expect_out_has "says nothing was installed" "nothing was installed"
@@ -436,31 +438,75 @@ expect_eq "no mutating docker call ran" "$(mutating_docker_calls)" ""
 expect_calls_lacks "no ACL command ran" "docker exec -i"
 
 fresh
-chmod 600 "$R/etc/platform/jobs.env"
-printf 'DISCORD_WEBHOOK=http://example.test/x\n' > "$R/etc/platform/jobs.env"
+chmod 755 "$R/var/lib/platform/notifs"
 printf 'bad pw with spaces\n' > "$R/etc/platform/jobs-redis.password"
 printf 'BACKUP_WINDOW_START=05:00\nBACKUP_WINDOW_END=03:30\nBACKUP_WINDOW_TZ=America/Los_Angeles\n' > "$R/opt/platform/backup/window.env"
 ins install
 expect_rc "invalid input contents fail install" 1
-expect_out_has "jobs.env mode is reported" "jobs.env uid:gid/mode is"
-expect_out_has "jobs.env content is judged" "jobs.env must hold exactly one line"
+expect_out_has "the key directory mode is reported" "notifs uid:gid/mode is"
 expect_out_has "the password character set is judged" "jobs-redis.password must use only"
 expect_out_has "window.env content is judged" "window.env is not valid"
-expect_out_lacks "the webhook is never printed" "example.test/x"
 expect_out_lacks "the password is never printed" "bad pw"
+
+# key directory mutation cases (mirroring chk_job_secrets_root): each wrong state is refused, an empty directory is not
+fresh
+ins install
+expect_rc "an empty key directory installs (no key delivered yet)" 0
+tsv 10 ok ok ok
+ins verify
+expect_rc "an empty key directory verifies" 0
+fresh
+setowner "$R/var/lib/platform/notifs" "0:64324"
+ins install
+expect_rc "a key directory with the wrong owner is refused" 1
+expect_out_has "the wrong owner is reported" "notifs uid:gid/mode is '0:64324 2750'"
+fresh
+chmod 2770 "$R/var/lib/platform/notifs"
+ins install
+expect_rc "a key directory with the wrong mode is refused" 1
+expect_out_has "the wrong mode is reported" "want '1001:64324 2750'"
+fresh
+setowner "$R/var/lib/platform/notifs" "1001:100"
+ins install
+expect_rc "a key directory with the wrong gid is refused" 1
+expect_out_has "the wrong gid is reported" "notifs uid:gid/mode is '1001:100 2750'"
+fresh
+rmdir "$R/var/lib/platform/notifs"
+ins install
+expect_rc "a missing key directory is refused" 1
+expect_out_has "the missing directory points at host-data" "make host-data"
+fresh
+printf 'x\n' > "$R/var/lib/platform/notifs/notifs-key"
+chmod 600 "$R/var/lib/platform/notifs/notifs-key"
+setowner "$R/var/lib/platform/notifs/notifs-key" "1001:64324"
+ins install
+expect_rc "a key file with the wrong mode is refused" 1
+expect_out_has "the wrong key file mode is reported" "notifs-key uid:gid/mode is"
+fresh
+printf 'x\n' > "$R/var/lib/platform/notifs/notifs-base-url"
+chmod 640 "$R/var/lib/platform/notifs/notifs-base-url"
+setowner "$R/var/lib/platform/notifs/notifs-base-url" "0:64324"
+ins install
+expect_rc "a root-owned key file is refused" 1
+expect_out_has "the root-owned key file is reported" "notifs-base-url uid:gid/mode is '0:64324 640'"
+fresh
+ln -s /nonexistent "$R/var/lib/platform/notifs/notifs-key"
+ins install
+expect_rc "a symlinked key file is refused" 1
+expect_out_has "the symlink is reported" "notifs-key is a symlink"
 
 # ---- 4. build network: checked only when the image for the current source hash is absent ----
 
 fresh
 RTAG="$(runner_tag_of "$script")"
 touch "$STATE/pull_fail" "$STATE/moddl_fail"
-rm -f "$R/etc/platform/jobs.env"
+rmdir "$R/var/lib/platform/notifs"
 ins install
 expect_rc "unreachable registry and proxy plus a missing input" 1
 expect_out_has "the registry problem is listed" "cannot pull the pinned builder image"
 expect_out_has "the registry problem names the pinned image" "golang:"
 expect_out_has "the pull error text is shown" "pull error: stub registry down"
-expect_out_has "the other problem is listed with it" "jobs.env missing"
+expect_out_has "the other problem is listed with it" "the hub key directory"
 expect_calls_lacks "nothing was built" "docker build"
 rm -f "$STATE/pull_fail"
 ins install
@@ -521,7 +567,7 @@ expect_out_has "the runner user is created" "changed: Redis runner user created"
 expect_eq "ACL SETUSER ran once" "$(wc -l < "$STATE/setuser_count" | tr -d ' ')" "1"
 expect_eq "ACL SAVE ran once" "$(wc -l < "$STATE/acl_save_count" | tr -d ' ')" "1"
 expect_eq "the ACL password is the file content without its newline" "$(cat "$STATE/setuser_pw")" "$RUNNER_PW"
-if grep -qF -e "$RUNNER_PW" -e "$HOOK" "$CALL_LOG"; then _fail "no secret in any argv" "a secret reached an argv"; else _pass; fi
+if grep -qF -e "$RUNNER_PW" -e "$KEYVAL" "$CALL_LOG"; then _fail "no secret in any argv" "a secret reached an argv"; else _pass; fi
 expect_out_lacks "the password is not printed" "$RUNNER_PW"
 expect_calls_has "a first install recreates the container" "--force-recreate"
 expect_eq "compose got the image tag" "$(cat "$STATE/compose_tag")" "$RTAG"
@@ -529,7 +575,7 @@ expect_eq "the registry root is deploy-owned" "$(stat -c '%a' "$(REG)") $(cat "$
 expect_eq "jobs-status is 65532 0755" "$(stat -c '%a' "$(STATUS)") $(cat "$STATE/owner/${R//\//_}_var_lib_platform_jobs-status")" "755 65532:65532"
 expect_eq "jobs-state is 65532 0700" "$(stat -c '%a' "$R/var/lib/platform/jobs-state") $(cat "$STATE/owner/${R//\//_}_var_lib_platform_jobs-state")" "700 65532:65532"
 expect_eq "inputs.sha256 is 0600" "$(stat -c '%a' "$(J)/inputs.sha256")" "600"
-expect_eq "inputs.sha256 holds both hashes" "$(wc -l < "$(J)/inputs.sha256" | tr -d ' ')" "2"
+expect_eq "inputs.sha256 holds only the password hash" "$(wc -l < "$(J)/inputs.sha256" | tr -d ' ')" "1"
 if grep -q "^jobs-redis.password=$RUNNER_HASH\$" "$(J)/inputs.sha256"; then _pass; else _fail "the record holds the stripped-password hash"; fi
 expect_eq "compose.yaml is 0644" "$(stat -c '%a' "$(J)/compose.yaml")" "644"
 if grep -q 'user: "65532:65532"' "$(J)/compose.yaml"; then _pass; else _fail "the installed compose.yaml is the embedded payload"; fi
@@ -611,7 +657,7 @@ expect_eq "no repeated SETUSER for the no-newline form" "$(wc -l < "$STATE/setus
 expect_calls_lacks "the no-newline form does not recreate" "--force-recreate"
 ins verify
 # verify needs a heartbeat file; this one only checks the record and the ACL hash
-expect_out_has "the record still matches" "PASS: inputs.sha256 matches jobs.env and jobs-redis.password"
+expect_out_has "the record still matches" "PASS: inputs.sha256 matches jobs-redis.password"
 
 fresh
 printf '%s' "$RUNNER_PW" > "$R/etc/platform/jobs-redis.password"
@@ -632,16 +678,22 @@ ins verify
 tsv 10 ok ok ok
 ins verify
 expect_rc "verify passes after a clean install with a fresh heartbeat" 0
-printf '%s\n' "DISCORD_WEBHOOK=${HOOK}2" > "$R/etc/platform/jobs.env"
+# A delivered or rotated hub key needs no recreate: the key directory is a directory mount re-read on every send.
+for nf in notifs-key notifs-access-client-id notifs-access-client-secret notifs-base-url; do
+  printf '%s\n' "$KEYVAL" > "$R/var/lib/platform/notifs/$nf"
+  chmod 640 "$R/var/lib/platform/notifs/$nf"
+  setowner "$R/var/lib/platform/notifs/$nf" "1001:64324"
+done
 ins verify
-expect_rc "a changed jobs.env without a recreate fails verify" 1
-expect_out_has "the stale mount is named" "stale single-file mount"
+expect_rc "verify passes with the four key files present (deploy-owned 0640)" 0
+printf '%s\n' "${KEYVAL}2" > "$R/var/lib/platform/notifs/notifs-key"
 t_reset_calls
 ins install
-expect_rc "install after a jobs.env change" 0
-expect_calls_has "a changed jobs.env hash forces a recreate" "--force-recreate"
+expect_rc "install after a key rotation" 0
+expect_calls_lacks "a rotated key does not recreate the container" "--force-recreate"
 ins verify
-expect_rc "verify passes again after the recreate" 0
+expect_rc "verify passes after a key rotation" 0
+expect_out_lacks "a key value is never printed" "$KEYVAL"
 
 printf '%s\n' "${RUNNER_PW}x" > "$R/etc/platform/jobs-redis.password"
 t_reset_calls
@@ -655,7 +707,7 @@ expect_eq "SETUSER carried the new password" "$(cat "$STATE/setuser_pw")" "${RUN
 # a failed recreate leaves the old record and the old stamp
 cp "$(J)/inputs.sha256" "$T_TMP/record.old"
 printf 'ffffffffffffffff\n' > "$STAMP_PATH"
-printf '%s\n' "DISCORD_WEBHOOK=${HOOK}3" > "$R/etc/platform/jobs.env"
+printf '%s\n' "${RUNNER_PW}y" > "$R/etc/platform/jobs-redis.password"
 touch "$STATE/up_fail"
 ins install
 expect_rc "a failed compose up fails install" 1
@@ -672,7 +724,7 @@ expect_calls_has "the next install recreates" "--force-recreate"
 # an unhealthy wait leaves the old record
 cp "$(J)/inputs.sha256" "$T_TMP/record.old"
 printf 'eeeeeeeeeeeeeeee\n' > "$STAMP_PATH"
-printf '%s\n' "DISCORD_WEBHOOK=${HOOK}4" > "$R/etc/platform/jobs.env"
+printf '%s\n' "${RUNNER_PW}z" > "$R/etc/platform/jobs-redis.password"
 touch "$STATE/unhealthy_after_up"
 ins install
 expect_rc "an unhealthy runner fails install" 1
@@ -827,11 +879,16 @@ ins status
 expect_rc "status never fails on a FAIL" 0
 : > "$STATE/labels_$RUNC"
 
-printf '%s|/opt/platform/backup/window.env|false\n' "$BACKUP_PATH" > "$STATE/mounts_$RUNC"
+GOOD_MOUNTS="$(printf '%s|/opt/platform/backup|false\n%s|/var/lib/platform/notifs|false\n' "$BACKUP_PATH" "$NOTIFS_PATH")"
+printf '%s|/opt/platform/backup/window.env|false\n%s|/var/lib/platform/notifs|false\n' "$BACKUP_PATH" "$NOTIFS_PATH" > "$STATE/mounts_$RUNC"
 verify_case "a single-file window.env mount fails verify" 1 "not mounted read-only at /opt/platform/backup"
-printf '%s|/opt/platform/backup|true\n' "$BACKUP_PATH" > "$STATE/mounts_$RUNC"
+printf '%s|/opt/platform/backup|true\n%s|/var/lib/platform/notifs|false\n' "$BACKUP_PATH" "$NOTIFS_PATH" > "$STATE/mounts_$RUNC"
 verify_case "a writable backup mount fails verify" 1 "not mounted read-only at /opt/platform/backup"
-printf '%s|/opt/platform/backup|false\n' "$BACKUP_PATH" > "$STATE/mounts_$RUNC"
+printf '%s|/opt/platform/backup|false\n%s|/var/lib/platform/notifs|true\n' "$BACKUP_PATH" "$NOTIFS_PATH" > "$STATE/mounts_$RUNC"
+verify_case "a writable key directory mount fails verify" 1 "hub key directory"
+printf '%s|/opt/platform/backup|false\n%s|/var/lib/platform/notifs/notifs-key|false\n' "$BACKUP_PATH" "$NOTIFS_PATH" > "$STATE/mounts_$RUNC"
+verify_case "a single-file key mount fails verify" 1 "single-file key mount goes stale"
+printf '%s\n' "$GOOD_MOUNTS" > "$STATE/mounts_$RUNC"
 
 printf 'platform-jobs-runner:0000000000000000\n' > "$STATE/cimg_$RUNC"
 verify_case "a container on an old image fails verify" 1 "image hash drift"
@@ -899,9 +956,9 @@ expect_out_lacks "no hash is ever printed" "$RUNNER_HASH"
 
 # modes and the record
 good_verify "modes"
-chmod 600 "$R/etc/platform/jobs.env"
-verify_case "a wrong jobs.env mode fails verify" 1 "jobs.env uid:gid/mode"
-chmod 640 "$R/etc/platform/jobs.env"
+chmod 700 "$R/var/lib/platform/notifs"
+verify_case "a wrong key directory mode fails verify" 1 "notifs uid:gid/mode"
+chmod 2750 "$R/var/lib/platform/notifs"
 chmod 777 "$(STATUS)"
 verify_case "a wrong jobs-status mode fails verify" 1 "jobs-status directory uid:gid/mode"
 chmod 755 "$(STATUS)"

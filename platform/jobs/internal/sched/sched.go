@@ -41,7 +41,7 @@ const (
 	maxCatchUpScan = 5000
 )
 
-// Notifier delivers a state-change alert. Step 7 supplies the Discord implementation.
+// Notifier delivers a state-change alert. notify.Hub is the implementation.
 //
 // Notify must not block: the scheduler calls it from its main loop and from run goroutines, so a slow delivery
 // would stall every tick. An implementation queues the message internally and delivers it from its own goroutine.

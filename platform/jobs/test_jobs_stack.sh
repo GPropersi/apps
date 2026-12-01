@@ -16,9 +16,9 @@ here="$(cd "$(dirname "$0")" && pwd)"
 
 t_init
 
-# Mounts the runner must have, exactly: container path -> mode. Registry, secrets, window dir and the two single-file
-# mounts are read-only; status and state are the only writable ones. Host and container paths are identical.
-ro_mounts="/var/lib/platform/registry /var/lib/platform/job-secrets /opt/platform/backup /etc/platform/jobs.env /etc/platform/jobs-redis.password"
+# Mounts the runner must have, exactly: container path -> mode. Registry, secrets, window dir, the hub key directory and
+# the password file are read-only; status and state are the only writable ones. Host and container paths are identical.
+ro_mounts="/var/lib/platform/registry /var/lib/platform/job-secrets /opt/platform/backup /var/lib/platform/notifs /etc/platform/jobs-redis.password"
 rw_mounts="/var/lib/platform/jobs-status /var/lib/platform/jobs-state"
 
 REASONS=()
@@ -123,6 +123,7 @@ run_checks() {
   while IFS= read -r v; do
     [ -n "$v" ] || continue
     if [[ "$v" == /opt/platform/backup/* ]]; then r "$s: single-file mount of the backup window ($v): mount the directory /opt/platform/backup (a rename-replaced window.env leaves a single-file mount stale)"; fi
+    if [[ "$v" == /var/lib/platform/notifs/* ]]; then r "$s: single-file mount of the hub key ($v): mount the directory /var/lib/platform/notifs (the key installer replaces the files by rename, so a single-file mount goes stale)"; fi
   done <<<"$mounts"
   for m in $ro_mounts; do
     grep -qxF "$m:$m:ro" <<<"$mounts" || r "$s: $m must be mounted read-only as $m:$m:ro"
@@ -228,7 +229,7 @@ mutate "missing cap_drop" "cap_drop must contain ALL" compose runner 2 dropkey '
 mutate "single-file window.env mount" "single-file mount of the backup window" compose runner 2 replace '^      - /opt/platform/backup:' '      - /opt/platform/backup/window.env:/opt/platform/backup/window.env:ro'
 mutate "window directory mount removed" "/opt/platform/backup must be mounted read-only" compose runner 2 delete '^      - /opt/platform/backup:'
 mutate "an extra mount" "volumes must be exactly the 7 expected mounts" compose runner 2 after '^      - /var/lib/platform/jobs-state' '      - /etc:/etc'
-mutate "a secret name in the environment" "a secret in the environment (DISCORD_WEBHOOK)" compose runner 2 after '^      GOMEMLIMIT:' '      DISCORD_WEBHOOK: x'
+mutate "a secret name in the environment" "a secret in the environment (NOTIFS_KEY)" compose runner 2 after '^      GOMEMLIMIT:' '      NOTIFS_KEY: x'
 mutate "a secret-looking value in the environment" "inline token or credential-looking value" compose runner 2 after '^      GOMEMLIMIT:' "      LOG_LEVEL: $(printf '%s%s' ey JhbGciOiJIUzI1NiJ9)"
 mutate "a hex-run value in the environment" "inline token or credential-looking value" compose runner 2 after '^      GOMEMLIMIT:' "      LOG_LEVEL: $(printf '%s%s%s%s' 0123456789ab cdef0123 456789ab cdef0123)"
 mutate "an extra environment key" "environment must be exactly GOMEMLIMIT" compose runner 2 after '^      GOMEMLIMIT:' '      LOG_LEVEL: debug'
@@ -252,7 +253,8 @@ mutate "healthcheck retries changed" "healthcheck retries must be 3" compose run
 mutate "healthcheck start_period changed" "healthcheck start_period must be 30s" compose runner 2 replace '^      start_period:' '      start_period: 1s'
 mutate "stop_grace_period removed" "stop_grace_period must be 65m" compose runner 2 delete '^    stop_grace_period:'
 mutate "stop_grace_period shortened" "stop_grace_period must be 65m" compose runner 2 replace '^    stop_grace_period:' '    stop_grace_period: 10s'
-mutate "a writable jobs.env mount" "/etc/platform/jobs.env must be mounted read-only" compose runner 2 sub 'jobs\.env:ro$' 'jobs.env'
+mutate "a writable key mount" "/var/lib/platform/notifs must be mounted read-only" compose runner 2 sub 'notifs:ro$' 'notifs'
+mutate "a single-file key mount" "single-file mount of the hub key" compose runner 2 replace '^      - /var/lib/platform/notifs:' '      - /var/lib/platform/notifs/notifs-key:/var/lib/platform/notifs/notifs-key:ro'
 mutate "a writable password mount" "/etc/platform/jobs-redis.password must be mounted read-only" compose runner 2 sub 'jobs-redis\.password:ro$' 'jobs-redis.password'
 mutate "network ipv6 enabled" "enable_ipv6 is not allowed" compose - - after '^    external: true' '    enable_ipv6: true'
 mutate "network ipam" "ipam is not allowed" compose - - after '^    external: true' '    ipam:\n      driver: default'

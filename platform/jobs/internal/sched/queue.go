@@ -9,7 +9,7 @@ import (
 )
 
 // RunAlerter is the optional extension of Notifier that collapses run alerts per (app, job, result)
-// (notify.Discord implements it). A Notifier without it only gets state-change alerts.
+// (notify.Hub implements it). A Notifier without it only gets state-change alerts.
 type RunAlerter interface {
 	Alert(app, job, result, msg string)
 }
