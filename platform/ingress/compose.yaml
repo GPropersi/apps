@@ -7,9 +7,8 @@
 # Host-side inputs (never written here): PLATFORM_DOMAIN (the env file), the tunnel token file mounted into
 # cloudflared.
 #
-# Connectors: `cloudflared` (official image) is the kept rollback definition. `cloudflared-blue` and
-# `cloudflared-green` are the permanent overlap pair (self-updating supervisor image); only one runs outside an
-# overlap. Every command names its service (never a bare `up`); see the ingress README runbook.
+# Connectors: `cloudflared-blue` and `cloudflared-green` are the permanent overlap pair (self-updating supervisor
+# image); only one runs outside an overlap. Every command names its service (never a bare `up`); see the ingress README runbook.
 #
 # Rules this file keeps (platform/ingress/test_ingress_stack.sh enforces them):
 # - It stays inside a small YAML subset (block style only) so the tests can read it without a YAML library.
@@ -22,42 +21,6 @@
 name: platform-ingress
 
 services:
-  cloudflared:
-    image: docker.io/cloudflare/cloudflared:2026.11.0@sha256:b94b96edf2c9c4360f8879c8580cfaa99077f19c849ec595ca2f711b27d4f344
-    command:
-      - tunnel
-      - --no-autoupdate
-      - run
-    environment:
-      TUNNEL_TOKEN_FILE: /run/cloudflared/token
-      TUNNEL_METRICS: 127.0.0.1:20241
-    volumes:
-      - /etc/platform/cloudflared.token:/run/cloudflared/token:ro
-    user: "65532:65532"
-    # The dedicated token group (no members; the installer creates it with this fixed gid, token file is
-    # root:<gid> mode 0640).
-    group_add:
-      - "64321"
-    networks:
-      - platform
-    restart: unless-stopped
-    mem_limit: 128m
-    cap_drop:
-      - ALL
-    security_opt:
-      - no-new-privileges:true
-    read_only: true
-    healthcheck:
-      test:
-        - CMD
-        - cloudflared
-        - tunnel
-        - ready
-      interval: 30s
-      timeout: 5s
-      retries: 3
-      start_period: 20s
-
   cloudflared-blue:
     image: ghcr.io/gpropersi/cloudflared-supervisor:45649683873@sha256:dd629863d150e97e8e5af78f5053fe7ea75e5a130aec882d90c2c34860bcc367
     environment:

@@ -882,13 +882,13 @@ expect_out_has "a starting container is named" "$TR is starting"
 gid_mismatch() { # script path: prints MISMATCH lines when the two numbers differ
   local file="$1" const gids g count=0
   const="$(sed -n 's/^readonly TOKEN_GID=\([0-9][0-9]*\)$/\1/p' "$file")"
-  # one gid per connector service (cloudflared, -blue, -green): a mismatch in any one fails
-  gids="$(awk '/^payload_compose_yaml\(\)/ { on = 1 } on && /^  [a-z-]+:$/ { cf = ($0 ~ /^  cloudflared(-blue|-green)?:$/); ga = 0 } on && cf && /group_add:/ { ga = 1; next } on && cf && ga && /^ *- "[0-9]+"$/ { gsub(/[^0-9]/, ""); print; ga = 0 }' "$file")"
+  # one gid per connector service (-blue, -green): a mismatch in any one fails
+  gids="$(awk '/^payload_compose_yaml\(\)/ { on = 1 } on && /^  [a-z-]+:$/ { cf = ($0 ~ /^  cloudflared-(blue|green):$/); ga = 0 } on && cf && /group_add:/ { ga = 1; next } on && cf && ga && /^ *- "[0-9]+"$/ { gsub(/[^0-9]/, ""); print; ga = 0 }' "$file")"
   for g in $gids; do
     count=$((count + 1))
     [ "$const" = "$g" ] || echo "MISMATCH: TOKEN_GID=$const but compose group_add=$g"
   done
-  if [ -z "$const" ] || [ "$count" -ne 3 ]; then echo "MISMATCH: cannot read the gid constant ($const) or all three connector group_add gids ($count read)"; fi
+  if [ -z "$const" ] || [ "$count" -ne 2 ]; then echo "MISMATCH: cannot read the gid constant ($const) or both connector group_add gids ($count read)"; fi
 }
 expect_eq "the token gid constant equals the compose group_add gid" "$(gid_mismatch "$script")" ""
 sed 's/^readonly TOKEN_GID=64321$/readonly TOKEN_GID=64322/' "$script" > "$T_TMP/mut-const.sh"
@@ -898,7 +898,7 @@ expect_out_has_text "$(gid_mismatch "$T_TMP/mut-compose.sh")" "MISMATCH: TOKEN_G
 sed '/^  cloudflared-green:$/,/^      - "64321"$/ s/^      - "64321"$/      - "64399"/' "$script" > "$T_TMP/mut-green.sh"
 expect_out_has_text "$(gid_mismatch "$T_TMP/mut-green.sh")" "MISMATCH: TOKEN_GID=64321 but compose group_add=64399" "mutation: a group_add mismatch in cloudflared-green alone fails the gid check"
 expect_eq "mutation: the green-only mutation leaves exactly one mismatch" "$(gid_mismatch "$T_TMP/mut-green.sh" | grep -c MISMATCH)" "1"
-expect_eq "the tracked compose.yaml also carries the same group_add gid" "$(grep -c '^      - "64321"$' "$REPO_COMPOSE")" "3"
+expect_eq "the tracked compose.yaml also carries the same group_add gid" "$(grep -c '^      - "64321"$' "$REPO_COMPOSE")" "2"
 
 # ---- status / verify ----
 
