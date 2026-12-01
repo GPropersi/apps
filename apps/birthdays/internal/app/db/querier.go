@@ -46,6 +46,7 @@ type Querier interface {
 	// The birthday an idea hangs off, for its author only; the handler then re-checks the author can still see that birthday.
 	GetOwnGiftBirthday(ctx context.Context, arg GetOwnGiftBirthdayParams) (int64, error)
 	// The send job's re-read: the birthday, the person, whether they still have access and their current offsets.
+	// kind_id and kind_name are the viewer-effective kind (same CASE as GetViewerBirthday), not the owner's stored kind.
 	GetReminderContext(ctx context.Context, arg GetReminderContextParams) (GetReminderContextRow, error)
 	GetViewerBirthday(ctx context.Context, arg GetViewerBirthdayParams) (GetViewerBirthdayRow, error)
 	InsertBirthday(ctx context.Context, arg InsertBirthdayParams) (InsertBirthdayRow, error)

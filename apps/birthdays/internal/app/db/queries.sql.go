@@ -500,12 +500,19 @@ func (q *Queries) GetOwnGiftBirthday(ctx context.Context, arg GetOwnGiftBirthday
 }
 
 const getReminderContext = `-- name: GetReminderContext :one
-SELECT b.name, b.month, b.day, b.year, b.yearly, b.kind_id, k.name AS kind_name, u.email, u.ntfy_user_id,
+SELECT b.name, b.month, b.day, b.year, b.yearly, ek.id AS kind_id, ek.name AS kind_name, u.email, u.ntfy_user_id,
        COALESCE(rs.offsets, ARRAY[]::smallint[])::smallint[] AS offsets,
        (b.owner_id = u.id OR EXISTS (SELECT 1 FROM birthday_shares s WHERE s.birthday_id = b.id AND s.email = u.email))::boolean AS has_access
 FROM birthdays b
-JOIN kinds k ON k.id = b.kind_id
 JOIN users u ON u.id = $1
+JOIN kinds sk ON sk.id = b.kind_id
+LEFT JOIN kinds vk ON vk.user_id = u.id AND lower(vk.name) = lower(sk.name)
+                  AND sk.user_id IS NOT NULL AND b.owner_id <> u.id
+LEFT JOIN kind_overrides ko ON ko.birthday_id = b.id AND ko.user_id = u.id
+JOIN kinds ek ON ek.id = CASE WHEN b.owner_id = u.id THEN sk.id
+                              WHEN ko.kind_id IS NOT NULL THEN ko.kind_id
+                              WHEN sk.user_id IS NULL THEN sk.id
+                              WHEN vk.id IS NOT NULL THEN vk.id ELSE 3 END
 LEFT JOIN reminder_settings rs ON rs.birthday_id = b.id AND rs.user_id = u.id
 WHERE b.id = $2
 `
@@ -530,6 +537,7 @@ type GetReminderContextRow struct {
 }
 
 // The send job's re-read: the birthday, the person, whether they still have access and their current offsets.
+// kind_id and kind_name are the viewer-effective kind (same CASE as GetViewerBirthday), not the owner's stored kind.
 func (q *Queries) GetReminderContext(ctx context.Context, arg GetReminderContextParams) (GetReminderContextRow, error) {
 	row := q.db.QueryRow(ctx, getReminderContext, arg.UserID, arg.BirthdayID)
 	var i GetReminderContextRow

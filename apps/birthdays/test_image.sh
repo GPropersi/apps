@@ -480,6 +480,12 @@ for kv_case in "$owner_id owner@example.test 170" "$friend_id friend@example.tes
   read -r kv_v kv_e kv_d <<< "$kv_case"
   expect_eq "kind: GetViewerBirthday returns the same row as the list for viewer $kv_v, date $kv_d" "$(get_row "$kv_v" "$kv_e" "$kv_d")" "$(list_row "$kv_v" "$kv_e" "$kv_d")"
 done
+# GetReminderContext (the send job's re-read) carries the same viewer-effective kind (columns 6-7: kind_id|kind_name).
+rc_kind() { dbq "$(gen_query getReminderContext "$1" "$2")" | cut -d '|' -f 6-7; } # <viewer id> <date>
+expect_eq "GetReminderContext kind: the owner sees the stored custom kind" "$(rc_kind "$owner_id" 170)" "$kv_owner|Pet"
+expect_eq "GetReminderContext kind: a name-matching recipient sees their own kind (id and name)" "$(rc_kind "$friend_id" 170)" "$kv_friend|pet"
+expect_eq "GetReminderContext kind: a recipient with no match falls back to Other kinds" "$(rc_kind "$other_id" 170)" "3|Other kinds"
+expect_eq "GetReminderContext kind: a recipient of a built-in date sees the built-in id and name" "$(rc_kind "$other_id" 171)" "2|Anniversary"
 
 # Re-files and routing rules (migration 00006), every new query from its shipped SQL text. The fixtures are dates 170
 # (owner's Pet, shared with friend and other) and 171 (owner's Anniversary, shared with other); the viewer row's last
@@ -512,6 +518,9 @@ for kv_case in "$friend_id $fe_f 170" "$other_id $fe_o 171"; do
   read -r kv_v kv_e kv_d <<< "$kv_case"
   expect_eq "re-file: GetViewerBirthday returns the same row as the list for viewer $kv_v, date $kv_d" "$(get_row "$kv_v" "$kv_e" "$kv_d")" "$(list_row "$kv_v" "$kv_e" "$kv_d")"
 done
+expect_eq "GetReminderContext kind: a re-file beats the name-match" "$(rc_kind "$friend_id" 170)" "1|Birthday"
+expect_eq "GetReminderContext kind: a re-file beats a built-in identity" "$(rc_kind "$other_id" 171)" "1|Birthday"
+expect_eq "GetReminderContext kind: the owner is unchanged by others' re-files" "$(rc_kind "$owner_id" 170)" "$kv_owner|Pet"
 dbq "$(gen_query upsertKindOverride "$friend_id" 170 "$kv_friend")" > /dev/null
 expect_eq "UpsertKindOverride: the conflict updates the one row" "$(ko_state)" "$friend_id:170:$kv_friend,$other_id:171:1"
 dbq "INSERT INTO kind_overrides (user_id, birthday_id, kind_id) VALUES ($owner_id, 170, 1)" > /dev/null

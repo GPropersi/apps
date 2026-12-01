@@ -372,7 +372,7 @@ func ordinal(n int) string {
 	return s + "th"
 }
 
-// reminderWording builds the title and body for the date's stored kind. count is nil for one-offs, dates without a year
+// reminderWording builds the title and body for the date's viewer-effective kind (the receiving person's own kind). count is nil for one-offs, dates without a year
 // and ages below 1. An unknown kind id is treated as a custom kind named kindName.
 func reminderWording(name string, kindID int64, kindName string, count *int, occ Date, days int) (string, string) {
 	body := time.Date(occ.Year, time.Month(occ.Month), occ.Day, 0, 0, 0, 0, time.UTC).Format("Monday, January 2")

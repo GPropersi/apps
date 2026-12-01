@@ -55,8 +55,9 @@ func (s *fakeStore) GetReminderContext(_ context.Context, a db.GetReminderContex
 	if offsets == nil {
 		offsets = []int16{}
 	}
+	ek := s.effectiveKind(b, u.ID)
 	return db.GetReminderContextRow{Name: b.Name, Month: b.Month, Day: b.Day, Year: b.Year, Yearly: !b.OneOff,
-		KindID: kindOf(b), KindName: s.kindByID(kindOf(b)).Name, Email: u.Email,
+		KindID: ek.ID, KindName: ek.Name, Email: u.Email,
 		NtfyUserID: u.NtfyUserID, Offsets: offsets, HasAccess: s.canSee(b, u.ID, u.Email)}, nil
 }
 
