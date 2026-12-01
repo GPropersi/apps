@@ -16,7 +16,7 @@
 #   the `deploy` group (install-deploy-user.sh creates it): the dynamic/ directory is root:deploy 1775 so the deploy user
 #   can write its own app-<app>.yml route files but cannot replace or delete root's dynamic.yml
 #   a group with gid 64321 that has no members, is no account's primary group and is not the Docker socket's group
-#   (cloudflared gets that gid through group_add in compose.yaml and so can read the token; nobody else can)
+#   (the supervisor connectors get that gid through group_add in compose.yaml and so can read the token; nobody else can)
 # Traefik has no Docker provider and no Docker socket: routes come only from files in the dynamic/ directory. The
 # Docker socket's group id is still read with stat (never a docker call), only to refuse a token group that equals it.
 #
@@ -37,7 +37,7 @@
 #   install   checks every precondition first (token file, domain, token group) and runs no docker
 #             command until they all pass; then places the files root-owned under /opt/platform/ingress, removes the
 #             retired ingress-proxy network and docker-gid.env if present, creates the network, brings the stack up
-#             (--remove-orphans drops a live socket-proxy container) and waits (bounded) for every container to be
+#             (--remove-orphans drops a live socket-proxy container and any retired `cloudflared` connector container) and waits (bounded) for every container to be
 #             healthy. Idempotent: a second run with unchanged inputs reports "already:" for every item and makes no
 #             mutating docker call.
 #   status    report every check (PASS/FAIL), exit 0
@@ -74,9 +74,9 @@ export LC_ALL=C
 # groupadd, getent and friends live in /usr/sbin, which a non-root ssh user's PATH lacks
 export PATH="$PATH:/usr/sbin:/sbin"
 
-readonly INSTALLER_STAMP=b2f8246f24b00e4c
+readonly INSTALLER_STAMP=a018d4b9d079246e
 # The dedicated token group. Fixed, chosen without knowledge of the host's group database; it must equal the numeric
-# group_add of cloudflared in compose.yaml (the test suite compares the two).
+# group_add of the supervisor connectors in compose.yaml (the test suite compares the two).
 readonly TOKEN_GID=64321
 readonly INSTALL_DIR="/opt/platform/ingress"
 # Where this installer records its INSTALLER_STAMP; the dispatcher's `stamps` command reads it back.
@@ -97,7 +97,7 @@ readonly AUD_RE='^[0-9a-f]{64}$'
 readonly PROJECT="platform-ingress"
 readonly NETWORK="platform"
 readonly BASE_SERVICES=(traefik down-page)
-readonly CONNECTORS=(cloudflared cloudflared-blue cloudflared-green)
+readonly CONNECTORS=(cloudflared-blue cloudflared-green)
 readonly DEFAULT_CONNECTOR="cloudflared-blue"
 readonly EDGE_NAME="region1.v2.argotunnel.com"
 readonly DOMAIN_RE='^([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]([a-z0-9-]{0,61}[a-z0-9])?$'
@@ -1241,7 +1241,7 @@ container_checks() {
         elif grep -q '^TRAEFIK_PROVIDERS_DOCKER' <<<"$envcmd"; then fail "$name has a TRAEFIK_PROVIDERS_DOCKER_* variable"
         else pass "$name has no Docker provider variable"; fi
         ;;
-      cloudflared | cloudflared-blue | cloudflared-green)
+      cloudflared-blue | cloudflared-green)
         # Runs for stopped containers too (inspect works on them). The token is compared inside this shell only: never printed, never passed in an argv.
         tok="$(priv cat -- "$ROOT$TOKEN_FILE" 2>/dev/null || true)"
         tok="${tok//[$' \t\r\n']/}"

@@ -156,6 +156,14 @@ case "$sub" in
           [ ! -f "$S/up_fail" ] || exit 1
           # --remove-orphans removes a leftover socket-proxy container (unless the test says it stays)
           case "$*" in *--remove-orphans*) [ -f "$S/orphan_stays" ] || rm -f "$S/legacy_container" ;; esac
+          # ... and the ps rows of every service listed in orphan_rows (an orphan connector row)
+          case "$*" in
+            *--remove-orphans*)
+              if [ -f "$S/orphan_rows" ] && [ ! -f "$S/orphan_stays" ] && [ -f "$S/ps" ]; then
+                awk -F'|' 'NR == FNR { gone[$1] = 1; next } !($2 in gone)' "$S/orphan_rows" "$S/ps" > "$S/ps.new" || true
+                mv "$S/ps.new" "$S/ps"
+              fi ;;
+          esac
           touch "$S/stack_up"
           # a named connector in the up argv becomes running|healthy in the ps fixture (the only thing that changes ps
           # state on up); the no_up_flip switch disables it
@@ -336,9 +344,8 @@ EOF
 
 TOKEN='FIXTURE-TUNNEL-TOKEN-NOT-A-REAL-SECRET-0123456789'
 WEBHOOK='FIXTURE-WEBHOOK-NOT-A-REAL-URL-0123456789'
-NAMES=(platform-ingress-cloudflared-1 platform-ingress-cloudflared-blue-1 platform-ingress-cloudflared-green-1 platform-ingress-traefik-1 platform-ingress-down-page-1)
+NAMES=(platform-ingress-cloudflared-blue-1 platform-ingress-cloudflared-green-1 platform-ingress-traefik-1 platform-ingress-down-page-1)
 CF=platform-ingress-cloudflared-blue-1
-LG=platform-ingress-cloudflared-1
 GR=platform-ingress-cloudflared-green-1
 TR=platform-ingress-traefik-1
 DP=platform-ingress-down-page-1
@@ -368,7 +375,7 @@ fresh() {
     printf '/opt/platform/ingress/dynamic\n' > "$STATE/mounts_$n"
     printf 'platform\n' > "$STATE/networks_$n"
   done
-  for n in "$LG" "$CF" "$GR"; do
+  for n in "$CF" "$GR"; do
     printf '["TUNNEL_TOKEN_FILE=/run/cloudflared/token"] ["tunnel","--no-autoupdate","run"]\n' > "$STATE/envcmd_$n"
   done
   export INSTALL_INGRESS_ROOT="$R"
@@ -387,8 +394,7 @@ ins() { run_cmd "$script" "$@"; }
 # up_words: the service words of every logged `compose up -d --remove-orphans` call, one call per line.
 up_words() { sed -n 's/^docker .* up -d --remove-orphans\(.*\)$/\1/p' "$CALL_LOG" | sed 's/^ *//'; }
 
-# expect_up_names <label> <name>...: exactly one up call, whose service words (whole words, so cloudflared never matches
-# inside cloudflared-blue) are exactly <name>... in order. A bare up (no service words) fails.
+# expect_up_names <label> <name>...: exactly one up call, whose service words (whole words) are exactly <name>... in order. A bare up (no service words) fails.
 expect_up_names() {
   local label="$1" want got n
   shift
@@ -758,13 +764,13 @@ if [ -e "$STAMP_PATH" ]; then _fail "a failed first install writes no stamp"; el
 fresh
 mkdir -p "$(dirname "$STAMP_PATH")"
 printf 'ffffffffffffffff\n' > "$STAMP_PATH"
-printf '%s|cloudflared|running|healthy\n%s|traefik|running|unhealthy\n%s|down-page|running|healthy\n' "$CF" "$TR" "$DP" > "$STATE/ps"
+printf '%s|cloudflared-blue|running|healthy\n%s|traefik|running|unhealthy\n%s|down-page|running|healthy\n' "$CF" "$TR" "$DP" > "$STATE/ps"
 INSTALL_INGRESS_HEALTH_TIMEOUT=1 ins install
 expect_rc "stamp: an unhealthy stack fails the install" 1
 expect_out_has "stamp: the unhealthy container is named" "$TR is unhealthy"
 expect_eq "stamp: an unhealthy install leaves the old stamp" "$(cat "$STAMP_PATH")" "ffffffffffffffff"
 fresh
-printf '%s|cloudflared|running|healthy\n%s|traefik|running|unhealthy\n%s|down-page|running|healthy\n' "$CF" "$TR" "$DP" > "$STATE/ps"
+printf '%s|cloudflared-blue|running|healthy\n%s|traefik|running|unhealthy\n%s|down-page|running|healthy\n' "$CF" "$TR" "$DP" > "$STATE/ps"
 INSTALL_INGRESS_HEALTH_TIMEOUT=1 ins install
 expect_rc "stamp: an unhealthy first install fails" 1
 if [ -e "$STAMP_PATH" ]; then _fail "an unhealthy first install writes no stamp"; else _pass; fi
@@ -992,7 +998,7 @@ mkps() {
 v_blue_unhealthy() { mkps "cloudflared-blue|running|unhealthy"; }
 v_unknown_service() { mkps "cloudflared-blue|running|healthy" "cloudflared-purple|running|healthy"; }
 v_token_green() { mkps "cloudflared-blue|running|healthy" "cloudflared-green|exited|"; printf '["TUNNEL_TOKEN=%s"] ["tunnel"]\n' "$TOKEN" > "$STATE/envcmd_$GR"; }
-v_token_exited_blue() { mkps "cloudflared|running|healthy" "cloudflared-blue|exited|"; printf '["TUNNEL_TOKEN=%s"] ["tunnel"]\n' "$TOKEN" > "$STATE/envcmd_$CF"; }
+v_token_exited_blue() { mkps "cloudflared-green|running|healthy" "cloudflared-blue|exited|";printf '["TUNNEL_TOKEN=%s"] ["tunnel"]\n' "$TOKEN" > "$STATE/envcmd_$CF"; }
 v_overlap_status() { mkps "cloudflared-blue|running|healthy" "cloudflared-green|running|healthy"; }
 vcase "(f) blue is running but unhealthy" v_blue_unhealthy "FAIL: $CF is unhealthy"
 vcase "(f) an unhealthy only connector leaves no healthy one" v_blue_unhealthy "FAIL: no running connector"
@@ -1019,30 +1025,25 @@ printf '%s|traefik|running|healthy\n%s|down-page|running|healthy\n' "$TR" "$DP" 
 ins install
 expect_rc "(a) fresh host starts and passes" 0
 expect_up_names "(a) up names traefik, down-page and blue" traefik down-page cloudflared-blue
-expect_up_not "(a) up does not name the legacy cloudflared" cloudflared
 expect_up_not "(a) up does not name green" cloudflared-green
 expect_out_has "(a) the up service list is logged" "changed: stack started (up: traefik down-page cloudflared-blue)"
 expect_no_forbidden_compose
 
-# (b) legacy cloudflared running (the Pi today): no connector started, blue and green idle
-conn_install "(b)" "cloudflared|running|healthy"
-expect_rc "(b) legacy running: install passes" 0
-expect_up_names "(b) up names no connector" traefik down-page
-expect_out_has "(b) the connector-free up is logged" "changed: stack started (up: traefik down-page)"
-expect_out_has "(b) the healthy line names the legacy connector" "connector cloudflared"
-expect_out_has "(b) blue and green are idle" "idle: cloudflared-blue cloudflared-green"
-expect_no_forbidden_compose
-ins status
-expect_rc "(b) status" 0
-expect_out_lacks "(b) status has no FAIL" "FAIL"
-
-# (c) blue running, legacy and green exited
-conn_install "(c)" "cloudflared|exited|" "cloudflared-blue|running|healthy" "cloudflared-green|exited|"
+# (c) blue running, green exited
+conn_install "(c)" "cloudflared-blue|running|healthy" "cloudflared-green|exited|"
 expect_rc "(c) blue running: install passes" 0
 expect_up_names "(c) up names no connector" traefik down-page
-expect_out_has "(c) the idle connectors are reported" "idle: cloudflared cloudflared-green"
+expect_out_has "(c) the idle connector is reported" "idle: cloudflared-green"
 ins status
 expect_out_lacks "(c) status has no FAIL" "FAIL"
+
+# (c-green) green running, blue exited
+conn_install "(c-green)" "cloudflared-blue|exited|" "cloudflared-green|running|healthy"
+expect_rc "(c-green) green running: install passes" 0
+expect_up_names "(c-green) up names no connector" traefik down-page
+expect_out_has "(c-green) the idle connector is reported" "idle: cloudflared-blue"
+ins status
+expect_out_lacks "(c-green) status has no FAIL" "FAIL"
 
 # (c2) blue in state created is idle, so install passes and starts no connector
 conn_install "(c2)" "cloudflared-blue|created|" "cloudflared-green|exited|"
@@ -1108,13 +1109,42 @@ for st in paused dead removing weird-state; do
   expect_up_not "(n) state $st: install does not start green" cloudflared-green
 done
 
-# (j) legacy and blue both running (the first-cutover state)
-conn_install "(j)" "cloudflared|running|healthy" "cloudflared-blue|running|healthy"
-expect_rc "(j) install passes" 0
-expect_out_has "(j) the overlap line" "overlap: cloudflared cloudflared-blue"
-expect_up_names "(j) up names no connector" traefik down-page
+# (p) a leftover stopped legacy connector (an orphan once compose no longer defines it): the unexpected service forces an
+# up with --remove-orphans that names no connector and removes it
+installed
+mkps "cloudflared|exited|" "cloudflared-blue|running|healthy"
+echo cloudflared > "$STATE/orphan_rows"
+t_reset_calls
 ins status
-expect_out_lacks "(j) status has no FAIL" "FAIL"
+expect_out_has "(p) status reports the leftover as unexpected" "FAIL: unexpected service cloudflared"
+t_reset_calls
+ins install
+expect_rc "(p) a leftover legacy connector: install passes" 0
+expect_up_names "(p) up names no connector" traefik down-page
+expect_calls_has "(p) the up carries --remove-orphans" " up -d --remove-orphans"
+ins status
+expect_rc "(p) status" 0
+expect_out_lacks "(p) status has no FAIL once the orphan is gone" "FAIL"
+
+# (q) the legacy container survives the up: install fails naming it and writes no stamp
+installed
+mkps "cloudflared|exited|" "cloudflared-blue|running|healthy"
+printf 'cloudflared\n' > "$STATE/orphan_rows"
+touch "$STATE/orphan_stays"
+rm -f "$STAMP_PATH"
+INSTALL_INGRESS_HEALTH_TIMEOUT=1 ins install
+expect_rc "(q) a surviving legacy container fails the install" 1
+expect_out_has "(q) the survivor is named" "unexpected service cloudflared"
+if [ -e "$STAMP_PATH" ]; then _fail "(q) a failed install writes no stamp"; else _pass; fi
+ins status
+expect_out_has "(q) status keeps reporting it (fail closed)" "FAIL: unexpected service cloudflared"
+ins verify
+expect_rc "(q) verify fails" 1
+expect_out_has "(q) verify names it" "FAIL: unexpected service cloudflared"
+rm -f "$STATE/orphan_rows" "$STATE/orphan_stays"
+
+# source guard: the connector model is exactly blue and green
+expect_eq "the installer's CONNECTORS line is blue and green only" "$(grep '^readonly CONNECTORS=' "$script")" "readonly CONNECTORS=(cloudflared-blue cloudflared-green)"
 
 # (k) compose ps itself fails: die before any up. A fresh project (rc 0, empty output) is (a).
 fresh
@@ -1134,7 +1164,7 @@ expect_out_has "(l) already running" "already: stack running"
 
 # (m) unchanged host, every connector exited: up runs and names blue only
 installed
-mkps "cloudflared|exited|" "cloudflared-blue|exited|" "cloudflared-green|exited|"
+mkps "cloudflared-blue|exited|" "cloudflared-green|exited|"
 ins install
 expect_rc "(m) install" 0
 expect_up_names "(m) up names blue only" traefik down-page cloudflared-blue
