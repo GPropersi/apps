@@ -178,14 +178,6 @@ func (s *fakeStore) DeleteKindRoute(_ context.Context, a db.DeleteKindRouteParam
 	return nil
 }
 
-func (s *fakeStore) DeleteKindRoutesForKind(_ context.Context, a db.DeleteKindRoutesForKindParams) error {
-	if s.failDeleteKindRoutesForKind != nil {
-		return s.failDeleteKindRoutesForKind
-	}
-	s.kindRoutes = slices.DeleteFunc(s.kindRoutes, func(r fKindRoute) bool { return r.UserID == a.UserID && r.KindID == a.KindID })
-	return nil
-}
-
 func (s *fakeStore) ListKindRoutes(_ context.Context, userID int64) ([]db.ListKindRoutesRow, error) {
 	if s.failListKindRoutes != nil {
 		return nil, s.failListKindRoutes

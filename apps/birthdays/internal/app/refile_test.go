@@ -402,7 +402,7 @@ func TestKindDeleteCleanupFailureRestoresEverything(t *testing.T) {
 	}{
 		{"repoint", `{"target_kind_id":2}`, func(s *fakeStore) { s.failRepointOverrides = errBoom }},
 		{"override delete", ``, func(s *fakeStore) { s.failDeleteOverridesForKind = errBoom }},
-		{"kind rules, after the overrides", ``, func(s *fakeStore) { s.failDeleteKindRoutesForKind = errBoom }},
+		{"kind rules, after the overrides", ``, func(s *fakeStore) { s.failDeleteKindRoute = errBoom }},
 	}
 	for _, c := range cases {
 		hn := newHarness(t)

@@ -377,9 +377,6 @@ SET ntfy = EXCLUDED.ntfy, destination_ids = EXCLUDED.destination_ids, updated_at
 -- name: DeleteKindRoute :exec
 DELETE FROM kind_routes WHERE user_id = sqlc.arg(user_id) AND kind_id = sqlc.arg(kind_id);
 
--- name: DeleteKindRoutesForKind :exec
-DELETE FROM kind_routes WHERE user_id = sqlc.arg(user_id) AND kind_id = sqlc.arg(kind_id);
-
 -- name: ListKindRoutes :many
 SELECT kind_id, ntfy, destination_ids FROM kind_routes WHERE user_id = sqlc.arg(user_id) ORDER BY kind_id;
 

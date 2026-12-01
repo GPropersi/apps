@@ -73,22 +73,21 @@ type fakeStore struct {
 	lockLog              *[]string // "lock-user:<id>" / "lock-shared:<id>" in call order (nil = not recording)
 	onLockShared         *lockHook // one-shot: runs in LockBirthdayShared before its existence check
 
-	inTx                        bool  // set on the transaction copy
-	rereadGone                  bool  // GetViewerBirthday inside a transaction finds no row (the date vanished before the re-read)
-	failUpsertOverride          error // UpsertKindOverride returns this when set
-	failDeleteOverride          error // DeleteKindOverride returns this when set
-	failRepointOverrides        error // RepointKindOverrides returns this when set
-	failDeleteOverridesForKind  error // DeleteKindOverridesForKind returns this when set
-	failDeleteRecipientRouting  error // DeleteRecipientKindOverride and DeleteRecipientDateRoute return this when set
-	failUpsertKindRoute         error // UpsertKindRoute returns this when set
-	failDeleteKindRoute         error // DeleteKindRoute returns this when set
-	failDeleteKindRoutesForKind error // DeleteKindRoutesForKind returns this when set
-	failListKindRoutes          error // ListKindRoutes returns this when set
-	failUpsertDateRoute         error // UpsertDateRoute returns this when set
-	failDeleteDateRoute         error // DeleteDateRoute returns this when set
-	failListDateRoutes          error // ListDateRoutes returns this when set
-	failCountDests              error // CountOwnDestinationsByIds returns this when set
-	failListOwnTopics           error // ListOwnTopicKinds returns this when set
+	inTx                       bool  // set on the transaction copy
+	rereadGone                 bool  // GetViewerBirthday inside a transaction finds no row (the date vanished before the re-read)
+	failUpsertOverride         error // UpsertKindOverride returns this when set
+	failDeleteOverride         error // DeleteKindOverride returns this when set
+	failRepointOverrides       error // RepointKindOverrides returns this when set
+	failDeleteOverridesForKind error // DeleteKindOverridesForKind returns this when set
+	failDeleteRecipientRouting error // DeleteRecipientKindOverride and DeleteRecipientDateRoute return this when set
+	failUpsertKindRoute        error // UpsertKindRoute returns this when set
+	failDeleteKindRoute        error // DeleteKindRoute returns this when set
+	failListKindRoutes         error // ListKindRoutes returns this when set
+	failUpsertDateRoute        error // UpsertDateRoute returns this when set
+	failDeleteDateRoute        error // DeleteDateRoute returns this when set
+	failListDateRoutes         error // ListDateRoutes returns this when set
+	failCountDests             error // CountOwnDestinationsByIds returns this when set
+	failListOwnTopics          error // ListOwnTopicKinds returns this when set
 }
 
 func newFakeStore() *fakeStore {
@@ -140,8 +139,8 @@ func (s *fakeStore) InTx(_ context.Context, fn func(db.Querier) error) error {
 		failUpsertOverride: s.failUpsertOverride, failDeleteOverride: s.failDeleteOverride,
 		failRepointOverrides: s.failRepointOverrides, failDeleteOverridesForKind: s.failDeleteOverridesForKind,
 		failDeleteRecipientRouting: s.failDeleteRecipientRouting, failUpsertKindRoute: s.failUpsertKindRoute,
-		failDeleteKindRoute: s.failDeleteKindRoute, failDeleteKindRoutesForKind: s.failDeleteKindRoutesForKind,
-		failListKindRoutes: s.failListKindRoutes, failUpsertDateRoute: s.failUpsertDateRoute,
+		failDeleteKindRoute: s.failDeleteKindRoute,
+		failListKindRoutes:  s.failListKindRoutes, failUpsertDateRoute: s.failUpsertDateRoute,
 		failDeleteDateRoute: s.failDeleteDateRoute, failListDateRoutes: s.failListDateRoutes,
 		failCountDests: s.failCountDests, failListOwnTopics: s.failListOwnTopics, inTx: true, rereadGone: s.rereadGone}
 	s.logCall("tx-begin")

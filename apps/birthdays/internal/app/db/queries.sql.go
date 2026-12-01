@@ -150,20 +150,6 @@ func (q *Queries) DeleteKindRoute(ctx context.Context, arg DeleteKindRouteParams
 	return err
 }
 
-const deleteKindRoutesForKind = `-- name: DeleteKindRoutesForKind :exec
-DELETE FROM kind_routes WHERE user_id = $1 AND kind_id = $2
-`
-
-type DeleteKindRoutesForKindParams struct {
-	UserID int64
-	KindID int64
-}
-
-func (q *Queries) DeleteKindRoutesForKind(ctx context.Context, arg DeleteKindRoutesForKindParams) error {
-	_, err := q.db.Exec(ctx, deleteKindRoutesForKind, arg.UserID, arg.KindID)
-	return err
-}
-
 const deleteOwnDestination = `-- name: DeleteOwnDestination :execrows
 DELETE FROM destinations WHERE id = $1 AND user_id = $2
 `

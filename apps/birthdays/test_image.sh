@@ -580,8 +580,8 @@ expect_eq "DeleteRecipientDateRoute: only that email's user and that one date" "
 dbq "$(gen_query deleteKindRoute "$owner_id" 3)" > /dev/null
 expect_eq "DeleteKindRoute: removes that rule only" "$(dbq "SELECT string_agg(kind_id::text, ',' ORDER BY kind_id) FROM kind_routes")" "1,2,$rt_apple"
 dbq "INSERT INTO kind_routes (user_id, kind_id, ntfy) VALUES ($friend_id, 1, 'main')" > /dev/null
-dbq "$(gen_query deleteKindRoutesForKind "$owner_id" 1)" > /dev/null
-expect_eq "DeleteKindRoutesForKind: scoped to one user and one kind" "$(dbq "SELECT string_agg(user_id || ':' || kind_id, ',' ORDER BY user_id, kind_id) FROM kind_routes")" "$owner_id:2,$owner_id:$rt_apple,$friend_id:1"
+dbq "$(gen_query deleteKindRoute "$owner_id" 1)" > /dev/null
+expect_eq "DeleteKindRoute: scoped to one user and one kind" "$(dbq "SELECT string_agg(user_id || ':' || kind_id, ',' ORDER BY user_id, kind_id) FROM kind_routes")" "$owner_id:2,$owner_id:$rt_apple,$friend_id:1"
 dbq "DELETE FROM kind_routes" > /dev/null
 dbq "DELETE FROM date_routes" > /dev/null
 dbq "DELETE FROM kind_overrides" > /dev/null
@@ -590,7 +590,7 @@ dbq "DELETE FROM kind_overrides" > /dev/null
 rt_tmp="$(dbq "INSERT INTO kinds (user_id, name) VALUES ($friend_id, 'rt-tmp') RETURNING id" | head -n 1)"
 dbq "$(gen_query upsertKindRoute "$friend_id" "$rt_tmp" "'own'" "'{}'")" > /dev/null
 rejects_by "DeleteOwnedKind while a kind_routes row references the kind" "violates foreign key constraint" "$(gen_query deleteOwnedKind "$rt_tmp" "$friend_id")"
-dbq "$(gen_query deleteKindRoutesForKind "$friend_id" "$rt_tmp")" > /dev/null
+dbq "$(gen_query deleteKindRoute "$friend_id" "$rt_tmp")" > /dev/null
 dbq "$(gen_query upsertKindOverride "$friend_id" 170 "$rt_tmp")" > /dev/null
 rejects_by "DeleteOwnedKind while a kind_overrides row references the kind" "violates foreign key constraint" "$(gen_query deleteOwnedKind "$rt_tmp" "$friend_id")"
 dbq "$(gen_query deleteKindOverridesForKind "$friend_id" "$rt_tmp")" > /dev/null

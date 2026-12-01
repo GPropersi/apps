@@ -310,7 +310,7 @@ func deleteKind(ctx context.Context, q db.Querier, userID, id int64, target *int
 	} else if err := q.DeleteKindOverridesForKind(ctx, db.DeleteKindOverridesForKindParams{UserID: userID, KindID: id}); err != nil {
 		return 0, err
 	}
-	if err := q.DeleteKindRoutesForKind(ctx, db.DeleteKindRoutesForKindParams{UserID: userID, KindID: id}); err != nil {
+	if err := q.DeleteKindRoute(ctx, db.DeleteKindRouteParams{UserID: userID, KindID: id}); err != nil {
 		return 0, err
 	}
 	rows, err := q.DeleteOwnedKind(ctx, db.DeleteOwnedKindParams{KindID: id, UserID: userID})

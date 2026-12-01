@@ -22,7 +22,6 @@ type Querier interface {
 	DeleteKindOverride(ctx context.Context, arg DeleteKindOverrideParams) error
 	DeleteKindOverridesForKind(ctx context.Context, arg DeleteKindOverridesForKindParams) error
 	DeleteKindRoute(ctx context.Context, arg DeleteKindRouteParams) error
-	DeleteKindRoutesForKind(ctx context.Context, arg DeleteKindRoutesForKindParams) error
 	DeleteOwnDestination(ctx context.Context, arg DeleteOwnDestinationParams) (int64, error)
 	DeleteOwnGift(ctx context.Context, arg DeleteOwnGiftParams) (int64, error)
 	DeleteOwnGifts(ctx context.Context, arg DeleteOwnGiftsParams) error
