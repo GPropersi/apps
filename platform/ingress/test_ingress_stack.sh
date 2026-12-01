@@ -22,13 +22,12 @@ here="$(cd "$(dirname "$0")" && pwd)"
 t_init
 host_readme="$(cd "$here/../host" && pwd)/README.md"
 
-services="cloudflared cloudflared-blue cloudflared-green down-page traefik"
-connectors="cloudflared cloudflared-blue cloudflared-green"
+services="cloudflared-blue cloudflared-green down-page traefik"
+connectors="cloudflared-blue cloudflared-green"
 supervisors="cloudflared-blue cloudflared-green"
 # A supervisor image reference (the mutations below start from it; the check enforces only its shape, and blue and green may carry different pins).
 sup_ref="ghcr.io/gpropersi/cloudflared-supervisor:45838827422@sha256:54a6d9c047024919011b9cbf477475085b9bc3a761702ac27b13554f4508d471"
 declare -A svc_nets=(
-  [cloudflared]="platform"
   [cloudflared-blue]="platform"
   [cloudflared-green]="platform"
   [traefik]="platform"
@@ -204,20 +203,16 @@ readme_checks() {
     if [ -n "$verb" ] && [ "$found" = 0 ]; then r "README scan: line $ln: $verb without a service name: $txt"; fi
   done < "$fences"
 
-  # (a) the readiness-gate phrase in the first-cutover, pin-bump and token-rotation sections
-  for s in "First cutover" "Pin bump" "Rotating the tunnel token"; do
+  # (a) the readiness-gate phrase in the pin-bump and token-rotation sections
+  for s in "Pin bump" "Rotating the tunnel token"; do
     sect="$(awk -v h="$s" '/^#/ { on = (index($0, h) > 0 && $0 ~ /^#+ /) ; if (on) next } on' "$rd")"
     grep -qF 'readiness gate' <<<"$sect" || r "README content: the '$s' section lacks the readiness gate phrase"
   done
-  # (b) rollback order: up -d cloudflared before stop cloudflared-blue
-  line_up="$(awk -F '\t' '$3 ~ / up -d cloudflared$/ { print $2; exit }' "$fences")"
-  line_stop="$(awk -F '\t' '$3 ~ / stop cloudflared-blue$/ { print $2; exit }' "$fences")"
+  # (b) rollback order: up -d <old> before stop <new> in the Connector rollback section
+  line_up="$(awk -F '\t' '$1 == "Connector rollback" && $3 ~ / up -d <old>$/ { print $2; exit }' "$fences")"
+  line_stop="$(awk -F '\t' '$1 == "Connector rollback" && $3 ~ / stop <new>$/ { print $2; exit }' "$fences")"
   if [ -z "$line_up" ] || [ -z "$line_stop" ] || [ "$line_up" -ge "$line_stop" ]; then
-    r "README content: rollback order must be up -d cloudflared before stop cloudflared-blue"
-  fi
-  # (e) the rotation fence never names the legacy service as a whole word
-  if awk -F '\t' '$1 == "Rotating the tunnel token" { print $3 }' "$fences" | grep -qE '(^|[^A-Za-z0-9_-])cloudflared($|[^A-Za-z0-9_-])'; then
-    r "README content: the token-rotation fence names cloudflared (a rotation never touches the legacy service)"
+    r "README content: rollback order must be up -d <old> before stop <new> in the Connector rollback section"
   fi
 }
 
@@ -279,7 +274,7 @@ run_checks() {
   done
 
   # -- cloudflared
-  # shared token rules, all three connectors
+  # shared token rules, both connectors
   for s in $connectors; do
     v="$(ys_get "$cf" "services/$s/user")"
     if ! [[ "$v" =~ ^[1-9][0-9]*:[0-9]+$ ]]; then r "$s user '$v' must be a fixed non-root uid:gid"; fi
@@ -287,10 +282,6 @@ run_checks() {
     [ -n "$(ys_get "$cf" "services/$s/environment/TUNNEL_TOKEN_FILE")" ] || r "$s must read its token from TUNNEL_TOKEN_FILE"
     ys_list "$cf" "services/$s/volumes" | grep -qE '^/etc/platform/cloudflared\.token:[^:]+:ro$' || r "$s must mount the host token file read-only"
   done
-  # legacy-only rules
-  ys_list "$cf" services/cloudflared/command | grep -qxF -- --no-autoupdate || r "cloudflared must run with --no-autoupdate"
-  [[ "$(ys_get "$cf" services/cloudflared/environment/TUNNEL_METRICS)" == 127.0.0.1:* ]] || r "cloudflared metrics address must be set in its environment on loopback"
-  ys_list "$cf" services/cloudflared/healthcheck/test | grep -qxF ready || r "cloudflared healthcheck must be the ready check"
 
   # -- supervisor connectors (blue and green)
   local sup colour want_a want_b hv wh_c vols sv ivl hostp all_addrs="" state_hosts=""
@@ -558,25 +549,16 @@ fi
 
 # ---- mutation cases: compose.yaml ----
 
-mutate "published port" "ports is not allowed" compose cloudflared 2 after '^  cloudflared:' '    ports:\n      - "80:80"'
 mutate "privileged" "privileged is not allowed" compose traefik 2 after '^  traefik:' '    privileged: true'
 mutate "network_mode host" "network_mode is not allowed" compose traefik 2 after '^  traefik:' '    network_mode: host'
 mutate "cap_add" "cap_add is not allowed" compose traefik 2 after '^  traefik:' '    cap_add:\n      - NET_ADMIN'
 mutate "a second service" "service set is not exactly" compose - - before '^networks:' '  extra:\n    image: docker.io/library/busybox:1.37.0@sha256:bdf57e528e45e4433820e045b29b4597825a1c9e38353532d90a01445013f82e\n'
 mutate "floating image tag" "floating or unpinned" compose traefik 2 replace '^    image:' '    image: docker.io/library/traefik:latest'
-mutate "tag without digest" "floating or unpinned" compose cloudflared 2 replace '^    image:' '    image: docker.io/cloudflare/cloudflared:2026.11.0'
 mutate "unqualified image" "fully qualified" compose down-page 2 replace '^    image:' '    image: busybox:1.37.0@sha256:bdf57e528e45e4433820e045b29b4597825a1c9e38353532d90a01445013f82e'
 mutate "docker socket on traefik" "Docker socket" compose traefik 2 after '^    volumes:' '      - /var/run/docker.sock:/var/run/docker.sock:ro'
-mutate "platform.app label on cloudflared" "platform.app label" compose cloudflared 2 after '^  cloudflared:' '    labels:\n      platform.app: cloudflared'
 mutate "platform.app label list form on down-page" "platform.app label" compose down-page 2 after '^  down-page:' '    labels:\n      - platform.app=down'
 mutate "platform network not external" "platform must be external" compose - - replace '^    external: true' '    external: false'
-mutate "inline token" "inline token" compose cloudflared 2 after '^    environment:' '      TUNNEL_TOKEN: placeholder'
-mutate "token as command argument" "inline token" compose cloudflared 2 after '^      - tunnel' '      - --token=placeholder'
-mutate "root cloudflared" "non-root" compose cloudflared 2 replace '^    user:' '    user: "0:0"'
-mutate "cloudflared without group_add" "group_add" compose cloudflared 2 dropkey '^    group_add:'
-mutate "cloudflared token file not read-only" "read-only" compose cloudflared 2 replace '^      - /etc/platform/cloudflared.token' '      - /etc/platform/cloudflared.token:/run/cloudflared/token'
-mutate "cloudflared without metrics address" "metrics address" compose cloudflared 2 delete '^      TUNNEL_METRICS:'
-mutate "cloudflared without --no-autoupdate" "no-autoupdate" compose cloudflared 2 delete '^      - --no-autoupdate'
+mutate "token as command argument" "inline token" compose cloudflared-blue 2 after '^    image:' '    command:\n      - --token=placeholder'
 mutate "API on" "API/dashboard" compose traefik 2 after '^    environment:' '      TRAEFIK_API_INSECURE: "true"'
 mutate "dashboard on" "API/dashboard" compose traefik 2 after '^    environment:' '      TRAEFIK_API_DASHBOARD: "true"'
 mutate "sanitizePath off" "sanitizePath" compose traefik 2 after '^    environment:' '      TRAEFIK_ENTRYPOINTS_WEB_HTTP_SANITIZEPATH: "false"'
@@ -603,13 +585,12 @@ mutate "docker provider key returns (bare enable)" "TRAEFIK_PROVIDERS_DOCKER_" c
 mutate "docker provider key returns (exposedByDefault)" "TRAEFIK_PROVIDERS_DOCKER_" compose traefik 2 after '^    environment:' '      TRAEFIK_PROVIDERS_DOCKER_EXPOSEDBYDEFAULT: "true"'
 mutate "docker socket mounted on traefik read-only" "the Docker socket is mounted" compose traefik 2 after '^    volumes:' '      - /var/run/docker.sock:/var/run/docker.sock:ro'
 mutate "socket-proxy service returns" "socket-proxy service is present" compose - - before '^  down-page:' '  socket-proxy:\n    image: docker.io/wollomatic/socket-proxy:1.13.1@sha256:3935b709275e4ec35d6ed5a5c4a1f0d01ed31eec5e7234efc3357ecd47689002\n'
-mutate "DOCKER_GID plumbing returns" "DOCKER_GID plumbing" compose cloudflared 2 after '^    group_add:' '      - "${DOCKER_GID}"'
+mutate "DOCKER_GID plumbing returns" "DOCKER_GID plumbing" compose cloudflared-blue 2 after '^    group_add:' '      - "${DOCKER_GID}"'
 mutate "ingress-proxy network returns" "unexpected network set" compose - - after '^    external: true' '  ingress-proxy:\n    internal: true'
-mutate "compose leaves the YAML subset" "outside the YAML subset" compose cloudflared 2 replace '^    cap_drop:' '    cap_drop: [ALL]'
+mutate "compose leaves the YAML subset" "outside the YAML subset" compose cloudflared-blue 2 replace '^    cap_drop:' '    cap_drop: [ALL]'
 
 for svc in $connectors; do
-  [ "$svc" != cloudflared ] || continue
-  # shared rules, repeated for the supervisor connectors (the legacy header regex does not match these names)
+  # shared rules for the supervisor connectors
   mutate "$svc published port" "ports is not allowed" compose "$svc" 2 after "^  $svc:" '    ports:\n      - "80:80"'
   mutate "$svc tag without digest" "floating or unpinned" compose "$svc" 2 replace '^    image:' "    image: ${sup_ref%@*}"
   mutate "$svc platform.app label" "platform.app label" compose "$svc" 2 after "^  $svc:" '    labels:\n      platform.app: cloudflared'
@@ -650,14 +631,13 @@ done
 
 # ---- mutation cases: the remaining static checks ----
 
-mutate "cloudflared healthcheck not the ready check" "healthcheck must be the ready check" compose cloudflared 2 replace '^        - ready' '        - version'
 mutate "root traefik" "traefik must run as a fixed non-root user" compose traefik 2 replace '^    user:' '    user: "0:0"'
 mutate "root down-page" "down-page must run as a fixed non-root user" compose down-page 2 replace '^    user:' '    user: "0:0"'
 mutate "ipam on the platform network" "ipam is not allowed" compose platform 2 after '^  platform:' '    ipam: x'
 mutate "ipv6 on the platform network" "enable_ipv6 is not allowed" compose platform 2 after '^  platform:' '    enable_ipv6: true'
 mutate "driver_opts on the platform network" "driver_opts is not allowed" compose platform 2 after '^  platform:' '    driver_opts: x'
 mutate "docker socket on down-page" "the Docker socket is mounted" compose down-page 2 after '^    volumes:' '      - /var/run/docker.sock:/var/run/docker.sock:ro'
-mutate "docker socket on cloudflared" "the Docker socket is mounted" compose cloudflared 2 after '^    volumes:' '      - /var/run/docker.sock:/var/run/docker.sock:ro'
+mutate "docker socket on cloudflared-blue" "the Docker socket is mounted" compose cloudflared-blue 2 after '^    volumes:' '      - /var/run/docker.sock:/var/run/docker.sock:ro'
 mutate "non-TRAEFIK_ variable on traefik" "unexpected environment variable EXTRA_VAR" compose traefik 2 after '^    environment:' '      EXTRA_VAR: x'
 mutate "catch-all priority raised" "priority 1 (lowest)" dynamic catch-all 4 replace '^      priority:' '      priority: 100'
 mutate "empty service removed" "lacks the shared empty service" dynamic - - dropkey '^    empty:'
@@ -694,20 +674,18 @@ dc='docker compose -p platform-ingress -f /opt/platform/ingress/compose.yaml --e
 # Each plants a fenced line after the canary command (the "exec <active>" line, inside a fence).
 plant_after_exec() { printf '/exec <active>/s|$|\\n%s|' "$1"; }
 mutate "README bare up -d reason" "up without a service name" readme - - sed "$(plant_after_exec "sudo $dc up -d")"
-mutate "README fenced restart of the legacy service (indented)" "restart in a fence" readme - - sed "$(plant_after_exec "  $dc restart cloudflared")"
+mutate "README fenced restart of a connector (indented)" "restart in a fence" readme - - sed "$(plant_after_exec "  $dc restart cloudflared-blue")"
 mutate "README fenced --force-recreate" "--force-recreate in a fence" readme - - sed "$(plant_after_exec "sudo $dc up -d --force-recreate cloudflared-blue")"
 mutate "README fenced down" "down in a fence" readme - - sed "$(plant_after_exec "sudo $dc down")"
 mutate "README fenced start with no service" "start without a service name" readme - - sed "$(plant_after_exec "sudo $dc start")"
 mutate "README fenced stop with no service" "stop without a service name" readme - - sed "$(plant_after_exec "sudo $dc stop")"
-mutate "README fenced rm of a connector" "removes a container" readme - - sed "$(plant_after_exec "sudo $dc rm -f cloudflared")"
-mutate "README fenced docker rm of a connector" "removes a container" readme - - sed "$(plant_after_exec 'sudo docker rm cloudflared')"
+mutate "README fenced rm of a connector" "removes a container" readme - - sed "$(plant_after_exec "sudo $dc rm -f cloudflared-blue")"
+mutate "README fenced docker rm of a connector" "removes a container" readme - - sed "$(plant_after_exec 'sudo docker rm cloudflared-blue')"
 mutate "README writes the host compose by hand" "writes the host compose by hand" readme - - sed "$(plant_after_exec 'sudo tee /opt/platform/ingress/compose.yaml')"
-mutate "README cutover section loses the readiness gate phrase" "'First cutover' section lacks" readme - - sed '/^### First cutover/,/^### Pin bump/s/readiness gate/ready check/g'
 mutate "README pin-bump section loses the readiness gate phrase" "'Pin bump' section lacks" readme - - sed '/^### Pin bump/,/^### Connector rollback/s/readiness gate/ready check/g'
 mutate "README rotation section loses the readiness gate phrase" "'Rotating the tunnel token' section lacks" readme - - sed '/^## Rotating the tunnel token/,/^## Rollback/s/readiness gate/ready check/g'
-mutate "README rollback drops the up -d cloudflared step" "rollback order" readme - - sed '/ up -d cloudflared$/d'
-mutate "README rollback replaces the legacy start with a ps" "rollback order" readme - - sed 's| up -d cloudflared$| ps cloudflared|'
-mutate "README rotation fence names the legacy service" "token-rotation fence names cloudflared" readme - - sed '/^## Rotating the tunnel token/,/^## Rollback/s|stop <old>$|stop <old> cloudflared|'
+mutate "README rollback drops up -d <old>" "rollback order" readme - - sed '/ up -d <old>$/d'
+mutate "README rollback replaces up -d <old> with a ps <old>" "rollback order" readme - - sed 's| up -d <old>$| ps <old>|'
 
 # ---- no-secrets scan: one planted value per shape (assembled at run time) ----
 

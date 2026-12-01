@@ -104,7 +104,8 @@ type sentKey struct {
 }
 
 // ReminderScan is the daily scheduled job: it finds every reminder due today (or missed inside the catch-up window)
-// that has no outcome yet and queues one send-reminder job per reminder. It writes nothing to the database.
+// that has no outcome yet and queues one send-reminder job per birthday and viewer (the nearest offset when several
+// are due). Its only database write is the skipped row for each older offset it supersedes.
 func (j *Jobs) ReminderScan(ctx context.Context, _ platform.JobRequest) error {
 	started := time.Now()
 	log := j.log()
@@ -133,6 +134,7 @@ func (j *Jobs) ReminderScan(ctx context.Context, _ platform.JobRequest) error {
 	}
 
 	var due []reminderPayload
+	superseded := 0
 	for _, c := range cands {
 		occ, upcoming := NextOccurrence(c.Month, c.Day, yearPtr(c.Year), c.Yearly, today)
 		if !upcoming {
@@ -144,6 +146,7 @@ func (j *Jobs) ReminderScan(ctx context.Context, _ platform.JobRequest) error {
 		offsets := slices.Clone(c.Offsets)
 		slices.Sort(offsets)
 		offsets = slices.Compact(offsets)
+		var candDue []int16
 		for _, off := range offsets {
 			remindOn := occ.AddDays(-int(off))
 			if remindOn.Before(today.AddDays(-scanWindowDays)) || today.Before(remindOn) {
@@ -152,8 +155,24 @@ func (j *Jobs) ReminderScan(ctx context.Context, _ platform.JobRequest) error {
 			if sent[sentKey{c.BirthdayID, c.UserID, occ, off}] {
 				continue
 			}
-			due = append(due, reminderPayload{BirthdayID: c.BirthdayID, UserID: c.UserID, Occurrence: occ.String(), OffsetDays: off})
+			candDue = append(candDue, off)
 		}
+		if len(candDue) == 0 {
+			continue
+		}
+		// Several offsets due in one scan (a date added or edited close to its day, or an outage) would send the same
+		// date twice; only the nearest (smallest offset, sorted first) goes out. Each older one is recorded as skipped
+		// before anything is queued, so no later scan sends it, even if this one crashes after the record.
+		for _, off := range candDue[1:] {
+			if _, err := j.Store.InsertReminderSent(ctx, db.InsertReminderSentParams{BirthdayID: c.BirthdayID, UserID: c.UserID,
+				Occurrence: pgDate(occ), OffsetDays: off, Outcome: "skipped"}); err != nil {
+				return fmt.Errorf("record superseded reminder: %w", err)
+			}
+			superseded++
+			log.Info("reminder scan: superseded", "birthday_id", c.BirthdayID, "user_id", c.UserID, "occurrence", occ.String(),
+				"offset", off, "kept_offset", candDue[0])
+		}
+		due = append(due, reminderPayload{BirthdayID: c.BirthdayID, UserID: c.UserID, Occurrence: occ.String(), OffsetDays: candDue[0]})
 	}
 
 	enqueued, dupes := 0, 0
@@ -176,7 +195,7 @@ func (j *Jobs) ReminderScan(ctx context.Context, _ platform.JobRequest) error {
 			dupes++
 		}
 	}
-	log.Info("reminder scan done", "today", today.String(), "due", len(due), "enqueued", enqueued, "duplicates", dupes,
+	log.Info("reminder scan done", "today", today.String(), "due", len(due), "superseded", superseded, "enqueued", enqueued, "duplicates", dupes,
 		"duration_ms", time.Since(started).Milliseconds())
 	return nil
 }
@@ -519,17 +538,25 @@ func (j *Jobs) alreadyRecorded(ctx context.Context, p reminderPayload, occ Date)
 // record writes the outcome and the job_runs row in one transaction. An error means nothing was recorded and the
 // runner retries with the same idempotency key.
 func (j *Jobs) record(ctx context.Context, req platform.JobRequest, p reminderPayload, occ Date, outcome, reason string, logf func(string, ...any)) error {
+	var inserted int64
 	err := j.Tx.InTx(ctx, func(q db.Querier) error {
 		if _, err := q.InsertJobRun(ctx, db.InsertJobRunParams{IdempotencyKey: req.IdempotencyKey(), Job: jobSendReminder}); err != nil {
 			return err
 		}
-		_, err := q.InsertReminderSent(ctx, db.InsertReminderSentParams{BirthdayID: p.BirthdayID, UserID: p.UserID,
+		n, err := q.InsertReminderSent(ctx, db.InsertReminderSentParams{BirthdayID: p.BirthdayID, UserID: p.UserID,
 			Occurrence: pgDate(occ), OffsetDays: p.OffsetDays, Outcome: outcome})
+		inserted = n
 		return err
 	})
 	if err != nil {
 		logf("record_failed", "wanted", outcome)
 		return fmt.Errorf("record %s: %w", outcome, err)
+	}
+	if inserted == 0 {
+		// An outcome already exists (e.g. the scan recorded this offset as superseded while this job was mid-send), so
+		// the wanted outcome was not stored.
+		j.log().Warn("send-reminder: outcome already recorded, wanted outcome not stored",
+			"key", reminderKey(p.BirthdayID, p.UserID, p.Occurrence, p.OffsetDays), "wanted", outcome)
 	}
 	logf(outcome, "reason", reason)
 	return nil
