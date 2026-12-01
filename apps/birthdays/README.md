@@ -38,7 +38,8 @@ from env only, never the request Host, and startup logs it as `target_host`.
 Jobs follow [`platform/jobs/CONTRACT.md`](../../platform/jobs/CONTRACT.md).
 
 - `reminder-scan` runs daily at 07:00 in the schedule zone (with catch-up) and enqueues one `send-reminder` per
-  reminder that is due today; duplicates are ignored.
+  birthday and viewer: the nearest due offset. Any older due offsets are recorded as `skipped` so the same date is
+  not announced twice; duplicates are ignored.
 - `send-reminder` sends one reminder through 4irl-notifs and records the outcome (`sent`, `skipped` or `failed`). It
   re-checks access and the birthday date first, so a stale reminder is skipped, not sent.
 
