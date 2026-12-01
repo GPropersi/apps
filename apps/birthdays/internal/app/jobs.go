@@ -538,17 +538,25 @@ func (j *Jobs) alreadyRecorded(ctx context.Context, p reminderPayload, occ Date)
 // record writes the outcome and the job_runs row in one transaction. An error means nothing was recorded and the
 // runner retries with the same idempotency key.
 func (j *Jobs) record(ctx context.Context, req platform.JobRequest, p reminderPayload, occ Date, outcome, reason string, logf func(string, ...any)) error {
+	var inserted int64
 	err := j.Tx.InTx(ctx, func(q db.Querier) error {
 		if _, err := q.InsertJobRun(ctx, db.InsertJobRunParams{IdempotencyKey: req.IdempotencyKey(), Job: jobSendReminder}); err != nil {
 			return err
 		}
-		_, err := q.InsertReminderSent(ctx, db.InsertReminderSentParams{BirthdayID: p.BirthdayID, UserID: p.UserID,
+		n, err := q.InsertReminderSent(ctx, db.InsertReminderSentParams{BirthdayID: p.BirthdayID, UserID: p.UserID,
 			Occurrence: pgDate(occ), OffsetDays: p.OffsetDays, Outcome: outcome})
+		inserted = n
 		return err
 	})
 	if err != nil {
 		logf("record_failed", "wanted", outcome)
 		return fmt.Errorf("record %s: %w", outcome, err)
+	}
+	if inserted == 0 {
+		// An outcome already exists (e.g. the scan recorded this offset as superseded while this job was mid-send), so
+		// the wanted outcome was not stored.
+		j.log().Warn("send-reminder: outcome already recorded, wanted outcome not stored",
+			"key", reminderKey(p.BirthdayID, p.UserID, p.Occurrence, p.OffsetDays), "wanted", outcome)
 	}
 	logf(outcome, "reason", reason)
 	return nil
