@@ -27,10 +27,38 @@ func (s *fakeStore) ListReminderCandidates(context.Context) ([]db.ListReminderCa
 		if !ok {
 			continue
 		}
+		if !s.candidateReachable(b, r.UserID) {
+			continue
+		}
 		out = append(out, db.ListReminderCandidatesRow{BirthdayID: r.BirthdayID, UserID: r.UserID, Offsets: r.Offsets,
 			Month: b.Month, Day: b.Day, Year: b.Year, Yearly: !b.OneOff})
 	}
 	return out, nil
+}
+
+// candidateReachable mirrors the ListReminderCandidates WHERE: the viewer has a non-stale destination or an ntfy id, or
+// holds a rule that applies to this very date (its date rule, or the kind rule for the viewer-effective kind).
+func (s *fakeStore) candidateReachable(b fBirthday, userID int64) bool {
+	if u, ok := s.userByID(userID); ok && u.NtfyUserID.Valid && u.NtfyUserID.String != "" {
+		return true
+	}
+	for _, d := range s.dests {
+		if d.UserID == userID && !d.Stale {
+			return true
+		}
+	}
+	for _, dr := range s.dateRoutes {
+		if dr.UserID == userID && dr.BirthdayID == b.ID {
+			return true
+		}
+	}
+	ek := s.effectiveKind(b, userID)
+	for _, kr := range s.kindRoutes {
+		if kr.UserID == userID && kr.KindID == ek.ID {
+			return true
+		}
+	}
+	return false
 }
 
 func (s *fakeStore) ListRemindersSentSince(_ context.Context, since pgtype.Date) ([]db.ListRemindersSentSinceRow, error) {
@@ -55,8 +83,9 @@ func (s *fakeStore) GetReminderContext(_ context.Context, a db.GetReminderContex
 	if offsets == nil {
 		offsets = []int16{}
 	}
+	ek := s.effectiveKind(b, u.ID)
 	return db.GetReminderContextRow{Name: b.Name, Month: b.Month, Day: b.Day, Year: b.Year, Yearly: !b.OneOff,
-		KindID: kindOf(b), KindName: s.kindByID(kindOf(b)).Name, Email: u.Email,
+		KindID: ek.ID, KindName: ek.Name, Email: u.Email,
 		NtfyUserID: u.NtfyUserID, Offsets: offsets, HasAccess: s.canSee(b, u.ID, u.Email)}, nil
 }
 

@@ -500,12 +500,19 @@ func (q *Queries) GetOwnGiftBirthday(ctx context.Context, arg GetOwnGiftBirthday
 }
 
 const getReminderContext = `-- name: GetReminderContext :one
-SELECT b.name, b.month, b.day, b.year, b.yearly, b.kind_id, k.name AS kind_name, u.email, u.ntfy_user_id,
+SELECT b.name, b.month, b.day, b.year, b.yearly, ek.id AS kind_id, ek.name AS kind_name, u.email, u.ntfy_user_id,
        COALESCE(rs.offsets, ARRAY[]::smallint[])::smallint[] AS offsets,
        (b.owner_id = u.id OR EXISTS (SELECT 1 FROM birthday_shares s WHERE s.birthday_id = b.id AND s.email = u.email))::boolean AS has_access
 FROM birthdays b
-JOIN kinds k ON k.id = b.kind_id
 JOIN users u ON u.id = $1
+JOIN kinds sk ON sk.id = b.kind_id
+LEFT JOIN kinds vk ON vk.user_id = u.id AND lower(vk.name) = lower(sk.name)
+                  AND sk.user_id IS NOT NULL AND b.owner_id <> u.id
+LEFT JOIN kind_overrides ko ON ko.birthday_id = b.id AND ko.user_id = u.id
+JOIN kinds ek ON ek.id = CASE WHEN b.owner_id = u.id THEN sk.id
+                              WHEN ko.kind_id IS NOT NULL THEN ko.kind_id
+                              WHEN sk.user_id IS NULL THEN sk.id
+                              WHEN vk.id IS NOT NULL THEN vk.id ELSE 3 END
 LEFT JOIN reminder_settings rs ON rs.birthday_id = b.id AND rs.user_id = u.id
 WHERE b.id = $2
 `
@@ -530,6 +537,7 @@ type GetReminderContextRow struct {
 }
 
 // The send job's re-read: the birthday, the person, whether they still have access and their current offsets.
+// kind_id and kind_name are the viewer-effective kind (same CASE as GetViewerBirthday), not the owner's stored kind.
 func (q *Queries) GetReminderContext(ctx context.Context, arg GetReminderContextParams) (GetReminderContextRow, error) {
 	row := q.db.QueryRow(ctx, getReminderContext, arg.UserID, arg.BirthdayID)
 	var i GetReminderContextRow
@@ -1120,6 +1128,19 @@ const listReminderCandidates = `-- name: ListReminderCandidates :many
 SELECT rs.birthday_id, rs.user_id, rs.offsets, b.month, b.day, b.year, b.yearly
 FROM reminder_settings rs
 JOIN birthdays b ON b.id = rs.birthday_id
+JOIN users u ON u.id = rs.user_id
+JOIN kinds sk ON sk.id = b.kind_id
+LEFT JOIN kinds vk ON vk.user_id = rs.user_id AND lower(vk.name) = lower(sk.name)
+                  AND sk.user_id IS NOT NULL AND b.owner_id <> rs.user_id
+LEFT JOIN kind_overrides ko ON ko.birthday_id = b.id AND ko.user_id = rs.user_id
+WHERE EXISTS (SELECT 1 FROM destinations d WHERE d.user_id = rs.user_id AND NOT d.stale)
+   OR COALESCE(u.ntfy_user_id, '') <> ''
+   OR EXISTS (SELECT 1 FROM date_routes dr WHERE dr.user_id = rs.user_id AND dr.birthday_id = rs.birthday_id)
+   OR EXISTS (SELECT 1 FROM kind_routes kr WHERE kr.user_id = rs.user_id
+              AND kr.kind_id = CASE WHEN b.owner_id = rs.user_id THEN sk.id
+                                    WHEN ko.kind_id IS NOT NULL THEN ko.kind_id
+                                    WHEN sk.user_id IS NULL THEN sk.id
+                                    WHEN vk.id IS NOT NULL THEN vk.id ELSE 3 END)
 ORDER BY rs.birthday_id, rs.user_id
 `
 
@@ -1134,6 +1155,9 @@ type ListReminderCandidatesRow struct {
 }
 
 // Every reminder setting with the birthday's date; the scan applies the date rules in Go.
+// Pre-filter: keep a viewer only when they can receive something (a non-stale destination or an ntfy id) or hold a
+// rule that applies to this very date (its date rule, or the kind rule for the viewer-effective kind; same CASE as
+// GetViewerBirthday).
 func (q *Queries) ListReminderCandidates(ctx context.Context) ([]ListReminderCandidatesRow, error) {
 	rows, err := q.db.Query(ctx, listReminderCandidates)
 	if err != nil {
@@ -1152,6 +1176,50 @@ func (q *Queries) ListReminderCandidates(ctx context.Context) ([]ListReminderCan
 			&i.Year,
 			&i.Yearly,
 		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listReminderRules = `-- name: ListReminderRules :many
+SELECT 'date'::text AS source, dr.ntfy, dr.destination_ids
+FROM date_routes dr
+WHERE dr.user_id = $1::bigint AND dr.birthday_id = $2::bigint
+UNION ALL
+SELECT 'kind'::text AS source, kr.ntfy, kr.destination_ids
+FROM kind_routes kr
+WHERE kr.user_id = $1::bigint AND kr.kind_id = $3::bigint
+`
+
+type ListReminderRulesParams struct {
+	UserID     int64
+	BirthdayID int64
+	KindID     int64
+}
+
+type ListReminderRulesRow struct {
+	Source         string
+	Ntfy           string
+	DestinationIds []int64
+}
+
+// The rules that could apply to one reminder: the viewer's date rule for the birthday and their kind rule for the
+// viewer-effective kind (at most one of each).
+func (q *Queries) ListReminderRules(ctx context.Context, arg ListReminderRulesParams) ([]ListReminderRulesRow, error) {
+	rows, err := q.db.Query(ctx, listReminderRules, arg.UserID, arg.BirthdayID, arg.KindID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListReminderRulesRow
+	for rows.Next() {
+		var i ListReminderRulesRow
+		if err := rows.Scan(&i.Source, &i.Ntfy, &i.DestinationIds); err != nil {
 			return nil, err
 		}
 		items = append(items, i)

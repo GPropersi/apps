@@ -46,6 +46,7 @@ type Querier interface {
 	// The birthday an idea hangs off, for its author only; the handler then re-checks the author can still see that birthday.
 	GetOwnGiftBirthday(ctx context.Context, arg GetOwnGiftBirthdayParams) (int64, error)
 	// The send job's re-read: the birthday, the person, whether they still have access and their current offsets.
+	// kind_id and kind_name are the viewer-effective kind (same CASE as GetViewerBirthday), not the owner's stored kind.
 	GetReminderContext(ctx context.Context, arg GetReminderContextParams) (GetReminderContextRow, error)
 	GetViewerBirthday(ctx context.Context, arg GetViewerBirthdayParams) (GetViewerBirthdayRow, error)
 	InsertBirthday(ctx context.Context, arg InsertBirthdayParams) (InsertBirthdayRow, error)
@@ -73,7 +74,13 @@ type Querier interface {
 	// ---------------------------------------------------------------- shares (owner-scoped, except the recipient's own removal)
 	ListOwnedShares(ctx context.Context, arg ListOwnedSharesParams) ([]string, error)
 	// Every reminder setting with the birthday's date; the scan applies the date rules in Go.
+	// Pre-filter: keep a viewer only when they can receive something (a non-stale destination or an ntfy id) or hold a
+	// rule that applies to this very date (its date rule, or the kind rule for the viewer-effective kind; same CASE as
+	// GetViewerBirthday).
 	ListReminderCandidates(ctx context.Context) ([]ListReminderCandidatesRow, error)
+	// The rules that could apply to one reminder: the viewer's date rule for the birthday and their kind rule for the
+	// viewer-effective kind (at most one of each).
+	ListReminderRules(ctx context.Context, arg ListReminderRulesParams) ([]ListReminderRulesRow, error)
 	ListRemindersSentSince(ctx context.Context, since pgtype.Date) ([]ListRemindersSentSinceRow, error)
 	// Which of the ids the viewer can see (owner, or shared with their email) and whether each is theirs. An id with no
 	// access and an id that does not exist both return no row.

@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"log/slog"
 	"net/http/httptest"
 	"slices"
 	"strings"
@@ -14,7 +15,7 @@ import (
 	"github.com/gpropersi/apps/apps/birthdays/internal/platform"
 )
 
-// The routing rules API: stored per viewer, never read by the send path yet.
+// The routing rules API: stored per viewer and read by the send path.
 
 func kindRoutingPath(id int64) string { return fmt.Sprintf("/api/kinds/%d/routing", id) }
 func dateRoutingPath(id int64) string { return fmt.Sprintf("/api/birthdays/%d/routing", id) }
@@ -442,8 +443,9 @@ func TestRoutingRouteFailuresAre500(t *testing.T) {
 	}
 }
 
-// The send path never reads a stored rule: the same store drives the API and the reminder jobs.
-func TestStoredRulesChangeNoSend(t *testing.T) {
+// The same store drives the API and the reminder jobs: with no rules the send is today's envelope (baseline), and after an
+// off kind rule is PUT through the API the same scan-and-send loop records skipped routed_off and sends nothing.
+func TestStoredRulesDriveTheSend(t *testing.T) {
 	hn := newHarness(t)
 	uid := hn.seedUser(alice)
 	u := hn.store.users[alice]
@@ -491,10 +493,8 @@ func TestStoredRulesChangeNoSend(t *testing.T) {
 	}
 
 	hn.wantStatus(hn.as(alice, "PUT", kindRoutingPath(kindBirthdayID), ruleBodyJSON("off")), 200, "")
-	hn.wantStatus(hn.as(alice, "PUT", kindRoutingPath(kindAnniversaryID), ruleBodyJSON("own", 101)), 200, "")
-	hn.wantStatus(hn.as(alice, "PUT", dateRoutingPath(bid), ruleBodyJSON("own", 102)), 200, "")
 	got := hn.routing(alice)
-	if len(got.KindRules) != 2 || len(got.DateRules) != 1 || !slices.Equal(got.DateRules[0].DestinationIDs, []int64{102}) {
+	if len(got.KindRules) != 1 || got.KindRules[0].Ntfy != "off" {
 		t.Fatalf("stored rules = %+v", got)
 	}
 
@@ -503,11 +503,20 @@ func TestStoredRulesChangeNoSend(t *testing.T) {
 	hn.store.jobRuns = map[string]string{}
 	sender.sent, sender.calls = nil, nil
 	queue.calls, queue.seenKeys = nil, nil
+	var logs strings.Builder
+	jobs.Logger = slog.New(slog.NewTextHandler(&logs, nil))
 	keys, sent := run()
 	if !slices.Equal(keys, baseKeys) {
 		t.Errorf("queued jobs changed: %v, baseline %v", keys, baseKeys)
 	}
-	if len(sent) != len(baseSent) || fmt.Sprintf("%+v", sent) != fmt.Sprintf("%+v", baseSent) {
-		t.Errorf("sent envelope changed: %+v, baseline %+v", sent, baseSent)
+	if len(sent) != 0 || len(sender.calls) != 0 {
+		t.Errorf("an off rule sent %+v, calls %v", sent, sender.calls)
+	}
+	var rows []string
+	for _, r := range hn.store.remSent {
+		rows = append(rows, r.Outcome)
+	}
+	if !slices.Equal(rows, []string{"skipped"}) || !strings.Contains(logs.String(), "reason=routed_off") {
+		t.Errorf("rows = %v, log = %q, want one skipped routed_off", rows, logs.String())
 	}
 }

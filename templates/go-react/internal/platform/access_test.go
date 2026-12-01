@@ -340,8 +340,17 @@ func TestKeyRefreshOnUnknownKid(t *testing.T) {
 	}
 
 	// Rotation: the server now also serves k2; the unknown kid triggers a refresh and then validates.
+	// go-oidc signals a finished fetch before it clears its in-flight slot, so a request landing in that gap is
+	// handed the previous (k1-only) result. Retry briefly until the slot is free and a real refresh runs.
 	srv.setKeys(k1, k2)
-	if status, _, _, _ := do(t, v, withToken(k2.rs256(t, claims()))); status != http.StatusOK {
+	var status int
+	for attempt := 0; attempt < 50; attempt++ {
+		if status, _, _, _ = do(t, v, withToken(k2.rs256(t, claims()))); status == http.StatusOK {
+			break
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	if status != http.StatusOK {
 		t.Fatalf("k2 token after rotation: status %d", status)
 	}
 	if srv.hits.Load() <= before {

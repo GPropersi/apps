@@ -122,16 +122,43 @@ Migration `00006_routing.sql` adds three tables, all new (no existing table chan
 re-file of a shared date into one of their kinds), `kind_routes` (a routing rule per kind) and `date_routes` (a routing
 rule per date). The viewer queries make a re-file win over the name-match and the built-in identity and report
 `kind_source` (`owner`, `refiled` or `default`). `destination_ids` hold local `destinations.id` values with no foreign key.
-Nothing on the send path reads the rules yet.
+The send path reads them (see "Reminder routing" below).
 
 Rollback is forward-fix only: if the previous binary is deployed after this migration, a kind delete fails at the NO
 ACTION foreign key for any kind referenced by `kind_overrides` or `kind_routes`. If a revert is unavoidable, purge those
 rows first (`DELETE FROM kind_overrides; DELETE FROM kind_routes;`).
 
-## Reminder routing (stored, not yet used for sending)
+## Reminder routing
 
-Per-viewer rules for where reminders go. They are stored and listed only: the send path (`jobs.go`) never reads them, so
-a rule changes no send. With no rule stored, the default stays: all destinations plus the main ntfy topic.
+Per-viewer rules for where reminders go. `SendReminder` (`jobs.go`) resolves a rule for each viewer and date, in order:
+
+1. The viewer's rule for this date.
+2. Else the viewer's rule for the date's viewer-effective kind (a re-file wins over a same-name match). The Other kinds
+   rule applies only to dates whose effective kind is Other kinds; it is not a catch-all, so a Birthday with no rule of
+   its own uses the default.
+3. Else the default: the main ntfy topic plus every non-stale destination (what was sent before rules existed).
+
+An explicit rule sends to its ids that are still live destinations of the viewer; stale, deleted and dangling ids are
+dropped silently. The ntfy mode decides the topic: `off` sends no ntfy (personal destinations only), `main` the shared
+topic (channel `all`), `own` the kind's own topic (channel `k<kind id>`). The envelope per mode, destinations found
+("ids") and ntfy id on file:
+
+| ntfy mode | ids | ntfy id | Result |
+|---|---|---|---|
+| off | none | any | skipped, `routed_off` |
+| off | some | any | personal, channel `all` |
+| main | none | yes | ntfy, channel `all` |
+| main | none | no | default: nothing recorded (`nowhere_to_send`); explicit: skipped, `no_route` |
+| main | some | yes / no | both / personal, channel `all` |
+| own | none | yes | ntfy, channel `k<kind id>` |
+| own | none | no | skipped, `no_route` |
+| own | some | yes / no | both / personal, channel `k<kind id>` |
+
+An explicit rule that reaches nobody records `skipped` once (reason `routed_off` or `no_route`, visible on the
+`send-reminder` log line like the other skip reasons, no migration). The default with nowhere to send records nothing, so
+a destination added later still gets the catch-up. An unknown mode fails closed: `no_route`, logged at error level. A
+stale-destination retry re-plans from the same rule with the surviving ids. Each `send-reminder` log line carries `rule`
+(`date`, `kind` or `default`) and `ntfy` (the mode).
 
 | Endpoint | Success | Errors |
 |---|---|---|
