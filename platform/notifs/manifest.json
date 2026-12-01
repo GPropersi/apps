@@ -1,0 +1,25 @@
+{
+  "app_id": "apps_platform",
+  "destinations": [
+    {
+      "name": "apps_platform_discord",
+      "type": "discord",
+      "secrets": {
+        "webhook_url": { "env": "PLATFORM_DISCORD_WEBHOOK" }
+      }
+    }
+  ],
+  "routes": [
+    { "channel": "status", "destinations": ["apps_platform_discord"] },
+    { "channel": "jobs", "destinations": ["apps_platform_discord"] },
+    { "channel": "backup", "destinations": ["apps_platform_discord"] }
+  ],
+  "heartbeats": [
+    {
+      "name": "backup",
+      "period": "24h",
+      "grace": "2h",
+      "destinations": ["apps_platform_discord"]
+    }
+  ]
+}

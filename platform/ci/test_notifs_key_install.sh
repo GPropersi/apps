@@ -63,6 +63,23 @@ expect_out_lacks "real run: no client secret in the output" "$CSEC"
 expect_calls_lacks "real run: the key is not in argv" "$KEY"
 expect_calls_lacks "real run: the client secret is not in argv" "$CSEC"
 
+# platform target: the verb takes no argument (no app name reaches the host)
+t_reset_calls
+rm -f "$T_TMP/stdin.txt"
+run_cmd install_env DRY_RUN=false STUB_HASH="$KEY_HASH" "$script" platform
+expect_rc "platform run: succeeds" 0
+expect_eq "platform run: exactly the argument-less verb" "$(t_calls)" "tailscale ssh deploy@hostx platform-notifs-key"
+expect_eq "platform run: the 4 stdin lines in order" "$(cat "$T_TMP/stdin.txt")" "$(printf '%s\n%s\n%s\n%s' "$KEY" "$CID" "$CSEC" "$BASE")"
+expect_out_has "platform run: the hash is reported" "sha256=$KEY_HASH"
+expect_out_lacks "platform run: no key in the output" "$KEY"
+t_reset_calls
+run_cmd install_env DRY_RUN=false STUB_HASH="0000000000000000000000000000000000000000000000000000000000000000" "$script" platform
+expect_rc "platform run: a mismatching host hash fails" 1
+t_reset_calls
+run_cmd install_env DRY_RUN=true "$script" platform
+expect_rc "platform dry run: succeeds" 0
+expect_eq "platform dry run: tailscale is never invoked" "$(t_calls)" ""
+
 # the host's hash differs (a well-formed sha256 of something else)
 run_cmd install_env DRY_RUN=false STUB_HASH="$(printf '%064d' 0)" "$script" birthdays
 expect_rc "hash mismatch" 1

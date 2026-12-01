@@ -48,6 +48,8 @@ HELPER="$T_TMP/new-db-helper.sh"
 HELPER_ARGS="$T_TMP/new-db-helper.args"
 NK_HELPER="$T_TMP/notifs-key-helper.sh"
 NK_REC="$T_TMP/notifs-key-helper.rec"
+PNK_HELPER="$T_TMP/platform-notifs-key-helper.sh"
+PNK_REC="$T_TMP/platform-notifs-key-helper.rec"
 DEPLOY_STUB="$T_TMP/deploy-helper.sh"
 DEPLOY_REC="$T_TMP/deploy-helper.rec"
 STATE_TREE="$T_TMP/state-tree"
@@ -55,6 +57,7 @@ STAMPS_TREE="$T_TMP/stamps-tree"
 copy="$T_TMP/platform-under-test.sh"
 sed -e "s#^readonly NEW_DB_HELPER=.*#readonly NEW_DB_HELPER='$HELPER'#" \
   -e "s#^readonly NOTIFS_KEY_HELPER=.*#readonly NOTIFS_KEY_HELPER='$NK_HELPER'#" \
+  -e "s#^readonly PLATFORM_NOTIFS_KEY_HELPER=.*#readonly PLATFORM_NOTIFS_KEY_HELPER='$PNK_HELPER'#" \
   -e "s#^readonly DEPLOY_HELPER=.*#readonly DEPLOY_HELPER='$DEPLOY_STUB'#" \
   -e "s#^readonly STAMPS_DIR=.*#readonly STAMPS_DIR='$STAMPS_TREE'#" \
   -e "s#^readonly STAMPS_OWNER_UID=.*#readonly STAMPS_OWNER_UID=$(id -u)#" \
@@ -64,6 +67,7 @@ if grep -qF "readonly NEW_DB_HELPER='$HELPER'" "$copy" && grep -qF "readonly DEP
 run_copy() { run_cmd env LC_ALL=en_US.UTF-8 SSH_ORIGINAL_COMMAND="$1" bash "$copy"; }
 if grep -qF "readonly NEW_DB_HELPER='/opt/platform/data/new-db.sh'" "$script"; then _pass; else _fail "the real helper path is /opt/platform/data/new-db.sh"; fi
 if grep -qF "readonly NOTIFS_KEY_HELPER='/opt/platform/data/notifs-key.sh'" "$script"; then _pass; else _fail "the real notifs-key helper path is /opt/platform/data/notifs-key.sh"; fi
+if grep -qF "readonly PLATFORM_NOTIFS_KEY_HELPER='/opt/platform/data/platform-notifs-key.sh'" "$script"; then _pass; else _fail "the real platform-notifs-key helper path is /opt/platform/data/platform-notifs-key.sh"; fi
 if grep -qF "readonly DEPLOY_HELPER='/opt/platform/deploy/deploy.sh'" "$script"; then _pass; else _fail "the real deploy helper path is /opt/platform/deploy/deploy.sh"; fi
 if grep -qF "readonly DEPLOY_STATE_DIR='/var/lib/platform/deploy'" "$script"; then _pass; else _fail "the real deploy state path is /var/lib/platform/deploy"; fi
 if grep -qF "readonly STAMPS_DIR='/opt/platform/stamps'" "$script"; then _pass; else _fail "the real stamps path is /opt/platform/stamps"; fi
@@ -223,6 +227,30 @@ expect_rc "notifs-key with no argument is rejected" 2
 run_copy "notifs-key myapp extra"
 expect_rc "notifs-key with an extra argument is rejected" 2
 if [ -e "$NK_REC" ]; then _fail "a rejected notifs-key never reaches the helper"; else _pass; fi
+
+# platform-notifs-key: no arguments, stdin through, environment scrubbed.
+rm -f "$PNK_HELPER" "$PNK_REC"
+t_reset_calls
+run_copy "platform-notifs-key"
+expect_rc "platform-notifs-key with the helper absent exits 1" 1
+expect_out_has "platform-notifs-key with the helper absent says how to install it" "make host-data"
+expect_eq "platform-notifs-key with the helper absent makes no stub call" "$(t_calls)" ""
+printf '#!/usr/bin/env bash\nprintf "%%s\\n" "$#:${PLATFORM_NOTIFS_DIR-unset}:$(cat)" > "%s"\necho "pnk helper ran"\nexit 6\n' "$PNK_REC" > "$PNK_HELPER"
+chmod 644 "$PNK_HELPER"
+run_copy "platform-notifs-key"
+expect_rc "platform-notifs-key with a non-executable helper exits 1" 1
+chmod 755 "$PNK_HELPER"
+PLATFORM_NOTIFS_DIR=/caller/chosen run_cmd bash -c 'printf "L1\nL2\n" | env LC_ALL=en_US.UTF-8 SSH_ORIGINAL_COMMAND="platform-notifs-key" bash "$0"' "$copy"
+expect_rc "platform-notifs-key returns the helper's exit code" 6
+expect_out_has "platform-notifs-key runs the helper" "pnk helper ran"
+expect_eq "platform-notifs-key passes no argument, stdin through, and scrubs PLATFORM_NOTIFS_*" "$(tr '\n' '|' < "$PNK_REC")" "0:unset:L1|L2|"
+rm -f "$PNK_REC"
+run_copy "platform-notifs-key myapp"
+expect_rc "platform-notifs-key with an argument is rejected" 2
+run_copy "platform-notifs-key --x"
+expect_rc "platform-notifs-key with a flag is rejected" 2
+expect_out_has "a rejected platform-notifs-key prints the usage with the verb" "platform-notifs-key"
+if [ -e "$PNK_REC" ]; then _fail "a rejected platform-notifs-key never reaches the helper"; else _pass; fi
 
 # deploy and rollback: stdin reaches the helper unchanged, and no DEPLOY_* variable does, hook by hook. DEPLOY_VALIDATOR,
 # DEPLOY_HOST_CHECK and DEPLOY_SKIP_REGISTRY would let a caller swap the validator or claim checker or skip the registry

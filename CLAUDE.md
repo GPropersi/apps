@@ -19,6 +19,10 @@ Design and phases live in the stronghold: `~/code/plans/stronghold/open/app-host
 - Notifs exchange (names only): `notifs-exchange.yml` is manual-only (`workflow_dispatch`) and the one file besides the
   deploy chain allowed an `environment:` (it uses `production`); it reads the repository variable `NOTIFS_DELIVERY_URL`
   and the secrets `NOTIFS_ACCESS_CLIENT_ID` / `NOTIFS_ACCESS_CLIENT_SECRET`. `make lint` enforces the exception.
+  Inputs: `app` (empty for every notifs app, or `platform` for the platform's own `apps_platform` identity, whose key is
+  installed through the dispatcher verb `platform-notifs-key`, no arguments), `dry-run`, and `platform-apply` (platform
+  target only: apply `platform/notifs/manifest.json`; false prints the plan). Dispatcher verbs: `deploy`, `rollback`,
+  `current`, `new-db`, `notifs-key <app>`, `platform-notifs-key`, `ls`, `stamps`.
 - Deploy rules: a merge to `main` tests only the changed app (`make test-app APP=<app>`), builds it, and deploys it with
   health-checked replacement; the full suite runs beside it and never blocks a deploy. GHCR packages stay private: the
   deploy job hands the host its own short-lived `GITHUB_TOKEN` on stdin. A deploy never goes backwards, rollback is the

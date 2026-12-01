@@ -264,6 +264,7 @@ ins() { run_cmd "$script" "$@"; }
 D() { printf '%s' "$R/opt/platform/data"; }
 SECRETS() { printf '%s' "$R/var/lib/platform/secrets"; }
 JOBSEC() { printf '%s' "$R/var/lib/platform/job-secrets"; }
+NOTIFSDIR() { printf '%s' "$R/var/lib/platform/notifs"; }
 # nosetgid <mode> <dir>: chmod keeps a directory's setgid bit on a numeric mode, so it is cleared explicitly.
 nosetgid() { chmod "$1" "$2"; chmod g-s "$2"; }
 setowner() { echo "$2" > "$STATE/owner/${1//\//_}"; }
@@ -471,6 +472,11 @@ expect_eq "the secrets root is mode 2710 (setgid)" "$(/usr/bin/stat -c '%a' "$(S
 expect_eq "the secrets root is owned by deploy and group 64323" "$(cat "$STATE/owner/${R//\//_}_var_lib_platform_secrets")" "1001:64323"
 expect_eq "the job-secrets root is mode 2710 (setgid)" "$(/usr/bin/stat -c '%a' "$(JOBSEC)")" "2710"
 expect_eq "the job-secrets root is owned by deploy and group 64324" "$(cat "$STATE/owner/${R//\//_}_var_lib_platform_job-secrets")" "1001:64324"
+expect_eq "the platform key directory is mode 2750 (setgid)" "$(/usr/bin/stat -c '%a' "$(NOTIFSDIR)")" "2750"
+expect_eq "the platform key directory is owned by deploy and group 64324" "$(cat "$STATE/owner/${R//\//_}_var_lib_platform_notifs")" "1001:64324"
+expect_eq "the platform key directory starts empty" "$(find "$(NOTIFSDIR)" -mindepth 1 | wc -l | tr -d ' ')" "0"
+expect_eq "platform-notifs-key.sh is mode 755" "$(/usr/bin/stat -c '%a' "$(D)/platform-notifs-key.sh")" "755"
+if cmp -s "$(D)/platform-notifs-key.sh" "$here/../data/platform-notifs-key.sh"; then _pass; else _fail "the installed platform-notifs-key.sh equals its tracked source"; fi
 expect_calls_has "the state directory is created with explicit owner and mode" "install -d -m 0755 -o root -g root $R/var/lib/platform"
 expect_calls_has "the missing parent of the install directory is created with an explicit mode" "install -d -m 0755 -o root -g root $R/opt/platform"
 expect_calls_has "files are installed with owner and mode in one step" "install -m 644 -o root -g root -- "
@@ -508,6 +514,8 @@ expect_out_has "second install reports already: for the stack" "already: stack r
 expect_out_has "second install reports already: for the secrets root" "already: $(SECRETS)/"
 expect_out_has "second install reports already: for the job-secrets root" "already: $(JOBSEC)/"
 expect_out_has "second install reports already: for the entrypoint" "already: $(D)/redis-entrypoint.sh"
+expect_out_has "second install reports already: for the platform key directory" "already: $(NOTIFSDIR)/"
+expect_out_has "second install reports already: for platform-notifs-key.sh" "already: $(D)/platform-notifs-key.sh"
 expect_out_has "second install reports already: for new-db.sh" "already: $(D)/new-db.sh"
 expect_out_has "second install reports already: for rm-db.sh" "already: $(D)/rm-db.sh"
 expect_out_has "second install reports already: for the sysctl drop-in" "already: $SYSCTL_DROPIN"
@@ -910,6 +918,20 @@ vcase "job-secrets root wrong group (the DB secrets group)" v_jobs_group "uid:gi
 vcase "job-secrets root wrong mode" v_jobs_mode "uid:gid/mode is '1001:64324 750'"
 vcase "job-secrets root missing" v_jobs_missing "job-secrets is missing or not a directory"
 vcase "job-secrets root replaced by a symlink after install" v_jobs_symlink "job-secrets root is a symlink"
+v_nk_owner() { setowner "$(NOTIFSDIR)" "1000:64324"; }
+v_nk_group() { setowner "$(NOTIFSDIR)" "1001:64323"; }
+v_nk_mode() { nosetgid 0750 "$(NOTIFSDIR)"; }
+v_nk_missing() { rmdir "$(NOTIFSDIR)"; }
+v_nk_symlink() { rm -rf "$(NOTIFSDIR)"; mkdir -p "$R/elsewhere"; ln -s "$R/elsewhere" "$(NOTIFSDIR)"; }
+v_nk_file_mode() { printf x > "$(NOTIFSDIR)/notifs-key"; chmod 600 "$(NOTIFSDIR)/notifs-key"; setowner "$(NOTIFSDIR)/notifs-key" "1001:64324"; }
+v_nk_file_owner() { printf x > "$(NOTIFSDIR)/notifs-base-url"; chmod 640 "$(NOTIFSDIR)/notifs-base-url"; setowner "$(NOTIFSDIR)/notifs-base-url" "0:64324"; }
+vcase "platform key directory wrong owner" v_nk_owner "uid:gid/mode is '1000:64324 2750'"
+vcase "platform key directory wrong group" v_nk_group "uid:gid/mode is '1001:64323 2750', want '1001:64324 2750'"
+vcase "platform key directory wrong mode" v_nk_mode "uid:gid/mode is '1001:64324 750'"
+vcase "platform key directory missing" v_nk_missing "notifs is missing or not a directory"
+vcase "platform key directory replaced by a symlink after install" v_nk_symlink "platform notifs key directory is a symlink"
+vcase "platform key file with the wrong mode" v_nk_file_mode "notifs-key uid:gid/mode is '1001:64324 600', want '1001:64324 640'"
+vcase "platform key file with the wrong owner" v_nk_file_owner "notifs-base-url uid:gid/mode is '0:64324 640'"
 vcase "state directory wrong mode" v_parent_mode "uid:gid/mode is '0:0 775'"
 vcase "state directory wrong owner" v_parent_owner "uid:gid/mode is '1001:0 755'"
 vcase "reserved-names.txt missing" v_reserved_missing "reserved-names.txt missing"

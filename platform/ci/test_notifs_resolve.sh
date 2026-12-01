@@ -79,6 +79,13 @@ expect_rc "empty input, nothing opted in" 0
 expect_eq "empty input, nothing opted in: apps" "$(grep '^apps=' "$ghout")" "apps=[]"
 expect_eq "empty input, nothing opted in: has_apps" "$(grep '^has_apps=' "$ghout")" "has_apps=false"
 
+# the platform identity is not a registered app: it fans out to exactly itself
+: > "$ghout"
+run_cmd in_none "$script" platform
+expect_rc "platform input" 0
+expect_eq "platform input: only the platform target" "$(grep '^apps=' "$ghout")" 'apps=["platform"]'
+expect_eq "platform input: has_apps" "$(grep '^has_apps=' "$ghout")" "has_apps=true"
+
 run_cmd in_repo "$script"
 expect_rc "usage" 2
 

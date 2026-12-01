@@ -18,6 +18,8 @@
 #   /var/lib/platform/secrets    deploy:64323 2710 (setgid, so `platform new-db` running as deploy, which is not in that
 #                                group and has no sudo, creates every file and directory with group 64323 and no chgrp)
 #   /var/lib/platform/job-secrets deploy:64324 2710 (the same, for the per-app jobs-secret the jobs runner reads)
+#   /var/lib/platform/notifs     deploy:64324 2750 (the platform's own 4irl-notifs key set, written by `platform
+#                                platform-notifs-key` with platform-notifs-key.sh 0755 in the install directory)
 #   /opt/platform/data           root:root 0755: compose.yaml, pg_hba.conf, reserved-names.txt and connection.env 0644,
 #                                redis-entrypoint.sh 0755 (a 0644 entrypoint cannot be run by the non-root container user),
 #                                new-db.sh 0755 (run by `platform new-db` as the deploy user),
@@ -67,7 +69,7 @@ export LC_ALL=C
 # groupadd, getent and friends live in /usr/sbin, which a non-root ssh user's PATH lacks
 export PATH="$PATH:/usr/sbin:/sbin"
 
-readonly INSTALLER_STAMP=32fd242071c25ffd
+readonly INSTALLER_STAMP=efeef3688184db30
 # Fixed, chosen without knowledge of the host's group database. ADMIN_GID must equal the numeric group_add of both
 # services in compose.yaml (the stack test compares them); SECRETS_GID is the app-secrets group named in data/README.md.
 readonly ADMIN_GID=64322
@@ -90,6 +92,9 @@ VAR_DIR="${INSTALL_DATA_VAR_DIR:-$ROOT/var/lib/platform}"
 SECRETS_DIR="${INSTALL_DATA_SECRETS_ROOT:-$VAR_DIR/secrets}"
 JOB_SECRETS_DIR="${INSTALL_DATA_JOB_SECRETS_ROOT:-$VAR_DIR/job-secrets}"
 LOCK_DIR="${INSTALL_DATA_LOCK_DIR:-$VAR_DIR/locks}"
+# The platform's own 4irl-notifs key set (apps_platform), written by `platform platform-notifs-key`, read by the platform senders.
+NOTIFS_DIR="${INSTALL_DATA_NOTIFS_DIR:-$VAR_DIR/notifs}"
+readonly NOTIFS_KEY_FILES="notifs-key notifs-access-client-id notifs-access-client-secret notifs-base-url"
 PG_ADMIN_FILE="${INSTALL_DATA_PG_ADMIN_FILE:-$ROOT/etc/platform/postgres-admin.password}"
 REDIS_ADMIN_FILE="${INSTALL_DATA_REDIS_ADMIN_FILE:-$ROOT/etc/platform/redis-admin.password}"
 REDIS_CTR_ADMIN_FILE="${INSTALL_DATA_REDIS_CTR_ADMIN_FILE:-/etc/platform/redis-admin.password}"
@@ -1029,6 +1034,170 @@ PLATFORM_PAYLOAD_EOF
 }
 # END-PAYLOAD platform/data/notifs-key.sh
 
+# BEGIN-PAYLOAD platform/data/platform-notifs-key.sh
+payload_platform_notifs_key_sh() {
+  cat <<'PLATFORM_PAYLOAD_EOF'
+#!/bin/bash -p
+# platform-notifs-key.sh: store the platform's own 4irl-notifs key set (identity apps_platform, shared by the status
+# alerter, the jobs runner and the nightly backup) in the platform key directory. Installed by install-data.sh to
+# /opt/platform/data/platform-notifs-key.sh (root:root 0755) and run by the `platform platform-notifs-key` dispatcher
+# verb as the deploy user. Mirrors notifs-key.sh but has no app argument and no registry check.
+#
+# Usage: platform-notifs-key.sh      (no arguments; stdin: 4 lines - key, access client id, access client secret, base URL)
+# Exit: 0 written | 1 refused or failed | 2 usage error. A refusal writes nothing and leaves an existing key set untouched.
+# A failure during the final rename phase names the failing file and may leave new credentials beside the old key (the key
+# is renamed last); the next successful run converges.
+#
+# Files, in the key directory (/var/lib/platform/notifs, deploy:64324 2750, made by install-data.sh; mode 0640 via umask
+# 027, group inherited from the setgid directory, so no chgrp or chmod runs): notifs-key, notifs-access-client-id,
+# notifs-access-client-secret, notifs-base-url. Every file is written to a temp file in the same directory first and then
+# renamed; the key is renamed last, so a reader that sees a new key always finds the matching credentials in place.
+# This helper never touches /var/lib/platform/secrets/<app>/.
+#
+# Refuses (non-zero, nothing written): any argument, a key not matching ^dak_[A-Za-z0-9_-]{43}$, a base URL that is not
+# https://, an empty or whitespace-bearing client id or secret, a missing or symlinked key directory, a stdin that is not
+# exactly 4 lines or does not arrive within the timeout.
+#
+# Output: only sha256(key) on stdout. The key and the client credentials never appear in an argv, a log line or an error.
+#
+# Logging: a timestamped line per phase start and end (rc and duration) on stderr and through `logger -t platform`.
+#
+# Env overrides (tests only; the dispatcher runs this script with a scrubbed environment):
+# PLATFORM_NOTIFS_DIR (default /var/lib/platform/notifs), PLATFORM_NOTIFS_LOCK_DIR (default /var/lib/platform/locks),
+# PLATFORM_NOTIFS_LOCK_WAIT (seconds, default 30), PLATFORM_NOTIFS_STDIN_TIMEOUT (seconds per stdin line, default 10).
+set -euo pipefail
+
+export LC_ALL=C
+
+readonly KEY_RE='^dak_[A-Za-z0-9_-]{43}$'
+readonly CRED_RE='^[^[:space:]]{1,512}$'
+readonly URL_RE='^https://[^[:space:]]{1,500}$'
+KEY_DIR="${PLATFORM_NOTIFS_DIR:-/var/lib/platform/notifs}"
+LOCK_DIR="${PLATFORM_NOTIFS_LOCK_DIR:-/var/lib/platform/locks}"
+LOCK_WAIT="${PLATFORM_NOTIFS_LOCK_WAIT:-30}"
+STDIN_TIMEOUT="${PLATFORM_NOTIFS_STDIN_TIMEOUT:-10}"
+
+LOCKFD=""
+START=$SECONDS
+TMPFILES=()
+
+err() { printf '%s\n' "$1" >&2; }
+
+log() {
+  printf '%s platform-notifs-key %s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$*" >&2
+  logger -t platform -- "platform-notifs-key $*" 2>/dev/null || true
+}
+
+# die <message>: a refusal; nothing was written (or, after the rename phase started, the failed step is named).
+die() {
+  err "platform-notifs-key: $1"
+  log "refused: $1 dur=$((SECONDS - START))s"
+  exit 1
+}
+
+# shellcheck disable=SC2329,SC2317 # invoked through the EXIT trap
+cleanup() {
+  local f
+  for f in "${TMPFILES[@]}"; do rm -f -- "$f"; done
+  return 0
+}
+trap cleanup EXIT
+
+# read_input: the 4 stdin lines into KEY, CID, CSEC, BASE. Each read is bounded by STDIN_TIMEOUT; a fifth line refuses.
+read_input() {
+  local extra
+  log "phase=stdin start timeout=${STDIN_TIMEOUT}s"
+  IFS= read -r -t "$STDIN_TIMEOUT" KEY || die "stdin did not deliver the key line (missing or timed out)"
+  IFS= read -r -t "$STDIN_TIMEOUT" CID || die "stdin did not deliver the access client id line"
+  IFS= read -r -t "$STDIN_TIMEOUT" CSEC || die "stdin did not deliver the access client secret line"
+  IFS= read -r -t "$STDIN_TIMEOUT" BASE || die "stdin did not deliver the base URL line"
+  extra=""
+  if IFS= read -r -t 1 extra; then
+    die "stdin carries more than 4 lines"
+  elif [ -n "$extra" ]; then
+    die "stdin carries more than 4 lines (unterminated fifth line)"
+  fi
+  log "phase=stdin end rc=0"
+}
+
+validate_input() {
+  [[ "$KEY" =~ $KEY_RE ]] || die "the key is not a dak_ key (want $KEY_RE)"
+  [[ "$CID" =~ $CRED_RE ]] || die "the access client id is empty or malformed"
+  [[ "$CSEC" =~ $CRED_RE ]] || die "the access client secret is empty or malformed"
+  [[ "$BASE" =~ $URL_RE ]] || die "the base URL must start with https://"
+}
+
+take_lock() {
+  local lock old
+  [ -d "$LOCK_DIR" ] && [ ! -L "$LOCK_DIR" ] || die "the lock directory $LOCK_DIR is missing or not a directory: run \`make host-data HOST=<alias> ARGS=install\`"
+  lock="$LOCK_DIR/platform-notifs.lock"
+  [ ! -L "$lock" ] || die "the lock path $lock is a symlink"
+  old="$(umask)"
+  umask 077
+  { exec {LOCKFD}>>"$lock"; } 2>/dev/null || { umask "$old"; die "cannot open the lock file $lock"; }
+  umask "$old"
+  log "phase=lock start wait=${LOCK_WAIT}s"
+  if ! flock -w "$LOCK_WAIT" "$LOCKFD"; then
+    die "another platform-notifs-key run holds the lock after ${LOCK_WAIT}s"
+  fi
+  log "phase=lock end rc=0"
+}
+
+# stage <name> <value>: a temp file in the key directory (umask 027 gives 0640), named by name and pid.
+stage() {
+  local name="$1" value="$2" tmp
+  tmp="$KEY_DIR/.tmp.$name.$$"
+  TMPFILES+=("$tmp")
+  (
+    umask 027
+    set -C
+    printf '%s' "$value" >"$tmp"
+  ) || die "cannot write a temp file in $KEY_DIR"
+}
+
+# place <name>: atomic rename of the staged temp file over the secret.
+place() {
+  mv -f -- "$KEY_DIR/.tmp.$1.$$" "$KEY_DIR/$1" || die "cannot move $1 into place in $KEY_DIR (rename phase failed; new credentials may sit beside the old key, rerun to converge)"
+}
+
+write_files() {
+  local n
+  log "phase=write start"
+  [ -d "$KEY_DIR" ] && [ ! -L "$KEY_DIR" ] || die "the key directory $KEY_DIR is missing or a symlink: run \`make host-data HOST=<alias> ARGS=install\`"
+  for n in notifs-key notifs-access-client-id notifs-access-client-secret notifs-base-url; do
+    [ ! -L "$KEY_DIR/$n" ] || die "secret path $KEY_DIR/$n is a symlink"
+    [ ! -e "$KEY_DIR/$n" ] || [ -f "$KEY_DIR/$n" ] || die "secret path $KEY_DIR/$n is not a regular file"
+  done
+  stage notifs-key "$KEY"
+  stage notifs-access-client-id "$CID"
+  stage notifs-access-client-secret "$CSEC"
+  stage notifs-base-url "$BASE"
+  # The key last: a reader that sees the new key finds the matching credentials already in place.
+  place notifs-access-client-id
+  place notifs-access-client-secret
+  place notifs-base-url
+  place notifs-key
+  log "phase=write end rc=0"
+}
+
+main() {
+  [ "$#" -eq 0 ] || { err "usage: platform-notifs-key.sh (no arguments)"; exit 2; }
+  [[ "$LOCK_WAIT" =~ ^[0-9]+$ ]] || { err "platform-notifs-key: PLATFORM_NOTIFS_LOCK_WAIT must be a whole number of seconds"; exit 2; }
+  [[ "$STDIN_TIMEOUT" =~ ^[1-9][0-9]*$ ]] || { err "platform-notifs-key: PLATFORM_NOTIFS_STDIN_TIMEOUT must be a positive whole number of seconds"; exit 2; }
+  log "start"
+  read_input
+  validate_input
+  take_lock
+  write_files
+  log "end rc=0 dur=$((SECONDS - START))s"
+  printf '%s\n' "$(printf '%s' "$KEY" | sha256sum | cut -d' ' -f1)"
+}
+
+main "$@"
+PLATFORM_PAYLOAD_EOF
+}
+# END-PAYLOAD platform/data/platform-notifs-key.sh
+
 # BEGIN-PAYLOAD platform/data/rm-db.sh
 payload_rm_db_sh() {
   cat <<'PLATFORM_PAYLOAD_EOF'
@@ -1588,6 +1757,7 @@ chk_secret_paths() {
   chk_path_kind "platform state directory" "$VAR_DIR"
   chk_path_kind "secrets root" "$SECRETS_DIR"
   chk_path_kind "job-secrets root" "$JOB_SECRETS_DIR"
+  chk_path_kind "platform notifs key directory" "$NOTIFS_DIR"
   chk_path_kind "lock directory" "$LOCK_DIR"
 }
 
@@ -1610,6 +1780,20 @@ chk_secrets_dirs() {
   elif [[ "$uid" =~ ^[0-9]+$ ]]; then
     meta="$(file_meta "$JOB_SECRETS_DIR")" || meta="unreadable"
     [ "$meta" = "$uid:$JOBS_GID 2710" ] || echo "$JOB_SECRETS_DIR uid:gid/mode is '$meta', want '$uid:$JOBS_GID 2710' (owner deploy, group $JOBS_GID, setgid, mode 2710)"
+  fi
+  # The platform key directory is always checked; its four files only when present (empty before the first exchange).
+  if [ ! -d "$NOTIFS_DIR" ] || [ -L "$NOTIFS_DIR" ]; then echo "$NOTIFS_DIR is missing or not a directory"
+  elif [[ "$uid" =~ ^[0-9]+$ ]]; then
+    local nf
+    meta="$(file_meta "$NOTIFS_DIR")" || meta="unreadable"
+    [ "$meta" = "$uid:$JOBS_GID 2750" ] || echo "$NOTIFS_DIR uid:gid/mode is '$meta', want '$uid:$JOBS_GID 2750' (owner deploy, group $JOBS_GID, setgid, mode 2750)"
+    for nf in $NOTIFS_KEY_FILES; do
+      if [ -L "$NOTIFS_DIR/$nf" ]; then echo "$NOTIFS_DIR/$nf is a symlink"
+      elif [ -e "$NOTIFS_DIR/$nf" ]; then
+        meta="$(file_meta "$NOTIFS_DIR/$nf")" || meta="unreadable"
+        [ "$meta" = "$uid:$JOBS_GID 640" ] || echo "$NOTIFS_DIR/$nf uid:gid/mode is '$meta', want '$uid:$JOBS_GID 640' (owner deploy, group $JOBS_GID, mode 0640)"
+      fi
+    done
   fi
   if [ ! -d "$LOCK_DIR" ] || [ -L "$LOCK_DIR" ]; then echo "$LOCK_DIR is missing or not a directory"; return 0; fi
   meta="$(file_meta "$LOCK_DIR")" || meta="unreadable"
@@ -1793,6 +1977,7 @@ do_install() {
   payload_new_db_sh > "$TMP/new-db.sh"
   payload_rm_db_sh > "$TMP/rm-db.sh"
   payload_notifs_key_sh > "$TMP/notifs-key.sh"
+  payload_platform_notifs_key_sh > "$TMP/platform-notifs-key.sh"
   connection_env > "$TMP/connection.env"
 
   ensure_dir "$INSTALL_DIR" 0 0 755
@@ -1814,10 +1999,14 @@ do_install() {
   place_file "$TMP/rm-db.sh" "$INSTALL_DIR/rm-db.sh" 755
   # notifs-key.sh is run by `platform notifs-key` (the deploy user), beside new-db.sh; not mounted either.
   place_file "$TMP/notifs-key.sh" "$INSTALL_DIR/notifs-key.sh" 755
+  # platform-notifs-key.sh is run by `platform platform-notifs-key` (the deploy user); it writes the platform key directory.
+  place_file "$TMP/platform-notifs-key.sh" "$INSTALL_DIR/platform-notifs-key.sh" 755
   place_file "$TMP/connection.env" "$INSTALL_DIR/connection.env" 644
   ensure_dir "$VAR_DIR" 0 0 755
   ensure_dir "$SECRETS_DIR" "$uid" "$SECRETS_GID" 2710
   ensure_dir "$JOB_SECRETS_DIR" "$uid" "$JOBS_GID" 2710
+  # The platform key directory: deploy writes it, gid 64324 and root read it; mounted read-only into the platform senders.
+  ensure_dir "$NOTIFS_DIR" "$uid" "$JOBS_GID" 2750
   # The per-app lock files (new-db.sh as deploy, restore.sh as root) live in this root-owned sticky directory, never in the
   # deploy-owned secrets root, so root never creates or follows a path the deploy user controls.
   ensure_dir "$LOCK_DIR" 0 0 1777
@@ -2184,6 +2373,8 @@ do_checks() {
   check_payload "rm-db.sh" "$INSTALL_DIR/rm-db.sh" payload_rm_db_sh
   check_meta "notifs-key.sh" "$INSTALL_DIR/notifs-key.sh" "0:0 755" || true
   check_payload "notifs-key.sh" "$INSTALL_DIR/notifs-key.sh" payload_notifs_key_sh
+  check_meta "platform-notifs-key.sh" "$INSTALL_DIR/platform-notifs-key.sh" "0:0 755" || true
+  check_payload "platform-notifs-key.sh" "$INSTALL_DIR/platform-notifs-key.sh" payload_platform_notifs_key_sh
   check_meta "connection.env" "$INSTALL_DIR/connection.env" "0:0 644" || true
   check_payload "connection.env" "$INSTALL_DIR/connection.env" connection_env
   check_meta "stamps directory" "$STAMPS_DIR" "0:0 755" || true
