@@ -243,6 +243,54 @@ func TestScanTwiceQueuesOnce(t *testing.T) {
 	}
 }
 
+func TestScanCollapsesOffsetsDueTogether(t *testing.T) {
+	// Today is 2026-11-20; the date is today, so offset 1 (due yesterday, inside the catch-up window) and 0 are both due.
+	f := newScanFx(t, 2026, 11, 20, 7)
+	f.add(11, 20, 1, 0)
+	f.scan(t)
+	if got := strings.Join(f.keys(), ","); got != "rem-1-1-2026-11-20-0" {
+		t.Fatalf("queued %q, want only the nearest offset", got)
+	}
+	if len(f.store.remSent) != 1 || f.store.remSent[0].OffsetDays != 1 || f.store.remSent[0].Outcome != "skipped" {
+		t.Fatalf("recorded %v, want one skipped row for offset 1", f.store.remSent)
+	}
+}
+
+func TestScanSupersededOffsetStaysSkipped(t *testing.T) {
+	f := newScanFx(t, 2026, 11, 20, 7)
+	f.add(11, 20, 1, 0)
+	f.scan(t)
+	// The kept reminder is recorded as sent; the next scan must not resurrect the superseded one.
+	f.store.remSent = append(f.store.remSent, fSent{BirthdayID: 1, UserID: 1, Occurrence: Date{2026, 11, 20}, OffsetDays: 0, Outcome: "sent"})
+	f.q.calls = nil
+	f.scan(t)
+	if len(f.q.calls) != 0 || len(f.store.remSent) != 2 {
+		t.Fatalf("second scan queued %v and recorded %v, want nothing new", f.keys(), f.store.remSent)
+	}
+}
+
+func TestScanCollapsesPerBirthday(t *testing.T) {
+	f := newScanFx(t, 2026, 11, 20, 7)
+	f.add(11, 20, 1, 0)
+	f.add(11, 21, 1) // a different date, due on its own
+	f.scan(t)
+	if got := strings.Join(f.keys(), ","); got != "rem-1-1-2026-11-20-0,rem-2-1-2026-11-21-1" {
+		t.Fatalf("queued %q", got)
+	}
+}
+
+func TestScanSupersedeRecordFailureQueuesNothing(t *testing.T) {
+	f := newScanFx(t, 2026, 11, 20, 7)
+	f.store.failRemSent = errors.New("db down")
+	f.add(11, 20, 1, 0)
+	if err := f.j.ReminderScan(context.Background(), platform.JobRequest{}); err == nil {
+		t.Fatal("scan returned nil, want the record error")
+	}
+	if len(f.q.calls) != 0 {
+		t.Fatalf("queued %v, want nothing when the superseded row could not be recorded", f.keys())
+	}
+}
+
 func TestScanStopsAtTheEnqueueCap(t *testing.T) {
 	f := newScanFx(t, 2026, 11, 20, 7)
 	for i := 0; i < 905; i++ {

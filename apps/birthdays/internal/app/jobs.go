@@ -104,7 +104,8 @@ type sentKey struct {
 }
 
 // ReminderScan is the daily scheduled job: it finds every reminder due today (or missed inside the catch-up window)
-// that has no outcome yet and queues one send-reminder job per reminder. It writes nothing to the database.
+// that has no outcome yet and queues one send-reminder job per birthday and viewer (the nearest offset when several
+// are due). Its only database write is the skipped row for each older offset it supersedes.
 func (j *Jobs) ReminderScan(ctx context.Context, _ platform.JobRequest) error {
 	started := time.Now()
 	log := j.log()
@@ -133,6 +134,7 @@ func (j *Jobs) ReminderScan(ctx context.Context, _ platform.JobRequest) error {
 	}
 
 	var due []reminderPayload
+	superseded := 0
 	for _, c := range cands {
 		occ, upcoming := NextOccurrence(c.Month, c.Day, yearPtr(c.Year), c.Yearly, today)
 		if !upcoming {
@@ -144,6 +146,7 @@ func (j *Jobs) ReminderScan(ctx context.Context, _ platform.JobRequest) error {
 		offsets := slices.Clone(c.Offsets)
 		slices.Sort(offsets)
 		offsets = slices.Compact(offsets)
+		var candDue []int16
 		for _, off := range offsets {
 			remindOn := occ.AddDays(-int(off))
 			if remindOn.Before(today.AddDays(-scanWindowDays)) || today.Before(remindOn) {
@@ -152,8 +155,24 @@ func (j *Jobs) ReminderScan(ctx context.Context, _ platform.JobRequest) error {
 			if sent[sentKey{c.BirthdayID, c.UserID, occ, off}] {
 				continue
 			}
-			due = append(due, reminderPayload{BirthdayID: c.BirthdayID, UserID: c.UserID, Occurrence: occ.String(), OffsetDays: off})
+			candDue = append(candDue, off)
 		}
+		if len(candDue) == 0 {
+			continue
+		}
+		// Several offsets due in one scan (a date added or edited close to its day, or an outage) would send the same
+		// date twice; only the nearest (smallest offset, sorted first) goes out. Each older one is recorded as skipped
+		// before anything is queued, so no later scan sends it, even if this one crashes after the record.
+		for _, off := range candDue[1:] {
+			if _, err := j.Store.InsertReminderSent(ctx, db.InsertReminderSentParams{BirthdayID: c.BirthdayID, UserID: c.UserID,
+				Occurrence: pgDate(occ), OffsetDays: off, Outcome: "skipped"}); err != nil {
+				return fmt.Errorf("record superseded reminder: %w", err)
+			}
+			superseded++
+			log.Info("reminder scan: superseded", "birthday_id", c.BirthdayID, "user_id", c.UserID, "occurrence", occ.String(),
+				"offset", off, "kept_offset", candDue[0])
+		}
+		due = append(due, reminderPayload{BirthdayID: c.BirthdayID, UserID: c.UserID, Occurrence: occ.String(), OffsetDays: candDue[0]})
 	}
 
 	enqueued, dupes := 0, 0
@@ -176,7 +195,7 @@ func (j *Jobs) ReminderScan(ctx context.Context, _ platform.JobRequest) error {
 			dupes++
 		}
 	}
-	log.Info("reminder scan done", "today", today.String(), "due", len(due), "enqueued", enqueued, "duplicates", dupes,
+	log.Info("reminder scan done", "today", today.String(), "due", len(due), "superseded", superseded, "enqueued", enqueued, "duplicates", dupes,
 		"duration_ms", time.Since(started).Milliseconds())
 	return nil
 }
