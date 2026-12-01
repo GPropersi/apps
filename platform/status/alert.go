@@ -59,7 +59,8 @@ type Alert struct {
 	Rule     string // rule key, or "app"
 	Key      string // the app name for per-app rules, else the rule key
 	Recovery bool
-	Message  string // already prefixed with "platform-status: "
+	Message  string    // already prefixed with "platform-status: "
+	At       time.Time // the tick's now (the state-change time), set by the alerter before sending; the idempotency key uses it
 }
 
 type verdict int

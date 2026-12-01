@@ -165,7 +165,7 @@ func TestRenderedDownRowShowsOnlySnapshotFacts(t *testing.T) {
 	if !strings.Contains(body, "Docker state: exited.") {
 		t.Error("a Down row shows the docker state")
 	}
-	for _, banned := range []string{"alert was sent", "exited at", "next backup", "Discord"} {
+	for _, banned := range []string{"alert was sent", "exited at", "next backup", "notifs"} {
 		if strings.Contains(body, banned) {
 			t.Errorf("the page claims something the snapshot cannot know: %q", banned)
 		}

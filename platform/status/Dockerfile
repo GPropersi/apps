@@ -11,7 +11,7 @@ ENV GOTOOLCHAIN=local
 WORKDIR /src
 COPY go.mod go.sum ./
 RUN go mod download
-COPY alert.go alerter.go alertstate.go discord.go health.go limits.go main.go model.go parse.go server.go view.go ./
+COPY alert.go alerter.go alertstate.go hub.go health.go limits.go main.go model.go parse.go server.go view.go ./
 COPY internal/platform/access.go internal/platform/support.go ./internal/platform/
 COPY templates/page.html ./templates/
 COPY static/status.css static/status.js ./static/

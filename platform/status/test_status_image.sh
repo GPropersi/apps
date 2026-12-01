@@ -6,8 +6,8 @@
 #   - the page exits non-zero when its copy of access.env is absent (and the error names the file);
 #   - no JWT is 401 with the "Sign-in required" body, /healthz is 200, the CSP header is set;
 #   - the process runs as uid 65532 and the root filesystem is read-only;
-#   - the alerter image run as uid 65532 with --group-add 64324 parses a status.env that is 0640 and group-owned by
-#     64324, and the same run without the group cannot read it (so the group is what grants the access).
+#   - the alerter image run as uid 65532 with --group-add 64324 reads a hub key directory that is 0750 and group-owned by
+#     64324, and the same run without the group logs "no key" (so the group is what grants the access).
 # No real Access certs are fetched: the verifier is lazy, and a request without a JWT never reaches it.
 #
 # Without Docker the test skips loudly (exit 0) unless REQUIRE_DOCKER=1, which makes a missing Docker a failure.
@@ -34,6 +34,10 @@ dk() { timeout -k 5 "${DK_TIMEOUT:-120}" docker "$@"; }
 # shellcheck disable=SC2329  # invoked by the EXIT trap
 cleanup() {
   dk rm -f "$page_ctr" "$alerter_ctr" "$noaccess_ctr" "$badgroup_ctr" > /dev/null 2>&1
+  # the fixture key directory was chowned to root:64324 by a container; hand it back so rm -rf can remove it
+  if [ -n "$tmp" ] && [ -d "$tmp/keys-in" ]; then
+    dk run --rm --user 0:0 --entrypoint sh -v "$tmp/keys-in:/d" "$builder_tag" -c "chown -R $(id -u):$(id -g) /d" > /dev/null 2>&1
+  fi
   dk rmi -f "$image_tag" "$builder_tag" > /dev/null 2>&1
   [ -z "$tmp" ] || rm -rf "$tmp"
 }
@@ -83,8 +87,8 @@ run_page() {
     -e PLATFORM_DOMAIN=example.test "$@" "$image_tag" serve
 }
 
-mkdir -p "$tmp/status" "$tmp/backup" "$tmp/jobs" "$tmp/access-empty" "$tmp/access" "$tmp/state" "$tmp/alerter-in" "$tmp/alerter-bad"
-chmod 755 "$tmp/status" "$tmp/backup" "$tmp/jobs" "$tmp/access-empty" "$tmp/access" "$tmp/alerter-in" "$tmp/alerter-bad"
+mkdir -p "$tmp/status" "$tmp/backup" "$tmp/jobs" "$tmp/access-empty" "$tmp/access" "$tmp/state" "$tmp/keys-in" "$tmp/keys-empty"
+chmod 755 "$tmp/status" "$tmp/backup" "$tmp/jobs" "$tmp/access-empty" "$tmp/access" "$tmp/keys-in" "$tmp/keys-empty"
 chmod 777 "$tmp/state"
 printf 'ACCESS_TEAM_DOMAIN=fake-team.cloudflareaccess.com\nACCESS_AUD=fake-audience-tag\n' > "$tmp/access/access.env"
 chmod 644 "$tmp/access/access.env"
@@ -163,33 +167,37 @@ else
 fi
 dk rm -f "$page_ctr" > /dev/null 2>&1
 
-# ---- the alerter reads status.env (0640, group 64324) only through group_add ----
-printf 'DISCORD_WEBHOOK=https://discord.example.test/api/webhooks/1/fake\n' > "$tmp/alerter-in/status.env"
-cp "$tmp/alerter-in/status.env" "$tmp/alerter-bad/status.env"
-if ! dk run --rm --user 0:0 --entrypoint sh -v "$tmp/alerter-in:/d" -v "$tmp/alerter-bad:/b" "$builder_tag" \
-  -c 'chown 0:64324 /d/status.env && chmod 0640 /d/status.env && chown 0:0 /b/status.env && chmod 0640 /b/status.env' > "$tmp/chown.log" 2>&1; then
-  fail "could not set the ownership of the fixture status.env" "$(cat "$tmp/chown.log")"
+# ---- the alerter reads the hub key directory (root:64324 0750, files 0640) only through group_add ----
+# Fake values only: the four key files hold placeholders, never a real key.
+printf 'dak_fake_key_for_the_image_test\n' > "$tmp/keys-in/notifs-key"
+printf 'fake-client-id.access\n' > "$tmp/keys-in/notifs-access-client-id"
+printf 'fake-client-secret\n' > "$tmp/keys-in/notifs-access-client-secret"
+printf 'https://hub.example.invalid\n' > "$tmp/keys-in/notifs-base-url"
+if ! dk run --rm --user 0:0 --entrypoint sh -v "$tmp/keys-in:/d" "$builder_tag" \
+  -c 'chown 0:64324 /d /d/notifs-key /d/notifs-access-client-id /d/notifs-access-client-secret /d/notifs-base-url && chmod 0750 /d && chmod 0640 /d/notifs-key /d/notifs-access-client-id /d/notifs-access-client-secret /d/notifs-base-url' > "$tmp/chown.log" 2>&1; then
+  fail "could not set the ownership of the fixture key directory" "$(cat "$tmp/chown.log")"
   exit 1
 fi
 
+# run_alerter <container> <key dir> [docker run flags...]
 run_alerter() {
-  local dir="$1"
-  shift
-  dk run --name "$alerter_ctr" -d --user 65532:65532 "$@" --read-only --tmpfs /tmp --cap-drop ALL \
+  local ctr="$1" dir="$2"
+  shift 2
+  dk run --name "$ctr" -d --user 65532:65532 "$@" --read-only --tmpfs /tmp --cap-drop ALL \
     --security-opt no-new-privileges:true --memory 32m --network none \
     -v "$tmp/status:/var/lib/platform/status:ro" -v "$tmp/backup:/var/lib/platform/backup-status:ro" \
     -v "$tmp/jobs:/var/lib/platform/jobs-status:ro" -v "$tmp/state:/var/lib/platform/status-state" \
-    -v "$dir:/etc/platform/status-alerter:ro" "$image_tag" alert
+    -v "$dir:/var/lib/platform/notifs:ro" "$image_tag" alert
 }
 
-if run_alerter "$tmp/alerter-in" --group-add 64324 > "$tmp/alerter-run.log" 2>&1; then
+if run_alerter "$alerter_ctr" "$tmp/keys-in" --group-add 64324 > "$tmp/alerter-run.log" 2>&1; then
   started=0
   for _ in $(seq 1 40); do
     if dk logs "$alerter_ctr" 2>&1 | grep -qF 'alert start'; then started=1; break; fi
     sleep 0.5
   done
-  if [ "$started" = 1 ]; then
-    pass "the alerter (uid 65532, --group-add 64324) parses status.env"
+  if [ "$started" = 1 ] && ! dk logs "$alerter_ctr" 2>&1 | grep -qF 'no key'; then
+    pass "the alerter (uid 65532, --group-add 64324) reads the key directory (no 'no key' line)"
     # The first tick writes the heartbeat; the healthcheck passes once it exists.
     hc_ok=0
     for _ in $(seq 1 20); do
@@ -202,20 +210,30 @@ if run_alerter "$tmp/alerter-in" --group-add 64324 > "$tmp/alerter-run.log" 2>&1
       fail "status healthcheck alerter must pass against the running alerter" "$(cat "$tmp/hc-alerter.log")"
     fi
   else
-    fail "the alerter must parse a 0640 status.env group-owned by 64324 through --group-add 64324" "$(dk logs "$alerter_ctr" 2>&1 | tail -n 10)"
+    fail "the alerter must read a 0750 key directory group-owned by 64324 through --group-add 64324" "$(dk logs "$alerter_ctr" 2>&1 | tail -n 10)"
   fi
 else
   fail "the alerter container did not start" "$(cat "$tmp/alerter-run.log")"
 fi
 dk rm -f "$alerter_ctr" > /dev/null 2>&1
 
-bad_out="$(DK_TIMEOUT=60 dk run --name "$badgroup_ctr" --user 65532:65532 --read-only --cap-drop ALL --network none \
-  -v "$tmp/state:/var/lib/platform/status-state" -v "$tmp/alerter-bad:/etc/platform/status-alerter:ro" "$image_tag" alert 2>&1)"
-bad_rc=$?
-if [ "$bad_rc" -ne 0 ] && [ "$bad_rc" -ne 124 ] && grep -qF 'status.env' <<<"$bad_out" && ! grep -qF 'webhooks/1/fake' <<<"$bad_out"; then
-  pass "without the group the alerter cannot read status.env, names the file and never prints the value"
+# Without the group the directory is unreadable: the alerter still starts (a missing key is not an error), logs
+# "no key" and never prints a key-file value.
+if run_alerter "$badgroup_ctr" "$tmp/keys-in" > "$tmp/badgroup-run.log" 2>&1; then
+  seen_no_key=0
+  for _ in $(seq 1 40); do
+    if dk logs "$badgroup_ctr" 2>&1 | grep -qF 'no key'; then seen_no_key=1; break; fi
+    sleep 0.5
+  done
+  bad_out="$(dk logs "$badgroup_ctr" 2>&1)"
+  if [ "$seen_no_key" = 1 ] && grep -qF 'alert start' <<<"$bad_out" && ! grep -qF 'dak_fake_key' <<<"$bad_out"; then
+    pass "without the group the alerter starts, logs 'no key' and never prints a key value"
+  else
+    fail "without --group-add the alerter must start and log 'no key' without printing a key value" "$bad_out"
+  fi
 else
-  fail "without --group-add the alerter must exit non-zero naming status.env (rc=$bad_rc)" "$bad_out"
+  fail "the alerter container without the group did not start" "$(cat "$tmp/badgroup-run.log")"
 fi
+dk rm -f "$badgroup_ctr" > /dev/null 2>&1
 
 exit "$rc"

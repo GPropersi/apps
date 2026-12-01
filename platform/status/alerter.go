@@ -17,7 +17,7 @@ import (
 type AlertConfig struct {
 	ServeConfig        // StatusDir, BackupDir, JobsDir (read-only mounts)
 	StateDir    string // alerts.tsv lives here (read-write)
-	EnvFile     string // status.env, the webhook
+	KeyDir      string // the hub key directory (four files, re-read on every send; may be empty)
 	PageURL     string // the page's /healthz
 	Interval    time.Duration
 }
@@ -39,7 +39,7 @@ func LoadAlertConfig(getenv func(string) string) (AlertConfig, error) {
 	return AlertConfig{
 		ServeConfig: sc,
 		StateDir:    def("STATUS_STATE_DIR", "/var/lib/platform/status-state"),
-		EnvFile:     def("STATUS_ENV_FILE", "/etc/platform/status-alerter/status.env"),
+		KeyDir:      def("STATUS_KEY_DIR", "/var/lib/platform/notifs"),
 		PageURL:     def("STATUS_PAGE_URL", "http://platform-status:8080/healthz"),
 		Interval:    AlerterTick,
 	}, nil
@@ -133,7 +133,7 @@ func ProbePage(ctx context.Context, client *http.Client, url string) string {
 // Alerter is the 30 s loop: read the files, probe the page, Evaluate, send, persist.
 type Alerter struct {
 	cfg    AlertConfig
-	sink   *Discord
+	sink   *Hub
 	client *http.Client
 	now    func() time.Time
 	logf   func(string, ...any)
@@ -143,7 +143,7 @@ type Alerter struct {
 }
 
 // NewAlerter loads the persisted state and returns the alerter.
-func NewAlerter(cfg AlertConfig, sink *Discord, now func() time.Time, logf func(string, ...any)) *Alerter {
+func NewAlerter(cfg AlertConfig, sink *Hub, now func() time.Time, logf func(string, ...any)) *Alerter {
 	return &Alerter{
 		cfg: cfg, sink: sink, client: noRedirectClient(), now: now, logf: logf,
 		state: LoadAlertState(cfg.StateDir, logf),
@@ -168,7 +168,8 @@ func (a *Alerter) Tick(ctx context.Context) {
 	// Queue (non-blocking), then persist. A shutdown flushes the queue (RunAlert); only a hard kill between the
 	// persist and the post loses an alert (the state then says alerted, so it is not repeated).
 	for _, al := range alerts {
-		a.sink.Send(al.Message)
+		al.At = now
+		a.sink.SendAlert(al)
 	}
 	if err := SaveAlertState(a.cfg.StateDir, a.state); err != nil {
 		a.logf("state file=%s write failed: %v: will retry next tick", stateFileName, err)
@@ -248,18 +249,18 @@ func (a *Alerter) safeTick(ctx context.Context) {
 	a.Tick(ctx)
 }
 
-// RunAlert is the `alert` subcommand. A missing or malformed status.env is an error naming the file, not the value.
+// RunAlert is the `alert` subcommand. A missing key is not an error: the alerter starts, evaluates and persists state,
+// logs `no key` and sends nothing until the key files appear (they are re-read on every send).
 func RunAlert(ctx context.Context, getenv func(string) string, version string) error {
 	cfg, err := LoadAlertConfig(getenv)
 	if err != nil {
 		return err
 	}
-	hook, err := LoadEnv(cfg.EnvFile)
-	if err != nil {
-		return err
-	}
 	logf := log.Printf
-	sink := NewDiscord(logf, hook, nil)
+	if _, err := LoadHubConfig(cfg.KeyDir); err != nil {
+		logf("notify no key, nothing sent until the key files appear in the key directory")
+	}
+	sink := NewHub(logf, cfg.KeyDir, nil)
 	done := make(chan struct{})
 	go func() { sink.Run(ctx); close(done) }()
 	a := NewAlerter(cfg, sink, time.Now, logf)
