@@ -7,12 +7,13 @@
 # carries no platform.app label (it is platform infrastructure, so `platform ls` does not list it).
 #
 # Host-side inputs (you create them; the installer never writes a secret):
-#   /etc/platform/jobs.env                 root:64324 0640, exactly one key: DISCORD_WEBHOOK=https://...
 #   /etc/platform/jobs-redis.password      root:64324 0640, the runner's Redis password: one line (one trailing newline is
 #                                          fine and exactly one is stripped everywhere), made of letters, digits and
 #                                          . _ ~ + = / @ % ^ : , - only (it is handed to redis-cli on stdin)
 #   the deploy user, the `platform` network, the healthy data stack (make host-data), the backup window directory
-#   /opt/platform/backup with a valid window.env (make host-backup) and the job-secrets root (make host-data)
+#   /opt/platform/backup with a valid window.env (make host-backup), the job-secrets root (make host-data) and the
+#   platform hub key directory /var/lib/platform/notifs (deploy:64324 2750, made by make host-data; it may be empty: the
+#   runner then starts and sends nothing until the notifs exchange delivers the key files)
 # The installer itself creates (as root, explicit owners and modes, never relying on umask):
 #   /opt/platform/jobs                     root:root 0755: compose.yaml 0644, inputs.sha256 0600 (written after health)
 #   /var/lib/platform/registry             deploy:deploy 0755 (the per-app registry the runner reads)
@@ -31,7 +32,7 @@
 #                checked only when the runner image for the current source hash is absent. Then it builds the image when
 #                absent (20 minute bound), applies the runner's Redis user when sha256(password) differs from the live
 #                #<hash> token (rule on stdin, never argv; then ACL SAVE), creates the host dirs, places compose.yaml,
-#                runs `compose up -d` (with --force-recreate when inputs.sha256 is absent or either input hash differs
+#                runs `compose up -d` (with --force-recreate when inputs.sha256 is absent or the password hash differs
 #                from it), waits up to 90s for health and only then writes inputs.sha256 atomically. Idempotent: a second
 #                run with unchanged inputs prints only "already:" lines.
 #   status       report every check (PASS/FAIL/WARN), exit 0
@@ -52,7 +53,7 @@
 # INSTALL_JOBS_RUNNER_CONTAINER / INSTALL_JOBS_TESTAPP_CONTAINER, INSTALL_JOBS_REDIS_CTR_ADMIN_FILE, and per-path
 # overrides (absolute, not prefixed by the root): INSTALL_JOBS_DIR, INSTALL_JOBS_VAR_DIR, INSTALL_JOBS_REGISTRY_DIR,
 # INSTALL_JOBS_JOB_SECRETS_ROOT, INSTALL_JOBS_STATUS_DIR, INSTALL_JOBS_STATE_DIR, INSTALL_JOBS_BACKUP_DIR,
-# INSTALL_JOBS_ENV_FILE, INSTALL_JOBS_PW_FILE. INSTALL_JOBS_SOURCE_ONLY=1 makes the script define its functions and
+# INSTALL_JOBS_NOTIFS_DIR, INSTALL_JOBS_PW_FILE. INSTALL_JOBS_SOURCE_ONLY=1 makes the script define its functions and
 # return (the tests source it). The docker, stat, getent, install, chown, df and chmod commands are the ones on PATH.
 set -euo pipefail
 
@@ -60,7 +61,7 @@ export LC_ALL=C
 # getent and friends live in /usr/sbin, which a non-root ssh user's PATH lacks
 export PATH="$PATH:/usr/sbin:/sbin"
 
-readonly INSTALLER_STAMP=ece7047a0c10ea45
+readonly INSTALLER_STAMP=61c5914b6cb4d6e4
 readonly JOBS_GID=64324
 readonly RUNNER_UID=65532
 readonly PROJECT="platform-jobs"
@@ -84,7 +85,9 @@ JOB_SECRETS_DIR="${INSTALL_JOBS_JOB_SECRETS_ROOT:-$VAR_DIR/job-secrets}"
 STATUS_DIR="${INSTALL_JOBS_STATUS_DIR:-$VAR_DIR/jobs-status}"
 STATE_DIR="${INSTALL_JOBS_STATE_DIR:-$VAR_DIR/jobs-state}"
 BACKUP_DIR="${INSTALL_JOBS_BACKUP_DIR:-$ROOT/opt/platform/backup}"
-ENV_FILE="${INSTALL_JOBS_ENV_FILE:-$ROOT/etc/platform/jobs.env}"
+# The platform's own hub key directory (four files written by `platform platform-notifs-key`; made by install-data.sh).
+NOTIFS_DIR="${INSTALL_JOBS_NOTIFS_DIR:-$VAR_DIR/notifs}"
+readonly NOTIFS_KEY_FILES="notifs-key notifs-access-client-id notifs-access-client-secret notifs-base-url"
 PW_FILE="${INSTALL_JOBS_PW_FILE:-$ROOT/etc/platform/jobs-redis.password}"
 REDIS_CTR_ADMIN_FILE="${INSTALL_JOBS_REDIS_CTR_ADMIN_FILE:-/etc/platform/redis-admin.password}"
 PG="${INSTALL_JOBS_PG_CONTAINER:-platform-data-postgres}"
@@ -117,7 +120,6 @@ SECRET=""
 RUNNER_TAG=""
 TESTAPP_TAG=""
 PW_HASH=""
-ENV_HASH=""
 
 info() { printf '%s\n' "$1"; }
 err() { printf '%s\n' "$1" >&2; }
@@ -207,7 +209,7 @@ COPY internal/health/health.go ./internal/health/
 COPY internal/history/atomic.go internal/history/history.go internal/history/status.go ./internal/history/
 COPY internal/logx/logx.go ./internal/logx/
 COPY internal/mask/mask.go ./internal/mask/
-COPY internal/notify/discord.go internal/notify/env.go ./internal/notify/
+COPY internal/notify/hub.go ./internal/notify/
 COPY internal/queue/consumer.go internal/queue/envelope.go internal/queue/recover.go internal/queue/redisstate.go internal/queue/redisstore.go internal/queue/store.go internal/queue/take.go internal/queue/writes.go ./internal/queue/
 COPY internal/registry/registry.go internal/registry/reserved-names.txt ./internal/registry/
 COPY internal/sched/queue.go internal/sched/sched.go ./internal/sched/
@@ -230,10 +232,12 @@ payload_compose_yaml() {
 # `platform` network only. It publishes nothing and carries no `platform.app` label (it is platform infrastructure,
 # not an app, so `platform ls` does not list it).
 #
-# Host-side inputs (never written here, validated by install-jobs.sh): /etc/platform/jobs.env and
-# /etc/platform/jobs-redis.password (root:64324 0640, read through group_add 64324), the registry and job-secrets
-# roots, and the backup window directory. The image platform-jobs-runner:<source hash> is built on the host by
-# install-jobs.sh; RUNNER_TAG carries that hash and pull_policy never keeps compose from looking for a registry copy.
+# Host-side inputs (never written here, validated by install-jobs.sh): the hub key directory /var/lib/platform/notifs
+# (deploy:64324 2750, mounted as a DIRECTORY: the key installer replaces the four files by rename, and a single-file
+# bind mount would keep the old inode; the runner re-reads them on every send) and /etc/platform/jobs-redis.password
+# (root:64324 0640, read through group_add 64324), the registry and job-secrets roots, and the backup window
+# directory. The image platform-jobs-runner:<source hash> is built on the host by install-jobs.sh; RUNNER_TAG carries
+# that hash and pull_policy never keeps compose from looking for a registry copy.
 #
 # Rules this file keeps (platform/jobs/test_jobs_stack.sh enforces them):
 # - It stays inside the small YAML subset (block style only) so the tests can read it without a YAML library.
@@ -257,7 +261,7 @@ services:
       - /var/lib/platform/registry:/var/lib/platform/registry:ro
       - /var/lib/platform/job-secrets:/var/lib/platform/job-secrets:ro
       - /opt/platform/backup:/opt/platform/backup:ro
-      - /etc/platform/jobs.env:/etc/platform/jobs.env:ro
+      - /var/lib/platform/notifs:/var/lib/platform/notifs:ro
       - /etc/platform/jobs-redis.password:/etc/platform/jobs-redis.password:ro
       - /var/lib/platform/jobs-status:/var/lib/platform/jobs-status
       - /var/lib/platform/jobs-state:/var/lib/platform/jobs-state
@@ -321,14 +325,14 @@ import (
 )
 
 // The queue consumer collapses run alerts only when its Notifier is an Alerter (a runtime type assertion), so pin it.
-var _ queue.Alerter = (*notify.Discord)(nil)
+var _ queue.Alerter = (*notify.Hub)(nil)
 
 // version is set with -ldflags "-X main.version=...".
 var version = "dev"
 
 // Environment variable names that override a path or address (none holds a secret).
 const (
-	envJobsEnv      = "JOBS_ENV_FILE"
+	envNotifsDir    = "JOBS_NOTIFS_DIR"
 	envPasswordFile = "JOBS_REDIS_PASSWORD_FILE"
 	envRegistry     = "JOBS_REGISTRY_DIR"
 	envSecrets      = "JOBS_SECRETS_DIR"
@@ -340,7 +344,7 @@ const (
 
 // config holds every path and address the runner uses.
 type config struct {
-	JobsEnv      string
+	NotifsDir    string
 	PasswordFile string
 	Registry     string
 	Secrets      string
@@ -359,7 +363,7 @@ func loadConfig(getenv func(string) string) config {
 		return def
 	}
 	return config{
-		JobsEnv:      pick(envJobsEnv, "/etc/platform/jobs.env"),
+		NotifsDir:    pick(envNotifsDir, "/var/lib/platform/notifs"),
 		PasswordFile: pick(envPasswordFile, "/etc/platform/jobs-redis.password"),
 		Registry:     pick(envRegistry, "/var/lib/platform/registry"),
 		Secrets:      pick(envSecrets, "/var/lib/platform/job-secrets"),
@@ -373,23 +377,19 @@ func loadConfig(getenv func(string) string) config {
 func (c config) windowPath() string { return filepath.Join(c.WindowDir, "window.env") }
 func (c config) runnerTSV() string  { return filepath.Join(c.StatusDir, "runner.tsv") }
 
-// inputs are the two start-time secrets; their values are never logged.
+// inputs are the start-time secrets; their values are never logged. The hub key files are not read here: the notifier
+// re-reads them on every send, and a missing key never stops the runner.
 type inputs struct {
-	webhook  string
 	password string
 }
 
-// loadInputs reads jobs.env and the Redis password. Errors never include a value.
+// loadInputs reads the Redis password. Errors never include a value.
 func loadInputs(c config) (inputs, error) {
-	hook, err := notify.LoadEnv(c.JobsEnv)
-	if err != nil {
-		return inputs{}, err
-	}
 	pw, err := queue.ReadPassword(c.PasswordFile)
 	if err != nil {
 		return inputs{}, err
 	}
-	return inputs{webhook: hook, password: pw}, nil
+	return inputs{password: pw}, nil
 }
 
 // dispatchMode maps the arguments to a mode: no argument is the runner; an unknown one is "" (exit 2).
@@ -441,21 +441,21 @@ func runRunner(ctx context.Context, cfg config, stdout io.Writer) int {
 		return 1
 	}
 	status := history.NewStatus(clk, cfg.runnerTSV(), version, log)
-	discord := notify.New(clk, log, in.webhook, nil)
+	hub := notify.NewHub(clk, log, cfg.NotifsDir, nil)
 	disp := dispatch.New(clk, cfg.Secrets, version)
 
 	scheduler := sched.New(sched.Config{
 		Clock: clk, RegistryRoot: cfg.Registry, WindowPath: cfg.windowPath(), StateDir: cfg.StateDir,
-		Caller: disp, History: hist, Status: status, Notifier: discord, Log: log,
+		Caller: disp, History: hist, Status: status, Notifier: hub, Log: log,
 	})
 	store := queue.NewRedisStore(cfg.RedisAddr, queue.RedisUser, in.password, queue.CommandTimeout)
 	consumer := queue.New(queue.Config{
 		Clock: clk, Store: store, Caller: disp, Registry: scheduler.QueueRegistry(),
-		SecretsDir: cfg.Secrets, Status: status, Notifier: discord, Log: log,
+		SecretsDir: cfg.Secrets, Status: status, Notifier: hub, Log: log,
 	})
 
 	return supervise(ctx, log, []component{
-		{name: "notify", run: discord.Run, last: true},
+		{name: "notify", run: hub.Run, last: true},
 		{name: "status", run: status.Run},
 		{name: "scheduler", run: scheduler.Run},
 		{name: "queue", run: consumer.Run},
@@ -1904,23 +1904,34 @@ PLATFORM_PAYLOAD_EOF
 }
 # END-PAYLOAD platform/jobs/internal/mask/mask.go
 
-# BEGIN-PAYLOAD platform/jobs/internal/notify/discord.go
-payload_discord_go() {
+# BEGIN-PAYLOAD platform/jobs/internal/notify/hub.go
+payload_hub_go() {
   cat <<'PLATFORM_PAYLOAD_EOF'
-// Package notify delivers the runner's Discord alerts, mirroring backup.sh notify(): the webhook comes from
-// jobs.env, mentions are disabled, the text is prefixed, masked and cut, a post has a 30s timeout and a failed post
-// only logs. Run-failure alerts for the same (app, job, result) collapse to one per 15 minutes with a "N more since"
-// count; state-change alerts (Notify) are not collapsed.
+// Package notify delivers the runner's alerts to the notifs hub (4irl-notifs delivery API) as the platform sender
+// `apps_platform`, channel `jobs`. There is no webhook path and no fallback: a missing key sends nothing (logged), a hub
+// outage retries a few times and then drops with a log line. Run-failure alerts for the same (app, job, result)
+// collapse to one per 15 minutes with a "N more since" count; state-change alerts (Notify) are not collapsed; both go
+// through one bounded queue (64) so a slow or dead hub never blocks the scheduler or the queue consumer.
+//
+// The hub client is written twice on purpose (platform/status mirrors it): the two Go modules cannot import each other.
 package notify
 
 import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"io"
 	"net/http"
+	"net/url"
+	"os"
+	"path/filepath"
+	"sort"
+	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 	"unicode"
 	"unicode/utf8"
@@ -1932,19 +1943,80 @@ import (
 const (
 	// CollapseWindow is the shortest gap between two alerts for the same (app, job, result).
 	CollapseWindow = 15 * time.Minute
-	// PostTimeout bounds one webhook post.
-	PostTimeout = 30 * time.Second
-	// MaxText is the longest message sent, in characters.
-	MaxText = 1900
-	// Prefix starts every message.
-	Prefix = "platform-jobs"
+	// PostTimeout bounds one hub request, measured on the injected clock.
+	PostTimeout = 10 * time.Second
+	// MaxBody is the longest display body sent, in bytes (the hub's display.body limit).
+	MaxBody = 4000
+	// Title is the display title of every message.
+	Title = "platform-jobs"
+	// AppID and Channel identify the sender to the hub.
+	AppID   = "apps_platform"
+	Channel = "jobs"
 
-	queueLen   = 64
-	maxEntries = 1024
+	// Key files inside the key directory (the platform-notifs-key helper writes exactly these four).
+	keyFile      = "notifs-key"
+	clientIDFile = "notifs-access-client-id"
+	secretFile   = "notifs-access-client-secret"
+	baseURLFile  = "notifs-base-url"
+
+	maxKeyLen    = 200
+	maxReplyBody = 1 << 20
+	queueLen     = 64
+	maxEntries   = 1024
+	maxRetries   = 3
 )
 
-// PostFunc sends one JSON body to the webhook.
-type PostFunc func(ctx context.Context, body []byte) error
+// backoffs are the waits before retry 1, 2 and 3 (the same idempotency key is reused).
+var backoffs = [maxRetries]time.Duration{5 * time.Second, 30 * time.Second, 30 * time.Second}
+
+// ErrUnconfigured means a key file is missing or empty (or the base URL is not an absolute https URL). No request is
+// made.
+var ErrUnconfigured = errors.New("notify: hub is not configured")
+
+// Config is what the four key files hold right now.
+type Config struct {
+	Key, ClientID, ClientSecret, BaseURL string
+}
+
+// host is the base URL's host, masked beside the credentials.
+func (c Config) host() string {
+	u, err := url.Parse(c.BaseURL)
+	if err != nil {
+		return ""
+	}
+	return u.Host
+}
+
+// LoadConfig reads the four files from dir. Any missing or empty file is ErrUnconfigured.
+func LoadConfig(dir string) (Config, error) {
+	read := func(name string) string {
+		b, err := os.ReadFile(filepath.Join(dir, name))
+		if err != nil {
+			return ""
+		}
+		return strings.TrimSpace(string(b))
+	}
+	c := Config{Key: read(keyFile), ClientID: read(clientIDFile), ClientSecret: read(secretFile), BaseURL: read(baseURLFile)}
+	if c.Key == "" || c.ClientID == "" || c.ClientSecret == "" || c.BaseURL == "" {
+		return Config{}, ErrUnconfigured
+	}
+	u, err := url.Parse(c.BaseURL)
+	if err != nil || u.Host == "" || u.Scheme != "https" {
+		return Config{}, ErrUnconfigured
+	}
+	c.BaseURL = strings.TrimRight(c.BaseURL, "/")
+	return c, nil
+}
+
+// Reply is the part of the hub's answer the sender looks at.
+type Reply struct {
+	Status     int
+	RetryAfter string
+	Body       []byte
+}
+
+// PostFunc sends one JSON body to POST {base}/v1/messages with cfg's credentials. A transport failure is an error.
+type PostFunc func(ctx context.Context, cfg Config, body []byte) (Reply, error)
 
 type key struct{ app, job, result string }
 
@@ -1953,76 +2025,136 @@ type entry struct {
 	suppressed int
 }
 
-// Discord is the alert sink. Notify and Alert never block: a message is queued and a goroutine (Run) posts it.
-type Discord struct {
-	clk     clock.Clock
-	log     *logx.Logger
-	webhook string
-	post    PostFunc
+type item struct {
+	text string
+	idem string
+}
+
+// Hub is the alert sink. Notify and Alert never block: a message is queued and a goroutine (Run) delivers it.
+type Hub struct {
+	clk    clock.Clock
+	log    *logx.Logger
+	keyDir string
+	post   PostFunc
+	seq    atomic.Uint64
 
 	mu   sync.Mutex
 	seen map[key]*entry
-	out  chan string
+	out  chan item
 }
 
-// New returns a Discord notifier that posts to webhook over client (nil gets a client with the 30s timeout).
-func New(clk clock.Clock, log *logx.Logger, webhook string, client *http.Client) *Discord {
-	if client == nil {
-		client = &http.Client{Timeout: PostTimeout}
+// NewHub returns a Hub that reads credentials from keyDir on every send and posts over client (nil gets a plain
+// client). Redirects are never followed whatever the client says.
+func NewHub(clk clock.Clock, log *logx.Logger, keyDir string, client *http.Client) *Hub {
+	c := http.Client{}
+	if client != nil {
+		c = *client
 	}
-	d := NewWithPost(clk, log, webhook, nil)
-	d.post = func(ctx context.Context, body []byte) error {
-		req, err := http.NewRequestWithContext(ctx, http.MethodPost, webhook, bytes.NewReader(body))
+	c.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
+	return NewHubWithPost(clk, log, keyDir, func(ctx context.Context, cfg Config, body []byte) (Reply, error) {
+		req, err := http.NewRequestWithContext(ctx, http.MethodPost, cfg.BaseURL+"/v1/messages", bytes.NewReader(body))
 		if err != nil {
-			return fmt.Errorf("build request: %s", d.mask(err.Error()))
+			return Reply{}, errors.New("build request failed")
 		}
 		req.Header.Set("Content-Type", "application/json")
-		resp, err := client.Do(req)
+		req.Header.Set("Accept", "application/json")
+		req.Header.Set("Authorization", "Bearer "+cfg.Key)
+		req.Header.Set("CF-Access-Client-Id", cfg.ClientID)
+		req.Header.Set("CF-Access-Client-Secret", cfg.ClientSecret)
+		resp, err := c.Do(req)
 		if err != nil {
-			return fmt.Errorf("post: %s", d.mask(err.Error())) // a transport error carries the URL
+			return Reply{}, err // the caller masks the text: a transport error names the URL
 		}
 		defer resp.Body.Close()
-		if resp.StatusCode < 200 || resp.StatusCode > 299 {
-			return fmt.Errorf("webhook answered http %d", resp.StatusCode)
-		}
-		return nil
-	}
-	return d
+		data, _ := io.ReadAll(io.LimitReader(resp.Body, maxReplyBody))
+		return Reply{Status: resp.StatusCode, RetryAfter: resp.Header.Get("Retry-After"), Body: data}, nil
+	})
 }
 
-// NewWithPost returns a Discord notifier that delivers through post (tests).
-func NewWithPost(clk clock.Clock, log *logx.Logger, webhook string, post PostFunc) *Discord {
-	return &Discord{
-		clk: clk, log: log, webhook: webhook, post: post,
-		seen: map[key]*entry{}, out: make(chan string, queueLen),
+// NewHubWithPost returns a Hub that delivers through post (tests).
+func NewHubWithPost(clk clock.Clock, log *logx.Logger, keyDir string, post PostFunc) *Hub {
+	return &Hub{
+		clk: clk, log: log, keyDir: keyDir, post: post,
+		seen: map[key]*entry{}, out: make(chan item, queueLen),
 	}
 }
 
-// mask removes the webhook URL and control characters, and cuts the text to MaxText characters.
-func (d *Discord) mask(s string) string {
+// sanitize makes s safe for the hub body: invalid UTF-8 becomes "?", control characters other than LF become a space,
+// then every secret value is replaced by ***, and the text is cut by bytes at a rune boundary to MaxBody.
+func sanitize(s string, secrets []string) string {
 	s = strings.ToValidUTF8(s, "?")
-	if d.webhook != "" {
-		s = strings.ReplaceAll(s, d.webhook, "***")
-	}
 	s = strings.Map(func(r rune) rune {
 		if unicode.IsControl(r) && r != '\n' {
 			return ' '
 		}
 		return r
 	}, s)
+	s = maskValues(s, secrets)
 	s = strings.TrimSpace(s)
-	if utf8.RuneCountInString(s) > MaxText {
-		s = string([]rune(s)[:MaxText])
+	if len(s) > MaxBody {
+		cut := MaxBody
+		for cut > 0 && !utf8.RuneStart(s[cut]) {
+			cut--
+		}
+		s = s[:cut]
+	}
+	if s == "" {
+		return "(no text)"
 	}
 	return s
 }
 
+// maskValues replaces each non-empty secret (longest first, so a URL is masked before its host) with ***.
+func maskValues(s string, secrets []string) string {
+	list := make([]string, 0, len(secrets))
+	for _, v := range secrets {
+		if v != "" {
+			list = append(list, v)
+		}
+	}
+	sort.Slice(list, func(i, j int) bool { return len(list[i]) > len(list[j]) })
+	for _, v := range list {
+		s = strings.ReplaceAll(s, v, "***")
+	}
+	return s
+}
+
+func (c Config) secrets() []string {
+	return []string{c.Key, c.ClientID, c.ClientSecret, c.BaseURL, c.host()}
+}
+
+// idemPart makes one idempotency-key component safe: bytes outside [A-Za-z0-9._:-] become "_".
+func idemPart(s string) string {
+	b := []byte(s)
+	for i, c := range b {
+		ok := c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9' || c == '.' || c == '_' || c == ':' || c == '-'
+		if !ok {
+			b[i] = '_'
+		}
+	}
+	return string(b)
+}
+
+func idemKey(parts ...string) string {
+	clean := make([]string, len(parts))
+	for i, p := range parts {
+		clean[i] = idemPart(p)
+	}
+	k := strings.Join(clean, ":")
+	if len(k) > maxKeyLen {
+		// keep the tail: it carries the time and counter that make the key unique
+		const tail = 60
+		k = k[:maxKeyLen-tail] + k[len(k)-tail:]
+	}
+	return k
+}
+
 // decide applies the collapse rule: it returns the text to send, or false when the alert is suppressed.
-func (d *Discord) decide(k key, msg string) (string, bool) {
-	now := d.clk.Now()
-	d.mu.Lock()
-	defer d.mu.Unlock()
-	e := d.seen[k]
+func (h *Hub) decide(k key, msg string) (string, bool) {
+	now := h.clk.Now()
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	e := h.seen[k]
 	if e != nil && now.Sub(e.sentAt) < CollapseWindow {
 		e.suppressed++
 		return "", false
@@ -2031,63 +2163,155 @@ func (d *Discord) decide(k key, msg string) (string, bool) {
 	if e != nil && e.suppressed > 0 {
 		text = fmt.Sprintf("%s (%d more since %s)", msg, e.suppressed, e.sentAt.UTC().Format("15:04Z"))
 	}
-	if len(d.seen) >= maxEntries { // bound the table: forget what is past its window
-		for kk, ee := range d.seen {
+	if len(h.seen) >= maxEntries { // bound the table: forget what is past its window
+		for kk, ee := range h.seen {
 			if now.Sub(ee.sentAt) >= CollapseWindow {
-				delete(d.seen, kk)
+				delete(h.seen, kk)
 			}
 		}
 	}
-	d.seen[k] = &entry{sentAt: now}
+	h.seen[k] = &entry{sentAt: now}
 	return text, true
 }
 
 // Notify sends a state-change alert. State alerts are never collapsed: each is sent once per change by the caller, and
 // a repeated "down" or "parked" after a recovery must reach the operator. Only the bounded queue limits them.
-func (d *Discord) Notify(msg string) { d.enqueue(msg) }
+func (h *Hub) Notify(msg string) {
+	n := h.seq.Add(1)
+	h.enqueue(item{text: msg, idem: idemKey("jobs", "state", strconv.FormatInt(h.clk.Now().UnixNano(), 10), strconv.FormatUint(n, 10))})
+}
 
 // Alert sends a run alert, collapsed per (app, job, result).
-func (d *Discord) Alert(app, job, result, msg string) {
-	text, ok := d.decide(key{app, job, result}, msg)
+func (h *Hub) Alert(app, job, result, msg string) {
+	text, ok := h.decide(key{app, job, result}, msg)
 	if !ok {
 		return
 	}
-	d.enqueue(text)
+	n := h.seq.Add(1)
+	h.enqueue(item{text: text, idem: idemKey("jobs", app, job, result, strconv.FormatInt(h.clk.Now().Unix(), 10), strconv.FormatUint(n, 10))})
 }
 
-func (d *Discord) enqueue(text string) {
-	text = d.mask(Prefix + ": " + text)
+func (h *Hub) enqueue(it item) {
 	select {
-	case d.out <- text:
+	case h.out <- it:
 	default:
-		d.log.Printf("notify dropped queue_full=%d", queueLen)
+		h.log.Printf("notify dropped queue_full=%d", queueLen)
 	}
 }
 
 // Run delivers queued messages until ctx ends.
-func (d *Discord) Run(ctx context.Context) {
+func (h *Hub) Run(ctx context.Context) {
 	for {
 		select {
 		case <-ctx.Done():
 			return
-		case text := <-d.out:
-			d.deliver(ctx, text)
+		case it := <-h.out:
+			h.deliver(ctx, it)
 		}
 	}
 }
 
-func (d *Discord) deliver(ctx context.Context, text string) {
-	body, err := json.Marshal(map[string]any{
-		"content":          text,
-		"allowed_mentions": map[string]any{"parse": []string{}},
-	})
+// deliver sends one message with bounded retries. It never panics out and never logs a key, URL or body.
+func (h *Hub) deliver(ctx context.Context, it item) {
+	var cfg Config
+	defer func() {
+		if r := recover(); r != nil {
+			h.log.Printf("notify dropped reason=post_panicked err=%q", maskValues(fmt.Sprint(r), cfg.secrets()))
+		}
+	}()
+	cfg, err := LoadConfig(h.keyDir)
 	if err != nil {
-		d.log.Printf("notify marshal_failed err=%q", err.Error())
+		h.log.Printf("notify no key, nothing sent")
 		return
 	}
+	retries := 0
+	reread := false
+	// retry waits for the next backoff (or the Retry-After if smaller); false means give up.
+	retry := func(reason string, ra time.Duration) bool {
+		if retries >= maxRetries {
+			h.log.Printf("notify dropped reason=%s retries_exhausted=%d", reason, maxRetries)
+			return false
+		}
+		wait := backoffs[retries]
+		if ra >= 0 && ra < wait {
+			wait = ra
+		}
+		retries++
+		h.log.Printf("notify retry reason=%s attempt=%d wait=%s", reason, retries, wait)
+		select {
+		case <-h.clk.After(wait):
+			return true
+		case <-ctx.Done():
+			h.log.Printf("notify dropped reason=shutdown")
+			return false
+		}
+	}
+	for {
+		body, err := json.Marshal(map[string]any{
+			"app_id":          AppID,
+			"channel":         Channel,
+			"idempotency_key": it.idem,
+			"payload":         map[string]any{},
+			"display":         map[string]string{"title": Title, "body": sanitize(it.text, cfg.secrets())},
+		})
+		if err != nil {
+			h.log.Printf("notify dropped reason=marshal_failed")
+			return
+		}
+		rep, err := h.attempt(ctx, cfg, body)
+		if err != nil {
+			if !retry("post_failed err="+strconv.Quote(sanitize(err.Error(), cfg.secrets())), -1) {
+				return
+			}
+			continue
+		}
+		st := rep.Status
+		switch {
+		case st >= 200 && st < 300:
+			if unrouted(rep.Body) {
+				h.log.Printf("notify unrouted status=%d", st)
+			}
+			return
+		case st >= 300 && st < 400:
+			h.log.Printf("notify dropped reason=access rejected status=%d", st)
+			return
+		case st == http.StatusUnauthorized:
+			if reread {
+				h.log.Printf("notify dropped reason=key rejected status=%d", st)
+				return
+			}
+			reread = true
+			fresh, err := LoadConfig(h.keyDir)
+			if err != nil {
+				h.log.Printf("notify no key, nothing sent")
+				return
+			}
+			cfg = fresh
+		case st == http.StatusRequestTimeout || st >= 500:
+			if !retry(fmt.Sprintf("status=%d", st), -1) {
+				return
+			}
+		case st == http.StatusTooManyRequests:
+			ra, has := retryAfter(rep.RetryAfter)
+			if !has {
+				h.log.Printf("notify dropped reason=rate limited status=%d", st)
+				return
+			}
+			if !retry(fmt.Sprintf("status=%d", st), ra) {
+				return
+			}
+		default:
+			h.log.Printf("notify dropped reason=rejected status=%d", st)
+			return
+		}
+	}
+}
+
+// attempt makes one request bounded by PostTimeout on the injected clock.
+func (h *Hub) attempt(ctx context.Context, cfg Config, body []byte) (Reply, error) {
 	pctx, cancel := context.WithCancel(ctx)
 	defer cancel()
-	deadline := d.clk.After(PostTimeout) // the 30s bound goes through the injected clock
+	deadline := h.clk.After(PostTimeout)
 	done := make(chan struct{})
 	defer close(done)
 	go func() {
@@ -2097,79 +2321,42 @@ func (d *Discord) deliver(ctx context.Context, text string) {
 		case <-done:
 		}
 	}()
-	if err := d.post(pctx, body); err != nil {
-		d.log.Printf("notify post_failed err=%q", d.mask(err.Error())) // a failed post never affects a run
+	return h.post(pctx, cfg, body)
+}
+
+// retryAfter parses a Retry-After in seconds. has is false when the header is absent; an unreadable value counts as
+// present and waits the full backoff (-1).
+func retryAfter(v string) (time.Duration, bool) {
+	v = strings.TrimSpace(v)
+	if v == "" {
+		return 0, false
 	}
+	secs, err := strconv.Atoi(v)
+	if err != nil || secs < 0 {
+		return -1, true
+	}
+	if secs > 3600 {
+		secs = 3600 // clamped again to the backoff by the caller; keeps Duration math safe
+	}
+	return time.Duration(secs) * time.Second, true
+}
+
+// unrouted reports whether a 2xx answer says the message matched no route (accepted, but not delivered).
+func unrouted(body []byte) bool {
+	var r struct {
+		Status  string `json:"status"`
+		Message struct {
+			Status string `json:"status"`
+		} `json:"message"`
+	}
+	if json.Unmarshal(body, &r) != nil {
+		return false
+	}
+	return r.Status == "unrouted" || r.Message.Status == "unrouted"
 }
 PLATFORM_PAYLOAD_EOF
 }
-# END-PAYLOAD platform/jobs/internal/notify/discord.go
-
-# BEGIN-PAYLOAD platform/jobs/internal/notify/env.go
-payload_env_go() {
-  cat <<'PLATFORM_PAYLOAD_EOF'
-package notify
-
-import (
-	"errors"
-	"fmt"
-	"io"
-	"os"
-	"strings"
-)
-
-// WebhookKey is the one key jobs.env may hold.
-const WebhookKey = "DISCORD_WEBHOOK"
-
-const maxEnvBytes = 8192
-
-// LoadEnv reads jobs.env as literal KEY=VALUE lines (no quoting, no expansion). It allows exactly one key,
-// DISCORD_WEBHOOK, with an https:// value; blank lines and # comments are skipped. Any other key, a duplicate, a
-// malformed line or a missing key is an error, so the runner refuses to start. Errors never include the value.
-func LoadEnv(path string) (string, error) {
-	f, err := os.Open(path)
-	if err != nil {
-		return "", fmt.Errorf("jobs.env: %w", err)
-	}
-	defer f.Close()
-	b, err := io.ReadAll(io.LimitReader(f, maxEnvBytes+1))
-	if err != nil {
-		return "", fmt.Errorf("jobs.env: %w", err)
-	}
-	if len(b) > maxEnvBytes {
-		return "", errors.New("jobs.env: file is too large")
-	}
-	var hook string
-	seen := false
-	for i, line := range strings.Split(string(b), "\n") {
-		line = strings.TrimSuffix(line, "\r")
-		if strings.TrimSpace(line) == "" || strings.HasPrefix(strings.TrimSpace(line), "#") {
-			continue
-		}
-		k, v, ok := strings.Cut(line, "=")
-		if !ok {
-			return "", fmt.Errorf("jobs.env: line %d is not KEY=VALUE", i+1)
-		}
-		if k != WebhookKey {
-			return "", fmt.Errorf("jobs.env: line %d has an unexpected key (only %s is allowed)", i+1, WebhookKey)
-		}
-		if seen {
-			return "", fmt.Errorf("jobs.env: line %d repeats %s", i+1, WebhookKey)
-		}
-		seen = true
-		if !strings.HasPrefix(v, "https://") || strings.ContainsAny(v, " \t\"'") || len(v) <= len("https://") {
-			return "", fmt.Errorf("jobs.env: %s must be an https:// URL without spaces or quotes", WebhookKey)
-		}
-		hook = v
-	}
-	if !seen {
-		return "", fmt.Errorf("jobs.env: %s is missing", WebhookKey)
-	}
-	return hook, nil
-}
-PLATFORM_PAYLOAD_EOF
-}
-# END-PAYLOAD platform/jobs/internal/notify/env.go
+# END-PAYLOAD platform/jobs/internal/notify/hub.go
 
 # BEGIN-PAYLOAD platform/jobs/internal/queue/consumer.go
 payload_consumer_go() {
@@ -4708,7 +4895,7 @@ import (
 )
 
 // RunAlerter is the optional extension of Notifier that collapses run alerts per (app, job, result)
-// (notify.Discord implements it). A Notifier without it only gets state-change alerts.
+// (notify.Hub implements it). A Notifier without it only gets state-change alerts.
 type RunAlerter interface {
 	Alert(app, job, result, msg string)
 }
@@ -4836,7 +5023,7 @@ const (
 	maxCatchUpScan = 5000
 )
 
-// Notifier delivers a state-change alert. Step 7 supplies the Discord implementation.
+// Notifier delivers a state-change alert. notify.Hub is the implementation.
 //
 // Notify must not block: the scheduler calls it from its main loop and from run goroutines, so a slow delivery
 // would stall every tick. An implementation queues the message internally and delivers it from its own goroutine.
@@ -5958,8 +6145,7 @@ internal/history/history.go payload_history_go
 internal/history/status.go payload_status_go
 internal/logx/logx.go payload_logx_go
 internal/mask/mask.go payload_mask_go
-internal/notify/discord.go payload_discord_go
-internal/notify/env.go payload_env_go
+internal/notify/hub.go payload_hub_go
 internal/queue/consumer.go payload_consumer_go
 internal/queue/envelope.go payload_envelope_go
 internal/queue/recover.go payload_recover_go
@@ -6137,17 +6323,17 @@ read_secret() {
 # sha_of <string-from-stdin>: hex sha256.
 sha_stdin() { sha256sum | cut -d ' ' -f 1; }
 
-# compute_hashes: ENV_HASH (raw bytes of jobs.env) and PW_HASH (password bytes with exactly one trailing newline stripped).
+# compute_hashes: PW_HASH (password bytes with exactly one trailing newline stripped). The hub key files carry no hash:
+# the runner re-reads them on every send through a directory mount, so a rotated key needs no recreate.
 compute_hashes() {
-  ENV_HASH="$(priv sha256sum -- "$ENV_FILE" | cut -d ' ' -f 1)"
   read_secret "$PW_FILE" || die "cannot read $PW_FILE"
   PW_HASH="$(printf '%s' "$SECRET" | sha_stdin)"
   SECRET=""
-  [ -n "$ENV_HASH" ] && [ -n "$PW_HASH" ] || die "cannot hash the host inputs"
+  [ -n "$PW_HASH" ] || die "cannot hash the host inputs"
 }
 
 # wanted_record: the content inputs.sha256 must have.
-wanted_record() { printf 'jobs.env=%s\njobs-redis.password=%s\n' "$ENV_HASH" "$PW_HASH"; }
+wanted_record() { printf 'jobs-redis.password=%s\n' "$PW_HASH"; }
 
 chk_deploy_user() {
   local uid
@@ -6201,17 +6387,26 @@ chk_input_file() {
   if ! priv test -s "$p"; then echo "$label is empty"; return 1; fi
 }
 
-chk_jobs_env() {
-  local raw line n=0 bad=0
-  chk_input_file "jobs.env" "$ENV_FILE" || return 0
-  raw="$(priv cat -- "$ENV_FILE" 2>/dev/null)" || { echo "cannot read jobs.env"; return 0; }
-  while IFS= read -r line; do
-    [ -n "$line" ] || continue
-    [[ "$line" != \#* ]] || continue
-    n=$((n + 1))
-    if [[ "$line" =~ ^DISCORD_WEBHOOK=https://[^[:space:]\"\']+$ ]]; then :; else bad=1; fi
-  done <<<"$raw"
-  [ "$n" -eq 1 ] && [ "$bad" -eq 0 ] || echo "jobs.env must hold exactly one line DISCORD_WEBHOOK=https://<url> (no spaces or quotes, no other key, no repeat)"
+# chk_notifs_dir: the hub key directory (made by install-data.sh as deploy:JOBS_GID 2750). The directory is always
+# checked; the four files only when present, so a freshly created empty directory passes (no key delivered yet).
+chk_notifs_dir() {
+  local uid meta nf
+  if [ ! -d "$NOTIFS_DIR" ] || [ -L "$NOTIFS_DIR" ]; then
+    echo "the hub key directory $NOTIFS_DIR is missing or not a directory (run \`make host-data HOST=<alias> ARGS=install\`)"
+    return 0
+  fi
+  uid="$(deploy_uid 2>/dev/null || true)"
+  [[ "$uid" =~ ^[0-9]+$ ]] || return 0
+  meta="$(file_meta "$NOTIFS_DIR")" || meta="unreadable"
+  [ "$meta" = "$uid:$JOBS_GID 2750" ] || echo "$NOTIFS_DIR uid:gid/mode is '$meta', want '$uid:$JOBS_GID 2750' (owner deploy, group $JOBS_GID, setgid, mode 2750)"
+  for nf in $NOTIFS_KEY_FILES; do
+    if priv test -L "$NOTIFS_DIR/$nf"; then
+      echo "$NOTIFS_DIR/$nf is a symlink"
+    elif priv test -e "$NOTIFS_DIR/$nf"; then
+      meta="$(file_meta "$NOTIFS_DIR/$nf")" || meta="unreadable"
+      [ "$meta" = "$uid:$JOBS_GID 640" ] || echo "$NOTIFS_DIR/$nf uid:gid/mode is '$meta', want '$uid:$JOBS_GID 640' (owner deploy, group $JOBS_GID, mode 0640)"
+    fi
+  done
 }
 
 chk_redis_admin() {
@@ -6326,15 +6521,14 @@ chk_build_network() {
 
 print_instructions() {
   err ""
-  err "Create the two host-side inputs yourself (nothing here writes a secret). Every create command is guarded with"
-  err "\`test -e ||\`, so pasting it never overwrites a file that already exists. A change to either file needs"
+  err "Create the host-side password file yourself (nothing here writes a secret). The create command is guarded with"
+  err "\`test -e ||\`, so pasting it never overwrites a file that already exists. A change to the file needs"
   err "\`make host-jobs HOST=<alias> ARGS=install\` afterwards, which recreates the runner container:"
   err "  sudo install -d -m 0755 -o root -g root /etc/platform"
-  err "  sudo test -e $ENV_FILE || sudo install -m 0640 -o root -g $JOBS_GID /dev/null $ENV_FILE"
-  err "  sudoedit $ENV_FILE     # one line: DISCORD_WEBHOOK=https://..."
   err "  sudo test -e $PW_FILE || { sudo install -m 0640 -o root -g $JOBS_GID /dev/null $PW_FILE && openssl rand -hex 24 | sudo tee $PW_FILE >/dev/null; }"
   err "A file that exists with the wrong owner or mode is fixed in place (never recreated):"
-  err "  sudo chown root:$JOBS_GID $ENV_FILE $PW_FILE && sudo chmod 0640 $ENV_FILE $PW_FILE"
+  err "  sudo chown root:$JOBS_GID $PW_FILE && sudo chmod 0640 $PW_FILE"
+  err "The hub key directory $NOTIFS_DIR is made by \`make host-data HOST=<alias> ARGS=install\` and filled by the notifs exchange."
 }
 
 # ---- file helpers ----
@@ -6469,7 +6663,7 @@ do_install() {
   prepare_sources
   image_present "$RUNNER_IMAGE_REPO:$RUNNER_TAG" && have_image=1
 
-  problems="$(chk_deploy_user; chk_network; chk_data_stack; chk_redis_admin; chk_window_env; chk_jobs_env; chk_pw_file; chk_job_secrets_root; chk_paths)"
+  problems="$(chk_deploy_user; chk_network; chk_data_stack; chk_redis_admin; chk_window_env; chk_notifs_dir; chk_pw_file; chk_job_secrets_root; chk_paths)"
   # Disk space and the build network matter only when a build will run; with the image present neither is checked, so a
   # full disk or an offline host does not block an otherwise no-op install.
   if [ "$have_image" -eq 0 ]; then
@@ -6492,8 +6686,8 @@ do_install() {
   payload_compose_yaml > "$TMP/compose.yaml"
   place_file "$TMP/compose.yaml" "$INSTALL_DIR/compose.yaml" 644
 
-  # The record is the proof the running container was created from the current jobs.env and password; without it, or
-  # with a different one, the single-file mounts may be stale, so the container is recreated.
+  # The record is the proof the running container was created from the current password (a single-file mount that goes
+  # stale); without it, or with a different one, the container is recreated. The hub key directory needs no record.
   cur="$(priv cat -- "$RECORD" 2>/dev/null || true)"
   if [ -z "$cur" ] || [ "$cur" != "$want" ]; then force=1; fi
 
@@ -6569,8 +6763,8 @@ chk_redis_runner() {
 chk_record() {
   local cur
   if ! cur="$(priv cat -- "$RECORD" 2>/dev/null)"; then echo "$RECORD is missing (run install)"; return 0; fi
-  if [ -z "$PW_HASH" ] || [ -z "$ENV_HASH" ]; then echo "cannot hash jobs.env and jobs-redis.password to compare with the record"; return 0; fi
-  [ "$cur" = "$(wanted_record)" ] || echo "jobs.env or jobs-redis.password changed since the container was created (stale single-file mount); run install, which recreates the container"
+  if [ -z "$PW_HASH" ]; then echo "cannot hash jobs-redis.password to compare with the record"; return 0; fi
+  [ "$cur" = "$(wanted_record)" ] || echo "jobs-redis.password changed since the container was created (stale single-file mount); run install, which recreates the container"
 }
 
 # shellcheck disable=SC2016 # the {{ }} docker templates are literal on purpose
@@ -6598,6 +6792,9 @@ runner_container_checks() {
   if [ "$out" = "inspect-failed" ]; then fail "cannot inspect the mounts of $RUNNER"
   elif grep -qxF "$BACKUP_DIR|/opt/platform/backup|false" <<<"$out"; then pass "$RUNNER mounts the backup directory read-only"
   else fail "the backup directory $BACKUP_DIR is not mounted read-only at /opt/platform/backup in $RUNNER (a single-file window.env mount goes stale; run install)"; fi
+  if [ "$out" = "inspect-failed" ]; then :
+  elif grep -qxF "$NOTIFS_DIR|/var/lib/platform/notifs|false" <<<"$out"; then pass "$RUNNER mounts the hub key directory read-only"
+  else fail "the hub key directory $NOTIFS_DIR is not mounted read-only at /var/lib/platform/notifs in $RUNNER (a single-file key mount goes stale; run install)"; fi
 }
 
 # runner_tsv_checks: the runner's own status file. A fresh heartbeat does not mean the queue or the window works, so the
@@ -6645,9 +6842,7 @@ runner_tsv_checks() {
 do_checks() {
   local problems line uid gid
   PW_HASH=""
-  ENV_HASH=""
-  if priv test -f "$ENV_FILE" && priv test -f "$PW_FILE"; then
-    ENV_HASH="$(priv sha256sum -- "$ENV_FILE" 2>/dev/null | cut -d ' ' -f 1 || true)"
+  if priv test -f "$PW_FILE"; then
     if read_secret "$PW_FILE"; then PW_HASH="$(printf '%s' "$SECRET" | sha_stdin)"; fi
     SECRET=""
   fi
@@ -6655,7 +6850,7 @@ do_checks() {
   check_meta "compose.yaml" "$INSTALL_DIR/compose.yaml" "0:0 644" || true
   check_payload "compose.yaml" "$INSTALL_DIR/compose.yaml" payload_compose_yaml
   check_meta "inputs.sha256" "$RECORD" "0:0 600" || true
-  run_check "inputs.sha256 matches jobs.env and jobs-redis.password" chk_record
+  run_check "inputs.sha256 matches jobs-redis.password" chk_record
   check_meta "stamps directory" "$STAMPS_DIR" "0:0 755" || true
   # priv never forwards stdin, so the expected bytes go through a file; cmp is byte-exact (no trailing-newline folding).
   printf '%s\n' "$INSTALLER_STAMP" > "$TMP/want.stamp"
@@ -6675,7 +6870,7 @@ do_checks() {
   fi
   check_meta "jobs-status directory" "$STATUS_DIR" "$RUNNER_UID:$RUNNER_UID 755" || true
   check_meta "jobs-state directory" "$STATE_DIR" "$RUNNER_UID:$RUNNER_UID 700" || true
-  check_meta "jobs.env" "$ENV_FILE" "0:$JOBS_GID 640" || true
+  run_check "hub key directory" chk_notifs_dir
   check_meta "jobs-redis.password" "$PW_FILE" "0:$JOBS_GID 640" || true
   run_check "network $NETWORK" chk_network
   run_check "backup window" chk_window_env

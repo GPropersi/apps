@@ -6,11 +6,13 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
 	"github.com/gpropersi/apps/platform/jobs/internal/clock"
 	"github.com/gpropersi/apps/platform/jobs/internal/logx"
+	"github.com/gpropersi/apps/platform/jobs/internal/notify"
 )
 
 func envOf(m map[string]string) func(string) string {
@@ -19,7 +21,7 @@ func envOf(m map[string]string) func(string) string {
 
 func TestLoadConfigDefaultsAndOverrides(t *testing.T) {
 	c := loadConfig(envOf(nil))
-	if c.JobsEnv != "/etc/platform/jobs.env" || c.PasswordFile != "/etc/platform/jobs-redis.password" ||
+	if c.NotifsDir != "/var/lib/platform/notifs" || c.PasswordFile != "/etc/platform/jobs-redis.password" ||
 		c.WindowDir != "/opt/platform/backup" || c.StatusDir != "/var/lib/platform/jobs-status" ||
 		c.StateDir != "/var/lib/platform/jobs-state" || c.RedisAddr != "redis:6379" {
 		t.Fatalf("unexpected defaults: %+v", c)
@@ -63,10 +65,7 @@ func fileIn(t *testing.T, dir, name, content string) string {
 
 func TestLoadInputsStripsOneNewline(t *testing.T) {
 	d := t.TempDir()
-	c := config{
-		JobsEnv:      fileIn(t, d, "jobs.env", "DISCORD_WEBHOOK=https://example.invalid/hook\n"),
-		PasswordFile: fileIn(t, d, "pw", "s3cret\n\n"),
-	}
+	c := config{PasswordFile: fileIn(t, d, "pw", "s3cret\n\n")}
 	in, err := loadInputs(c)
 	if err != nil {
 		t.Fatal(err)
@@ -76,28 +75,79 @@ func TestLoadInputsStripsOneNewline(t *testing.T) {
 	}
 }
 
-func TestDefectiveJobsEnvRefusesToStart(t *testing.T) {
+// With an empty key directory (the key has not been delivered yet) the runner starts, schedules and logs, and never
+// refuses to start because of the hub.
+func TestEmptyKeyDirStartsAndLogsNoKey(t *testing.T) {
 	d := t.TempDir()
-	const secret = "https://example.invalid/topsecret"
 	c := config{
-		JobsEnv:      fileIn(t, d, "jobs.env", "OTHER_KEY="+secret+"\n"),
+		NotifsDir:    filepath.Join(d, "notifs"),
 		PasswordFile: fileIn(t, d, "pw", "pw\n"),
+		Registry:     filepath.Join(d, "registry"),
+		Secrets:      filepath.Join(d, "secrets"),
+		WindowDir:    filepath.Join(d, "window"),
 		StatusDir:    filepath.Join(d, "status"),
 		StateDir:     filepath.Join(d, "state"),
+		RedisAddr:    "127.0.0.1:1",
 	}
-	var out bytes.Buffer
-	if rc := runRunner(context.Background(), c, &out); rc == 0 {
-		t.Fatal("a defective jobs.env must give a non-zero exit")
+	for _, p := range []string{c.NotifsDir, c.Registry, c.Secrets, c.WindowDir, c.StateDir} {
+		if err := os.MkdirAll(p, 0o700); err != nil {
+			t.Fatal(err)
+		}
 	}
-	if strings.Contains(out.String(), secret) {
-		t.Fatal("log leaked the jobs.env value")
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	var out syncWriter
+	log := logx.New(&out, clock.Real{})
+	hub := notify.NewHub(clock.Real{}, log, c.NotifsDir, nil)
+	hub.Notify("redis down") // the path a state alert takes
+	done := make(chan struct{})
+	go func() { hub.Run(ctx); close(done) }()
+	rc := make(chan int, 1)
+	var rout syncWriter
+	go func() { rc <- runRunner(ctx, c, &rout) }()
+	deadline := time.Now().Add(2 * time.Second)
+	for !strings.Contains(out.String(), "no key") {
+		if time.Now().After(deadline) {
+			t.Fatalf("want a 'no key' log line, got %q", out.String())
+		}
+		time.Sleep(5 * time.Millisecond)
 	}
+	for !strings.Contains(rout.String(), "runner started") {
+		if time.Now().After(deadline) {
+			t.Fatalf("the runner must start without a key, log:\n%s", rout.String())
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	cancel()
+	if code := <-rc; code != 0 {
+		t.Fatalf("an empty key directory must not stop the runner: rc %d, log:\n%s", code, rout.String())
+	}
+	<-done
+	if !strings.Contains(rout.String(), "runner started") || strings.Contains(rout.String(), "refusing") {
+		t.Fatalf("the runner must start without a key, log:\n%s", rout.String())
+	}
+}
+
+type syncWriter struct {
+	mu sync.Mutex
+	b  bytes.Buffer
+}
+
+func (s *syncWriter) Write(p []byte) (int, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.b.Write(p)
+}
+
+func (s *syncWriter) String() string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.b.String()
 }
 
 func TestRunRunnerStopsCleanlyOnContextEnd(t *testing.T) {
 	d := t.TempDir()
 	c := config{
-		JobsEnv:      fileIn(t, d, "jobs.env", "DISCORD_WEBHOOK=https://example.invalid/hook\n"),
 		PasswordFile: fileIn(t, d, "pw", "pw\n"),
 		Registry:     filepath.Join(d, "registry"),
 		Secrets:      filepath.Join(d, "secrets"),

@@ -23,14 +23,14 @@ import (
 )
 
 // The queue consumer collapses run alerts only when its Notifier is an Alerter (a runtime type assertion), so pin it.
-var _ queue.Alerter = (*notify.Discord)(nil)
+var _ queue.Alerter = (*notify.Hub)(nil)
 
 // version is set with -ldflags "-X main.version=...".
 var version = "dev"
 
 // Environment variable names that override a path or address (none holds a secret).
 const (
-	envJobsEnv      = "JOBS_ENV_FILE"
+	envNotifsDir    = "JOBS_NOTIFS_DIR"
 	envPasswordFile = "JOBS_REDIS_PASSWORD_FILE"
 	envRegistry     = "JOBS_REGISTRY_DIR"
 	envSecrets      = "JOBS_SECRETS_DIR"
@@ -42,7 +42,7 @@ const (
 
 // config holds every path and address the runner uses.
 type config struct {
-	JobsEnv      string
+	NotifsDir    string
 	PasswordFile string
 	Registry     string
 	Secrets      string
@@ -61,7 +61,7 @@ func loadConfig(getenv func(string) string) config {
 		return def
 	}
 	return config{
-		JobsEnv:      pick(envJobsEnv, "/etc/platform/jobs.env"),
+		NotifsDir:    pick(envNotifsDir, "/var/lib/platform/notifs"),
 		PasswordFile: pick(envPasswordFile, "/etc/platform/jobs-redis.password"),
 		Registry:     pick(envRegistry, "/var/lib/platform/registry"),
 		Secrets:      pick(envSecrets, "/var/lib/platform/job-secrets"),
@@ -75,23 +75,19 @@ func loadConfig(getenv func(string) string) config {
 func (c config) windowPath() string { return filepath.Join(c.WindowDir, "window.env") }
 func (c config) runnerTSV() string  { return filepath.Join(c.StatusDir, "runner.tsv") }
 
-// inputs are the two start-time secrets; their values are never logged.
+// inputs are the start-time secrets; their values are never logged. The hub key files are not read here: the notifier
+// re-reads them on every send, and a missing key never stops the runner.
 type inputs struct {
-	webhook  string
 	password string
 }
 
-// loadInputs reads jobs.env and the Redis password. Errors never include a value.
+// loadInputs reads the Redis password. Errors never include a value.
 func loadInputs(c config) (inputs, error) {
-	hook, err := notify.LoadEnv(c.JobsEnv)
-	if err != nil {
-		return inputs{}, err
-	}
 	pw, err := queue.ReadPassword(c.PasswordFile)
 	if err != nil {
 		return inputs{}, err
 	}
-	return inputs{webhook: hook, password: pw}, nil
+	return inputs{password: pw}, nil
 }
 
 // dispatchMode maps the arguments to a mode: no argument is the runner; an unknown one is "" (exit 2).
@@ -143,21 +139,21 @@ func runRunner(ctx context.Context, cfg config, stdout io.Writer) int {
 		return 1
 	}
 	status := history.NewStatus(clk, cfg.runnerTSV(), version, log)
-	discord := notify.New(clk, log, in.webhook, nil)
+	hub := notify.NewHub(clk, log, cfg.NotifsDir, nil)
 	disp := dispatch.New(clk, cfg.Secrets, version)
 
 	scheduler := sched.New(sched.Config{
 		Clock: clk, RegistryRoot: cfg.Registry, WindowPath: cfg.windowPath(), StateDir: cfg.StateDir,
-		Caller: disp, History: hist, Status: status, Notifier: discord, Log: log,
+		Caller: disp, History: hist, Status: status, Notifier: hub, Log: log,
 	})
 	store := queue.NewRedisStore(cfg.RedisAddr, queue.RedisUser, in.password, queue.CommandTimeout)
 	consumer := queue.New(queue.Config{
 		Clock: clk, Store: store, Caller: disp, Registry: scheduler.QueueRegistry(),
-		SecretsDir: cfg.Secrets, Status: status, Notifier: discord, Log: log,
+		SecretsDir: cfg.Secrets, Status: status, Notifier: hub, Log: log,
 	})
 
 	return supervise(ctx, log, []component{
-		{name: "notify", run: discord.Run, last: true},
+		{name: "notify", run: hub.Run, last: true},
 		{name: "status", run: status.Run},
 		{name: "scheduler", run: scheduler.Run},
 		{name: "queue", run: consumer.Run},
