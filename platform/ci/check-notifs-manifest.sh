@@ -1,14 +1,12 @@
 #!/usr/bin/env bash
 # check-notifs-manifest.sh <manifest.json> -- structural check of the platform notifs manifest (platform/notifs/manifest.json).
-# The manifest is applied by the 4irl-notifs hub action; this repo is public, so it may hold only {"env": "NAME"} references where
-# a secret belongs, never a value. The one destination is the hub's runtime form: declared by name, type and kind with no secret, so
+# The manifest is applied by the 4irl-notifs hub action; this repo is public, so the manifest holds no secret at all (the hub holds
+# the webhook URL). The one destination is the hub's runtime form: declared by name, type and kind with no secret, so
 # the hub creates it waiting for a URL and the operator fills the URL in the hub admin UI. Checks: valid JSON; app_id apps_platform;
 # one discord destination apps_platform_discord of kind health, registered runtime, with no keys beyond those four (so no secrets,
 # config or enabled); routes status, jobs and backup, each to that destination; heartbeat backup (period 24h, grace at least 1h,
 # destination apps_platform_discord); no URL ("://") anywhere in the file. Prints one `FAIL <reason>` line per problem (never the
 # offending value) and exits 1; prints `notifs-manifest: OK` and exits 0 otherwise.
-# SC2016: the jq filters are single-quoted on purpose ($refs is a jq variable, not a shell one).
-# shellcheck disable=SC2016
 set -euo pipefail
 
 [ $# -eq 1 ] || { echo "usage: check-notifs-manifest.sh <manifest.json>" >&2; exit 2; }

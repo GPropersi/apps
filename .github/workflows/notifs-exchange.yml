@@ -12,7 +12,8 @@ name: Notifs exchange
 # Input `app` = `platform` exchanges the platform's own identity (apps_platform, shared by the status alerter, the jobs
 # runner and the backup) instead of an app: it also plans or applies platform/notifs/manifest.json (`platform-apply`) and
 # installs the key through the `platform-notifs-key` verb. The manifest declares the destination in the hub's runtime form
-# (no secret): the apply creates it waiting for a URL and the operator fills the URL in the hub admin UI afterwards.
+# (no secret): the apply creates it waiting for a URL and the operator fills the URL in the hub admin UI afterwards. The hub
+# must already run the runtime-form change (4irl-notifs PR #282): run a plan (`platform-apply` off) before the first apply.
 
 on:
   workflow_dispatch:

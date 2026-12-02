@@ -107,6 +107,8 @@ expect_eq "workflow: the apply input follows platform-apply" "$(grep -c "apply: 
 expect_eq "workflow: the action is pinned to the runtime-form SHA" "$(grep -c 'notifs-app@bb8508d8d6447e4396f7f3b5b86edd5276c0ba63' "$wf")" "1"
 expect_eq "workflow: no webhook env or marker reaches the exchange" "$(grep -c 'PLATFORM_DISCORD_WEBHOOK' "$wf")" "0"
 expect_eq "workflow: no destination-ready gate (the runtime form sends no secret)" "$(grep -c 'destination-ready' "$wf")" "0"
+expect_eq "workflow: the destination preflight step is gone" "$(grep -c 'Require the hub destination' "$wf")" "0"
+expect_eq "workflow: platform-apply is still an input" "$(grep -c '^      platform-apply:' "$wf")" "1"
 expect_eq "workflow: still manual-only" "$(grep -cE '^  (push|pull_request|schedule|pull_request_target):' "$wf")" "0"
 
 # the claims
