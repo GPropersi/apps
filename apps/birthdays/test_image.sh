@@ -487,6 +487,35 @@ expect_eq "GetReminderContext kind: a name-matching recipient sees their own kin
 expect_eq "GetReminderContext kind: a recipient with no match falls back to Other kinds" "$(rc_kind "$other_id" 170)" "3|Other kinds"
 expect_eq "GetReminderContext kind: a recipient of a built-in date sees the built-in id and name" "$(rc_kind "$other_id" 171)" "2|Anniversary"
 
+# Per-person section toggles (migration 00007). ef prints kind_gift_ideas|kind_notes (columns 14-15); the list and get queries must agree.
+ef() { list_row "$1" "$2" "$3" | cut -d '|' -f 14,15; } # <viewer id> <email> <date>
+ef_get() { get_row "$1" "$2" "$3" | cut -d '|' -f 14,15; }
+ks_state() { dbq "SELECT coalesce(string_agg(user_id || ':' || kind_id || ':' || coalesce(gift_ideas::text, 'n') || ':' || coalesce(notes::text, 'n'), ',' ORDER BY user_id, kind_id), '') FROM kind_settings"; }
+rejects "a kind_settings row for Other kinds (3)" kind_settings_builtin_only "INSERT INTO kind_settings (user_id, kind_id, gift_ideas) VALUES ($other_id, 3, false)"
+rejects "a kind_settings row for a custom kind" kind_settings_builtin_only "INSERT INTO kind_settings (user_id, kind_id, notes) VALUES ($owner_id, $kv_owner, false)"
+expect_eq "an old-binary-shaped INSERT INTO kinds (user_id, name) gets Gift ideas off and Notes on" "$(dbq "INSERT INTO kinds (user_id, name) VALUES ($other_id, 'OldBin') RETURNING gift_ideas::text || '|' || notes::text" | head -n 1)" "false|true"
+dbq "DELETE FROM kinds WHERE user_id = $other_id AND name = 'OldBin'" > /dev/null
+expect_eq "toggles with no kind_settings row: the built-in reads on/on, the custom kind reads its own row" "$(ef "$other_id" other@example.test 171)/$(ef "$owner_id" owner@example.test 170)" "t|t/f|t"
+dbq "$(gen_query upsertKindSettings "$other_id" 2 false NULL)" > /dev/null
+expect_eq "UpsertKindSettings: a first call stores the set column and leaves the other NULL" "$(ks_state)" "$other_id:2:false:n"
+dbq "$(gen_query upsertKindSettings "$other_id" 2 NULL false)" > /dev/null
+expect_eq "UpsertKindSettings: a NULL toggle keeps the stored column (column-wise merge)" "$(ks_state)" "$other_id:2:false:false"
+dbq "$(gen_query upsertKindSettings "$other_id" 2 true NULL)" > /dev/null
+expect_eq "UpsertKindSettings: a later value replaces only its own column" "$(ks_state)" "$other_id:2:true:false"
+dbq "$(gen_query upsertKindSettings "$other_id" 2 false NULL)" > /dev/null
+expect_eq "effective flags: the viewer's own override shows on a built-in date" "$(ef "$other_id" other@example.test 171)" "f|f"
+expect_eq "effective flags: the owner (no row) does not see that override" "$(ef "$owner_id" owner@example.test 171)" "t|t"
+expect_eq "effective flags: the get query agrees with the list for the overridden viewer" "$(ef_get "$other_id" other@example.test 171)" "f|f"
+expect_eq "effective flags: Other kinds and a name-matched custom kind ignore a built-in override" "$(ef "$other_id" other@example.test 170)/$(ef "$friend_id" friend@example.test 170)" "t|t/f|t"
+dbq "$(gen_query upsertKindSettings "$friend_id" 1 NULL false)" > /dev/null
+dbq "INSERT INTO kind_overrides (user_id, birthday_id, kind_id) VALUES ($friend_id, 170, 1)" > /dev/null
+expect_eq "effective flags: a re-file to Birthday reads the viewer's Birthday override (null gift_ideas inherits the kinds row)" "$(ef "$friend_id" friend@example.test 170)/$(ef_get "$friend_id" friend@example.test 170)" "t|f/t|f"
+expect_eq "effective flags: the same re-file for the other viewer sharing the date is unaffected" "$(ef "$other_id" other@example.test 170)" "t|t"
+dbq "DELETE FROM kind_overrides WHERE user_id = $friend_id AND birthday_id = 170" > /dev/null
+rejects "the shipped UpsertKindSettings for Other kinds (3)" kind_settings_builtin_only "$(gen_query upsertKindSettings "$other_id" 3 false NULL)"
+dbq "DELETE FROM kind_settings" > /dev/null
+expect_eq "effective flags: with the rows gone the viewer reads on/on again" "$(ef "$other_id" other@example.test 171)" "t|t"
+
 # Re-files and routing rules (migration 00006), every new query from its shipped SQL text. The fixtures are dates 170
 # (owner's Pet, shared with friend and other) and 171 (owner's Anniversary, shared with other); the viewer row's last
 # column is kind_source. Ids owner < friend < other, so the *_state orderings below follow user id.
@@ -714,19 +743,22 @@ dbq "DELETE FROM kinds WHERE id = $pf_ok" > /dev/null
 
 # Cascades. Deleting a user removes what hangs off the user FK (their settings, gifts, destinations, sent records) while
 # the birthday they were shared on survives; deleting a birthday removes its shares, settings, gifts and sent records.
-state() { dbq "SELECT (SELECT count(*) FROM birthday_shares) || ',' || (SELECT count(*) FROM reminder_settings) || ',' || (SELECT count(*) FROM gift_ideas) || ',' || (SELECT count(*) FROM reminders_sent) || ',' || (SELECT count(*) FROM destinations) || ',' || (SELECT count(*) FROM kind_overrides) || ',' || (SELECT count(*) FROM kind_routes) || ',' || (SELECT count(*) FROM date_routes)"; }
+state() { dbq "SELECT (SELECT count(*) FROM birthday_shares) || ',' || (SELECT count(*) FROM reminder_settings) || ',' || (SELECT count(*) FROM gift_ideas) || ',' || (SELECT count(*) FROM reminders_sent) || ',' || (SELECT count(*) FROM destinations) || ',' || (SELECT count(*) FROM kind_overrides) || ',' || (SELECT count(*) FROM kind_routes) || ',' || (SELECT count(*) FROM date_routes) || ',' || (SELECT count(*) FROM date_notes) || ',' || (SELECT count(*) FROM kind_settings)"; }
 dbq "INSERT INTO destinations (user_id, notifs_id, kind, label, hint) VALUES ($other_id, 1, 'discord', 'x', 'abc')" > /dev/null
 # Re-files and rules on the shared birthday 101 (friend and owner each) and on Birthday (kind 1): the user FKs and the birthday FKs cascade.
 dbq "INSERT INTO kind_overrides (user_id, birthday_id, kind_id) VALUES ($friend_id, 101, 2), ($owner_id, 101, 2)" > /dev/null
 dbq "INSERT INTO kind_routes (user_id, kind_id, ntfy) VALUES ($friend_id, 1, 'main'), ($owner_id, 1, 'main')" > /dev/null
 dbq "INSERT INTO date_routes (user_id, birthday_id, ntfy) VALUES ($friend_id, 101, 'main'), ($owner_id, 101, 'main')" > /dev/null
-expect_eq "the fixture rows exist before any delete (shares,settings,gifts,sent,destinations,overrides,kind rules,date rules)" "$(state)" "1,2,3,1,1,2,2,2"
+dbq "INSERT INTO date_notes (birthday_id, author_id, text, shared) VALUES (101, $friend_id, 'f', true), (101, $owner_id, 'o', false)" > /dev/null
+dbq "INSERT INTO kind_settings (user_id, kind_id, gift_ideas, notes) VALUES ($friend_id, 1, false, NULL), ($owner_id, 1, NULL, false)" > /dev/null
+expect_eq "the fixture rows exist before any delete (shares,settings,gifts,sent,destinations,overrides,kind rules,date rules,notes,kind settings)" "$(state)" "1,2,3,1,1,2,2,2,2,2"
 dbq "DELETE FROM users WHERE id = $friend_id" > /dev/null
-expect_eq "deleting a user cascades to their settings, gifts, sent records, re-files and rules but not to the shared birthday" "$(state)" "1,1,1,0,1,1,1,1"
+expect_eq "deleting a user cascades to their settings, gifts, sent records, re-files, rules, notes and kind settings but not to the shared birthday" "$(state)" "1,1,1,0,1,1,1,1,1,1"
 expect_eq "the birthday the deleted user was shared on survives" "$(dbq "SELECT count(*) FROM birthdays WHERE id = 101")" 1
 dbq "DELETE FROM birthdays WHERE id = 101" > /dev/null
-expect_eq "deleting a birthday cascades to shares, settings, gifts, sent records, re-files and date rules (kind rules stay)" "$(state)" "0,0,0,0,1,0,1,0"
+expect_eq "deleting a birthday cascades to shares, settings, gifts, sent records, re-files, date rules and notes (kind rules and kind settings stay)" "$(state)" "0,0,0,0,1,0,1,0,0,1"
 dbq "DELETE FROM kind_routes" > /dev/null
+dbq "DELETE FROM kind_settings" > /dev/null
 dbq "DELETE FROM users WHERE id = $other_id" > /dev/null
 expect_eq "deleting a user cascades to their birthdays and destinations" \
   "$(dbq "SELECT (SELECT count(*) FROM birthdays WHERE owner_id = $other_id) || ',' || (SELECT count(*) FROM destinations)")" "0,0"
@@ -860,6 +892,18 @@ dml "$(gen_query upsertViewerNote "$o5" "'o-note2'" true 201 "'s5owner@example.t
 dml "$(gen_query upsertViewerNote "$o5" "'o-note3'" NULL 201 "'s5owner@example.test'")"
 expect_eq "a second upsert replaces the text, keeps shared when NULL, and never adds a row" \
   "$(dbq "SELECT count(*) || ',' || bool_and(shared)::text FROM date_notes WHERE author_id = $o5")" "1,true"
+# Ordering: the viewer's own note first, then the others' shared notes by author email (owner, friend, stranger sort s5f < s5o < s5s).
+dbq "INSERT INTO birthday_shares (birthday_id, email) VALUES (201, 's5stranger@example.test')" > /dev/null
+dml "$(gen_query upsertViewerNote "$x5" "'x-note'" true 201 "'s5stranger@example.test'")"
+expect_eq "note ordering: the owner's own first, then the others by email" "$(notes_for "$o5" s5owner@example.test)" "o-note3,f-note,x-note"
+expect_eq "note ordering: the recipient's own first, then the others by email" "$(notes_for "$f5" "$fe")" "f-note,o-note3,x-note"
+dml "$(gen_query upsertViewerNote "$f5" "'f-note'" false 201 "'$fe'")"
+expect_eq "note visibility: a recipient's private note is hidden from the owner" "$(notes_for "$o5" s5owner@example.test)" "o-note3,x-note"
+dml "$(gen_query upsertViewerNote "$f5" "'f-note'" true 201 "'$fe'")"
+dbq "DELETE FROM date_notes WHERE author_id = $x5" > /dev/null
+dbq "DELETE FROM birthday_shares WHERE email = 's5stranger@example.test'" > /dev/null
+rejects_by "a second plain INSERT for the same (date, author)" date_notes_pkey "INSERT INTO date_notes (birthday_id, author_id, text) VALUES (201, $o5, 'dup')"
+rejects "a blank note (direct INSERT)" date_notes_text_check "INSERT INTO date_notes (birthday_id, author_id, text) VALUES (201, $f5, '   ')"
 rejects "a blank note" date_notes_text_check "$(gen_query upsertViewerNote "$o5" "'   '" NULL 201 "'s5owner@example.test'")"
 dml "$(gen_query deleteSharedPersonNotes 201 "$x5" "'$fe'")"
 expect_eq "a stranger's note clear changes nothing" "$(dbq "SELECT count(*) FROM date_notes")" "2"
@@ -868,7 +912,12 @@ expect_eq "unshare clears only the ex-recipient's note" "$(dbq "SELECT count(*) 
 dml "$(gen_query upsertViewerNote "$f5" "'f-note'" false 201 "'$fe'")"
 dml "$(gen_query deleteOwnNotes 201 "$f5")"
 expect_eq "self-remove clears only the caller's note" "$(dbq "SELECT count(*) FROM date_notes")" "1"
+dml "$(gen_query upsertViewerNote "$f5" "'f-note'" true 201 "'$fe'")"
+dml "$(gen_query deleteOwnNote 201 "$x5")"
+expect_eq "DeleteOwnNote: a non-author changes nothing" "$(dbq "SELECT count(*) FROM date_notes")" "2"
 dml "$(gen_query deleteOwnNote 201 "$o5")"
+expect_eq "DeleteOwnNote removes only the author's note" "$(dbq "SELECT count(*) || ',' || bool_and(author_id = $f5::bigint)::text FROM date_notes")" "1,true"
+dml "$(gen_query deleteOwnNote 201 "$f5")"
 expect_eq "DeleteOwnNote removes the author's note" "$(dbq "SELECT count(*) FROM date_notes")" "0"
 dml "$(gen_query upsertViewerNote "$o5" "'cascade'" NULL 201 "'s5owner@example.test'")"
 seed5 # re-seeding deletes birthday 201, which cascades to its notes
