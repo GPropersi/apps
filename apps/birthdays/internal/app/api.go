@@ -9,6 +9,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"time"
 	"unicode/utf8"
 
 	"github.com/go-chi/chi/v5"
@@ -23,6 +24,7 @@ const (
 	maxOwnedBirthdays = 500
 	maxSharesPerB     = 20
 	maxGiftsPerAuthor = 50
+	maxNoteLen        = 1000
 	maxEmailLen       = 254
 	maxCustomKinds    = 50
 	maxKindNameLen    = 50
@@ -100,6 +102,15 @@ type giftJSON struct {
 	Shared      bool   `json:"shared"`
 	AuthorEmail string `json:"author_email"`
 	Mine        bool   `json:"mine"`
+}
+
+// noteJSON is a date note: the viewer's own, or another author's shared one.
+type noteJSON struct {
+	Text        string `json:"text"`
+	Shared      bool   `json:"shared"`
+	AuthorEmail string `json:"author_email"`
+	Mine        bool   `json:"mine"`
+	UpdatedAt   string `json:"updated_at"`
 }
 
 func nonNil(s []int16) []int16 {
@@ -632,6 +643,18 @@ func (s *Server) giftsFor(ctx context.Context, v viewer, birthdayID int64) ([]gi
 	return out, nil
 }
 
+func (s *Server) notesFor(ctx context.Context, v viewer, birthdayID int64) ([]noteJSON, error) {
+	rows, err := s.Store.ListViewerNotes(ctx, db.ListViewerNotesParams{ViewerID: v.user.ID, BirthdayID: birthdayID, ViewerEmail: v.email})
+	if err != nil {
+		return nil, err
+	}
+	out := make([]noteJSON, 0, len(rows))
+	for _, n := range rows {
+		out = append(out, noteJSON{Text: n.Text, Shared: n.Shared, AuthorEmail: n.AuthorEmail, Mine: n.Mine, UpdatedAt: n.UpdatedAt.Time.UTC().Format(time.RFC3339)})
+	}
+	return out, nil
+}
+
 func (s *Server) handleGetBirthday(w http.ResponseWriter, r *http.Request) {
 	v, ok := s.ensureUser(w, r)
 	if !ok {
@@ -658,12 +681,26 @@ func (s *Server) handleGetBirthday(w http.ResponseWriter, r *http.Request) {
 		}
 		resp["shares"] = shares
 	}
-	gifts, err := s.giftsFor(r.Context(), v, id)
-	if err != nil {
-		s.internal(w, r, "list gifts", err)
-		return
+	// Hidden sections keep their data: Gift ideas off gives gifts: [] (the deployed web needs the array), Notes off
+	// omits the notes key. The flags come from the viewer row, not a second query.
+	gifts := []giftJSON{}
+	if b.Kind.GiftIdeas {
+		var err error
+		gifts, err = s.giftsFor(r.Context(), v, id)
+		if err != nil {
+			s.internal(w, r, "list gifts", err)
+			return
+		}
 	}
 	resp["gifts"] = gifts
+	if b.Kind.Notes {
+		notes, err := s.notesFor(r.Context(), v, id)
+		if err != nil {
+			s.internal(w, r, "list notes", err)
+			return
+		}
+		resp["notes"] = notes
+	}
 	writeJSON(w, http.StatusOK, resp)
 }
 
@@ -797,6 +834,9 @@ func (s *Server) handleDeleteBirthday(w http.ResponseWriter, r *http.Request) {
 			return err
 		}
 		if err := q.DeleteOwnGifts(ctx, db.DeleteOwnGiftsParams{BirthdayID: id, ViewerID: v.user.ID}); err != nil {
+			return err
+		}
+		if err := q.DeleteOwnNotes(ctx, db.DeleteOwnNotesParams{BirthdayID: id, ViewerID: v.user.ID}); err != nil {
 			return err
 		}
 		return deleteRecipientRouting(ctx, q, id, v.email)
@@ -990,6 +1030,9 @@ func (s *Server) handleDeleteShare(w http.ResponseWriter, r *http.Request) {
 		if err := q.DeleteSharedPersonGifts(ctx, db.DeleteSharedPersonGiftsParams{BirthdayID: id, OwnerID: v.user.ID, Email: email}); err != nil {
 			return err
 		}
+		if err := q.DeleteSharedPersonNotes(ctx, db.DeleteSharedPersonNotesParams{BirthdayID: id, OwnerID: v.user.ID, Email: email}); err != nil {
+			return err
+		}
 		return deleteRecipientRouting(ctx, q, id, email)
 	})
 	if err != nil {
@@ -1071,6 +1114,126 @@ func (s *Server) handlePostGift(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusConflict, "too_many_gifts")
 	default:
 		writeJSON(w, http.StatusCreated, out)
+	}
+}
+
+// handlePutNote creates or replaces the viewer's one note on a date they can see. The Notes toggle is never consulted:
+// a hidden section still accepts writes.
+func (s *Server) handlePutNote(w http.ResponseWriter, r *http.Request) {
+	v, ok := s.ensureUser(w, r)
+	if !ok {
+		return
+	}
+	id, ok := pathID(r)
+	if !ok {
+		writeError(w, http.StatusNotFound, "not_found")
+		return
+	}
+	if _, ok := s.viewerBirthday(w, r, v, id); !ok {
+		return
+	}
+	raw, tooLarge := readBody(r)
+	if tooLarge {
+		writeError(w, http.StatusRequestEntityTooLarge, "too_large")
+		return
+	}
+	var body struct {
+		Text   *string `json:"text"`
+		Shared *bool   `json:"shared"`
+	}
+	if err := json.Unmarshal(raw, &body); err != nil {
+		code := "invalid_text"
+		var te *json.UnmarshalTypeError
+		if errors.As(err, &te) && te.Field == "shared" {
+			code = "invalid_shared"
+		}
+		writeError(w, http.StatusBadRequest, code)
+		return
+	}
+	if body.Text == nil {
+		writeError(w, http.StatusBadRequest, "invalid_text")
+		return
+	}
+	text := strings.TrimSpace(*body.Text)
+	if n := utf8.RuneCountInString(text); n < 1 || n > maxNoteLen || strings.ContainsRune(text, 0) {
+		writeError(w, http.StatusBadRequest, "invalid_text")
+		return
+	}
+	var shared pgtype.Bool
+	if body.Shared != nil {
+		shared = pgtype.Bool{Bool: *body.Shared, Valid: true}
+	}
+	var out noteJSON
+	gone := false
+	err := s.Tx.InTx(r.Context(), func(q db.Querier) error {
+		// Lock order birthday -> user, as for gifts: the birthday lock waits for a concurrent unshare.
+		if _, err := q.LockBirthdayShared(r.Context(), id); err != nil {
+			if errors.Is(err, pgx.ErrNoRows) {
+				gone = true
+				return nil
+			}
+			return err
+		}
+		if _, err := q.LockUser(r.Context(), v.user.ID); err != nil {
+			return err
+		}
+		row, err := q.UpsertViewerNote(r.Context(), db.UpsertViewerNoteParams{ViewerID: v.user.ID, Text: text,
+			Shared: shared, BirthdayID: id, ViewerEmail: v.email})
+		if errors.Is(err, pgx.ErrNoRows) {
+			gone = true // access lost (unshared) while this request waited
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		out = noteJSON{Text: row.Text, Shared: row.Shared, AuthorEmail: v.email, Mine: true, UpdatedAt: row.UpdatedAt.Time.UTC().Format(time.RFC3339)}
+		return nil
+	})
+	switch {
+	case err != nil:
+		s.internal(w, r, "put note", err)
+	case gone:
+		writeError(w, http.StatusNotFound, "not_found")
+	default:
+		writeJSON(w, http.StatusOK, out)
+	}
+}
+
+// handleDeleteNote removes the viewer's own note; with no note it is a 204 no-op.
+func (s *Server) handleDeleteNote(w http.ResponseWriter, r *http.Request) {
+	v, ok := s.ensureUser(w, r)
+	if !ok {
+		return
+	}
+	id, ok := pathID(r)
+	if !ok {
+		writeError(w, http.StatusNotFound, "not_found")
+		return
+	}
+	if _, ok := s.viewerBirthday(w, r, v, id); !ok {
+		return
+	}
+	gone := false
+	err := s.Tx.InTx(r.Context(), func(q db.Querier) error {
+		if _, err := q.LockBirthdayShared(r.Context(), id); err != nil {
+			if errors.Is(err, pgx.ErrNoRows) {
+				gone = true
+				return nil
+			}
+			return err
+		}
+		if _, err := q.LockUser(r.Context(), v.user.ID); err != nil {
+			return err
+		}
+		return q.DeleteOwnNote(r.Context(), db.DeleteOwnNoteParams{BirthdayID: id, ViewerID: v.user.ID})
+	})
+	switch {
+	case err != nil:
+		s.internal(w, r, "delete note", err)
+	case gone:
+		writeError(w, http.StatusNotFound, "not_found")
+	default:
+		w.WriteHeader(http.StatusNoContent)
 	}
 }
 

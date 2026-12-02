@@ -364,6 +364,7 @@ func (s *fakeStore) DeleteOwnedBirthday(_ context.Context, a db.DeleteOwnedBirth
 	s.shares = slices.DeleteFunc(s.shares, func(x fShare) bool { return x.BirthdayID == b.ID })
 	s.reminders = slices.DeleteFunc(s.reminders, func(x fReminder) bool { return x.BirthdayID == b.ID })
 	s.gifts = slices.DeleteFunc(s.gifts, func(x fGift) bool { return x.BirthdayID == b.ID })
+	s.notes = slices.DeleteFunc(s.notes, func(x fNote) bool { return x.BirthdayID == b.ID })
 	s.overrides = slices.DeleteFunc(s.overrides, func(x fOverride) bool { return x.BirthdayID == b.ID })
 	s.dateRoutes = slices.DeleteFunc(s.dateRoutes, func(x fDateRoute) bool { return x.BirthdayID == b.ID })
 	return 1, nil

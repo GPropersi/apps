@@ -128,6 +128,7 @@ var realWrites = []struct {
 	{"PUT", "/api/birthdays/1/reminders"}, {"POST", "/api/birthdays/1/shares"}, {"DELETE", "/api/birthdays/1/shares"},
 	{"PUT", "/api/birthdays/1/kind"}, {"DELETE", "/api/birthdays/1/kind"},
 	{"POST", "/api/birthdays/1/gifts"}, {"PATCH", "/api/gifts/1"}, {"DELETE", "/api/gifts/1"},
+	{"PUT", "/api/birthdays/1/note"}, {"DELETE", "/api/birthdays/1/note"},
 	{"POST", "/api/notify/ntfy"}, {"POST", "/api/notify/ntfy/reset"}, {"POST", "/api/notify/destinations"},
 	{"POST", "/api/notify/destinations/1/check"}, {"DELETE", "/api/notify/destinations/1"},
 	{"POST", "/api/notify/ntfy/test"}, {"POST", "/api/notify/destinations/1/test"},
@@ -329,6 +330,7 @@ func TestStrangerGets404OnEveryPerIDRoute(t *testing.T) {
 		{"PUT", id + "/reminders", `{"offsets":[1]}`}, {"POST", id + "/shares", `{"email":"x@example.test"}`},
 		{"DELETE", id + "/shares", `{"email":"x@example.test"}`}, {"POST", id + "/gifts", `{"text":"hi"}`},
 		{"PATCH", fmt.Sprintf("/api/gifts/%d", g.ID), `{"shared":false}`}, {"DELETE", fmt.Sprintf("/api/gifts/%d", g.ID), `{}`},
+		{"PUT", id + "/note", `{"text":"hi"}`}, {"DELETE", id + "/note", `{}`},
 		{"GET", "/api/birthdays/999", ""}, {"GET", "/api/birthdays/abc", ""}, {"PATCH", "/api/gifts/999", `{"shared":true}`},
 	} {
 		rec := hn.as(carol, rt.method, rt.path, rt.body)

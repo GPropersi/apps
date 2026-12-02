@@ -114,6 +114,27 @@ Every date has a kind (Birthday, Anniversary or a custom one). Naming: the route
   "Nth <Kind name>" for any other kind. One-offs and year-less dates carry no count, and a one-off reminds only until
   its day passes.
 
+## Date notes and hidden sections
+
+Each viewer of a date keeps one note on it (table `date_notes`, one row per date and author), private or shared with
+the date's other viewers (the same visibility rule as gift ideas; the owner is not special).
+
+- `PUT /api/birthdays/{id}/note` with `{"text": string, "shared"?: bool}` creates or replaces the caller's note and
+  answers `200` with `{"text", "shared", "author_email", "mine", "updated_at"}` (`updated_at` is RFC 3339). `shared`
+  absent or `null` keeps the stored value (false on create). The text is trimmed and limited to 1000 characters
+  (runes); a blank note, a NUL character, a missing or non-string `text` or a non-JSON body is `400 invalid_text`, and a
+  non-boolean `shared` is `400 invalid_shared` (when both are mistyped, the first in document order wins). A date the
+  caller cannot view (or that was unshared while the request waited) is `404 not_found`; an oversized body is `413`.
+- `DELETE /api/birthdays/{id}/note` removes the caller's own note and answers `204`, also when there is none; a date
+  the caller cannot view is `404 not_found`.
+- The detail `GET /api/birthdays/{id}` answers `{birthday, shares?, gifts, notes?}`. `notes` holds the caller's own note
+  first, then other authors' shared notes ordered by author email. The sections follow the viewer's own effective
+  toggles for the date's viewer-effective kind: when Gift ideas is off, `gifts` is `[]` (never absent, so the deployed
+  web keeps working); when Notes is off the `notes` key is omitted. Hiding a section never deletes its data, and writes
+  to a hidden section are still accepted. The list endpoint carries no gifts or notes.
+- A recipient's note is deleted when they lose access (unshare, or removing the date from their list), in the same
+  transaction as their gift ideas; deleting a date or a user cascades.
+
 ## One-off dates
 
 Every date has a `yearly` flag (migration `00005_one_off_dates.sql`, default true, so existing dates stay yearly). A

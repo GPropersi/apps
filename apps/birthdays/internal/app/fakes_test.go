@@ -38,12 +38,14 @@ type fakeStore struct {
 	jobRuns              map[string]string
 	failJob              error // InsertJobRun returns this when set
 	failSharedGifts      error // DeleteSharedPersonGifts and DeleteOwnGifts return this when set (a mid-transaction failure)
+	failSharedNotes      error // DeleteSharedPersonNotes and DeleteOwnNotes return this when set (a mid-transaction failure)
 	nextID               int64 // shared id counter for birthdays and gifts
 	birthdays            []fBirthday
 	forceOneOffViolation bool // InsertBirthday / UpdateOwnedBirthday fail as the CHECK would after a concurrent flag flip
 	shares               []fShare
 	reminders            []fReminder
 	gifts                []fGift
+	notes                []fNote
 	dests                []fDest
 	remSent              []fSent
 	failRemSent          error     // InsertReminderSent returns this when set (a failed record after a successful send)
@@ -126,7 +128,8 @@ func (s *fakeStore) InsertJobRun(_ context.Context, arg db.InsertJobRunParams) (
 func (s *fakeStore) InTx(_ context.Context, fn func(db.Querier) error) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	cp := &fakeStore{users: map[string]db.User{}, jobRuns: map[string]string{}, failJob: s.failJob, failSharedGifts: s.failSharedGifts, nextID: s.nextID,
+	cp := &fakeStore{users: map[string]db.User{}, jobRuns: map[string]string{}, failJob: s.failJob, failSharedGifts: s.failSharedGifts, failSharedNotes: s.failSharedNotes, nextID: s.nextID,
+		notes:     slices.Clone(s.notes),
 		birthdays: slices.Clone(s.birthdays), shares: slices.Clone(s.shares), reminders: slices.Clone(s.reminders),
 		gifts: slices.Clone(s.gifts), dests: slices.Clone(s.dests), failSetNtfy: s.failSetNtfy, failInsertDest: s.failInsertDest,
 		failStaleDest: s.failStaleDest, failDeleteDest: s.failDeleteDest, deleteReportsZero: s.deleteReportsZero,
@@ -161,6 +164,7 @@ func (s *fakeStore) InTx(_ context.Context, fn func(db.Querier) error) error {
 	s.users, s.jobRuns, s.nextID = cp.users, cp.jobRuns, cp.nextID
 	s.birthdays, s.shares, s.reminders, s.gifts, s.dests = cp.birthdays, cp.shares, cp.reminders, cp.gifts, cp.dests
 	s.remSent = cp.remSent
+	s.notes = cp.notes
 	s.kinds, s.nextKindID = cp.kinds, cp.nextKindID
 	s.overrides, s.kindRoutes, s.dateRoutes = cp.overrides, cp.kindRoutes, cp.dateRoutes
 	s.kindSettings = cp.kindSettings

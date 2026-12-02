@@ -199,6 +199,36 @@ func (q *Queries) DeleteOwnGifts(ctx context.Context, arg DeleteOwnGiftsParams) 
 	return err
 }
 
+const deleteOwnNote = `-- name: DeleteOwnNote :exec
+DELETE FROM date_notes
+WHERE birthday_id = $1 AND author_id = $2
+`
+
+type DeleteOwnNoteParams struct {
+	BirthdayID int64
+	ViewerID   int64
+}
+
+func (q *Queries) DeleteOwnNote(ctx context.Context, arg DeleteOwnNoteParams) error {
+	_, err := q.db.Exec(ctx, deleteOwnNote, arg.BirthdayID, arg.ViewerID)
+	return err
+}
+
+const deleteOwnNotes = `-- name: DeleteOwnNotes :exec
+DELETE FROM date_notes
+WHERE birthday_id = $1 AND author_id = $2
+`
+
+type DeleteOwnNotesParams struct {
+	BirthdayID int64
+	ViewerID   int64
+}
+
+func (q *Queries) DeleteOwnNotes(ctx context.Context, arg DeleteOwnNotesParams) error {
+	_, err := q.db.Exec(ctx, deleteOwnNotes, arg.BirthdayID, arg.ViewerID)
+	return err
+}
+
 const deleteOwnReminders = `-- name: DeleteOwnReminders :exec
 DELETE FROM reminder_settings
 WHERE birthday_id = $1 AND user_id = $2
@@ -337,6 +367,24 @@ type DeleteSharedPersonGiftsParams struct {
 
 func (q *Queries) DeleteSharedPersonGifts(ctx context.Context, arg DeleteSharedPersonGiftsParams) error {
 	_, err := q.db.Exec(ctx, deleteSharedPersonGifts, arg.BirthdayID, arg.OwnerID, arg.Email)
+	return err
+}
+
+const deleteSharedPersonNotes = `-- name: DeleteSharedPersonNotes :exec
+DELETE FROM date_notes n
+USING birthdays b, users u
+WHERE n.birthday_id = b.id AND b.id = $1 AND b.owner_id = $2
+  AND n.author_id = u.id AND u.email = $3
+`
+
+type DeleteSharedPersonNotesParams struct {
+	BirthdayID int64
+	OwnerID    int64
+	Email      string
+}
+
+func (q *Queries) DeleteSharedPersonNotes(ctx context.Context, arg DeleteSharedPersonNotesParams) error {
+	_, err := q.db.Exec(ctx, deleteSharedPersonNotes, arg.BirthdayID, arg.OwnerID, arg.Email)
 	return err
 }
 
@@ -1481,6 +1529,60 @@ func (q *Queries) ListViewerGifts(ctx context.Context, arg ListViewerGiftsParams
 	return items, nil
 }
 
+const listViewerNotes = `-- name: ListViewerNotes :many
+SELECT n.text, n.shared, a.email AS author_email, (n.author_id = $1)::boolean AS mine, n.updated_at
+FROM date_notes n
+JOIN users a ON a.id = n.author_id
+JOIN birthdays b ON b.id = n.birthday_id
+WHERE b.id = $2
+  AND (b.owner_id = $1
+       OR EXISTS (SELECT 1 FROM birthday_shares s WHERE s.birthday_id = b.id AND s.email = $3))
+  AND (n.author_id = $1 OR n.shared)
+ORDER BY (n.author_id = $1) DESC, a.email
+`
+
+type ListViewerNotesParams struct {
+	ViewerID    int64
+	BirthdayID  int64
+	ViewerEmail string
+}
+
+type ListViewerNotesRow struct {
+	Text        string
+	Shared      bool
+	AuthorEmail string
+	Mine        bool
+	UpdatedAt   pgtype.Timestamptz
+}
+
+// The viewer's own note first, then the shared notes of other people ordered by author email, on a birthday the viewer
+// can see.
+func (q *Queries) ListViewerNotes(ctx context.Context, arg ListViewerNotesParams) ([]ListViewerNotesRow, error) {
+	rows, err := q.db.Query(ctx, listViewerNotes, arg.ViewerID, arg.BirthdayID, arg.ViewerEmail)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListViewerNotesRow
+	for rows.Next() {
+		var i ListViewerNotesRow
+		if err := rows.Scan(
+			&i.Text,
+			&i.Shared,
+			&i.AuthorEmail,
+			&i.Mine,
+			&i.UpdatedAt,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const lockBirthdayShared = `-- name: LockBirthdayShared :one
 SELECT id FROM birthdays WHERE id = $1 FOR SHARE
 `
@@ -1969,6 +2071,52 @@ func (q *Queries) UpsertUser(ctx context.Context, email string) (User, error) {
 		&i.ColorScheme,
 		&i.CreatedAt,
 	)
+	return i, err
+}
+
+const upsertViewerNote = `-- name: UpsertViewerNote :one
+
+WITH ins AS (
+  INSERT INTO date_notes (birthday_id, author_id, text, shared)
+  SELECT b.id, $1::bigint, $2::varchar, COALESCE($3::boolean, false)
+  FROM birthdays b
+  WHERE b.id = $4
+    AND (b.owner_id = $1
+         OR EXISTS (SELECT 1 FROM birthday_shares s WHERE s.birthday_id = b.id AND s.email = $5))
+  ON CONFLICT (birthday_id, author_id) DO UPDATE
+  SET text = EXCLUDED.text, shared = COALESCE($3::boolean, date_notes.shared), updated_at = now()
+  RETURNING text, shared, updated_at
+)
+SELECT text, shared, updated_at FROM ins
+`
+
+type UpsertViewerNoteParams struct {
+	ViewerID    int64
+	Text        string
+	Shared      pgtype.Bool
+	BirthdayID  int64
+	ViewerEmail string
+}
+
+type UpsertViewerNoteRow struct {
+	Text      string
+	Shared    bool
+	UpdatedAt pgtype.Timestamptz
+}
+
+// ---------------------------------------------------------------- date notes (viewer-scoped, one per date and author)
+// Creates or replaces the viewer's one note on a birthday the viewer can see. A NULL shared keeps the stored value
+// (false on create). The Notes toggle is never consulted here.
+func (q *Queries) UpsertViewerNote(ctx context.Context, arg UpsertViewerNoteParams) (UpsertViewerNoteRow, error) {
+	row := q.db.QueryRow(ctx, upsertViewerNote,
+		arg.ViewerID,
+		arg.Text,
+		arg.Shared,
+		arg.BirthdayID,
+		arg.ViewerEmail,
+	)
+	var i UpsertViewerNoteRow
+	err := row.Scan(&i.Text, &i.Shared, &i.UpdatedAt)
 	return i, err
 }
 

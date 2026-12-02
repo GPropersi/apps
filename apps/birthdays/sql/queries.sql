@@ -246,6 +246,51 @@ RETURNING id, text, shared;
 -- name: DeleteOwnGift :execrows
 DELETE FROM gift_ideas WHERE id = sqlc.arg(gift_id) AND author_id = sqlc.arg(author_id);
 
+-- ---------------------------------------------------------------- date notes (viewer-scoped, one per date and author)
+
+-- name: UpsertViewerNote :one
+-- Creates or replaces the viewer's one note on a birthday the viewer can see. A NULL shared keeps the stored value
+-- (false on create). The Notes toggle is never consulted here.
+WITH ins AS (
+  INSERT INTO date_notes (birthday_id, author_id, text, shared)
+  SELECT b.id, sqlc.arg(viewer_id)::bigint, sqlc.arg(text)::varchar, COALESCE(sqlc.narg(shared)::boolean, false)
+  FROM birthdays b
+  WHERE b.id = sqlc.arg(birthday_id)
+    AND (b.owner_id = sqlc.arg(viewer_id)
+         OR EXISTS (SELECT 1 FROM birthday_shares s WHERE s.birthday_id = b.id AND s.email = sqlc.arg(viewer_email)))
+  ON CONFLICT (birthday_id, author_id) DO UPDATE
+  SET text = EXCLUDED.text, shared = COALESCE(sqlc.narg(shared)::boolean, date_notes.shared), updated_at = now()
+  RETURNING text, shared, updated_at
+)
+SELECT text, shared, updated_at FROM ins;
+
+-- name: ListViewerNotes :many
+-- The viewer's own note first, then the shared notes of other people ordered by author email, on a birthday the viewer
+-- can see.
+SELECT n.text, n.shared, a.email AS author_email, (n.author_id = sqlc.arg(viewer_id))::boolean AS mine, n.updated_at
+FROM date_notes n
+JOIN users a ON a.id = n.author_id
+JOIN birthdays b ON b.id = n.birthday_id
+WHERE b.id = sqlc.arg(birthday_id)
+  AND (b.owner_id = sqlc.arg(viewer_id)
+       OR EXISTS (SELECT 1 FROM birthday_shares s WHERE s.birthday_id = b.id AND s.email = sqlc.arg(viewer_email)))
+  AND (n.author_id = sqlc.arg(viewer_id) OR n.shared)
+ORDER BY (n.author_id = sqlc.arg(viewer_id)) DESC, a.email;
+
+-- name: DeleteOwnNote :exec
+DELETE FROM date_notes
+WHERE birthday_id = sqlc.arg(birthday_id) AND author_id = sqlc.arg(viewer_id);
+
+-- name: DeleteSharedPersonNotes :exec
+DELETE FROM date_notes n
+USING birthdays b, users u
+WHERE n.birthday_id = b.id AND b.id = sqlc.arg(birthday_id) AND b.owner_id = sqlc.arg(owner_id)
+  AND n.author_id = u.id AND u.email = sqlc.arg(email);
+
+-- name: DeleteOwnNotes :exec
+DELETE FROM date_notes
+WHERE birthday_id = sqlc.arg(birthday_id) AND author_id = sqlc.arg(viewer_id);
+
 -- ---------------------------------------------------------------- notification destinations (owner-scoped)
 
 -- name: ListDestinations :many

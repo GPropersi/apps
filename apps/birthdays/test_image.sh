@@ -841,6 +841,39 @@ seed5
 dml "$(gen_query deleteViewerReminder 201 "$f5" "'$fe'")"
 expect_eq "turning reminders off deletes only the viewer's own row" "$(state5)" "1,0,2,1,2"
 
+# Date notes: one per (birthday, author), the gift visibility rule, upsert semantics and the cleanup statements.
+notes_for() {
+  local out
+  out="$(db -c "$(gen_query listViewerNotes "$1" 201 "'$2'") " < /dev/null)"
+  if grep -q '^ERROR' <<< "$out"; then echo "SQL-ERROR: $out"; return; fi
+  cut -d '|' -f 1 <<< "$out" | paste -sd ',' -
+}
+seed5
+dml "$(gen_query upsertViewerNote "$x5" "'sneaky'" NULL 201 "'s5stranger@example.test'")"
+expect_eq "a stranger's note upsert inserts nothing" "$(dbq "SELECT count(*) FROM date_notes")" "0"
+dml "$(gen_query upsertViewerNote "$o5" "'o-note'" NULL 201 "'s5owner@example.test'")"
+dml "$(gen_query upsertViewerNote "$f5" "'f-note'" true 201 "'$fe'")"
+expect_eq "note visibility: the owner sees their own and the recipient's shared note" "$(notes_for "$o5" s5owner@example.test)" "o-note,f-note"
+expect_eq "note visibility: the recipient sees their own, not the owner's private note" "$(notes_for "$f5" "$fe")" "f-note"
+expect_eq "note visibility: a stranger sees none" "$(notes_for "$x5" s5stranger@example.test)" ""
+dml "$(gen_query upsertViewerNote "$o5" "'o-note2'" true 201 "'s5owner@example.test'")"
+dml "$(gen_query upsertViewerNote "$o5" "'o-note3'" NULL 201 "'s5owner@example.test'")"
+expect_eq "a second upsert replaces the text, keeps shared when NULL, and never adds a row" \
+  "$(dbq "SELECT count(*) || ',' || bool_and(shared)::text FROM date_notes WHERE author_id = $o5")" "1,true"
+rejects "a blank note" date_notes_text_check "$(gen_query upsertViewerNote "$o5" "'   '" NULL 201 "'s5owner@example.test'")"
+dml "$(gen_query deleteSharedPersonNotes 201 "$x5" "'$fe'")"
+expect_eq "a stranger's note clear changes nothing" "$(dbq "SELECT count(*) FROM date_notes")" "2"
+dml "$(gen_query deleteSharedPersonNotes 201 "$o5" "'$fe'")"
+expect_eq "unshare clears only the ex-recipient's note" "$(dbq "SELECT count(*) || ',' || bool_and(author_id = $o5::bigint)::text FROM date_notes")" "1,true"
+dml "$(gen_query upsertViewerNote "$f5" "'f-note'" false 201 "'$fe'")"
+dml "$(gen_query deleteOwnNotes 201 "$f5")"
+expect_eq "self-remove clears only the caller's note" "$(dbq "SELECT count(*) FROM date_notes")" "1"
+dml "$(gen_query deleteOwnNote 201 "$o5")"
+expect_eq "DeleteOwnNote removes the author's note" "$(dbq "SELECT count(*) FROM date_notes")" "0"
+dml "$(gen_query upsertViewerNote "$o5" "'cascade'" NULL 201 "'s5owner@example.test'")"
+seed5 # re-seeding deletes birthday 201, which cascades to its notes
+expect_eq "a birthday delete cascades to its notes" "$(dbq "SELECT count(*) FROM date_notes")" "0"
+
 # Settings: a one-column UPDATE leaves the other columns unchanged; the enum CHECKs reject bad values.
 settings_row() { dbq "SELECT auto_remind::text || '|' || default_offsets::text || '|' || start_tab || '|' || list_view || '|' || calendar_zoom || '|' || color_scheme FROM users WHERE id = $o5"; }
 expect_eq "the settings defaults" "$(settings_row)" "false|{14,7,1}|auto|upcoming|month|confetti"
