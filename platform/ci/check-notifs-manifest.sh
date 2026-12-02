@@ -1,12 +1,12 @@
 #!/usr/bin/env bash
 # check-notifs-manifest.sh <manifest.json> -- structural check of the platform notifs manifest (platform/notifs/manifest.json).
-# The manifest is applied by the 4irl-notifs hub action; this repo is public, so it may hold only {"env": "NAME"} references where
-# a secret belongs, never a value. Checks: valid JSON; app_id apps_platform; one discord destination apps_platform_discord whose
-# secrets are env references only; routes status, jobs and backup, each to that destination; heartbeat backup (period 24h, grace
-# at least 1h, destination apps_platform_discord); no URL ("://") anywhere in the file. Prints one `FAIL <reason>` line per
-# problem (never the offending value) and exits 1; prints `notifs-manifest: OK` and exits 0 otherwise.
-# SC2016: the jq filters are single-quoted on purpose ($refs is a jq variable, not a shell one).
-# shellcheck disable=SC2016
+# The manifest is applied by the 4irl-notifs hub action; this repo is public, so the manifest holds no secret at all (the hub holds
+# the webhook URL). The one destination is the hub's runtime form: declared by name, type and kind with no secret, so
+# the hub creates it waiting for a URL and the operator fills the URL in the hub admin UI. Checks: valid JSON; app_id apps_platform;
+# one discord destination apps_platform_discord of kind health, registered runtime, with no keys beyond those four (so no secrets,
+# config or enabled); routes status, jobs and backup, each to that destination; heartbeat backup (period 24h, grace at least 1h,
+# destination apps_platform_discord); no URL ("://") anywhere in the file. Prints one `FAIL <reason>` line per problem (never the
+# offending value) and exits 1; prints `notifs-manifest: OK` and exits 0 otherwise.
 set -euo pipefail
 
 [ $# -eq 1 ] || { echo "usage: check-notifs-manifest.sh <manifest.json>" >&2; exit 2; }
@@ -22,10 +22,9 @@ check() { [ "$(jq -r "$2" "$file" 2> /dev/null || echo false)" = "true" ] || fai
 check "app_id must be apps_platform" '.app_id == "apps_platform"'
 check "exactly one destination apps_platform_discord of type discord" \
   '(.destinations | length) == 1 and .destinations[0].name == "apps_platform_discord" and .destinations[0].type == "discord"'
-# Every value in every destination secrets map must be an object whose only key is a well-formed env var name.
-check "destination secrets must be {env: NAME} references only (no literal value)" \
-  '[.destinations[]? | .secrets // {} | to_entries[] | .value] as $refs
-   | ($refs | length) >= 1 and all($refs[]; type == "object" and (keys == ["env"]) and (.env | type == "string" and test("^[A-Z][A-Z0-9_]*$")))'
+# The runtime form holds no secret at all: the URL lives only in the hub, filled by the operator.
+check "destination must be the runtime form: kind health, registered runtime, no secrets, config or enabled" \
+  '.destinations[0] | (keys | sort) == ["kind","name","registered","type"] and .kind == "health" and .registered == "runtime"'
 check "routes must be exactly status, jobs and backup, each to apps_platform_discord only" \
   '([.routes[]?.channel] | sort) == ["backup","jobs","status"] and all(.routes[]?; .destinations == ["apps_platform_discord"])'
 check "heartbeat backup must have period 24h, grace of at least 1h and destination apps_platform_discord" \

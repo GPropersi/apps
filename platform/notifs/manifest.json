@@ -4,9 +4,8 @@
     {
       "name": "apps_platform_discord",
       "type": "discord",
-      "secrets": {
-        "webhook_url": { "env": "PLATFORM_DISCORD_WEBHOOK" }
-      }
+      "kind": "health",
+      "registered": "runtime"
     }
   ],
   "routes": [

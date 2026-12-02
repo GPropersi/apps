@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# Tests for check-notifs-manifest.sh: the real platform/notifs/manifest.json passes; each mutated copy (a *.invalid URL literal where an
-# {env: NAME} reference belongs, wrong heartbeat period or grace, wrong route set, wrong destination) is rejected, naming the rule.
+# Tests for check-notifs-manifest.sh: the real platform/notifs/manifest.json passes; each mutated copy (a secret, config or URL literal on the
+# runtime-form destination, wrong heartbeat period or grace, wrong route set, wrong destination) is rejected, naming the rule.
 # SC1091: sourced by relative path. SC2154: rc and out are set by run_cmd from lib.sh.
 # shellcheck disable=SC1091,SC2154
 set -uo pipefail
@@ -23,29 +23,63 @@ mutate() {
   printf '%s' "$T_TMP/$1.json"
 }
 
-# The falsifiable case: a *.invalid placeholder URL literal in the secret position must be rejected, and never echoed.
-bad="$(mutate literal-url '.destinations[0].secrets.webhook_url = "https://hooks.example.invalid/placeholder"')"
+# The runtime form carries no secret: a secrets, config or URL literal on the destination must be rejected, and never echoed.
+bad="$(mutate literal-url '.destinations[0].secrets = {"webhook_url": "https://hooks.example.invalid/placeholder"}')"
 run_cmd "$checker" "$bad"
-expect_rc "URL literal in a secret position is rejected" 1
-expect_out_has "URL literal: names the secret rule" "env: NAME} references only"
+expect_rc "a URL literal in a secrets map is rejected" 1
+expect_out_has "URL literal: names the runtime-form rule" "destination must be the runtime form"
 expect_out_has "URL literal: names the URL rule" "no string anywhere may contain a URL"
 expect_out_lacks "URL literal: the value is never printed" "example.invalid"
 
-bad="$(mutate literal-token '.destinations[0].secrets.webhook_url = "not-an-env-reference"')"
+bad="$(mutate env-secret '.destinations[0].secrets = {"webhook_url": {"env": "PLATFORM_DISCORD_WEBHOOK"}}')"
 run_cmd "$checker" "$bad"
-expect_rc "non-URL literal in a secret position is rejected" 1
+expect_rc "an env secret reference is rejected (the hub holds the URL)" 1
+expect_out_has "env secret: names the runtime-form rule" "destination must be the runtime form"
 
-bad="$(mutate lower-env '.destinations[0].secrets.webhook_url = {"env": "lower_case"}')"
+bad="$(mutate extra-config '.destinations[0].config = {}')"
 run_cmd "$checker" "$bad"
-expect_rc "malformed env var name is rejected" 1
+expect_rc "a config key is rejected" 1
+expect_out_has "config: names the runtime-form rule" "destination must be the runtime form"
 
-bad="$(mutate extra-key '.destinations[0].secrets.webhook_url = {"env": "X_Y", "value": "v"}')"
+bad="$(mutate extra-enabled '.destinations[0].enabled = true')"
 run_cmd "$checker" "$bad"
-expect_rc "env reference with an extra key is rejected" 1
+expect_rc "an enabled key is rejected" 1
+expect_out_has "enabled: names the runtime-form rule" "destination must be the runtime form"
 
-bad="$(mutate no-secret 'del(.destinations[0].secrets)')"
+bad="$(mutate kind-business '.destinations[0].kind = "business"')"
 run_cmd "$checker" "$bad"
-expect_rc "destination with no secret reference is rejected" 1
+expect_rc "kind business is rejected (health: only the operator fills the URL)" 1
+expect_out_has "kind business: names the runtime-form rule" "destination must be the runtime form"
+
+bad="$(mutate kind-other '.destinations[0].kind = "other"')"
+run_cmd "$checker" "$bad"
+expect_rc "a kind outside health is rejected" 1
+
+bad="$(mutate kind-number '.destinations[0].kind = 1')"
+run_cmd "$checker" "$bad"
+expect_rc "a non-string kind is rejected" 1
+
+bad="$(mutate no-kind 'del(.destinations[0].kind)')"
+run_cmd "$checker" "$bad"
+expect_rc "a missing kind is rejected" 1
+
+bad="$(mutate no-registered 'del(.destinations[0].registered)')"
+run_cmd "$checker" "$bad"
+expect_rc "a missing registered: runtime is rejected" 1
+
+bad="$(mutate registered-static '.destinations[0].registered = "static"')"
+run_cmd "$checker" "$bad"
+expect_rc "registered other than runtime is rejected" 1
+expect_out_has "registered static: names the runtime-form rule" "destination must be the runtime form"
+
+bad="$(mutate second-destination '.destinations += [{"name": "apps_platform_extra", "type": "discord", "kind": "health", "registered": "runtime"}]')"
+run_cmd "$checker" "$bad"
+expect_rc "a second destination is rejected" 1
+expect_out_has "second destination: names the count rule" "exactly one destination"
+
+bad="$(mutate no-destinations '.destinations = []')"
+run_cmd "$checker" "$bad"
+expect_rc "an empty destination list is rejected (fails closed)" 1
 
 bad="$(mutate period '.heartbeats[0].period = "12h"')"
 run_cmd "$checker" "$bad"
