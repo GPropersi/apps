@@ -54,14 +54,16 @@ func validKindName(name string) (string, bool) {
 
 // kindBody is a validated create / PATCH body. A nil field is absent (or JSON null).
 type kindBody struct {
-	Name *string
-	Tint *int16
+	Name      *string
+	Tint      *int16
+	GiftIdeas *bool
+	Notes     *bool
 }
 
 // parseKindBody decodes and validates the POST and PATCH body; on failure it has written the response. A type error
-// maps per field (name -> invalid_name, tint -> invalid_setting) and the first one in document order wins over any
-// value error; otherwise the name is validated before the tint. requireName makes an absent name invalid_name (create);
-// a body that sets nothing is always invalid_name (so PATCH has no no-op 200).
+// maps per field (name -> invalid_name, tint, gift_ideas and notes -> invalid_setting) and the first one in document
+// order wins over any value error; otherwise the name is validated before the tint. requireName makes an absent name
+// invalid_name (create); a body that sets none of the four fields is always invalid_name (so PATCH has no no-op 200).
 func parseKindBody(w http.ResponseWriter, r *http.Request, requireName bool) (kindBody, bool) {
 	var out kindBody
 	raw, tooLarge := readBody(r)
@@ -70,13 +72,15 @@ func parseKindBody(w http.ResponseWriter, r *http.Request, requireName bool) (ki
 		return out, false
 	}
 	var in struct {
-		Name *string `json:"name"`
-		Tint *int    `json:"tint"`
+		Name      *string `json:"name"`
+		Tint      *int    `json:"tint"`
+		GiftIdeas *bool   `json:"gift_ideas"`
+		Notes     *bool   `json:"notes"`
 	}
 	if err := json.Unmarshal(raw, &in); err != nil {
 		code := "invalid_name"
 		var te *json.UnmarshalTypeError
-		if errors.As(err, &te) && te.Field == "tint" {
+		if errors.As(err, &te) && (te.Field == "tint" || te.Field == "gift_ideas" || te.Field == "notes") {
 			code = "invalid_setting"
 		}
 		writeError(w, http.StatusBadRequest, code)
@@ -101,11 +105,64 @@ func parseKindBody(w http.ResponseWriter, r *http.Request, requireName bool) (ki
 		t := int16(*in.Tint)
 		out.Tint = &t
 	}
-	if out.Name == nil && out.Tint == nil {
+	out.GiftIdeas = in.GiftIdeas
+	out.Notes = in.Notes
+	if out.Name == nil && out.Tint == nil && out.GiftIdeas == nil && out.Notes == nil {
 		writeError(w, http.StatusBadRequest, "invalid_name")
 		return out, false
 	}
 	return out, true
+}
+
+// parseBuiltinKindToggles reads the PATCH body for Birthday or Anniversary, where only the two toggles are editable.
+// Classification, first match wins: too large -> 413; a name or tint key present (even null) -> 403; a malformed,
+// empty or non-object body -> 403; a toggle that is neither a boolean nor null -> 400 invalid_setting; no boolean
+// toggle -> 403; otherwise ok. On failure it has written the response. Unknown keys are ignored.
+func parseBuiltinKindToggles(w http.ResponseWriter, r *http.Request) (giftIdeas, notes pgtype.Bool, ok bool) {
+	raw, tooLarge := readBody(r)
+	if tooLarge {
+		writeError(w, http.StatusRequestEntityTooLarge, "too_large")
+		return giftIdeas, notes, false
+	}
+	var fields map[string]json.RawMessage
+	if err := json.Unmarshal(raw, &fields); err != nil || fields == nil { // a non-object or a JSON null
+		writeError(w, http.StatusForbidden, "builtin_kind_immutable")
+		return giftIdeas, notes, false
+	}
+	if _, has := fields["name"]; has {
+		writeError(w, http.StatusForbidden, "builtin_kind_immutable")
+		return giftIdeas, notes, false
+	}
+	if _, has := fields["tint"]; has {
+		writeError(w, http.StatusForbidden, "builtin_kind_immutable")
+		return giftIdeas, notes, false
+	}
+	toggle := func(key string) (pgtype.Bool, bool) {
+		v, has := fields[key]
+		if !has {
+			return pgtype.Bool{}, true
+		}
+		var b *bool
+		if err := json.Unmarshal(v, &b); err != nil {
+			return pgtype.Bool{}, false
+		}
+		if b == nil {
+			return pgtype.Bool{}, true
+		}
+		return pgtype.Bool{Bool: *b, Valid: true}, true
+	}
+	var gOK, nOK bool
+	giftIdeas, gOK = toggle("gift_ideas")
+	notes, nOK = toggle("notes")
+	if !gOK || !nOK {
+		writeError(w, http.StatusBadRequest, "invalid_setting")
+		return pgtype.Bool{}, pgtype.Bool{}, false
+	}
+	if !giftIdeas.Valid && !notes.Valid {
+		writeError(w, http.StatusForbidden, "builtin_kind_immutable")
+		return pgtype.Bool{}, pgtype.Bool{}, false
+	}
+	return giftIdeas, notes, true
 }
 
 func (s *Server) handleListKinds(w http.ResponseWriter, r *http.Request) {
@@ -152,7 +209,8 @@ func (s *Server) handleCreateKind(w http.ResponseWriter, r *http.Request) {
 			tooMany = true
 			return nil
 		}
-		row, err := q.InsertKind(r.Context(), db.InsertKindParams{UserID: v.user.ID, Name: *b.Name, Tint: tint})
+		row, err := q.InsertKind(r.Context(), db.InsertKindParams{UserID: v.user.ID, Name: *b.Name, Tint: tint,
+			GiftIdeas: boolPtrToPg(b.GiftIdeas), Notes: boolPtrToPg(b.Notes)})
 		if errors.Is(err, pgx.ErrNoRows) {
 			dup = true
 			return nil
@@ -184,15 +242,19 @@ func (s *Server) handlePatchKind(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	if isBuiltInKindID(id) {
+	if id == kindOtherID { // unconditional, before the body is read
 		writeError(w, http.StatusForbidden, "builtin_kind_immutable")
+		return
+	}
+	if isBuiltInKindID(id) {
+		s.patchBuiltinKind(w, r, v, id)
 		return
 	}
 	b, ok := parseKindBody(w, r, false)
 	if !ok {
 		return
 	}
-	p := db.UpdateOwnedKindParams{KindID: id, UserID: v.user.ID}
+	p := db.UpdateOwnedKindParams{KindID: id, UserID: v.user.ID, GiftIdeas: boolPtrToPg(b.GiftIdeas), Notes: boolPtrToPg(b.Notes)}
 	if b.Name != nil {
 		p.Name = pgtype.Text{String: *b.Name, Valid: true}
 	}
@@ -234,6 +296,43 @@ func (s *Server) handlePatchKind(w http.ResponseWriter, r *http.Request) {
 	default:
 		writeJSON(w, http.StatusOK, out)
 	}
+}
+
+// boolPtrToPg maps an optional bool to a nullable one (nil is NULL).
+func boolPtrToPg(b *bool) pgtype.Bool {
+	if b == nil {
+		return pgtype.Bool{}
+	}
+	return pgtype.Bool{Bool: *b, Valid: true}
+}
+
+// patchBuiltinKind upserts the caller's own toggles for Birthday or Anniversary (id is 1 or 2) and answers with the
+// effective kind. Nothing else about a built-in is editable.
+func (s *Server) patchBuiltinKind(w http.ResponseWriter, r *http.Request, v viewer, id int64) {
+	giftIdeas, notes, ok := parseBuiltinKindToggles(w, r)
+	if !ok {
+		return
+	}
+	var out kindJSON
+	err := s.Tx.InTx(r.Context(), func(q db.Querier) error {
+		if _, err := q.LockUser(r.Context(), v.user.ID); err != nil {
+			return err
+		}
+		if err := q.UpsertKindSettings(r.Context(), db.UpsertKindSettingsParams{UserID: v.user.ID, KindID: id, GiftIdeas: giftIdeas, Notes: notes}); err != nil {
+			return err
+		}
+		row, err := q.GetKind(r.Context(), db.GetKindParams{UserID: v.user.ID, KindID: id})
+		if err != nil {
+			return err
+		}
+		out = kindJSON(row)
+		return nil
+	})
+	if err != nil {
+		s.internal(w, r, "update built-in kind settings", err)
+		return
+	}
+	writeJSON(w, http.StatusOK, out)
 }
 
 // parseDeleteKindBody reads the optional {target_kind_id}. An empty or whitespace-only body, {} and a null target all

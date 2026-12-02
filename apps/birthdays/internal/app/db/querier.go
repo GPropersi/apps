@@ -124,6 +124,8 @@ type Querier interface {
 	// Every query is keyed by the caller's users.id. destination_ids are local destinations.id values with no foreign key.
 	UpsertKindOverride(ctx context.Context, arg UpsertKindOverrideParams) error
 	UpsertKindRoute(ctx context.Context, arg UpsertKindRouteParams) error
+	// One person's overrides of a built-in kind (1 or 2). A null toggle leaves that column as it was.
+	UpsertKindSettings(ctx context.Context, arg UpsertKindSettingsParams) error
 	// Access rule, used by every viewer-scoped query: a viewer sees birthday B iff B.owner_id = viewer id, or a
 	// birthday_shares row (B.id, viewer email) exists. No query takes a birthday id without the viewer. The viewer email is
 	// already trimmed and lowercased (ensureUser / EmailOf), so no query lowercases it.

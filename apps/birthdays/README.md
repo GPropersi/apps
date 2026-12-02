@@ -73,13 +73,22 @@ Every date has a kind (Birthday, Anniversary or a custom one). Naming: the route
 - Built-in ids are fixed: Birthday = 1, Anniversary = 2, Other kinds = 3 (Go constants `kindBirthdayID`,
   `kindAnniversaryID`, `kindOtherID`; later features build topics on them). Built-ins cannot be renamed or deleted.
 - The kind object: `{"id", "name", "built_in", "tint", "gift_ideas", "notes", "date_count"}`. `tint` is an integer 0-5
-  (the six avatar tints). The gift and notes toggles are returned read-only for now.
-- Every date response (`GET /api/birthdays`, detail, create, PUT) carries the viewer-effective `kind` object. Create and
-  PUT take an optional `kind_id`.
+  (the six avatar tints). `gift_ideas` and `notes` are the caller's effective Gift ideas and Notes section toggles.
+  A custom kind keeps them on its own row (new kinds default to Gift ideas off, Notes on). Birthday and Anniversary
+  are per person: each person's overrides live in `kind_settings` (migration `00007`) and never change what anyone
+  else sees. Other kinds is fixed with both on.
+- Every date response (`GET /api/birthdays`, detail, create, PUT, re-file) carries the viewer-effective `kind` object,
+  `{"id", "name", "built_in", "tint", "gift_ideas", "notes"}`; the two flags are the viewer's effective toggles for that
+  kind. Create and PUT take an optional `kind_id`.
 - `GET /api/kinds` answers `200 {"kinds": [...]}`.
-- `POST /api/kinds` (`name` 1-50 characters, optional `tint`) answers `201` with the kind. At most 50 custom kinds per
-  person.
-- `PATCH /api/kinds/{id}` takes `name` and/or `tint`; a body that sets neither is `400 invalid_name`.
+- `POST /api/kinds` (`name` 1-50 characters, optional `tint`, `gift_ideas`, `notes`) answers `201` with the kind. At
+  most 50 custom kinds per person.
+- `PATCH /api/kinds/{id}` on a custom kind takes `name`, `tint`, `gift_ideas` and/or `notes` (absent or `null` is no
+  change); a body that sets none of them is `400 invalid_name`, and a non-boolean toggle is `400 invalid_setting`. On
+  Birthday (1) or Anniversary (2) it takes only the two toggles and stores them for the caller: a `name` or `tint`
+  key, a malformed or non-object body, or a body with no boolean toggle is `403 builtin_kind_immutable`, a wrong-typed
+  toggle is `400 invalid_setting` (nothing stored), and an oversized body is `413 too_large`. Other kinds (3) is always
+  `403 builtin_kind_immutable`.
 - `DELETE /api/kinds/{id}` answers `204`. The body `{"target_kind_id": N}` moves that kind's dates to the target
   (Birthday, Anniversary or one of the caller's own custom kinds; never Other kinds or the kind itself). It is required
   only when the kind still has dates; otherwise `400 invalid_kind_target`.

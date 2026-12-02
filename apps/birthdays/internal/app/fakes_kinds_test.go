@@ -7,6 +7,7 @@ import (
 	"strings"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgtype"
 
 	"github.com/gpropersi/apps/apps/birthdays/internal/app/db"
 )
@@ -19,6 +20,58 @@ type fKind struct {
 	Tint       int16
 	GiftIdeas  bool
 	Notes      bool
+}
+
+// fKindSetting is one kind_settings row; a nil toggle is NULL (inherit the kinds row).
+type fKindSetting struct {
+	UserID, KindID int64
+	GiftIdeas      *bool
+	Notes          *bool
+}
+
+// effectiveToggles mirrors COALESCE(ks.x, k.x) with ks joined on (user, kind).
+func (s *fakeStore) effectiveToggles(k fKind, userID int64) (giftIdeas, notes bool) {
+	giftIdeas, notes = k.GiftIdeas, k.Notes
+	for _, ks := range s.kindSettings {
+		if ks.UserID == userID && ks.KindID == k.ID {
+			if ks.GiftIdeas != nil {
+				giftIdeas = *ks.GiftIdeas
+			}
+			if ks.Notes != nil {
+				notes = *ks.Notes
+			}
+		}
+	}
+	return giftIdeas, notes
+}
+
+func pgToBoolPtr(b pgtype.Bool) *bool {
+	if !b.Valid {
+		return nil
+	}
+	v := b.Bool
+	return &v
+}
+
+// UpsertKindSettings mirrors the SQL: a null toggle keeps the stored column. The CHECK allows only kinds 1 and 2.
+func (s *fakeStore) UpsertKindSettings(_ context.Context, a db.UpsertKindSettingsParams) error {
+	if a.KindID != kindBirthdayID && a.KindID != kindAnniversaryID {
+		return errFKViolation
+	}
+	for i, ks := range s.kindSettings {
+		if ks.UserID == a.UserID && ks.KindID == a.KindID {
+			if a.GiftIdeas.Valid {
+				s.kindSettings[i].GiftIdeas = pgToBoolPtr(a.GiftIdeas)
+			}
+			if a.Notes.Valid {
+				s.kindSettings[i].Notes = pgToBoolPtr(a.Notes)
+			}
+			return nil
+		}
+	}
+	s.kindSettings = append(s.kindSettings, fKindSetting{UserID: a.UserID, KindID: a.KindID,
+		GiftIdeas: pgToBoolPtr(a.GiftIdeas), Notes: pgToBoolPtr(a.Notes)})
+	return nil
 }
 
 var errFKViolation = errors.New("foreign key violation")
@@ -91,8 +144,9 @@ func (s *fakeStore) ListKinds(_ context.Context, userID int64) ([]db.ListKindsRo
 	})
 	out := make([]db.ListKindsRow, 0, len(vis))
 	for _, k := range vis {
+		gift, notes := s.effectiveToggles(k, userID)
 		out = append(out, db.ListKindsRow{ID: k.ID, Name: k.Name, BuiltIn: k.UserID == 0, Tint: k.Tint,
-			GiftIdeas: k.GiftIdeas, Notes: k.Notes, DateCount: s.dateCount(userID, k.ID)})
+			GiftIdeas: gift, Notes: notes, DateCount: s.dateCount(userID, k.ID)})
 	}
 	return out, nil
 }
@@ -100,8 +154,9 @@ func (s *fakeStore) ListKinds(_ context.Context, userID int64) ([]db.ListKindsRo
 func (s *fakeStore) GetKind(_ context.Context, a db.GetKindParams) (db.GetKindRow, error) {
 	for _, k := range s.kinds {
 		if k.ID == a.KindID && kindVisible(k, a.UserID) {
-			return db.GetKindRow{ID: k.ID, Name: k.Name, BuiltIn: k.UserID == 0, Tint: k.Tint, GiftIdeas: k.GiftIdeas,
-				Notes: k.Notes, DateCount: s.dateCount(a.UserID, k.ID)}, nil
+			gift, notes := s.effectiveToggles(k, a.UserID)
+			return db.GetKindRow{ID: k.ID, Name: k.Name, BuiltIn: k.UserID == 0, Tint: k.Tint, GiftIdeas: gift,
+				Notes: notes, DateCount: s.dateCount(a.UserID, k.ID)}, nil
 		}
 	}
 	return db.GetKindRow{}, pgx.ErrNoRows
@@ -125,7 +180,7 @@ func (s *fakeStore) InsertKind(_ context.Context, a db.InsertKindParams) (db.Ins
 		return db.InsertKindRow{}, pgx.ErrNoRows
 	}
 	s.nextKindID++
-	k := fKind{ID: s.nextKindID, UserID: a.UserID, Name: a.Name, Tint: a.Tint, GiftIdeas: false, Notes: true}
+	k := fKind{ID: s.nextKindID, UserID: a.UserID, Name: a.Name, Tint: a.Tint, GiftIdeas: a.GiftIdeas.Valid && a.GiftIdeas.Bool, Notes: !a.Notes.Valid || a.Notes.Bool}
 	s.kinds = append(s.kinds, k)
 	return db.InsertKindRow{ID: k.ID, Name: k.Name, Tint: k.Tint, GiftIdeas: k.GiftIdeas, Notes: k.Notes}, nil
 }
@@ -146,6 +201,12 @@ func (s *fakeStore) UpdateOwnedKind(_ context.Context, a db.UpdateOwnedKindParam
 		}
 		if a.Tint.Valid {
 			s.kinds[i].Tint = a.Tint.Int16
+		}
+		if a.GiftIdeas.Valid {
+			s.kinds[i].GiftIdeas = a.GiftIdeas.Bool
+		}
+		if a.Notes.Valid {
+			s.kinds[i].Notes = a.Notes.Bool
 		}
 		k = s.kinds[i]
 		return db.UpdateOwnedKindRow{ID: k.ID, Name: k.Name, Tint: k.Tint, GiftIdeas: k.GiftIdeas, Notes: k.Notes}, nil

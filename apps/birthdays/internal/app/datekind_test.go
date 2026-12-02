@@ -39,9 +39,11 @@ func (hn *harness) dateFor(email string, id int64) bday {
 	return d.Birthday
 }
 
+// wantKind checks the kind's identity only; it deliberately ignores the gift_ideas/notes flags, which
+// kind_toggles_test.go asserts through wantFlags.
 func wantKind(t *testing.T, got kindRef, id int64, name string, builtIn bool, tint int) {
 	t.Helper()
-	want := kindRef{ID: id, Name: name, BuiltIn: builtIn, Tint: tint}
+	want := kindRef{ID: id, Name: name, BuiltIn: builtIn, Tint: tint, GiftIdeas: got.GiftIdeas, Notes: got.Notes} // flags: see kind_toggles_test.go
 	if got != want {
 		t.Errorf("kind %+v, want %+v", got, want)
 	}

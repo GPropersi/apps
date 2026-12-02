@@ -365,21 +365,21 @@ expect_eq "deleting a user cascades their kinds and dates; built-ins stay" "$(db
 kq_rows() { grep -c '|' || true; }
 kq_tag() { grep -E '^(INSERT|UPDATE|DELETE) ' | head -n 1; }
 kq_first() { head -n 1 | cut -d '|' -f "$1"; }
-kq_pet="$(dbq "$(gen_query insertKind "$owner_id" "'Pet'" 2)" | kq_first 1)"
+kq_pet="$(dbq "$(gen_query insertKind "$owner_id" "'Pet'" 2 NULL NULL)" | kq_first 1)"
 if [[ "$kq_pet" =~ ^[0-9]+$ ]] && [ "$kq_pet" -gt 3 ]; then _pass; else _fail "InsertKind creates a custom kind above id 3 (got $kq_pet)"; fi
 for kq_n in "'PET'" "'pet'" "'Birthday'" "'ANNIVERSARY'" "'Other kinds'" "'other KINDS'"; do
-  expect_eq "InsertKind: $kq_n clashes with a built-in or the caller's custom and returns no row" "$(dbq "$(gen_query insertKind "$owner_id" "$kq_n" 0)" | kq_rows)" 0
+  expect_eq "InsertKind: $kq_n clashes with a built-in or the caller's custom and returns no row" "$(dbq "$(gen_query insertKind "$owner_id" "$kq_n" 0 NULL NULL)" | kq_rows)" 0
 done
-expect_eq "InsertKind: another user may reuse a custom name" "$(dbq "$(gen_query insertKind "$friend_id" "'Pet'" 0)" | kq_rows)" 1
-kq_dog="$(dbq "$(gen_query insertKind "$owner_id" "'Dog'" 3)" | kq_first 1)"
+expect_eq "InsertKind: another user may reuse a custom name" "$(dbq "$(gen_query insertKind "$friend_id" "'Pet'" 0 NULL NULL)" | kq_rows)" 1
+kq_dog="$(dbq "$(gen_query insertKind "$owner_id" "'Dog'" 3 NULL NULL)" | kq_first 1)"
 expect_eq "CountCustomKinds counts the caller's customs only (built-ins never count)" "$(dbq "$(gen_query countCustomKinds "$owner_id")" | kq_first 1)" 2
 expect_eq "CountCustomKinds: another user has their own count" "$(dbq "$(gen_query countCustomKinds "$friend_id")" | kq_first 1)" 1
-expect_eq "UpdateOwnedKind: a rename onto the caller's other custom (case-insensitive) returns no row" "$(dbq "$(gen_query updateOwnedKind "'pet'" NULL "$kq_dog" "$owner_id")" | kq_rows)" 0
-expect_eq "UpdateOwnedKind: a rename onto a built-in name returns no row" "$(dbq "$(gen_query updateOwnedKind "'Other kinds'" NULL "$kq_dog" "$owner_id")" | kq_rows)" 0
-expect_eq "UpdateOwnedKind: a case-only self-rename succeeds" "$(dbq "$(gen_query updateOwnedKind "'DOG'" NULL "$kq_dog" "$owner_id")" | kq_first 2)" DOG
-expect_eq "UpdateOwnedKind: a NULL name and a tint changes only the tint" "$(dbq "$(gen_query updateOwnedKind NULL 4 "$kq_dog" "$owner_id")" | kq_first 2-3)" "DOG|4"
-expect_eq "UpdateOwnedKind: another user's kind returns no row" "$(dbq "$(gen_query updateOwnedKind "'Mine now'" NULL "$kq_dog" "$friend_id")" | kq_rows)" 0
-expect_eq "UpdateOwnedKind: a built-in returns no row" "$(dbq "$(gen_query updateOwnedKind "'Renamed'" NULL 1 "$owner_id")" | kq_rows)" 0
+expect_eq "UpdateOwnedKind: a rename onto the caller's other custom (case-insensitive) returns no row" "$(dbq "$(gen_query updateOwnedKind "'pet'" NULL NULL NULL "$kq_dog" "$owner_id")" | kq_rows)" 0
+expect_eq "UpdateOwnedKind: a rename onto a built-in name returns no row" "$(dbq "$(gen_query updateOwnedKind "'Other kinds'" NULL NULL NULL "$kq_dog" "$owner_id")" | kq_rows)" 0
+expect_eq "UpdateOwnedKind: a case-only self-rename succeeds" "$(dbq "$(gen_query updateOwnedKind "'DOG'" NULL NULL NULL "$kq_dog" "$owner_id")" | kq_first 2)" DOG
+expect_eq "UpdateOwnedKind: a NULL name and a tint changes only the tint" "$(dbq "$(gen_query updateOwnedKind NULL 4 NULL NULL "$kq_dog" "$owner_id")" | kq_first 2-3)" "DOG|4"
+expect_eq "UpdateOwnedKind: another user's kind returns no row" "$(dbq "$(gen_query updateOwnedKind "'Mine now'" NULL NULL NULL "$kq_dog" "$friend_id")" | kq_rows)" 0
+expect_eq "UpdateOwnedKind: a built-in returns no row" "$(dbq "$(gen_query updateOwnedKind "'Renamed'" NULL NULL NULL 1 "$owner_id")" | kq_rows)" 0
 expect_eq "ListKinds: ids 1 and 2, never 3, then own customs by lower(name), never another user's" "$(dbq "$(gen_query listKinds "$owner_id")" | cut -d '|' -f 1 | paste -sd ',' -)" "1,2,$kq_dog,$kq_pet"
 dbq "INSERT INTO birthdays (id, owner_id, name, month, day, kind_id) VALUES (160, $owner_id, 'K', 1, 1, 2), (161, $owner_id, 'K', 1, 1, $kq_pet), (162, $friend_id, 'K', 1, 1, 2)" > /dev/null
 expect_eq "ListKinds: date_count counts only the caller's own dates of each kind" "$(dbq "$(gen_query listKinds "$owner_id")" | cut -d '|' -f 7 | paste -sd ',' -)" "0,1,0,1"
@@ -460,11 +460,11 @@ expect_eq "the friend's own reminder offsets come back" "$(db -c "$(gen_query li
 
 # The projected columns: is_mine, owner_email and the viewer's own offsets ({} when reminders are off).
 list_row() { db -c "$(gen_query listViewerBirthdays "$1" "'$2'") " < /dev/null | grep "^$3|"; }
-expect_eq "owner's row for the shared birthday" "$(list_row "$owner_id" owner@example.test 101)" "101|Shared with friend|3|1|1990|t|t|owner@example.test|{0}|1|Birthday|t|0|Birthday|owner"
-expect_eq "owner's row for the private birthday (no reminder row = {})" "$(list_row "$owner_id" owner@example.test 102)" "102|Owner private|4|2||t|t|owner@example.test|{}|1|Birthday|t|0|Birthday|owner"
-expect_eq "the friend's row for the shared birthday (not theirs)" "$(list_row "$friend_id" friend@example.test 101)" "101|Shared with friend|3|1|1990|t|f|owner@example.test|{7,1}|1|Birthday|t|0|Birthday|default"
+expect_eq "owner's row for the shared birthday" "$(list_row "$owner_id" owner@example.test 101)" "101|Shared with friend|3|1|1990|t|t|owner@example.test|{0}|1|Birthday|t|0|t|t|Birthday|owner"
+expect_eq "owner's row for the private birthday (no reminder row = {})" "$(list_row "$owner_id" owner@example.test 102)" "102|Owner private|4|2||t|t|owner@example.test|{}|1|Birthday|t|0|t|t|Birthday|owner"
+expect_eq "the friend's row for the shared birthday (not theirs)" "$(list_row "$friend_id" friend@example.test 101)" "101|Shared with friend|3|1|1990|t|f|owner@example.test|{7,1}|1|Birthday|t|0|t|t|Birthday|default"
 
-# The viewer-effective kind (trailing columns: kind_id|kind_name|kind_built_in|kind_tint|owner_kind_name|kind_source): the owner sees the
+# The viewer-effective kind (trailing columns: kind_id|kind_name|kind_built_in|kind_tint|kind_gift_ideas|kind_notes|owner_kind_name|kind_source): the owner sees the
 # stored kind; a recipient sees a built-in as itself, else their own same-named custom kind (case-insensitive), else
 # Other kinds (3); owner_kind_name is the stored kind's name. The list and get queries must agree.
 kv_owner="$(dbq "INSERT INTO kinds (user_id, name, tint) VALUES ($owner_id, 'Pet', 3) RETURNING id" | head -n 1)"
@@ -472,10 +472,10 @@ kv_friend="$(dbq "INSERT INTO kinds (user_id, name, tint) VALUES ($friend_id, 'p
 dbq "INSERT INTO birthdays (id, owner_id, name, month, day, kind_id) VALUES (170, $owner_id, 'KV custom', 6, 1, $kv_owner), (171, $owner_id, 'KV builtin', 6, 2, 2)" > /dev/null
 dbq "INSERT INTO birthday_shares (birthday_id, email) VALUES (170, 'friend@example.test'), (170, 'other@example.test'), (171, 'other@example.test')" > /dev/null
 get_row() { db -c "$(gen_query getViewerBirthday "$1" "$3" "'$2'") " < /dev/null | grep "^$3|"; }
-expect_eq "kind: the owner sees the stored custom kind" "$(list_row "$owner_id" owner@example.test 170)" "170|KV custom|6|1||t|t|owner@example.test|{}|$kv_owner|Pet|f|3|Pet|owner"
-expect_eq "kind: a recipient with a same-named custom kind (other case) sees their own id and tint" "$(list_row "$friend_id" friend@example.test 170)" "170|KV custom|6|1||t|f|owner@example.test|{}|$kv_friend|pet|f|4|Pet|default"
-expect_eq "kind: a recipient with no match sees Other kinds with its built-in tint" "$(list_row "$other_id" other@example.test 170)" "170|KV custom|6|1||t|f|owner@example.test|{}|3|Other kinds|t|2|Pet|default"
-expect_eq "kind: a built-in kind is itself for a recipient" "$(list_row "$other_id" other@example.test 171)" "171|KV builtin|6|2||t|f|owner@example.test|{}|2|Anniversary|t|1|Anniversary|default"
+expect_eq "kind: the owner sees the stored custom kind" "$(list_row "$owner_id" owner@example.test 170)" "170|KV custom|6|1||t|t|owner@example.test|{}|$kv_owner|Pet|f|3|f|t|Pet|owner"
+expect_eq "kind: a recipient with a same-named custom kind (other case) sees their own id and tint" "$(list_row "$friend_id" friend@example.test 170)" "170|KV custom|6|1||t|f|owner@example.test|{}|$kv_friend|pet|f|4|f|t|Pet|default"
+expect_eq "kind: a recipient with no match sees Other kinds with its built-in tint" "$(list_row "$other_id" other@example.test 170)" "170|KV custom|6|1||t|f|owner@example.test|{}|3|Other kinds|t|2|t|t|Pet|default"
+expect_eq "kind: a built-in kind is itself for a recipient" "$(list_row "$other_id" other@example.test 171)" "171|KV builtin|6|2||t|f|owner@example.test|{}|2|Anniversary|t|1|t|t|Anniversary|default"
 for kv_case in "$owner_id owner@example.test 170" "$friend_id friend@example.test 170" "$other_id other@example.test 170" "$other_id other@example.test 171"; do
   read -r kv_v kv_e kv_d <<< "$kv_case"
   expect_eq "kind: GetViewerBirthday returns the same row as the list for viewer $kv_v, date $kv_d" "$(get_row "$kv_v" "$kv_e" "$kv_d")" "$(list_row "$kv_v" "$kv_e" "$kv_d")"
@@ -493,7 +493,7 @@ expect_eq "GetReminderContext kind: a recipient of a built-in date sees the buil
 ko_state() { dbq "SELECT coalesce(string_agg(user_id || ':' || birthday_id || ':' || kind_id, ',' ORDER BY user_id, birthday_id), '') FROM kind_overrides"; }
 kr_state() { dbq "SELECT coalesce(string_agg(user_id || ':' || kind_id || ':' || ntfy || ':' || destination_ids::text, ',' ORDER BY user_id, kind_id), '') FROM kind_routes"; }
 dr_state() { dbq "SELECT coalesce(string_agg(user_id || ':' || birthday_id || ':' || ntfy || ':' || destination_ids::text, ',' ORDER BY user_id, birthday_id), '') FROM date_routes"; }
-vk_of() { list_row "$1" "$2" "$3" | cut -d '|' -f 10,15; } # <viewer id> <email> <date>: kind_id|kind_source
+vk_of() { list_row "$1" "$2" "$3" | cut -d '|' -f 10,17; } # <viewer id> <email> <date>: kind_id|kind_source
 col1() { cut -d '|' -f 1 | paste -sd ',' -; }
 fe_f=friend@example.test
 fe_o=other@example.test
@@ -633,7 +633,7 @@ expect_eq "a one-off with a year is accepted" "$(dbq "INSERT INTO birthdays (own
 expect_eq "a Feb 29 one-off with a leap year is accepted" "$(dbq "INSERT INTO birthdays (owner_id, name, month, day, year, yearly) VALUES ($owner_id, 'OO', 2, 29, 2032, false) RETURNING yearly" | head -n 1)" f
 oo_id="$(dbq "$(gen_query insertBirthday "$owner_id" "'OO q'" 6 3 2030 NULL false)" | head -n 1 | cut -d '|' -f 1)"
 expect_eq "InsertBirthday with yearly false stores a one-off" "$(dbq "SELECT yearly FROM birthdays WHERE id = $oo_id")" f
-expect_eq "a one-off projects yearly = f in the list row" "$(list_row "$owner_id" owner@example.test "$oo_id")" "$oo_id|OO q|6|3|2030|f|t|owner@example.test|{}|1|Birthday|t|0|Birthday|owner"
+expect_eq "a one-off projects yearly = f in the list row" "$(list_row "$owner_id" owner@example.test "$oo_id")" "$oo_id|OO q|6|3|2030|f|t|owner@example.test|{}|1|Birthday|t|0|t|t|Birthday|owner"
 expect_eq "a one-off projects yearly = f in the get row, same as the list" "$(get_row "$owner_id" owner@example.test "$oo_id")" "$(list_row "$owner_id" owner@example.test "$oo_id")"
 rejects "UpdateOwnedBirthday clearing a one-off's year" birthdays_one_off_needs_year "$(gen_query updateOwnedBirthday "'OO q'" 6 3 NULL NULL NULL "$oo_id" "$owner_id")"
 dbq "$(gen_query updateOwnedBirthday "'OO q'" 6 3 2031 NULL NULL "$oo_id" "$owner_id")" > /dev/null

@@ -83,11 +83,15 @@ type dateKindJSON struct {
 	Name    string `json:"name"`
 	BuiltIn bool   `json:"built_in"`
 	Tint    int16  `json:"tint"`
+	// GiftIdeas and Notes are the viewer's effective section toggles for this kind.
+	GiftIdeas bool `json:"gift_ideas"`
+	Notes     bool `json:"notes"`
 }
 
-// kindJSONFromRow builds the kind object from a GetKind row (the create and PUT handlers).
+// kindJSONFromRow builds the kind object from a GetKind row (the create and PUT handlers); the row already carries
+// the caller's effective toggles.
 func kindJSONFromRow(k db.GetKindRow) dateKindJSON {
-	return dateKindJSON{ID: k.ID, Name: k.Name, BuiltIn: k.BuiltIn, Tint: k.Tint}
+	return dateKindJSON{ID: k.ID, Name: k.Name, BuiltIn: k.BuiltIn, Tint: k.Tint, GiftIdeas: k.GiftIdeas, Notes: k.Notes}
 }
 
 type giftJSON struct {
@@ -461,7 +465,7 @@ func (s *Server) handleListBirthdays(w http.ResponseWriter, r *http.Request) {
 	for _, b := range rows {
 		out = append(out, birthdayJSON{ID: b.ID, Name: b.Name, Month: b.Month, Day: b.Day, Year: yearPtr(b.Year),
 			IsMine: b.IsMine, OwnerEmail: b.OwnerEmail, ReminderOffsets: nonNil(b.ReminderOffsets), Yearly: b.Yearly,
-			Kind:          dateKindJSON{ID: b.KindID, Name: b.KindName, BuiltIn: b.KindBuiltIn, Tint: b.KindTint},
+			Kind:          dateKindJSON{ID: b.KindID, Name: b.KindName, BuiltIn: b.KindBuiltIn, Tint: b.KindTint, GiftIdeas: b.KindGiftIdeas, Notes: b.KindNotes},
 			OwnerKindName: ownerKindName(b.IsMine, b.OwnerKindName), KindSource: b.KindSource})
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"birthdays": out})
@@ -591,7 +595,7 @@ func birthdayFromViewerRow(row db.GetViewerBirthdayRow) birthdayJSON {
 	return birthdayJSON{ID: row.ID, Name: row.Name, Month: row.Month, Day: row.Day, Year: yearPtr(row.Year),
 		IsMine: row.IsMine, OwnerEmail: row.OwnerEmail, ReminderOffsets: nonNil(row.ReminderOffsets),
 		Yearly:        row.Yearly,
-		Kind:          dateKindJSON{ID: row.KindID, Name: row.KindName, BuiltIn: row.KindBuiltIn, Tint: row.KindTint},
+		Kind:          dateKindJSON{ID: row.KindID, Name: row.KindName, BuiltIn: row.KindBuiltIn, Tint: row.KindTint, GiftIdeas: row.KindGiftIdeas, Notes: row.KindNotes},
 		OwnerKindName: ownerKindName(row.IsMine, row.OwnerKindName), KindSource: row.KindSource}
 }
 

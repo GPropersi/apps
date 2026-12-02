@@ -56,6 +56,9 @@ type kindRef struct {
 	Name    string `json:"name"`
 	BuiltIn bool   `json:"built_in"`
 	Tint    int    `json:"tint"`
+	// The viewer's effective section toggles for this kind.
+	GiftIdeas bool `json:"gift_ideas"`
+	Notes     bool `json:"notes"`
 }
 
 type gift struct {

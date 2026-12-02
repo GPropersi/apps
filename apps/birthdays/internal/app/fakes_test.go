@@ -69,6 +69,7 @@ type fakeStore struct {
 	failUpdateKind       error     // UpdateOwnedKind returns this when set
 	overrides            []fOverride
 	kindRoutes           []fKindRoute
+	kindSettings         []fKindSetting // per-person overrides of the built-ins 1 and 2 (the kind_settings table)
 	dateRoutes           []fDateRoute
 	lockLog              *[]string // "lock-user:<id>" / "lock-shared:<id>" in call order (nil = not recording)
 	onLockShared         *lockHook // one-shot: runs in LockBirthdayShared before its existence check
@@ -135,7 +136,8 @@ func (s *fakeStore) InTx(_ context.Context, fn func(db.Querier) error) error {
 		failUpdateGone: s.failUpdateGone, forceOneOffViolation: s.forceOneOffViolation,
 		failSetKind: s.failSetKind, failSetKindShort: s.failSetKindShort,
 		failListKinds: s.failListKinds, failInsertKind: s.failInsertKind, failUpdateKind: s.failUpdateKind,
-		overrides: slices.Clone(s.overrides), kindRoutes: slices.Clone(s.kindRoutes), dateRoutes: slices.Clone(s.dateRoutes),
+		kindSettings: slices.Clone(s.kindSettings),
+		overrides:    slices.Clone(s.overrides), kindRoutes: slices.Clone(s.kindRoutes), dateRoutes: slices.Clone(s.dateRoutes),
 		lockLog: s.lockLog, onLockShared: s.onLockShared,
 		failUpsertOverride: s.failUpsertOverride, failDeleteOverride: s.failDeleteOverride,
 		failRepointOverrides: s.failRepointOverrides, failDeleteOverridesForKind: s.failDeleteOverridesForKind,
@@ -161,6 +163,7 @@ func (s *fakeStore) InTx(_ context.Context, fn func(db.Querier) error) error {
 	s.remSent = cp.remSent
 	s.kinds, s.nextKindID = cp.kinds, cp.nextKindID
 	s.overrides, s.kindRoutes, s.dateRoutes = cp.overrides, cp.kindRoutes, cp.dateRoutes
+	s.kindSettings = cp.kindSettings
 	return nil
 }
 
@@ -321,11 +324,16 @@ type req struct {
 	json   bool   // sets Content-Type: application/json
 	probe  bool   // sent to the probe router instead of the real one
 	host   string // overrides the request Host (default testHost)
+	// chunked drops the known content length, so the guard cannot refuse the body up front and the handler's own capped read decides
+	chunked bool
 }
 
 func (hn *harness) do(r req) *httptest.ResponseRecorder {
 	hn.t.Helper()
 	hr := httptest.NewRequest(r.method, r.path, strings.NewReader(r.body))
+	if r.chunked {
+		hr.ContentLength = -1
+	}
 	hr.Host = testHost
 	if r.host != "" {
 		hr.Host = r.host

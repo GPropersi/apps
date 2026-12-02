@@ -126,7 +126,8 @@ func (s *fakeStore) kindSource(b fBirthday, viewerID int64) string {
 func (s *fakeStore) viewerRow(b fBirthday, viewerID int64) db.GetViewerBirthdayRow {
 	owner, _ := s.userByID(b.OwnerID)
 	ek := s.effectiveKind(b, viewerID)
-	return db.GetViewerBirthdayRow{ID: b.ID, Name: b.Name, Month: b.Month, Day: b.Day, Year: b.Year, Yearly: !b.OneOff,
+	gift, notes := s.effectiveToggles(ek, viewerID)
+	return db.GetViewerBirthdayRow{KindGiftIdeas: gift, KindNotes: notes, ID: b.ID, Name: b.Name, Month: b.Month, Day: b.Day, Year: b.Year, Yearly: !b.OneOff,
 		IsMine: b.OwnerID == viewerID, OwnerEmail: owner.Email, ReminderOffsets: s.offsetsOf(b.ID, viewerID),
 		KindID: ek.ID, KindName: ek.Name, KindBuiltIn: ek.UserID == 0, KindTint: ek.Tint,
 		OwnerKindName: s.kindByID(kindOf(b)).Name, KindSource: s.kindSource(b, viewerID)}

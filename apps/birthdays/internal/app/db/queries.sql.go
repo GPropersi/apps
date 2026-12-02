@@ -399,9 +399,11 @@ func (q *Queries) GetDestinationCounts(ctx context.Context, userID int64) (GetDe
 }
 
 const getKind = `-- name: GetKind :one
-SELECT k.id, k.name, (k.user_id IS NULL)::boolean AS built_in, k.tint, k.gift_ideas, k.notes,
+SELECT k.id, k.name, (k.user_id IS NULL)::boolean AS built_in, k.tint,
+       COALESCE(ks.gift_ideas, k.gift_ideas)::boolean AS gift_ideas, COALESCE(ks.notes, k.notes)::boolean AS notes,
        (SELECT count(*) FROM birthdays b WHERE b.owner_id = $1::bigint AND b.kind_id = k.id)::bigint AS date_count
 FROM kinds k
+LEFT JOIN kind_settings ks ON ks.user_id = $1::bigint AND ks.kind_id = k.id
 WHERE k.id = $2::bigint AND (k.user_id IS NULL OR k.user_id = $1::bigint)
 `
 
@@ -563,6 +565,7 @@ SELECT b.id, b.name, b.month, b.day, b.year, b.yearly,
        o.email AS owner_email,
        COALESCE(rs.offsets, ARRAY[]::smallint[])::smallint[] AS reminder_offsets,
        ek.id AS kind_id, ek.name AS kind_name, (ek.user_id IS NULL)::boolean AS kind_built_in, ek.tint AS kind_tint,
+       COALESCE(ks.gift_ideas, ek.gift_ideas)::boolean AS kind_gift_ideas, COALESCE(ks.notes, ek.notes)::boolean AS kind_notes,
        sk.name AS owner_kind_name,
        (CASE WHEN b.owner_id = $1::bigint THEN 'owner' WHEN ko.kind_id IS NOT NULL THEN 'refiled'
              ELSE 'default' END)::text AS kind_source
@@ -576,6 +579,7 @@ JOIN kinds ek ON ek.id = CASE WHEN b.owner_id = $1::bigint THEN sk.id
                               WHEN ko.kind_id IS NOT NULL THEN ko.kind_id
                               WHEN sk.user_id IS NULL THEN sk.id
                               WHEN vk.id IS NOT NULL THEN vk.id ELSE 3 END
+LEFT JOIN kind_settings ks ON ks.user_id = $1::bigint AND ks.kind_id = ek.id
 LEFT JOIN reminder_settings rs ON rs.birthday_id = b.id AND rs.user_id = $1
 WHERE b.id = $2
   AND (b.owner_id = $1
@@ -602,6 +606,8 @@ type GetViewerBirthdayRow struct {
 	KindName        string
 	KindBuiltIn     bool
 	KindTint        int16
+	KindGiftIdeas   bool
+	KindNotes       bool
 	OwnerKindName   string
 	KindSource      string
 }
@@ -623,6 +629,8 @@ func (q *Queries) GetViewerBirthday(ctx context.Context, arg GetViewerBirthdayPa
 		&i.KindName,
 		&i.KindBuiltIn,
 		&i.KindTint,
+		&i.KindGiftIdeas,
+		&i.KindNotes,
 		&i.OwnerKindName,
 		&i.KindSource,
 	)
@@ -742,8 +750,9 @@ func (q *Queries) InsertJobRun(ctx context.Context, arg InsertJobRunParams) (int
 }
 
 const insertKind = `-- name: InsertKind :one
-INSERT INTO kinds (user_id, name, tint)
-SELECT $1::bigint, $2::varchar, $3::smallint
+INSERT INTO kinds (user_id, name, tint, gift_ideas, notes)
+SELECT $1::bigint, $2::varchar, $3::smallint,
+       COALESCE($4::boolean, false), COALESCE($5::boolean, true)
 WHERE NOT EXISTS (
   SELECT 1 FROM kinds k
   WHERE lower(k.name) = lower($2::varchar) AND (k.user_id IS NULL OR k.user_id = $1::bigint))
@@ -751,9 +760,11 @@ RETURNING id, name, tint, gift_ideas, notes
 `
 
 type InsertKindParams struct {
-	UserID int64
-	Name   string
-	Tint   int16
+	UserID    int64
+	Name      string
+	Tint      int16
+	GiftIdeas pgtype.Bool
+	Notes     pgtype.Bool
 }
 
 type InsertKindRow struct {
@@ -766,7 +777,13 @@ type InsertKindRow struct {
 
 // Returns no row when the name clashes (the unique indexes stay as a backstop only).
 func (q *Queries) InsertKind(ctx context.Context, arg InsertKindParams) (InsertKindRow, error) {
-	row := q.db.QueryRow(ctx, insertKind, arg.UserID, arg.Name, arg.Tint)
+	row := q.db.QueryRow(ctx, insertKind,
+		arg.UserID,
+		arg.Name,
+		arg.Tint,
+		arg.GiftIdeas,
+		arg.Notes,
+	)
 	var i InsertKindRow
 	err := row.Scan(
 		&i.ID,
@@ -985,9 +1002,11 @@ func (q *Queries) ListKindRoutes(ctx context.Context, userID int64) ([]ListKindR
 
 const listKinds = `-- name: ListKinds :many
 
-SELECT k.id, k.name, (k.user_id IS NULL)::boolean AS built_in, k.tint, k.gift_ideas, k.notes,
+SELECT k.id, k.name, (k.user_id IS NULL)::boolean AS built_in, k.tint,
+       COALESCE(ks.gift_ideas, k.gift_ideas)::boolean AS gift_ideas, COALESCE(ks.notes, k.notes)::boolean AS notes,
        (SELECT count(*) FROM birthdays b WHERE b.owner_id = $1::bigint AND b.kind_id = k.id)::bigint AS date_count
 FROM kinds k
+LEFT JOIN kind_settings ks ON ks.user_id = $1::bigint AND ks.kind_id = k.id
 WHERE (k.user_id IS NULL AND k.id <> 3) OR k.user_id = $1::bigint
 ORDER BY (k.user_id IS NOT NULL), CASE WHEN k.user_id IS NULL THEN k.id END, lower(k.name), k.id
 `
@@ -1317,6 +1336,7 @@ SELECT b.id, b.name, b.month, b.day, b.year, b.yearly,
        o.email AS owner_email,
        COALESCE(rs.offsets, ARRAY[]::smallint[])::smallint[] AS reminder_offsets,
        ek.id AS kind_id, ek.name AS kind_name, (ek.user_id IS NULL)::boolean AS kind_built_in, ek.tint AS kind_tint,
+       COALESCE(ks.gift_ideas, ek.gift_ideas)::boolean AS kind_gift_ideas, COALESCE(ks.notes, ek.notes)::boolean AS kind_notes,
        sk.name AS owner_kind_name,
        (CASE WHEN b.owner_id = $1::bigint THEN 'owner' WHEN ko.kind_id IS NOT NULL THEN 'refiled'
              ELSE 'default' END)::text AS kind_source
@@ -1330,6 +1350,7 @@ JOIN kinds ek ON ek.id = CASE WHEN b.owner_id = $1::bigint THEN sk.id
                               WHEN ko.kind_id IS NOT NULL THEN ko.kind_id
                               WHEN sk.user_id IS NULL THEN sk.id
                               WHEN vk.id IS NOT NULL THEN vk.id ELSE 3 END
+LEFT JOIN kind_settings ks ON ks.user_id = $1::bigint AND ks.kind_id = ek.id
 LEFT JOIN reminder_settings rs ON rs.birthday_id = b.id AND rs.user_id = $1
 WHERE b.owner_id = $1
    OR EXISTS (SELECT 1 FROM birthday_shares s WHERE s.birthday_id = b.id AND s.email = $2)
@@ -1355,6 +1376,8 @@ type ListViewerBirthdaysRow struct {
 	KindName        string
 	KindBuiltIn     bool
 	KindTint        int16
+	KindGiftIdeas   bool
+	KindNotes       bool
 	OwnerKindName   string
 	KindSource      string
 }
@@ -1388,6 +1411,8 @@ func (q *Queries) ListViewerBirthdays(ctx context.Context, arg ListViewerBirthda
 			&i.KindName,
 			&i.KindBuiltIn,
 			&i.KindTint,
+			&i.KindGiftIdeas,
+			&i.KindNotes,
 			&i.OwnerKindName,
 			&i.KindSource,
 		); err != nil {
@@ -1723,20 +1748,24 @@ func (q *Queries) UpdateOwnedBirthday(ctx context.Context, arg UpdateOwnedBirthd
 const updateOwnedKind = `-- name: UpdateOwnedKind :one
 UPDATE kinds
 SET name = COALESCE($1::varchar, name),
-    tint = COALESCE($2::smallint, tint)
-WHERE id = $3::bigint AND user_id = $4::bigint
+    tint = COALESCE($2::smallint, tint),
+    gift_ideas = COALESCE($3::boolean, gift_ideas),
+    notes = COALESCE($4::boolean, notes)
+WHERE id = $5::bigint AND user_id = $6::bigint
   AND ($1::varchar IS NULL OR NOT EXISTS (
     SELECT 1 FROM kinds k
-    WHERE lower(k.name) = lower($1::varchar) AND (k.user_id IS NULL OR k.user_id = $4::bigint)
-      AND k.id <> $3::bigint))
+    WHERE lower(k.name) = lower($1::varchar) AND (k.user_id IS NULL OR k.user_id = $6::bigint)
+      AND k.id <> $5::bigint))
 RETURNING id, name, tint, gift_ideas, notes
 `
 
 type UpdateOwnedKindParams struct {
-	Name   pgtype.Text
-	Tint   pgtype.Int2
-	KindID int64
-	UserID int64
+	Name      pgtype.Text
+	Tint      pgtype.Int2
+	GiftIdeas pgtype.Bool
+	Notes     pgtype.Bool
+	KindID    int64
+	UserID    int64
 }
 
 type UpdateOwnedKindRow struct {
@@ -1753,6 +1782,8 @@ func (q *Queries) UpdateOwnedKind(ctx context.Context, arg UpdateOwnedKindParams
 	row := q.db.QueryRow(ctx, updateOwnedKind,
 		arg.Name,
 		arg.Tint,
+		arg.GiftIdeas,
+		arg.Notes,
 		arg.KindID,
 		arg.UserID,
 	)
@@ -1879,6 +1910,32 @@ func (q *Queries) UpsertKindRoute(ctx context.Context, arg UpsertKindRouteParams
 		arg.KindID,
 		arg.Ntfy,
 		arg.DestinationIds,
+	)
+	return err
+}
+
+const upsertKindSettings = `-- name: UpsertKindSettings :exec
+INSERT INTO kind_settings (user_id, kind_id, gift_ideas, notes)
+VALUES ($1::bigint, $2::bigint, $3::boolean, $4::boolean)
+ON CONFLICT (user_id, kind_id) DO UPDATE
+SET gift_ideas = COALESCE(EXCLUDED.gift_ideas, kind_settings.gift_ideas),
+    notes = COALESCE(EXCLUDED.notes, kind_settings.notes)
+`
+
+type UpsertKindSettingsParams struct {
+	UserID    int64
+	KindID    int64
+	GiftIdeas pgtype.Bool
+	Notes     pgtype.Bool
+}
+
+// One person's overrides of a built-in kind (1 or 2). A null toggle leaves that column as it was.
+func (q *Queries) UpsertKindSettings(ctx context.Context, arg UpsertKindSettingsParams) error {
+	_, err := q.db.Exec(ctx, upsertKindSettings,
+		arg.UserID,
+		arg.KindID,
+		arg.GiftIdeas,
+		arg.Notes,
 	)
 	return err
 }

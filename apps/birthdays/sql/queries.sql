@@ -62,6 +62,7 @@ SELECT b.id, b.name, b.month, b.day, b.year, b.yearly,
        o.email AS owner_email,
        COALESCE(rs.offsets, ARRAY[]::smallint[])::smallint[] AS reminder_offsets,
        ek.id AS kind_id, ek.name AS kind_name, (ek.user_id IS NULL)::boolean AS kind_built_in, ek.tint AS kind_tint,
+       COALESCE(ks.gift_ideas, ek.gift_ideas)::boolean AS kind_gift_ideas, COALESCE(ks.notes, ek.notes)::boolean AS kind_notes,
        sk.name AS owner_kind_name,
        (CASE WHEN b.owner_id = sqlc.arg(viewer_id)::bigint THEN 'owner' WHEN ko.kind_id IS NOT NULL THEN 'refiled'
              ELSE 'default' END)::text AS kind_source
@@ -75,6 +76,7 @@ JOIN kinds ek ON ek.id = CASE WHEN b.owner_id = sqlc.arg(viewer_id)::bigint THEN
                               WHEN ko.kind_id IS NOT NULL THEN ko.kind_id
                               WHEN sk.user_id IS NULL THEN sk.id
                               WHEN vk.id IS NOT NULL THEN vk.id ELSE 3 END
+LEFT JOIN kind_settings ks ON ks.user_id = sqlc.arg(viewer_id)::bigint AND ks.kind_id = ek.id
 LEFT JOIN reminder_settings rs ON rs.birthday_id = b.id AND rs.user_id = sqlc.arg(viewer_id)
 WHERE b.owner_id = sqlc.arg(viewer_id)
    OR EXISTS (SELECT 1 FROM birthday_shares s WHERE s.birthday_id = b.id AND s.email = sqlc.arg(viewer_email))
@@ -86,6 +88,7 @@ SELECT b.id, b.name, b.month, b.day, b.year, b.yearly,
        o.email AS owner_email,
        COALESCE(rs.offsets, ARRAY[]::smallint[])::smallint[] AS reminder_offsets,
        ek.id AS kind_id, ek.name AS kind_name, (ek.user_id IS NULL)::boolean AS kind_built_in, ek.tint AS kind_tint,
+       COALESCE(ks.gift_ideas, ek.gift_ideas)::boolean AS kind_gift_ideas, COALESCE(ks.notes, ek.notes)::boolean AS kind_notes,
        sk.name AS owner_kind_name,
        (CASE WHEN b.owner_id = sqlc.arg(viewer_id)::bigint THEN 'owner' WHEN ko.kind_id IS NOT NULL THEN 'refiled'
              ELSE 'default' END)::text AS kind_source
@@ -99,6 +102,7 @@ JOIN kinds ek ON ek.id = CASE WHEN b.owner_id = sqlc.arg(viewer_id)::bigint THEN
                               WHEN ko.kind_id IS NOT NULL THEN ko.kind_id
                               WHEN sk.user_id IS NULL THEN sk.id
                               WHEN vk.id IS NOT NULL THEN vk.id ELSE 3 END
+LEFT JOIN kind_settings ks ON ks.user_id = sqlc.arg(viewer_id)::bigint AND ks.kind_id = ek.id
 LEFT JOIN reminder_settings rs ON rs.birthday_id = b.id AND rs.user_id = sqlc.arg(viewer_id)
 WHERE b.id = sqlc.arg(birthday_id)
   AND (b.owner_id = sqlc.arg(viewer_id)
@@ -275,17 +279,21 @@ DELETE FROM destinations WHERE id = sqlc.arg(destination_id) AND user_id = sqlc.
 -- A name clashes when any built-in name (Other kinds included) or one of the caller's customs matches it, case-insensitively.
 
 -- name: ListKinds :many
-SELECT k.id, k.name, (k.user_id IS NULL)::boolean AS built_in, k.tint, k.gift_ideas, k.notes,
+SELECT k.id, k.name, (k.user_id IS NULL)::boolean AS built_in, k.tint,
+       COALESCE(ks.gift_ideas, k.gift_ideas)::boolean AS gift_ideas, COALESCE(ks.notes, k.notes)::boolean AS notes,
        (SELECT count(*) FROM birthdays b WHERE b.owner_id = sqlc.arg(user_id)::bigint AND b.kind_id = k.id)::bigint AS date_count
 FROM kinds k
+LEFT JOIN kind_settings ks ON ks.user_id = sqlc.arg(user_id)::bigint AND ks.kind_id = k.id
 WHERE (k.user_id IS NULL AND k.id <> 3) OR k.user_id = sqlc.arg(user_id)::bigint
 ORDER BY (k.user_id IS NOT NULL), CASE WHEN k.user_id IS NULL THEN k.id END, lower(k.name), k.id;
 
 -- name: GetKind :one
 -- The caller's own custom kinds plus every built-in (Other kinds included; the handler decides what to do with it).
-SELECT k.id, k.name, (k.user_id IS NULL)::boolean AS built_in, k.tint, k.gift_ideas, k.notes,
+SELECT k.id, k.name, (k.user_id IS NULL)::boolean AS built_in, k.tint,
+       COALESCE(ks.gift_ideas, k.gift_ideas)::boolean AS gift_ideas, COALESCE(ks.notes, k.notes)::boolean AS notes,
        (SELECT count(*) FROM birthdays b WHERE b.owner_id = sqlc.arg(user_id)::bigint AND b.kind_id = k.id)::bigint AS date_count
 FROM kinds k
+LEFT JOIN kind_settings ks ON ks.user_id = sqlc.arg(user_id)::bigint AND ks.kind_id = k.id
 WHERE k.id = sqlc.arg(kind_id)::bigint AND (k.user_id IS NULL OR k.user_id = sqlc.arg(user_id)::bigint);
 
 -- name: CountCustomKinds :one
@@ -293,8 +301,9 @@ SELECT count(*)::bigint FROM kinds WHERE user_id = sqlc.arg(user_id)::bigint;
 
 -- name: InsertKind :one
 -- Returns no row when the name clashes (the unique indexes stay as a backstop only).
-INSERT INTO kinds (user_id, name, tint)
-SELECT sqlc.arg(user_id)::bigint, sqlc.arg(name)::varchar, sqlc.arg(tint)::smallint
+INSERT INTO kinds (user_id, name, tint, gift_ideas, notes)
+SELECT sqlc.arg(user_id)::bigint, sqlc.arg(name)::varchar, sqlc.arg(tint)::smallint,
+       COALESCE(sqlc.narg(gift_ideas)::boolean, false), COALESCE(sqlc.narg(notes)::boolean, true)
 WHERE NOT EXISTS (
   SELECT 1 FROM kinds k
   WHERE lower(k.name) = lower(sqlc.arg(name)::varchar) AND (k.user_id IS NULL OR k.user_id = sqlc.arg(user_id)::bigint))
@@ -305,13 +314,23 @@ RETURNING id, name, tint, gift_ideas, notes;
 -- self-rename succeeds) or when the kind is not the caller's own custom.
 UPDATE kinds
 SET name = COALESCE(sqlc.narg(name)::varchar, name),
-    tint = COALESCE(sqlc.narg(tint)::smallint, tint)
+    tint = COALESCE(sqlc.narg(tint)::smallint, tint),
+    gift_ideas = COALESCE(sqlc.narg(gift_ideas)::boolean, gift_ideas),
+    notes = COALESCE(sqlc.narg(notes)::boolean, notes)
 WHERE id = sqlc.arg(kind_id)::bigint AND user_id = sqlc.arg(user_id)::bigint
   AND (sqlc.narg(name)::varchar IS NULL OR NOT EXISTS (
     SELECT 1 FROM kinds k
     WHERE lower(k.name) = lower(sqlc.narg(name)::varchar) AND (k.user_id IS NULL OR k.user_id = sqlc.arg(user_id)::bigint)
       AND k.id <> sqlc.arg(kind_id)::bigint))
 RETURNING id, name, tint, gift_ideas, notes;
+
+-- name: UpsertKindSettings :exec
+-- One person's overrides of a built-in kind (1 or 2). A null toggle leaves that column as it was.
+INSERT INTO kind_settings (user_id, kind_id, gift_ideas, notes)
+VALUES (sqlc.arg(user_id)::bigint, sqlc.arg(kind_id)::bigint, sqlc.narg(gift_ideas)::boolean, sqlc.narg(notes)::boolean)
+ON CONFLICT (user_id, kind_id) DO UPDATE
+SET gift_ideas = COALESCE(EXCLUDED.gift_ideas, kind_settings.gift_ideas),
+    notes = COALESCE(EXCLUDED.notes, kind_settings.notes);
 
 -- name: DeleteOwnedKind :execrows
 DELETE FROM kinds WHERE id = sqlc.arg(kind_id)::bigint AND user_id = sqlc.arg(user_id)::bigint;
