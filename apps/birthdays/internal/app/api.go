@@ -476,7 +476,10 @@ func (s *Server) handleListBirthdays(w http.ResponseWriter, r *http.Request) {
 	for _, b := range rows {
 		out = append(out, birthdayJSON{ID: b.ID, Name: b.Name, Month: b.Month, Day: b.Day, Year: yearPtr(b.Year),
 			IsMine: b.IsMine, OwnerEmail: b.OwnerEmail, ReminderOffsets: nonNil(b.ReminderOffsets), Yearly: b.Yearly,
-			Kind:          dateKindJSON{ID: b.KindID, Name: b.KindName, BuiltIn: b.KindBuiltIn, Tint: b.KindTint, GiftIdeas: b.KindGiftIdeas, Notes: b.KindNotes},
+			Kind: dateKindJSON{
+				ID: b.KindID, Name: b.KindName, BuiltIn: b.KindBuiltIn, Tint: b.KindTint,
+				GiftIdeas: b.KindGiftIdeas, Notes: b.KindNotes,
+			},
 			OwnerKindName: ownerKindName(b.IsMine, b.OwnerKindName), KindSource: b.KindSource})
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"birthdays": out})
@@ -605,8 +608,11 @@ func (s *Server) viewerBirthday(w http.ResponseWriter, r *http.Request, v viewer
 func birthdayFromViewerRow(row db.GetViewerBirthdayRow) birthdayJSON {
 	return birthdayJSON{ID: row.ID, Name: row.Name, Month: row.Month, Day: row.Day, Year: yearPtr(row.Year),
 		IsMine: row.IsMine, OwnerEmail: row.OwnerEmail, ReminderOffsets: nonNil(row.ReminderOffsets),
-		Yearly:        row.Yearly,
-		Kind:          dateKindJSON{ID: row.KindID, Name: row.KindName, BuiltIn: row.KindBuiltIn, Tint: row.KindTint, GiftIdeas: row.KindGiftIdeas, Notes: row.KindNotes},
+		Yearly: row.Yearly,
+		Kind: dateKindJSON{
+			ID: row.KindID, Name: row.KindName, BuiltIn: row.KindBuiltIn, Tint: row.KindTint,
+			GiftIdeas: row.KindGiftIdeas, Notes: row.KindNotes,
+		},
 		OwnerKindName: ownerKindName(row.IsMine, row.OwnerKindName), KindSource: row.KindSource}
 }
 
@@ -1159,10 +1165,7 @@ func (s *Server) handlePutNote(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "invalid_text")
 		return
 	}
-	var shared pgtype.Bool
-	if body.Shared != nil {
-		shared = pgtype.Bool{Bool: *body.Shared, Valid: true}
-	}
+	shared := boolPtrToPg(body.Shared)
 	var out noteJSON
 	gone := false
 	err := s.Tx.InTx(r.Context(), func(q db.Querier) error {

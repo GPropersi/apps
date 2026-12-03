@@ -45,7 +45,7 @@ func (s *fakeStore) effectiveToggles(k fKind, userID int64) (giftIdeas, notes bo
 	return giftIdeas, notes
 }
 
-func pgToBoolPtr(b pgtype.Bool) *bool {
+func pgBoolToPtr(b pgtype.Bool) *bool {
 	if !b.Valid {
 		return nil
 	}
@@ -61,16 +61,16 @@ func (s *fakeStore) UpsertKindSettings(_ context.Context, a db.UpsertKindSetting
 	for i, ks := range s.kindSettings {
 		if ks.UserID == a.UserID && ks.KindID == a.KindID {
 			if a.GiftIdeas.Valid {
-				s.kindSettings[i].GiftIdeas = pgToBoolPtr(a.GiftIdeas)
+				s.kindSettings[i].GiftIdeas = pgBoolToPtr(a.GiftIdeas)
 			}
 			if a.Notes.Valid {
-				s.kindSettings[i].Notes = pgToBoolPtr(a.Notes)
+				s.kindSettings[i].Notes = pgBoolToPtr(a.Notes)
 			}
 			return nil
 		}
 	}
 	s.kindSettings = append(s.kindSettings, fKindSetting{UserID: a.UserID, KindID: a.KindID,
-		GiftIdeas: pgToBoolPtr(a.GiftIdeas), Notes: pgToBoolPtr(a.Notes)})
+		GiftIdeas: pgBoolToPtr(a.GiftIdeas), Notes: pgBoolToPtr(a.Notes)})
 	return nil
 }
 

@@ -129,9 +129,8 @@ func (s *fakeStore) InTx(_ context.Context, fn func(db.Querier) error) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	cp := &fakeStore{users: map[string]db.User{}, jobRuns: map[string]string{}, failJob: s.failJob, failSharedGifts: s.failSharedGifts, failSharedNotes: s.failSharedNotes, nextID: s.nextID,
-		notes:     slices.Clone(s.notes),
 		birthdays: slices.Clone(s.birthdays), shares: slices.Clone(s.shares), reminders: slices.Clone(s.reminders),
-		gifts: slices.Clone(s.gifts), dests: slices.Clone(s.dests), failSetNtfy: s.failSetNtfy, failInsertDest: s.failInsertDest,
+		gifts: slices.Clone(s.gifts), notes: slices.Clone(s.notes), dests: slices.Clone(s.dests), failSetNtfy: s.failSetNtfy, failInsertDest: s.failInsertDest,
 		failStaleDest: s.failStaleDest, failDeleteDest: s.failDeleteDest, deleteReportsZero: s.deleteReportsZero,
 		failUpsertRem: s.failUpsertRem, failUpdSettings: s.failUpdSettings, failAfterUpdSettings: s.failAfterUpdSettings,
 		calls: s.calls, remSent: slices.Clone(s.remSent), failRemSent: s.failRemSent,
@@ -139,8 +138,7 @@ func (s *fakeStore) InTx(_ context.Context, fn func(db.Querier) error) error {
 		failUpdateGone: s.failUpdateGone, forceOneOffViolation: s.forceOneOffViolation,
 		failSetKind: s.failSetKind, failSetKindShort: s.failSetKindShort,
 		failListKinds: s.failListKinds, failInsertKind: s.failInsertKind, failUpdateKind: s.failUpdateKind,
-		kindSettings: slices.Clone(s.kindSettings),
-		overrides:    slices.Clone(s.overrides), kindRoutes: slices.Clone(s.kindRoutes), dateRoutes: slices.Clone(s.dateRoutes),
+		overrides: slices.Clone(s.overrides), kindSettings: slices.Clone(s.kindSettings), kindRoutes: slices.Clone(s.kindRoutes), dateRoutes: slices.Clone(s.dateRoutes),
 		lockLog: s.lockLog, onLockShared: s.onLockShared,
 		failUpsertOverride: s.failUpsertOverride, failDeleteOverride: s.failDeleteOverride,
 		failRepointOverrides: s.failRepointOverrides, failDeleteOverridesForKind: s.failDeleteOverridesForKind,

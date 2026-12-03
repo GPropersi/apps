@@ -332,6 +332,8 @@ func TestStrangerGets404OnEveryPerIDRoute(t *testing.T) {
 		{"PATCH", fmt.Sprintf("/api/gifts/%d", g.ID), `{"shared":false}`}, {"DELETE", fmt.Sprintf("/api/gifts/%d", g.ID), `{}`},
 		{"PUT", id + "/note", `{"text":"hi"}`}, {"DELETE", id + "/note", `{}`},
 		{"GET", "/api/birthdays/999", ""}, {"GET", "/api/birthdays/abc", ""}, {"PATCH", "/api/gifts/999", `{"shared":true}`},
+		{"PUT", "/api/birthdays/999/note", `{"text":"hi"}`}, {"DELETE", "/api/birthdays/999/note", `{}`},
+		{"PUT", "/api/birthdays/abc/note", `{"text":"hi"}`}, {"DELETE", "/api/birthdays/abc/note", `{}`},
 	} {
 		rec := hn.as(carol, rt.method, rt.path, rt.body)
 		if rec.Code != 404 {

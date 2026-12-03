@@ -400,6 +400,26 @@ expect_eq "SetOwnedBirthdaysKind: 161 moved to Birthday, the friend's 162 keeps 
 expect_eq "SetOwnedBirthdaysKind: a date that is not the caller's matches nothing" "$(dbq "$(gen_query setOwnedBirthdaysKind 1 "$owner_id" "'{162}'::bigint[]")" | kq_tag)" "UPDATE 0"
 expect_eq "SetOwnedBirthdaysKind: counts a row already at the target kind" "$(dbq "$(gen_query setOwnedBirthdaysKind 1 "$owner_id" "'{160}'::bigint[]")" | kq_tag)" "UPDATE 1"
 dbq "DELETE FROM birthdays WHERE id IN (160, 161, 162, 163)" > /dev/null
+# Toggles: InsertKind/UpdateOwnedKind with non-NULL args, and the effective gift_ideas/notes of ListKinds/GetKind.
+kt_id="$(dbq "$(gen_query insertKind "$owner_id" "'Toggled'" 1 true false)" | kq_first 1)"
+expect_eq "InsertKind: explicit toggles true/false are stored and returned" "$(dbq "$(gen_query getKind "$owner_id" "$kt_id")" | kq_first 5-6)" "t|f"
+expect_eq "InsertKind: NULL toggles default to gift_ideas false, notes true" "$(dbq "$(gen_query getKind "$owner_id" "$kq_pet")" | kq_first 5-6)" "f|t"
+expect_eq "UpdateOwnedKind: gift_ideas true with a NULL notes leaves notes as stored" "$(dbq "$(gen_query updateOwnedKind NULL NULL true NULL "$kt_id" "$owner_id")" | kq_first 4-5)" "t|f"
+expect_eq "UpdateOwnedKind: NULL toggles leave the stored columns unchanged" "$(dbq "$(gen_query updateOwnedKind NULL 2 NULL NULL "$kt_id" "$owner_id")" | kq_first 4-5)" "t|f"
+expect_eq "UpdateOwnedKind: notes can be flipped without touching gift_ideas" "$(dbq "$(gen_query updateOwnedKind NULL NULL NULL true "$kt_id" "$owner_id")" | kq_first 4-5)" "t|t"
+kt_base1="$(dbq "$(gen_query getKind "$owner_id" 1)" | kq_first 5-6)"
+kt_flip_g="f"
+if [ "${kt_base1%%|*}" = f ]; then kt_flip_g="t"; fi
+kt_flip_n="f"
+if [ "${kt_base1##*|}" = f ]; then kt_flip_n="t"; fi
+dbq "$(gen_query upsertKindSettings "$owner_id" 1 "'$kt_flip_g'" "'$kt_flip_n'")" > /dev/null
+expect_eq "GetKind: a kind_settings row overrides the toggles for that viewer" "$(dbq "$(gen_query getKind "$owner_id" 1)" | kq_first 5-6)" "$kt_flip_g|$kt_flip_n"
+expect_eq "GetKind: the override is invisible to another viewer" "$(dbq "$(gen_query getKind "$friend_id" 1)" | kq_first 5-6)" "$kt_base1"
+expect_eq "ListKinds: the viewer's row for kind 1 carries the override" "$(dbq "$(gen_query listKinds "$owner_id")" | grep '^1|' | cut -d '|' -f 5-6)" "$kt_flip_g|$kt_flip_n"
+expect_eq "ListKinds: another viewer's kind 1 row is not overridden" "$(dbq "$(gen_query listKinds "$friend_id")" | grep '^1|' | cut -d '|' -f 5-6)" "$kt_base1"
+expect_eq "ListKinds: the viewer's own custom kind reads its own row, not the kind_settings of kind 1" "$(dbq "$(gen_query listKinds "$owner_id")" | grep "^$kt_id|" | cut -d '|' -f 5-6)" "t|t"
+expect_eq "GetKind: kind 3 is not overridden by a kind_settings row for another kind" "$(dbq "$(gen_query getKind "$owner_id" 3)" | kq_first 5-6)" "$(dbq "SELECT gift_ideas, notes FROM kinds WHERE id = 3" | head -n 1)"
+dbq "DELETE FROM kind_settings WHERE user_id IN ($owner_id, $friend_id)" > /dev/null
 dbq "DELETE FROM kinds WHERE user_id IN ($owner_id, $friend_id)" > /dev/null
 
 # The Go validator and the table CHECKs must agree on every date: the Go test emits the fixture's validDate rows plus a

@@ -129,13 +129,11 @@ func parseBuiltinKindToggles(w http.ResponseWriter, r *http.Request) (giftIdeas,
 		writeError(w, http.StatusForbidden, "builtin_kind_immutable")
 		return giftIdeas, notes, false
 	}
-	if _, has := fields["name"]; has {
-		writeError(w, http.StatusForbidden, "builtin_kind_immutable")
-		return giftIdeas, notes, false
-	}
-	if _, has := fields["tint"]; has {
-		writeError(w, http.StatusForbidden, "builtin_kind_immutable")
-		return giftIdeas, notes, false
+	for _, key := range []string{"name", "tint"} {
+		if _, has := fields[key]; has {
+			writeError(w, http.StatusForbidden, "builtin_kind_immutable")
+			return giftIdeas, notes, false
+		}
 	}
 	toggle := func(key string) (pgtype.Bool, bool) {
 		v, has := fields[key]

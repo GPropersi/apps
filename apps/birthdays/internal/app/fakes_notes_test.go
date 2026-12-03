@@ -1,6 +1,7 @@
 package app
 
 import (
+	"cmp"
 	"context"
 	"slices"
 	"time"
@@ -62,13 +63,7 @@ func (s *fakeStore) ListViewerNotes(_ context.Context, a db.ListViewerNotesParam
 			}
 			return 1
 		}
-		switch {
-		case x.AuthorEmail < y.AuthorEmail:
-			return -1
-		case x.AuthorEmail > y.AuthorEmail:
-			return 1
-		}
-		return 0
+		return cmp.Compare(x.AuthorEmail, y.AuthorEmail)
 	})
 	return out, nil
 }

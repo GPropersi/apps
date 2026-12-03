@@ -127,9 +127,10 @@ func (s *fakeStore) viewerRow(b fBirthday, viewerID int64) db.GetViewerBirthdayR
 	owner, _ := s.userByID(b.OwnerID)
 	ek := s.effectiveKind(b, viewerID)
 	gift, notes := s.effectiveToggles(ek, viewerID)
-	return db.GetViewerBirthdayRow{KindGiftIdeas: gift, KindNotes: notes, ID: b.ID, Name: b.Name, Month: b.Month, Day: b.Day, Year: b.Year, Yearly: !b.OneOff,
+	return db.GetViewerBirthdayRow{ID: b.ID, Name: b.Name, Month: b.Month, Day: b.Day, Year: b.Year, Yearly: !b.OneOff,
 		IsMine: b.OwnerID == viewerID, OwnerEmail: owner.Email, ReminderOffsets: s.offsetsOf(b.ID, viewerID),
 		KindID: ek.ID, KindName: ek.Name, KindBuiltIn: ek.UserID == 0, KindTint: ek.Tint,
+		KindGiftIdeas: gift, KindNotes: notes,
 		OwnerKindName: s.kindByID(kindOf(b)).Name, KindSource: s.kindSource(b, viewerID)}
 }
 
