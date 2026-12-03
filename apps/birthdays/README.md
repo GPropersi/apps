@@ -76,7 +76,8 @@ Every date has a kind (Birthday, Anniversary or a custom one). Naming: the route
   (the six avatar tints). `gift_ideas` and `notes` are the caller's effective Gift ideas and Notes section toggles.
   A custom kind keeps them on its own row (new kinds default to Gift ideas off, Notes on). Birthday and Anniversary
   are per person: each person's overrides live in `kind_settings` (migration `00007`) and never change what anyone
-  else sees. Other kinds is fixed with both on.
+  else sees. Other kinds is fixed with both on. Migration `00007` also backfills `gift_ideas = true` on every existing
+  custom kind, so gift ideas stored before the toggles existed stay visible.
 - Every date response (`GET /api/birthdays`, detail, create, PUT, re-file) carries the viewer-effective `kind` object,
   `{"id", "name", "built_in", "tint", "gift_ideas", "notes"}`; the two flags are the viewer's effective toggles for that
   kind. Create and PUT take an optional `kind_id`.

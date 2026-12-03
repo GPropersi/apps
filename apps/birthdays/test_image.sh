@@ -976,6 +976,18 @@ dml "$mig_stmt"
 expect_eq "the migration moves an untouched {7,1} default to {14,7,1}" "$(dbq "SELECT default_offsets FROM users WHERE email = 'mig-old@example.test'")" "{14,7,1}"
 expect_eq "the migration leaves a custom default alone" "$(dbq "SELECT default_offsets FROM users WHERE email = 'mig-custom@example.test'")" "{0}"
 
+# Migration 00007 backfills Gift ideas on for existing custom kinds only. Same approach as 00002: the shipped UPDATE text
+# is extracted from the file and run against a seeded custom kind with the old default (off); built-ins must not change.
+bf_stmt="$(sed -n 's/^\(UPDATE kinds SET gift_ideas = true .*\)$/\1/p' "$here/migrations/00007_notes_and_kind_settings.sql")"
+[ -n "$bf_stmt" ] && [ "$(wc -l <<< "$bf_stmt")" -eq 1 ] || { echo "FAIL: cannot extract the UPDATE statement from migrations/00007_notes_and_kind_settings.sql"; exit 1; }
+dml "INSERT INTO users (email) VALUES ('mig-kind@example.test')"
+bf_uid="$(dbq "SELECT id FROM users WHERE email = 'mig-kind@example.test'")"
+dml "INSERT INTO kinds (user_id, name, tint, gift_ideas, notes) VALUES ($bf_uid, 'mig-backfill', 0, false, true)"
+bf_builtin_before="$(dbq "SELECT string_agg(id || ':' || gift_ideas, ',' ORDER BY id) FROM kinds WHERE id IN (1, 2, 3)")"
+dml "$bf_stmt"
+expect_eq "the 00007 backfill turns Gift ideas on for an existing custom kind" "$(dbq "SELECT gift_ideas FROM kinds WHERE user_id = $bf_uid AND name = 'mig-backfill'")" "t"
+expect_eq "the 00007 backfill leaves built-in kinds 1-3 untouched" "$(dbq "SELECT string_agg(id || ':' || gift_ideas, ',' ORDER BY id) FROM kinds WHERE id IN (1, 2, 3)")" "$bf_builtin_before"
+
 # Identity: the upsert is keyed by the (already lowercase) email, so a repeat returns the same row, and a share matches by that email.
 expect_eq "UpsertUser returns the existing row for a repeated email" "$(db -c "$(gen_query upsertUser "'$fe'") " < /dev/null | head -n 1 | cut -d '|' -f 1)" "$f5"
 rejects "a mixed-case identity reaching the users table" users_email_check "$(gen_query upsertUser "'S5Friend@Example.test'")"

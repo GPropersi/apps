@@ -124,10 +124,19 @@ func parseBuiltinKindToggles(w http.ResponseWriter, r *http.Request) (giftIdeas,
 		writeError(w, http.StatusRequestEntityTooLarge, "too_large")
 		return giftIdeas, notes, false
 	}
-	var fields map[string]json.RawMessage
-	if err := json.Unmarshal(raw, &fields); err != nil || fields == nil { // a non-object or a JSON null
+	var decoded map[string]json.RawMessage
+	if err := json.Unmarshal(raw, &decoded); err != nil || decoded == nil { // a non-object or a JSON null
 		writeError(w, http.StatusForbidden, "builtin_kind_immutable")
 		return giftIdeas, notes, false
+	}
+	// Keys match case-insensitively, as encoding/json does for the custom-kind struct decode.
+	fields := make(map[string]json.RawMessage, len(decoded))
+	for key, val := range decoded {
+		for _, known := range []string{"name", "tint", "gift_ideas", "notes"} {
+			if strings.EqualFold(key, known) {
+				fields[known] = val
+			}
+		}
 	}
 	for _, key := range []string{"name", "tint"} {
 		if _, has := fields[key]; has {

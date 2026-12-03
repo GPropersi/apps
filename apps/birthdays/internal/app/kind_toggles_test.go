@@ -100,11 +100,20 @@ func TestKindTogglesBuiltInPerPerson(t *testing.T) {
 	}
 }
 
+func TestKindTogglesBuiltInKeysAreCaseInsensitive(t *testing.T) {
+	hn := newHarness(t)
+	got := hn.patchKind(alice, kindBirthdayID, `{"Gift_Ideas":false}`)
+	if got.GiftIdeas || !got.Notes {
+		t.Errorf("mixed-case toggle key not applied: %+v", got)
+	}
+}
+
 func TestKindTogglesBuiltInClassification(t *testing.T) {
 	hn := newHarness(t)
 	forbidden := []string{`{"name":"x"}`, `{"tint":2}`, `{"name":"x","gift_ideas":false}`, `{"name":null,"gift_ideas":false}`,
 		`{"tint":null,"notes":false}`, `{}`, `{"gift_ideas":null}`, `{"gift_ideas":null,"notes":null}`, `[]`, `null`, `{`, ``,
-		`{"name":"x","gift_ideas":"yes"}`, `"str"`, `7`}
+		`{"name":"x","gift_ideas":"yes"}`, `"str"`, `7`,
+		`{"Name":"x"}`, `{"TINT":2,"notes":false}`} // keys match case-insensitively, as encoding/json does
 	for _, body := range forbidden {
 		hn.wantStatus(hn.as(alice, "PATCH", "/api/kinds/1", body), 403, "builtin_kind_immutable")
 	}

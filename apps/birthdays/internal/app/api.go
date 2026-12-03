@@ -1048,17 +1048,47 @@ func (s *Server) handleDeleteShare(w http.ResponseWriter, r *http.Request) {
 	w.WriteHeader(http.StatusNoContent)
 }
 
-func (s *Server) handlePostGift(w http.ResponseWriter, r *http.Request) {
+// dateWriteTarget is the shared start of the per-date write handlers (gift create, note put and delete): the signed-in
+// user, the path id, and the viewer-access check. It answers 404 itself when the id is bad or the date is not visible.
+func (s *Server) dateWriteTarget(w http.ResponseWriter, r *http.Request) (viewer, int64, bool) {
 	v, ok := s.ensureUser(w, r)
 	if !ok {
-		return
+		return viewer{}, 0, false
 	}
 	id, ok := pathID(r)
 	if !ok {
 		writeError(w, http.StatusNotFound, "not_found")
-		return
+		return viewer{}, 0, false
 	}
 	if _, ok := s.viewerBirthday(w, r, v, id); !ok {
+		return viewer{}, 0, false
+	}
+	return v, id, true
+}
+
+// inDateLock runs fn in a transaction holding the lock pair for a per-date write, in the fixed order birthday -> user.
+// The birthday lock waits for a concurrent unshare (gone is true when the date no longer exists); the user lock
+// serializes the viewer's own caps and upserts. An error from fn rolls the transaction back.
+func (s *Server) inDateLock(ctx context.Context, v viewer, id int64, fn func(q db.Querier) error) (gone bool, err error) {
+	err = s.Tx.InTx(ctx, func(q db.Querier) error {
+		if _, err := q.LockBirthdayShared(ctx, id); err != nil {
+			if errors.Is(err, pgx.ErrNoRows) {
+				gone = true
+				return nil
+			}
+			return err
+		}
+		if _, err := q.LockUser(ctx, v.user.ID); err != nil {
+			return err
+		}
+		return fn(q)
+	})
+	return gone, err
+}
+
+func (s *Server) handlePostGift(w http.ResponseWriter, r *http.Request) {
+	v, id, ok := s.dateWriteTarget(w, r)
+	if !ok {
 		return
 	}
 	var body struct {
@@ -1078,19 +1108,8 @@ func (s *Server) handlePostGift(w http.ResponseWriter, r *http.Request) {
 	}
 	shared := body.Shared != nil && *body.Shared
 	var out giftJSON
-	tooMany, gone := false, false
-	err := s.Tx.InTx(r.Context(), func(q db.Querier) error {
-		// Lock order birthday -> user. The birthday lock waits for a concurrent unshare; the user lock serializes the cap.
-		if _, err := q.LockBirthdayShared(r.Context(), id); err != nil {
-			if errors.Is(err, pgx.ErrNoRows) {
-				gone = true
-				return nil
-			}
-			return err
-		}
-		if _, err := q.LockUser(r.Context(), v.user.ID); err != nil {
-			return err
-		}
+	tooMany, lost := false, false
+	gone, err := s.inDateLock(r.Context(), v, id, func(q db.Querier) error {
 		n, err := q.CountViewerGifts(r.Context(), db.CountViewerGiftsParams{BirthdayID: id, ViewerID: v.user.ID})
 		if err != nil {
 			return err
@@ -1102,7 +1121,7 @@ func (s *Server) handlePostGift(w http.ResponseWriter, r *http.Request) {
 		row, err := q.InsertViewerGift(r.Context(), db.InsertViewerGiftParams{ViewerID: v.user.ID, Text: text,
 			Shared: shared, BirthdayID: id, ViewerEmail: v.email})
 		if errors.Is(err, pgx.ErrNoRows) {
-			gone = true
+			lost = true
 			return nil
 		}
 		if err != nil {
@@ -1114,7 +1133,7 @@ func (s *Server) handlePostGift(w http.ResponseWriter, r *http.Request) {
 	switch {
 	case err != nil:
 		s.internal(w, r, "create gift", err)
-	case gone:
+	case gone || lost:
 		writeError(w, http.StatusNotFound, "not_found")
 	case tooMany:
 		writeError(w, http.StatusConflict, "too_many_gifts")
@@ -1126,16 +1145,8 @@ func (s *Server) handlePostGift(w http.ResponseWriter, r *http.Request) {
 // handlePutNote creates or replaces the viewer's one note on a date they can see. The Notes toggle is never consulted:
 // a hidden section still accepts writes.
 func (s *Server) handlePutNote(w http.ResponseWriter, r *http.Request) {
-	v, ok := s.ensureUser(w, r)
+	v, id, ok := s.dateWriteTarget(w, r)
 	if !ok {
-		return
-	}
-	id, ok := pathID(r)
-	if !ok {
-		writeError(w, http.StatusNotFound, "not_found")
-		return
-	}
-	if _, ok := s.viewerBirthday(w, r, v, id); !ok {
 		return
 	}
 	raw, tooLarge := readBody(r)
@@ -1167,23 +1178,12 @@ func (s *Server) handlePutNote(w http.ResponseWriter, r *http.Request) {
 	}
 	shared := boolPtrToPg(body.Shared)
 	var out noteJSON
-	gone := false
-	err := s.Tx.InTx(r.Context(), func(q db.Querier) error {
-		// Lock order birthday -> user, as for gifts: the birthday lock waits for a concurrent unshare.
-		if _, err := q.LockBirthdayShared(r.Context(), id); err != nil {
-			if errors.Is(err, pgx.ErrNoRows) {
-				gone = true
-				return nil
-			}
-			return err
-		}
-		if _, err := q.LockUser(r.Context(), v.user.ID); err != nil {
-			return err
-		}
+	lost := false
+	gone, err := s.inDateLock(r.Context(), v, id, func(q db.Querier) error {
 		row, err := q.UpsertViewerNote(r.Context(), db.UpsertViewerNoteParams{ViewerID: v.user.ID, Text: text,
 			Shared: shared, BirthdayID: id, ViewerEmail: v.email})
 		if errors.Is(err, pgx.ErrNoRows) {
-			gone = true // access lost (unshared) while this request waited
+			lost = true // access lost (unshared) while this request waited
 			return nil
 		}
 		if err != nil {
@@ -1195,7 +1195,7 @@ func (s *Server) handlePutNote(w http.ResponseWriter, r *http.Request) {
 	switch {
 	case err != nil:
 		s.internal(w, r, "put note", err)
-	case gone:
+	case gone || lost:
 		writeError(w, http.StatusNotFound, "not_found")
 	default:
 		writeJSON(w, http.StatusOK, out)
@@ -1204,30 +1204,11 @@ func (s *Server) handlePutNote(w http.ResponseWriter, r *http.Request) {
 
 // handleDeleteNote removes the viewer's own note; with no note it is a 204 no-op.
 func (s *Server) handleDeleteNote(w http.ResponseWriter, r *http.Request) {
-	v, ok := s.ensureUser(w, r)
+	v, id, ok := s.dateWriteTarget(w, r)
 	if !ok {
 		return
 	}
-	id, ok := pathID(r)
-	if !ok {
-		writeError(w, http.StatusNotFound, "not_found")
-		return
-	}
-	if _, ok := s.viewerBirthday(w, r, v, id); !ok {
-		return
-	}
-	gone := false
-	err := s.Tx.InTx(r.Context(), func(q db.Querier) error {
-		if _, err := q.LockBirthdayShared(r.Context(), id); err != nil {
-			if errors.Is(err, pgx.ErrNoRows) {
-				gone = true
-				return nil
-			}
-			return err
-		}
-		if _, err := q.LockUser(r.Context(), v.user.ID); err != nil {
-			return err
-		}
+	gone, err := s.inDateLock(r.Context(), v, id, func(q db.Querier) error {
 		return q.DeleteOwnNote(r.Context(), db.DeleteOwnNoteParams{BirthdayID: id, ViewerID: v.user.ID})
 	})
 	switch {

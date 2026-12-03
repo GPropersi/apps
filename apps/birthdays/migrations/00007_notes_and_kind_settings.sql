@@ -24,6 +24,10 @@ CREATE TABLE kind_settings (
   CONSTRAINT kind_settings_builtin_only CHECK (kind_id IN (1, 2))
 );
 
+-- Backfill: custom kinds created before this release default to Gift ideas off, which would hide their stored gift
+-- ideas in the deployed web until the toggle UI ships. Turn it on for every custom kind; built-ins 1-3 keep their values.
+UPDATE kinds SET gift_ideas = true WHERE user_id IS NOT NULL;
+
 -- +goose Down
 -- Forward-fix only: the platform never runs Down on rollback.
 DROP TABLE kind_settings;
