@@ -38,12 +38,14 @@ type fakeStore struct {
 	jobRuns              map[string]string
 	failJob              error // InsertJobRun returns this when set
 	failSharedGifts      error // DeleteSharedPersonGifts and DeleteOwnGifts return this when set (a mid-transaction failure)
+	failSharedNotes      error // DeleteSharedPersonNotes and DeleteOwnNotes return this when set (a mid-transaction failure)
 	nextID               int64 // shared id counter for birthdays and gifts
 	birthdays            []fBirthday
 	forceOneOffViolation bool // InsertBirthday / UpdateOwnedBirthday fail as the CHECK would after a concurrent flag flip
 	shares               []fShare
 	reminders            []fReminder
 	gifts                []fGift
+	notes                []fNote
 	dests                []fDest
 	remSent              []fSent
 	failRemSent          error     // InsertReminderSent returns this when set (a failed record after a successful send)
@@ -69,6 +71,7 @@ type fakeStore struct {
 	failUpdateKind       error     // UpdateOwnedKind returns this when set
 	overrides            []fOverride
 	kindRoutes           []fKindRoute
+	kindSettings         []fKindSetting // per-person overrides of the built-ins 1 and 2 (the kind_settings table)
 	dateRoutes           []fDateRoute
 	lockLog              *[]string // "lock-user:<id>" / "lock-shared:<id>" in call order (nil = not recording)
 	onLockShared         *lockHook // one-shot: runs in LockBirthdayShared before its existence check
@@ -125,9 +128,9 @@ func (s *fakeStore) InsertJobRun(_ context.Context, arg db.InsertJobRunParams) (
 func (s *fakeStore) InTx(_ context.Context, fn func(db.Querier) error) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	cp := &fakeStore{users: map[string]db.User{}, jobRuns: map[string]string{}, failJob: s.failJob, failSharedGifts: s.failSharedGifts, nextID: s.nextID,
+	cp := &fakeStore{users: map[string]db.User{}, jobRuns: map[string]string{}, failJob: s.failJob, failSharedGifts: s.failSharedGifts, failSharedNotes: s.failSharedNotes, nextID: s.nextID,
 		birthdays: slices.Clone(s.birthdays), shares: slices.Clone(s.shares), reminders: slices.Clone(s.reminders),
-		gifts: slices.Clone(s.gifts), dests: slices.Clone(s.dests), failSetNtfy: s.failSetNtfy, failInsertDest: s.failInsertDest,
+		gifts: slices.Clone(s.gifts), notes: slices.Clone(s.notes), dests: slices.Clone(s.dests), failSetNtfy: s.failSetNtfy, failInsertDest: s.failInsertDest,
 		failStaleDest: s.failStaleDest, failDeleteDest: s.failDeleteDest, deleteReportsZero: s.deleteReportsZero,
 		failUpsertRem: s.failUpsertRem, failUpdSettings: s.failUpdSettings, failAfterUpdSettings: s.failAfterUpdSettings,
 		calls: s.calls, remSent: slices.Clone(s.remSent), failRemSent: s.failRemSent,
@@ -135,7 +138,7 @@ func (s *fakeStore) InTx(_ context.Context, fn func(db.Querier) error) error {
 		failUpdateGone: s.failUpdateGone, forceOneOffViolation: s.forceOneOffViolation,
 		failSetKind: s.failSetKind, failSetKindShort: s.failSetKindShort,
 		failListKinds: s.failListKinds, failInsertKind: s.failInsertKind, failUpdateKind: s.failUpdateKind,
-		overrides: slices.Clone(s.overrides), kindRoutes: slices.Clone(s.kindRoutes), dateRoutes: slices.Clone(s.dateRoutes),
+		overrides: slices.Clone(s.overrides), kindSettings: slices.Clone(s.kindSettings), kindRoutes: slices.Clone(s.kindRoutes), dateRoutes: slices.Clone(s.dateRoutes),
 		lockLog: s.lockLog, onLockShared: s.onLockShared,
 		failUpsertOverride: s.failUpsertOverride, failDeleteOverride: s.failDeleteOverride,
 		failRepointOverrides: s.failRepointOverrides, failDeleteOverridesForKind: s.failDeleteOverridesForKind,
@@ -159,8 +162,10 @@ func (s *fakeStore) InTx(_ context.Context, fn func(db.Querier) error) error {
 	s.users, s.jobRuns, s.nextID = cp.users, cp.jobRuns, cp.nextID
 	s.birthdays, s.shares, s.reminders, s.gifts, s.dests = cp.birthdays, cp.shares, cp.reminders, cp.gifts, cp.dests
 	s.remSent = cp.remSent
+	s.notes = cp.notes
 	s.kinds, s.nextKindID = cp.kinds, cp.nextKindID
 	s.overrides, s.kindRoutes, s.dateRoutes = cp.overrides, cp.kindRoutes, cp.dateRoutes
+	s.kindSettings = cp.kindSettings
 	return nil
 }
 
@@ -321,11 +326,16 @@ type req struct {
 	json   bool   // sets Content-Type: application/json
 	probe  bool   // sent to the probe router instead of the real one
 	host   string // overrides the request Host (default testHost)
+	// chunked drops the known content length, so the guard cannot refuse the body up front and the handler's own capped read decides
+	chunked bool
 }
 
 func (hn *harness) do(r req) *httptest.ResponseRecorder {
 	hn.t.Helper()
 	hr := httptest.NewRequest(r.method, r.path, strings.NewReader(r.body))
+	if r.chunked {
+		hr.ContentLength = -1
+	}
 	hr.Host = testHost
 	if r.host != "" {
 		hr.Host = r.host

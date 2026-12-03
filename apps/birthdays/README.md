@@ -73,13 +73,23 @@ Every date has a kind (Birthday, Anniversary or a custom one). Naming: the route
 - Built-in ids are fixed: Birthday = 1, Anniversary = 2, Other kinds = 3 (Go constants `kindBirthdayID`,
   `kindAnniversaryID`, `kindOtherID`; later features build topics on them). Built-ins cannot be renamed or deleted.
 - The kind object: `{"id", "name", "built_in", "tint", "gift_ideas", "notes", "date_count"}`. `tint` is an integer 0-5
-  (the six avatar tints). The gift and notes toggles are returned read-only for now.
-- Every date response (`GET /api/birthdays`, detail, create, PUT) carries the viewer-effective `kind` object. Create and
-  PUT take an optional `kind_id`.
+  (the six avatar tints). `gift_ideas` and `notes` are the caller's effective Gift ideas and Notes section toggles.
+  A custom kind keeps them on its own row (new kinds default to Gift ideas off, Notes on). Birthday and Anniversary
+  are per person: each person's overrides live in `kind_settings` (migration `00007`) and never change what anyone
+  else sees. Other kinds is fixed with both on. Migration `00007` also backfills `gift_ideas = true` on every existing
+  custom kind, so gift ideas stored before the toggles existed stay visible.
+- Every date response (`GET /api/birthdays`, detail, create, PUT, re-file) carries the viewer-effective `kind` object,
+  `{"id", "name", "built_in", "tint", "gift_ideas", "notes"}`; the two flags are the viewer's effective toggles for that
+  kind. Create and PUT take an optional `kind_id`.
 - `GET /api/kinds` answers `200 {"kinds": [...]}`.
-- `POST /api/kinds` (`name` 1-50 characters, optional `tint`) answers `201` with the kind. At most 50 custom kinds per
-  person.
-- `PATCH /api/kinds/{id}` takes `name` and/or `tint`; a body that sets neither is `400 invalid_name`.
+- `POST /api/kinds` (`name` 1-50 characters, optional `tint`, `gift_ideas`, `notes`) answers `201` with the kind. At
+  most 50 custom kinds per person.
+- `PATCH /api/kinds/{id}` on a custom kind takes `name`, `tint`, `gift_ideas` and/or `notes` (absent or `null` is no
+  change); a body that sets none of them is `400 invalid_name`, and a non-boolean toggle is `400 invalid_setting`. On
+  Birthday (1) or Anniversary (2) it takes only the two toggles and stores them for the caller: a `name` or `tint`
+  key, a malformed or non-object body, or a body with no boolean toggle is `403 builtin_kind_immutable`, a wrong-typed
+  toggle is `400 invalid_setting` (nothing stored), and an oversized body is `413 too_large`. Other kinds (3) is always
+  `403 builtin_kind_immutable`.
 - `DELETE /api/kinds/{id}` answers `204`. The body `{"target_kind_id": N}` moves that kind's dates to the target
   (Birthday, Anniversary or one of the caller's own custom kinds; never Other kinds or the kind itself). It is required
   only when the kind still has dates; otherwise `400 invalid_kind_target`.
@@ -104,6 +114,27 @@ Every date has a kind (Birthday, Anniversary or a custom one). Naming: the route
 - Reminder titles and bodies follow the date's kind: "turns N" for a Birthday, "Nth anniversary" for an Anniversary,
   "Nth <Kind name>" for any other kind. One-offs and year-less dates carry no count, and a one-off reminds only until
   its day passes.
+
+## Date notes and hidden sections
+
+Each viewer of a date keeps one note on it (table `date_notes`, one row per date and author), private or shared with
+the date's other viewers (the same visibility rule as gift ideas; the owner is not special).
+
+- `PUT /api/birthdays/{id}/note` with `{"text": string, "shared"?: bool}` creates or replaces the caller's note and
+  answers `200` with `{"text", "shared", "author_email", "mine", "updated_at"}` (`updated_at` is RFC 3339). `shared`
+  absent or `null` keeps the stored value (false on create). The text is trimmed and limited to 1000 characters
+  (runes); a blank note, a NUL character, a missing or non-string `text` or a non-JSON body is `400 invalid_text`, and a
+  non-boolean `shared` is `400 invalid_shared` (when both are mistyped, the first in document order wins). A date the
+  caller cannot view (or that was unshared while the request waited) is `404 not_found`; an oversized body is `413`.
+- `DELETE /api/birthdays/{id}/note` removes the caller's own note and answers `204`, also when there is none; a date
+  the caller cannot view is `404 not_found`.
+- The detail `GET /api/birthdays/{id}` answers `{birthday, shares?, gifts, notes?}`. `notes` holds the caller's own note
+  first, then other authors' shared notes ordered by author email. The sections follow the viewer's own effective
+  toggles for the date's viewer-effective kind: when Gift ideas is off, `gifts` is `[]` (never absent, so the deployed
+  web keeps working); when Notes is off the `notes` key is omitted. Hiding a section never deletes its data, and writes
+  to a hidden section are still accepted. The list endpoint carries no gifts or notes.
+- A recipient's note is deleted when they lose access (unshare, or removing the date from their list), in the same
+  transaction as their gift ideas; deleting a date or a user cascades.
 
 ## One-off dates
 

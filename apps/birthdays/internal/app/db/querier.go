@@ -25,6 +25,8 @@ type Querier interface {
 	DeleteOwnDestination(ctx context.Context, arg DeleteOwnDestinationParams) (int64, error)
 	DeleteOwnGift(ctx context.Context, arg DeleteOwnGiftParams) (int64, error)
 	DeleteOwnGifts(ctx context.Context, arg DeleteOwnGiftsParams) error
+	DeleteOwnNote(ctx context.Context, arg DeleteOwnNoteParams) error
+	DeleteOwnNotes(ctx context.Context, arg DeleteOwnNotesParams) error
 	DeleteOwnReminders(ctx context.Context, arg DeleteOwnRemindersParams) error
 	// A recipient removing the birthday from their own list: their share row, then their own reminders and gifts.
 	DeleteOwnShare(ctx context.Context, arg DeleteOwnShareParams) (int64, error)
@@ -36,6 +38,7 @@ type Querier interface {
 	// The re-file of the recipient with this email on one date (an unshare or a recipient's self-removal).
 	DeleteRecipientKindOverride(ctx context.Context, arg DeleteRecipientKindOverrideParams) error
 	DeleteSharedPersonGifts(ctx context.Context, arg DeleteSharedPersonGiftsParams) error
+	DeleteSharedPersonNotes(ctx context.Context, arg DeleteSharedPersonNotesParams) error
 	DeleteSharedPersonReminders(ctx context.Context, arg DeleteSharedPersonRemindersParams) error
 	DeleteViewerReminder(ctx context.Context, arg DeleteViewerReminderParams) (int64, error)
 	GetDestinationCounts(ctx context.Context, userID int64) (GetDestinationCountsRow, error)
@@ -95,6 +98,9 @@ type Querier interface {
 	// ---------------------------------------------------------------- gift ideas (viewer-scoped)
 	// The viewer's own ideas plus the shared ideas of other people, on a birthday the viewer can see.
 	ListViewerGifts(ctx context.Context, arg ListViewerGiftsParams) ([]ListViewerGiftsRow, error)
+	// The viewer's own note first, then the shared notes of other people ordered by author email, on a birthday the viewer
+	// can see.
+	ListViewerNotes(ctx context.Context, arg ListViewerNotesParams) ([]ListViewerNotesRow, error)
 	// A recipient's write takes this lock, so it waits for a concurrent unshare (which holds LockOwnedBirthday) and then
 	// fails its own access check instead of leaving an orphan row.
 	LockBirthdayShared(ctx context.Context, birthdayID int64) (int64, error)
@@ -124,12 +130,18 @@ type Querier interface {
 	// Every query is keyed by the caller's users.id. destination_ids are local destinations.id values with no foreign key.
 	UpsertKindOverride(ctx context.Context, arg UpsertKindOverrideParams) error
 	UpsertKindRoute(ctx context.Context, arg UpsertKindRouteParams) error
+	// One person's overrides of a built-in kind (1 or 2). A null toggle leaves that column as it was.
+	UpsertKindSettings(ctx context.Context, arg UpsertKindSettingsParams) error
 	// Access rule, used by every viewer-scoped query: a viewer sees birthday B iff B.owner_id = viewer id, or a
 	// birthday_shares row (B.id, viewer email) exists. No query takes a birthday id without the viewer. The viewer email is
 	// already trimmed and lowercased (ensureUser / EmailOf), so no query lowercases it.
 	// ---------------------------------------------------------------- users and settings
 	// The no-op DO UPDATE makes RETURNING work for an existing row.
 	UpsertUser(ctx context.Context, email string) (User, error)
+	// ---------------------------------------------------------------- date notes (viewer-scoped, one per date and author)
+	// Creates or replaces the viewer's one note on a birthday the viewer can see. A NULL shared keeps the stored value
+	// (false on create). The Notes toggle is never consulted here.
+	UpsertViewerNote(ctx context.Context, arg UpsertViewerNoteParams) (UpsertViewerNoteRow, error)
 	// ---------------------------------------------------------------- reminder settings (viewer-scoped)
 	UpsertViewerReminder(ctx context.Context, arg UpsertViewerReminderParams) (int64, error)
 }
