@@ -39,6 +39,10 @@
 #     test_collect.sh sources platform/test/lib.sh and areamap-lib.sh and reads areas.map. platform/lib/** also lists
 #     status: test_status_stack.sh sources platform/lib/yaml-subset.sh. The two README rows sit above the README -> none row (first match
 #     wins) so a change to just those READMEs selects only the status tests, not nothing.
+#   access (platform/access/**) -> access,host,lint,ingress: its test_go.sh reads ../jobs/go-env.sh, GO_VERSION and the
+#     builder digest in platform/jobs/Dockerfile, so the jobs row also lists access. `host` holds the host-access-user
+#     make-target tests, `lint` the Go checks that cover platform/access, and `ingress` test_access_readme.sh, which
+#     reads cmd/access-user.
 #   A push to main still runs everything (CI runs `make test` there), which catches a wrong map.
 platform/registry/README.md platform/data/README.md	status
 README.md **/README.md docs/** .claude/**	none
@@ -50,8 +54,9 @@ Makefile	test,host,lint,registry,scaffold,templates
 platform/lib/**	registry,data,host,backup,jobs,scaffold,templates,ci,ingress,deploy,apps,test,status
 platform/registry/**	registry,data,host,backup,jobs,status,scaffold,templates,lint,deploy,apps,test
 platform/data/**	data,host,backup,jobs,status,scaffold,templates,lint,deploy,apps,test
-platform/jobs/**	jobs,status,host,lint,scaffold,templates,apps,test
+platform/jobs/**	jobs,status,access,host,lint,scaffold,templates,apps,test
 platform/status/**	status,host,lint
+platform/access/**	access,host,lint,ingress
 platform/backup/**	backup,host,data,lint,apps
 platform/ingress/**	ingress,host,lint,apps,test
 platform/host/**	host,data,backup,jobs,lint,apps,ci
