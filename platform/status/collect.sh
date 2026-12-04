@@ -133,7 +133,8 @@ safe_file() { [ -f "$1" ] && [ ! -L "$1" ]; }
 read_value() {
   local v
   safe_file "$1" || return 0
-  v="$(timeout 2 head -c 200 -- "$1" 2>/dev/null | head -n1)" || return 0
+  v="$(timeout 2 head -c 200 -- "$1" 2>/dev/null)" || return 0
+  v="${v%%$'\n'*}" # first line, without a second head in a pipe: that pipeline lost the value under CPU load
   if [[ "$v" =~ $2 ]]; then printf '%s' "$v"; fi
 }
 

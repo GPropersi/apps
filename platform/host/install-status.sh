@@ -69,7 +69,7 @@ if [ "${INSTALL_STATUS_TESTING:-}" != "1" ]; then
 fi
 
 # shellcheck disable=SC2034 # maintained by make embed; this installer writes no stamp file (see the header)
-readonly INSTALLER_STAMP=f4afd0797635146c
+readonly INSTALLER_STAMP=5b17944ed1a640b2
 readonly JOBS_GID=64324
 readonly PAGE_UID=65532
 readonly PROJECT="platform-status"
@@ -4633,7 +4633,8 @@ safe_file() { [ -f "$1" ] && [ ! -L "$1" ]; }
 read_value() {
   local v
   safe_file "$1" || return 0
-  v="$(timeout 2 head -c 200 -- "$1" 2>/dev/null | head -n1)" || return 0
+  v="$(timeout 2 head -c 200 -- "$1" 2>/dev/null)" || return 0
+  v="${v%%$'\n'*}" # first line, without a second head in a pipe: that pipeline lost the value under CPU load
   if [[ "$v" =~ $2 ]]; then printf '%s' "$v"; fi
 }
 
