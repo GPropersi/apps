@@ -1,7 +1,19 @@
-import type { Birthday, CalendarZoom, ListView, Settings } from "./api";
+import { useEffect, useRef, useState } from "react";
+import { BIRTHDAY_KIND_ID, KIND_PILL_MAX, OTHER_KINDS_ID } from "./api";
+import type { Birthday, CalendarZoom, KindWithCount, KindsInfo, ListView, Settings } from "./api";
 import { CalendarView } from "./CalendarView";
-import { MONTHS, parseDate, turning } from "./dates";
-import { compareNames, noDestination, plural, sortUpcoming, whenText, withDates } from "./format";
+import { MONTHS, parseDate } from "./dates";
+import {
+  compareNames,
+  countLabel,
+  heroTitle,
+  noDestination,
+  plural,
+  sortUpcoming,
+  splitPast,
+  whenText,
+  withDates,
+} from "./format";
 import type { Dated } from "./format";
 import { MSG_GENERIC, MSG_UNAVAILABLE } from "./messages";
 import { Avatar, BirthdayRow, Chevron, DestinationNotice } from "./parts";
@@ -54,9 +66,9 @@ export function groupByMonth(list: Dated[]): { month: number; items: Dated[] }[]
 }
 
 function Hero({ hero, week, open }: { hero: Dated; week: number; open: OpenDetail }) {
-  const first = hero.b.name.trim().split(/\s+/)[0] ?? hero.b.name;
-  const age = turning(hero.b.year, hero.occ);
-  const line = age !== null ? `${first} turns ${age}` : `${hero.b.name}'s birthday`;
+  const line = heroTitle(hero.b, parseDate(hero.occ).y);
+  // Only the Birthday title omits the count ("X's birthday"), so only it repeats the count in the meta line.
+  const count = hero.b.kind.id === BIRTHDAY_KIND_ID ? countLabel(hero.b, parseDate(hero.occ).y) : null;
   return (
     <div className="hero">
       <Avatar name={hero.b.name} big />
@@ -68,7 +80,8 @@ function Hero({ hero, week, open }: { hero: Dated; week: number; open: OpenDetai
           </a>
           {hero.days === 0 && <span aria-hidden="true"> {"\u{1F389}"}</span>}
         </div>
-        {week > 0 && <div className="meta">{plural(week, "birthday")} in the next 7 days</div>}
+        {count !== null && <div className="meta">{count}</div>}
+        {week > 0 && <div className="meta">{plural(week, "date")} in the next 7 days</div>}
       </div>
       <Chevron />
     </div>
@@ -85,10 +98,56 @@ function Rows({ items, open }: { items: Dated[]; open: OpenDetail }) {
   );
 }
 
+type FilterChip = { id: number; name: string; tint: number };
+
+// One filter chip per kind in the loaded list, plus every selected id (a pressed chip stays even with no dates). Order
+// follows the GET /api/kinds order with Other kinds last; kinds the list does not know sort by name.
+export function filterChips(list: Birthday[], filter: ReadonlySet<number>, kinds: KindWithCount[]): FilterChip[] {
+  const found = new Map<number, FilterChip>();
+  for (const b of list) {
+    found.set(b.kind.id, { id: b.kind.id, name: b.kind.name, tint: b.kind.tint });
+  }
+  for (const id of filter) {
+    if (!found.has(id)) {
+      const k = kinds.find((x) => x.id === id);
+      found.set(id, { id, name: k?.name ?? "Selected kind", tint: k?.tint ?? 0 });
+    }
+  }
+  // With no kinds list (the fetch failed or is loading) every chip, Other kinds included, orders by name.
+  const rank = (c: FilterChip): number =>
+    kinds.length === 0 ? 1 : c.id === OTHER_KINDS_ID ? 2 : kinds.some((k) => k.id === c.id) ? 0 : 1;
+  const at = (c: FilterChip): number => kinds.findIndex((k) => k.id === c.id);
+  return Array.from(found.values()).sort(
+    (a, b) => rank(a) - rank(b) || (rank(a) === 0 ? at(a) - at(b) : 0) || compareNames(a.name, b.name),
+  );
+}
+
+function Past({
+  items,
+  open,
+  pastOpen,
+  setPastOpen,
+}: {
+  items: Dated[];
+  open: OpenDetail;
+  pastOpen: boolean;
+  setPastOpen: (v: boolean) => void;
+}) {
+  if (items.length === 0) {
+    return null;
+  }
+  return (
+    <details className="past" open={pastOpen} onToggle={(e) => setPastOpen(e.currentTarget.open)}>
+      <summary>Past {"·"} {items.length}</summary>
+      <Rows items={items} open={open} />
+    </details>
+  );
+}
+
 function Skeleton() {
   return (
     <>
-      <p className="loading">Loading birthdays&hellip;</p>
+      <p className="loading">Loading dates&hellip;</p>
       <ul className="items skeletons" aria-hidden="true">
         {[1, 2, 3].map((n) => (
           <li key={n}>
@@ -114,7 +173,17 @@ export function BirthdaysTab({
   saveStatus,
   goAdd,
   cal,
+  kinds,
+  filter,
+  setFilter,
+  pastOpen,
+  setPastOpen,
 }: {
+  kinds: KindsInfo;
+  filter: ReadonlySet<number>;
+  setFilter: (f: Set<number>) => void;
+  pastOpen: boolean;
+  setPastOpen: (v: boolean) => void;
   list: Birthday[] | null;
   loading: boolean;
   alert: "unavailable" | "generic" | null;
@@ -129,7 +198,49 @@ export function BirthdaysTab({
   goAdd: () => void;
   cal: Calendar;
 }) {
-  const dated = list === null ? [] : withDates(list, today);
+  // The filter is applied once, here, so the hero, groups, Past, calendar and counts all see the same set. It never
+  // hides anything before the list has loaded.
+  const filtered = list === null || filter.size === 0 ? list : list.filter((b) => filter.has(b.kind.id));
+  const { upcoming, past } = splitPast(sortUpcoming(filtered === null ? [] : withDates(filtered, today)));
+  const chips = list === null ? [] : filterChips(list, filter, kinds.kinds);
+  const showFilter = list !== null && list.length > 0 && !(chips.length <= 1 && filter.size === 0);
+  const boxRef = useRef<HTMLDetailsElement>(null);
+  const summaryRef = useRef<HTMLElement>(null);
+  const allRef = useRef<HTMLButtonElement>(null);
+  const headingRef = useRef<HTMLHeadingElement>(null);
+  const [showAllTick, setShowAllTick] = useState(0);
+
+  // "Show all dates": the filter is already cleared when this runs; focus must land on a focusable control.
+  useEffect(() => {
+    if (showAllTick === 0) {
+      return;
+    }
+    if (boxRef.current !== null) {
+      boxRef.current.open = true;
+    }
+    for (const el of [allRef.current, summaryRef.current, headingRef.current]) {
+      if (el !== null) {
+        el.focus();
+        if (document.activeElement === el) {
+          return;
+        }
+      }
+    }
+  }, [showAllTick]);
+
+  function showAll() {
+    setFilter(new Set());
+    setShowAllTick((n) => n + 1);
+  }
+
+  function toggle(id: number) {
+    const next = new Set(filter);
+    if (!next.delete(id)) {
+      next.add(id);
+    }
+    setFilter(next);
+  }
+
   const dest = noDestination(settings);
   // The banner waits for the list and shows only when a loaded birthday actually has a reminder on.
   const showBanner = dest !== null && list !== null && list.some((b) => b.reminder_offsets.length > 0);
@@ -142,29 +253,55 @@ export function BirthdaysTab({
     if (list.length === 0) {
       return (
         <div className="emptystate">
-          <p className="display">No birthdays yet.</p>
-          <p className="empty">Add the people you want to remember.</p>
+          <p className="display">No dates yet.</p>
+          <p className="empty">Add the dates you want to remember.</p>
           <button className="primary" type="button" onClick={goAdd}>
-            Add a birthday
+            Add a date
           </button>
         </div>
       );
     }
+    const zero = upcoming.length === 0 && past.length === 0;
+    const zeroMessage = (
+      <div className="emptystate">
+        <p className="display">No dates of these kinds.</p>
+        <button className="secondary" type="button" onClick={showAll}>
+          Show all dates
+        </button>
+      </div>
+    );
+    if (view === "calendar") {
+      // The grid stays rendered; a past one-off sits on its own date, so only an empty match shows the message.
+      return (
+        <>
+          {zero && zeroMessage}
+          <CalendarView list={filtered ?? list} today={today} open={open} cal={cal} disabled={viewDisabled} />
+        </>
+      );
+    }
+    if (zero) {
+      return zeroMessage;
+    }
+    const pastSection = <Past items={past} open={open} pastOpen={pastOpen} setPastOpen={setPastOpen} />;
+    const nothing = upcoming.length === 0 && <p className="empty">Nothing coming up.</p>;
     if (view === "upcoming") {
-      const sorted = sortUpcoming(dated);
-      const hero = sorted[0];
-      const week = sorted.filter((d) => d.days <= 7).length;
+      // The hero and the week count use only upcoming dates, so a negative `days` never reaches them.
+      const hero = upcoming[0];
+      const week = upcoming.filter((d) => d.days <= 7).length;
       return (
         <>
           {hero !== undefined && <Hero hero={hero} week={week} open={open} />}
-          <Rows items={sorted.slice(1)} open={open} />
+          {nothing}
+          <Rows items={upcoming.filter((d) => d !== hero)} open={open} />
+          {pastSection}
         </>
       );
     }
     if (view === "month") {
       return (
         <>
-          {groupByMonth(dated).map((g) => (
+          {nothing}
+          {groupByMonth(upcoming).map((g) => (
             <div key={g.month}>
               <h3 className="group">
                 {MONTHS[g.month - 1]}
@@ -173,31 +310,49 @@ export function BirthdaysTab({
               <Rows items={g.items} open={open} />
             </div>
           ))}
+          {pastSection}
         </>
       );
     }
-    if (view === "name") {
-      return (
-        <>
-          {groupByLetter(dated).map((g) => (
-            <div key={g.letter}>
-              <h3 className="group">{g.letter}</h3>
-              <Rows items={g.items} open={open} />
-            </div>
-          ))}
-        </>
-      );
-    }
-    return <CalendarView list={list} today={today} open={open} cal={cal} disabled={viewDisabled} />;
+    return (
+      <>
+        {nothing}
+        {groupByLetter(upcoming).map((g) => (
+          <div key={g.letter}>
+            <h3 className="group">{g.letter}</h3>
+            <Rows items={g.items} open={open} />
+          </div>
+        ))}
+        {pastSection}
+      </>
+    );
   }
+
+  const filterGroup = (
+    <div className="filters" role="group" aria-label="Show kinds">
+      <button ref={allRef} type="button" aria-pressed={filter.size === 0} onClick={() => setFilter(new Set())}>
+        All
+      </button>
+      {chips.map((c) => (
+        <button key={c.id} type="button" aria-pressed={filter.has(c.id)} onClick={() => toggle(c.id)}>
+          <i className={`kdot tint${c.tint}`} aria-hidden="true" />
+          {c.name}
+        </button>
+      ))}
+    </div>
+  );
 
   return (
     <section aria-labelledby="bd-h">
       <div className="row heading">
-        <h2 id="bd-h" data-screen-h tabIndex={-1}>
-          Birthdays
+        <h2 id="bd-h" data-screen-h tabIndex={-1} ref={headingRef}>
+          Dates
         </h2>
-        {list !== null && <span className="meta">{plural(list.length, "birthday")}</span>}
+        {list !== null && (
+          <span className="meta">
+            {filter.size > 0 ? `${filtered?.length ?? 0} of ${plural(list.length, "date")}` : plural(list.length, "date")}
+          </span>
+        )}
       </div>
       {showBanner && dest !== null && (
         <div className="banner">
@@ -207,7 +362,7 @@ export function BirthdaysTab({
       {list !== null && list.length > 0 && (
         <div className="toolbar">
           <fieldset className="seg">
-            <legend className="sr-only">Show birthdays as</legend>
+            <legend className="sr-only">Show dates as</legend>
             {VIEWS.map((v) => (
               <label key={v.value} className={view === v.value ? "on" : undefined}>
                 <input
@@ -240,7 +395,23 @@ export function BirthdaysTab({
               ))}
             </fieldset>
           )}
+          {showFilter &&
+            (chips.length > KIND_PILL_MAX ? (
+              <details className="filterbox" ref={boxRef}>
+                <summary ref={summaryRef}>{filter.size > 0 ? `Filter (${filter.size})` : "Filter"}</summary>
+                {filterGroup}
+              </details>
+            ) : (
+              filterGroup
+            ))}
         </div>
+      )}
+      {list !== null && list.length > 0 && (
+        <p className="sr-only" role="status" aria-live="polite" data-testid="filter-status">
+          {filter.size > 0
+            ? `Showing ${filtered?.length ?? 0} of ${plural(list.length, "date")}`
+            : `Showing all ${plural(list.length, "date")}`}
+        </p>
       )}
       <p className="status" role="status" aria-live="polite" data-testid="view-status">
         {saveStatus}
@@ -248,7 +419,7 @@ export function BirthdaysTab({
       {alert !== null && (
         <div className="alert" role="alert">
           <p>
-            <strong>Couldn't load your birthdays.</strong> {alert === "unavailable" ? MSG_UNAVAILABLE : MSG_GENERIC}
+            <strong>Couldn't load your dates.</strong> {alert === "unavailable" ? MSG_UNAVAILABLE : MSG_GENERIC}
           </p>
           <button className="secondary" type="button" aria-disabled={loading ? "true" : undefined} onClick={retry}>
             Try again

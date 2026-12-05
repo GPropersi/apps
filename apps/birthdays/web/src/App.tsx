@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import type { MouseEvent } from "react";
-import { COLOR_SCHEMES, getBirthdays, getMe } from "./api";
-import type { Birthday, ColorScheme, Failure, ListView, Settings } from "./api";
+import { COLOR_SCHEMES, getBirthdays, getKinds, getMe } from "./api";
+import type { Birthday, ColorScheme, Failure, KindWithCount, KindsInfo, ListView, Settings } from "./api";
 import { AddTab } from "./AddTab";
 import { APP_NAME } from "./appName";
 import { BirthdaysTab } from "./BirthdaysTab";
@@ -10,7 +10,7 @@ import { Detail } from "./Detail";
 import { EMPTY_DRAFT, clearEditDraft, draftTag, loadDraft, saveDraft, saveEditDraft } from "./draft";
 import type { Draft, EditDraft } from "./draft";
 import { RELOAD_PLAIN, RELOAD_WITH_DRAFT } from "./messages";
-import { CakeMark, TabIcon } from "./parts";
+import { DatesMark, TabIcon } from "./parts";
 import type { OpenDetail } from "./parts";
 import { currentTab, hashFor, originOf, readRoute, routeKey, startHash } from "./route";
 import type { Origin, Route, Tab } from "./route";
@@ -26,10 +26,11 @@ type MeState = { s: "loading" } | { s: "ok"; email: string } | { s: "unavailable
 type ListAlert = "unavailable" | "generic" | null;
 
 const PALETTE_KEY = "birthdays:palette";
+const KIND_FILTER_KEY = "birthdays:kind-filter";
 const KEYBOARD_GAP_PX = 150;
 const TABS: { tab: Tab; label: string }[] = [
   { tab: "add", label: "Add" },
-  { tab: "birthdays", label: "Birthdays" },
+  { tab: "birthdays", label: "Dates" },
   { tab: "settings", label: "Settings" },
 ];
 
@@ -68,6 +69,37 @@ function storePalette(scheme: ColorScheme): void {
   }
 }
 
+function readKindFilter(): Set<number> {
+  try {
+    const parsed: unknown = JSON.parse(window.localStorage.getItem(KIND_FILTER_KEY) ?? "[]");
+    if (Array.isArray(parsed)) {
+      return new Set(parsed.filter((v): v is number => typeof v === "number" && Number.isInteger(v)));
+    }
+  } catch {
+    // unreadable or blocked storage: no filter
+  }
+  return new Set();
+}
+
+// The list's kind filter, remembered per device. `prune` keeps only ids that are still present (full refetches only).
+function useKindFilter() {
+  const [filter, setFilter] = useState<Set<number>>(readKindFilter);
+  useEffect(() => {
+    try {
+      window.localStorage.setItem(KIND_FILTER_KEY, JSON.stringify(Array.from(filter)));
+    } catch {
+      // per-device convenience only
+    }
+  }, [filter]);
+  const prune = useCallback((present: ReadonlySet<number>) => {
+    setFilter((f) => {
+      const kept = Array.from(f).filter((id) => present.has(id));
+      return kept.length === f.size ? f : new Set(kept);
+    });
+  }, []);
+  return { filter, setFilter, prune };
+}
+
 export function App() {
   const [page, setPage] = useState<Page>("normal");
   const [me, setMe] = useState<MeState>({ s: "loading" });
@@ -85,6 +117,14 @@ export function App() {
   // Dirty owner edits, one per birthday id (kept across a detail round trip, mirrored to sessionStorage).
   const [edits, setEdits] = useState<Record<number, EditDraft>>({});
   const tagRef = useRef<string | null>(null);
+  const { filter, setFilter, prune } = useKindFilter();
+  const [pastOpen, setPastOpen] = useState(false);
+  const [kindsState, setKindsState] = useState<{ kinds: KindWithCount[]; status: KindsInfo["status"] }>({
+    kinds: [],
+    status: "loading",
+  });
+  const kindsSeq = useRef(0);
+  const pruneNext = useRef(false);
 
   const mainRef = useRef<HTMLElement>(null);
   const nameRef = useRef<HTMLInputElement>(null);
@@ -151,34 +191,67 @@ export function App() {
     return () => window.removeEventListener("beforeunload", guard);
   }, [hasSecrets]);
 
-  // Ignores a response that a newer request has overtaken.
-  const fetchList = useCallback(async (): Promise<"ok" | "failed" | "stale"> => {
-    const id = ++listSeq.current;
-    setListLoading(true);
-    const res = await getBirthdays();
-    if (id !== listSeq.current) {
-      return "stale";
-    }
-    setListLoading(false);
-    if (res.kind === "ok") {
-      // A birthday found gone while this request was in flight must not come back from its older response.
-      // Likewise a birthday saved while it was in flight keeps the saved values.
-      setList(
-        res.data
+  // Ignores a response that a newer request has overtaken. `prune` (mount and Retry only) drops stored filter ids whose
+  // kind is not in the loaded list; adding, editing or deleting a date never prunes.
+  const fetchList = useCallback(
+    async (pruneFilter: boolean): Promise<"ok" | "failed" | "stale"> => {
+      const id = ++listSeq.current;
+      setListLoading(true);
+      // A full refetch requests its prune when it starts, so whichever response wins applies it exactly once, in either
+      // resolution order. A stale response never sets the flag, so a later add's fetch cannot inherit it.
+      pruneNext.current = pruneNext.current || pruneFilter;
+      const res = await getBirthdays();
+      if (id !== listSeq.current) {
+        return "stale";
+      }
+      setListLoading(false);
+      if (res.kind === "ok") {
+        // A birthday found gone while this request was in flight must not come back from its older response.
+        // Likewise a birthday saved while it was in flight keeps the saved values.
+        const next = res.data
           .filter((b) => (goneAt.current.get(b.id) ?? -1) < id)
           .map((b) => {
             const saved = changedAt.current.get(b.id);
             return saved !== undefined && saved.seq >= id ? saved.b : b;
-          }),
-      );
-      setListAlert(null);
-      return "ok";
+          });
+        setList(next);
+        if (pruneNext.current) {
+          pruneNext.current = false;
+          prune(new Set(next.map((b) => b.kind.id)));
+        }
+        setListAlert(null);
+        return "ok";
+      }
+      // A failed winner must not leave its prune for a later add's fetch to consume.
+      pruneNext.current = false;
+      if (!sessionFailure(res)) {
+        setListAlert(res.kind === "unavailable" ? "unavailable" : "generic");
+      }
+      return "failed";
+    },
+    [sessionFailure, prune],
+  );
+
+  // The one GET /api/kinds owner. Only the first fetch shows "loading"; a refetch keeps the old list (so the Kind control
+  // is never unmounted), and a response that a newer request has overtaken is ignored.
+  const fetchKinds = useCallback(async (): Promise<void> => {
+    const id = ++kindsSeq.current;
+    setKindsState((s) => (s.kinds.length === 0 ? { ...s, status: "loading" } : s));
+    const res = await getKinds();
+    if (id !== kindsSeq.current) {
+      return;
     }
-    if (!sessionFailure(res)) {
-      setListAlert(res.kind === "unavailable" ? "unavailable" : "generic");
+    if (res.kind === "ok") {
+      setKindsState({ kinds: res.data, status: "ok" });
+    } else if (!sessionFailure(res)) {
+      // A failed refetch keeps a list we already have (and its "ok"), so the Kind control is never pulled away.
+      setKindsState((s) => (s.kinds.length > 0 ? s : { ...s, status: "failed" }));
     }
-    return "failed";
   }, [sessionFailure]);
+  const kindsInfo: KindsInfo = useMemo(
+    () => ({ ...kindsState, refetch: () => void fetchKinds() }),
+    [kindsState, fetchKinds],
+  );
 
   // Stored colour scheme before first render (no flash of Confetti); the server value wins once loaded.
   useLayoutEffect(() => {
@@ -218,11 +291,12 @@ export function App() {
         setMe({ s: "unavailable" });
       }
     })();
-    void fetchList();
+    void fetchList(true);
+    void fetchKinds();
     return () => {
       live = false;
     };
-  }, [fetchList, sessionFailure]);
+  }, [fetchList, fetchKinds, sessionFailure]);
 
   // Mirror the Add draft to sessionStorage (after the restore decision, so the empty draft never overwrites it).
   // Drafts are stored under this tag (a hash of the email), never under the email itself.
@@ -352,11 +426,15 @@ export function App() {
     // Deps are intentionally [key]: move focus only when the route changes.
   }, [key]);
 
-  const open: OpenDetail = useCallback((e: MouseEvent<HTMLAnchorElement>, id: number, origin: Origin) => {
+  const open: OpenDetail = useCallback((e: MouseEvent<HTMLAnchorElement>, id: number, origin: Origin, passed?: boolean) => {
     if (e.defaultPrevented || e.button !== 0 || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) {
       return;
     }
     e.preventDefault();
+    // Written before navigating, so Past is already open when the list remounts on Back and the focus effect runs.
+    if (passed === true) {
+      setPastOpen(true);
+    }
     scrollRef.current[keyRef.current] = window.scrollY;
     window.history.pushState({ origin }, "", `#/b/${id}`);
     setRoute(readRoute());
@@ -438,7 +516,7 @@ export function App() {
     (b: Birthday) => {
       setList((l) => (l === null ? l : [b, ...l]));
       setRecent((r) => [b, ...r]);
-      void fetchList();
+      void fetchList(false);
     },
     [fetchList],
   );
@@ -526,9 +604,14 @@ export function App() {
           alert={pageDown ? null : listAlert}
           retry={() => {
             if (!listLoading) {
-              void fetchList();
+              void fetchList(true);
             }
           }}
+          kinds={kindsInfo}
+          filter={filter}
+          setFilter={setFilter}
+          pastOpen={pastOpen}
+          setPastOpen={setPastOpen}
           view={view}
           viewDisabled={settings === null}
           onView={(v) => saver.save({ list_view: v })}
@@ -582,7 +665,7 @@ export function App() {
       <header>
         <div className="bar">
           <h1>
-            <CakeMark />
+            <DatesMark />
             {APP_NAME}
           </h1>
           <nav className="tabs" aria-label="Main" data-kbd={keyboardOpen ? "open" : undefined}>
