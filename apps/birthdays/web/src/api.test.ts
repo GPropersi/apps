@@ -7,6 +7,7 @@ import {
   getBirthday,
   getBirthdays,
   getDestinations,
+  getKinds,
   getMe,
   patchGift,
   patchSettings,
@@ -51,9 +52,13 @@ const BIRTHDAY = {
   month: 7,
   day: 4,
   year: 1990,
+  yearly: true,
   is_mine: true,
   owner_email: "a@example.com",
   reminder_offsets: [7, 1],
+  kind: { id: 1, name: "Birthday", built_in: true, tint: 0, gift_ideas: true, notes: true },
+  owner_kind_name: "",
+  kind_source: "owner",
 };
 const GIFT = { id: 3, text: "Socks", shared: false, author_email: "a@example.com", mine: true };
 const DEST = { id: 4, kind: "discord", label: "Family", hint: "abc", stale: false };
@@ -152,6 +157,12 @@ describe("api result mapping", () => {
     [400, "empty"],
     [500, "notify_unavailable"],
     [409, "destination_stale"],
+    [409, "duplicate_kind"],
+    [409, "too_many_kinds"],
+    [404, "kind_not_found"],
+    [403, "builtin_kind_immutable"],
+    [400, "invalid_kind_target"],
+    [400, "too_many_ids"],
   ])("maps %i %s to its own kind", async (status, code) => {
     respond(JSON.stringify({ error: code }), status, JSON_CT);
     expect(await postBirthday({ name: "x", month: 1, day: 1, offsets: [] })).toEqual({ kind: code });
@@ -292,6 +303,61 @@ describe("api payloads", () => {
   });
 });
 
+describe("date and kind guards", () => {
+  const list = async (b: unknown) => {
+    respond(JSON.stringify({ birthdays: [b] }), 200, JSON_CT);
+    return getBirthdays();
+  };
+
+  it("rejects a missing kind, a missing yearly and a tint of 6", async () => {
+    const { kind: _kind, ...noKind } = BIRTHDAY;
+    const { yearly: _yearly, ...noYearly } = BIRTHDAY;
+    expect(await list(noKind)).toEqual({ kind: "generic" });
+    expect(await list(noYearly)).toEqual({ kind: "generic" });
+    expect(await list({ ...BIRTHDAY, kind: { ...BIRTHDAY.kind, tint: 6 } })).toEqual({ kind: "generic" });
+    expect(await list({ ...BIRTHDAY, kind: { ...BIRTHDAY.kind, tint: 1.5 } })).toEqual({ kind: "generic" });
+  });
+
+  it("rejects a tint below 0 or not a number, and a kind with no gift_ideas", async () => {
+    const { gift_ideas: _gift, ...noGift } = BIRTHDAY.kind;
+    expect(await list({ ...BIRTHDAY, kind: { ...BIRTHDAY.kind, tint: -1 } })).toEqual({ kind: "generic" });
+    expect(await list({ ...BIRTHDAY, kind: { ...BIRTHDAY.kind, tint: "x" } })).toEqual({ kind: "generic" });
+    expect(await list({ ...BIRTHDAY, kind: noGift })).toEqual({ kind: "generic" });
+  });
+
+  it("rejects a one-off with no year", async () => {
+    expect(await list({ ...BIRTHDAY, yearly: false, year: null })).toEqual({ kind: "generic" });
+    expect((await list({ ...BIRTHDAY, yearly: false, year: 2026 })).kind).toBe("ok");
+  });
+
+  it("normalises an unknown kind_source to default and keeps the date", async () => {
+    const res = await list({ ...BIRTHDAY, kind_source: "mystery" });
+    expect(res.kind).toBe("ok");
+    if (res.kind === "ok") {
+      expect(res.data[0]?.kind_source).toBe("default");
+    }
+  });
+
+  it("accepts an extra notes key on a detail response", async () => {
+    respond(JSON.stringify({ birthday: BIRTHDAY, gifts: [], notes: "x" }), 200, JSON_CT);
+    const res = await getBirthday(1);
+    expect(res.kind).toBe("ok");
+  });
+
+  it("getKinds parses a kinds list and rejects malformed shapes", async () => {
+    const k = { id: 1, name: "Birthday", built_in: true, tint: 0, gift_ideas: true, notes: true, date_count: 2 };
+    const f = respond(JSON.stringify({ kinds: [k] }), 200, JSON_CT);
+    expect(await getKinds()).toEqual({ kind: "ok", data: [k] });
+    expect(f.mock.calls[0]?.[0]).toBe("/api/kinds");
+    respond(JSON.stringify({ kinds: "nope" }), 200, JSON_CT);
+    expect(await getKinds()).toEqual({ kind: "generic" });
+    respond(JSON.stringify({ kinds: [{ ...k, date_count: "2" }] }), 200, JSON_CT);
+    expect(await getKinds()).toEqual({ kind: "generic" });
+    respond(JSON.stringify({ kinds: [{ ...k, tint: 9 }] }), 200, JSON_CT);
+    expect(await getKinds()).toEqual({ kind: "generic" });
+  });
+});
+
 describe("validateDestinationChecked", () => {
   const dest = { id: 6, kind: "webhook", label: "old-server", hint: "Webhook ending …x9Z", stale: true };
   const settingsBody = {
@@ -407,6 +473,18 @@ describe("api requests", () => {
         "PUT",
         "/api/birthdays/5",
         { name: "S", month: 2, day: 29, year: null },
+      ],
+      [
+        () => putBirthday(5, { name: "S", month: 2, day: 29, year: 2020, kind_id: 2, yearly: false }),
+        "PUT",
+        "/api/birthdays/5",
+        { name: "S", month: 2, day: 29, year: 2020, kind_id: 2, yearly: false },
+      ],
+      [
+        () => postBirthday({ name: "S", month: 2, day: 28, offsets: [1], kind_id: 2, yearly: false }),
+        "POST",
+        "/api/birthdays",
+        { name: "S", month: 2, day: 28, offsets: [1], kind_id: 2, yearly: false },
       ],
       [() => deleteBirthday(5), "DELETE", "/api/birthdays/5", {}],
       [() => putReminders(5, [0]), "PUT", "/api/birthdays/5/reminders", { offsets: [0] }],

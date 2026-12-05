@@ -6,6 +6,7 @@ export type Vectors = {
   daysUntil: { from: string; to: string; want: number }[];
   turning: { year: number | null; occurrence: string; want: number | null }[];
   validDate: { month: number; day: number; year: number | null; want: boolean }[];
+  oneOff: { month: number; day: number; year: number; from: string; want: string | null }[];
   tintIndex: { name: string; want: number }[];
 };
 
