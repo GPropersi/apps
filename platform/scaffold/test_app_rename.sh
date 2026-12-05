@@ -37,6 +37,10 @@ cp -- "$root/Makefile" "$S/Makefile"
 tar -C "$root/templates/go-react" --exclude=node_modules --exclude=./web/dist -cf - . | tar -C "$S/templates/go-react" -xf -
 mkdir -p "$S/apps/birthdays"
 tar -C "$root/apps/birthdays" --exclude=node_modules --exclude=./web/dist -cf - . | tar -C "$S/apps/birthdays" -xf -
+# app-rename.sh rewrites the old name's shapes. The live app's web names are rebranded (not the app name), so seed the old
+# brand into the fixture copy to keep the web-name rewrite covered whatever the app is currently called on screen.
+"$real_sed" -i 's/^\(export const APP_NAME = \)".*";/\1"birthdays";/' "$S/apps/birthdays/web/src/appName.ts"
+"$real_sed" -i 's|<title>[^<]*</title>|<title>birthdays</title>|' "$S/apps/birthdays/web/index.html"
 printf 'apps\n' > "$S/apps/README.md"
 rename="$S/platform/scaffold/app-rename.sh"
 
