@@ -57,6 +57,7 @@ dry_case "ingress, ARGS unset" host-ingress install-ingress.sh
 dry_case "ingress with ARGS" host-ingress install-ingress.sh ARGS='verify --live --hold'
 dry_case "access-env, ARGS unset" host-access-env write-access-env.sh
 dry_case "access-env with ARGS" host-access-env write-access-env.sh ARGS='--check'
+dry_case "access-user with ARGS" host-access-user access-user.sh ARGS='ls'
 dry_case "data, ARGS unset" host-data install-data.sh
 dry_case "data with ARGS" host-data install-data.sh ARGS='verify'
 dry_case "jobs, ARGS unset" host-jobs install-jobs.sh
