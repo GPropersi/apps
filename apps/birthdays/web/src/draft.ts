@@ -3,6 +3,8 @@
 // only for that same person. Storage can throw (private windows, blocked site data), so every access is wrapped and
 // the app works without it.
 
+import { BIRTHDAY_KIND_ID } from "./api";
+
 const PRIMES: number[] = [];
 for (let n = 2; PRIMES.length < 64; n++) {
   if (PRIMES.every((p) => n % p !== 0)) {
@@ -71,14 +73,34 @@ export type Draft = {
   year: string;
   remind: boolean | null; // null = untouched: follows the person's auto_remind
   offsets: number[] | null; // null = untouched: follows the person's default_offsets
+  kindId: number; // the picked kind (Birthday by default); kept after a successful add
+  yearly: boolean; // "Repeats every year"; false makes a one-off that needs its year
 };
 
-export const EMPTY_DRAFT: Draft = { name: "", month: 0, day: "", year: "", remind: null, offsets: null };
+export const EMPTY_DRAFT: Draft = {
+  name: "",
+  month: 0,
+  day: "",
+  year: "",
+  remind: null,
+  offsets: null,
+  kindId: BIRTHDAY_KIND_ID,
+  yearly: true,
+};
 
 const KEY = "birthdays:add-draft";
 
+// kindId is ignored on purpose: a draft that differs from EMPTY_DRAFT only by its kind is not worth storing.
 export function isEmptyDraft(d: Draft): boolean {
-  return d.name === "" && d.month === 0 && d.day === "" && d.year === "" && d.remind === null && d.offsets === null;
+  return (
+    d.name === "" &&
+    d.month === 0 &&
+    d.day === "" &&
+    d.year === "" &&
+    d.remind === null &&
+    d.offsets === null &&
+    d.yearly
+  );
 }
 
 // The allowed reminder offsets: 0, 1 and every whole week from 1 to 52 (same set as the server).
@@ -146,6 +168,8 @@ export function loadDraft(tag: string): Draft | null {
       year: r.year,
       remind: r.remind,
       offsets: isCanonicalOffsets(r.offsets) ? r.offsets : null,
+      kindId: typeof r.kindId === "number" && Number.isInteger(r.kindId) && r.kindId >= 1 ? r.kindId : BIRTHDAY_KIND_ID,
+      yearly: typeof r.yearly === "boolean" ? r.yearly : true,
     };
   } catch {
     return null;
@@ -154,7 +178,14 @@ export function loadDraft(tag: string): Draft | null {
 
 // The owner's detail edit draft: one per birthday id, app-level state mirrored to sessionStorage with the signed-in
 // person tag (same rules as the Add draft: same tab only, names and dates only, discarded for another person).
-export type EditDraft = { name: string; month: number; day: string; year: string };
+export type EditDraft = {
+  name: string;
+  month: number;
+  day: string;
+  year: string;
+  kindId: number; // the picked kind
+  yearly: boolean; // "Repeats every year"
+};
 
 const EDIT_PREFIX = "birthdays:edit-draft:";
 
@@ -174,7 +205,8 @@ export function clearEditDraft(id: number): void {
   }
 }
 
-export function loadEditDraft(tag: string, id: number): EditDraft | null {
+// An old draft without kindId/yearly falls back to `own` (the date's own kind and repeat setting).
+export function loadEditDraft(tag: string, id: number, own: Pick<EditDraft, "kindId" | "yearly">): EditDraft | null {
   try {
     const raw = window.sessionStorage.getItem(EDIT_PREFIX + id);
     if (raw === null) {
@@ -196,7 +228,14 @@ export function loadEditDraft(tag: string, id: number): EditDraft | null {
       clearEditDraft(id);
       return null;
     }
-    return { name: r.name, month: r.month, day: r.day, year: r.year };
+    return {
+      name: r.name,
+      month: r.month,
+      day: r.day,
+      year: r.year,
+      kindId: typeof r.kindId === "number" && Number.isInteger(r.kindId) && r.kindId >= 1 ? r.kindId : own.kindId,
+      yearly: typeof r.yearly === "boolean" ? r.yearly : own.yearly,
+    };
   } catch {
     return null;
   }

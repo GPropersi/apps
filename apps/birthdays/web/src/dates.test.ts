@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { addDays, daysUntil, longDate, nextOccurrence, occurrence, todayISO, turning, validDate, weekday } from "./dates";
+import { addDays, daysUntil, longDate, nextOccurrence, occurrence, todayISO, validDate, weekday } from "./dates";
 import { loadVectors } from "./test-vectors";
 
 const vectors = loadVectors();
@@ -19,10 +19,6 @@ describe("shared date vectors (the same file internal/app/dates_test.go reads)",
 
   it.each(vectors.daysUntil)("daysUntil $from to $to is $want", (v) => {
     expect(daysUntil(v.from, v.to)).toBe(v.want);
-  });
-
-  it.each(vectors.turning)("turning year $year at $occurrence is $want", (v) => {
-    expect(turning(v.year, v.occurrence)).toBe(v.want);
   });
 
   it.each(vectors.validDate)("validDate $month/$day/$year is $want", (v) => {

@@ -588,6 +588,10 @@ export function App() {
           today={today}
           recent={recent}
           open={open}
+          kindFilter={filter}
+          kinds={kindsInfo.kinds}
+          kindsStatus={kindsInfo.status}
+          refetchKinds={kindsInfo.refetch}
           onAdded={onAdded}
           onDefaultOffsets={(o) => saver.adopt({ default_offsets: o })}
           onSessionFailure={sessionFailure}
@@ -649,6 +653,7 @@ export function App() {
         tag={tag}
         settings={settings}
         disabled={pageDown}
+        kinds={kindsInfo}
         edit={route.id === null ? undefined : edits[route.id]}
         setEdit={setEdit}
         onBack={detailBack}

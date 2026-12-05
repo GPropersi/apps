@@ -124,10 +124,10 @@ function go(hash: string, state: unknown = null) {
   window.history.replaceState(state, "", hash === "" ? "/" : hash);
 }
 
-const nameInput = () => screen.getByLabelText("Name");
+const nameInput = () => screen.getByLabelText("Title");
 const dayInput = () => screen.getByLabelText("Day");
 const yearInput = () => screen.getByLabelText(/^Year/);
-const addButton = () => screen.getByRole("button", { name: "Add birthday" });
+const addButton = () => screen.getByRole("button", { name: "Add date" });
 const month = (full: string) => screen.getByRole("radio", { name: full });
 const remindBox = () => screen.getByRole("checkbox", { name: /^Remind me/ });
 const nav = () => screen.getByRole("navigation", { name: "Main" });
@@ -139,7 +139,7 @@ async function loaded() {
 
 // The Add form is disabled until GET /api/me has answered; typing into it earlier is silently dropped.
 async function nameField() {
-  const input = await screen.findByLabelText("Name");
+  const input = await screen.findByLabelText("Title");
   await waitFor(() => expect(input).toBeEnabled());
   return input;
 }
@@ -209,7 +209,7 @@ describe("start tab and routes", () => {
   it("an explicit hash overrides the start tab setting", async () => {
     go("#/add");
     mount({ "GET /api/me": ME(settings({ start_tab: "view" })) });
-    expect(await screen.findByRole("heading", { name: "Add a birthday" })).toBeInTheDocument();
+    expect(await screen.findByRole("heading", { name: "Add a date" })).toBeInTheDocument();
     expect(window.location.hash).toBe("#/add");
   });
 
@@ -289,7 +289,7 @@ describe("Add tab", () => {
     await user.type(dayInput(), "21");
     await user.click(addButton());
     await waitFor(() => expect(count("POST /api/birthdays")).toBe(1));
-    expect(bodyOf("POST /api/birthdays")).toEqual({ name: "Mia Chen", month: 11, day: 21, offsets: [] });
+    expect(bodyOf("POST /api/birthdays")).toEqual({ name: "Mia Chen", month: 11, day: 21, offsets: [], kind_id: 1, yearly: true });
     expect(await screen.findByRole("heading", { name: "Added just now" })).toBeInTheDocument();
     expect(screen.getByRole("link", { name: "Mia Chen" })).toHaveAttribute("href", "#/b/9");
     expect(nameInput()).toHaveValue("");
@@ -309,7 +309,7 @@ describe("Add tab", () => {
     await user.click(remindBox());
     await user.click(addButton());
     await waitFor(() => expect(count("POST /api/birthdays")).toBe(1));
-    expect(bodyOf("POST /api/birthdays")).toEqual({ name: "Mia", month: 2, day: 29, year: 2000, offsets: [7, 1] });
+    expect(bodyOf("POST /api/birthdays")).toEqual({ name: "Mia", month: 2, day: 29, year: 2000, offsets: [7, 1], kind_id: 1, yearly: true });
   });
 
   it("shows a field error and focuses the first invalid field, without calling the API", async () => {
@@ -317,7 +317,7 @@ describe("Add tab", () => {
     const { user } = mount();
     await nameField();
     await user.click(addButton());
-    expect(screen.getByText("Enter a name.")).toBeInTheDocument();
+    expect(screen.getByText("Enter a title.")).toBeInTheDocument();
     expect(nameInput()).toHaveFocus();
     expect(nameInput()).toHaveAttribute("aria-invalid", "true");
     await user.type(nameInput(), "Mia");
@@ -617,7 +617,7 @@ describe("Dates tab", () => {
     const { user } = mount({ "GET /api/birthdays": BIRTHDAYS([]) });
     await screen.findByText("No dates yet.");
     await user.click(screen.getByRole("button", { name: "Add a date" }));
-    expect(await screen.findByRole("heading", { name: "Add a birthday" })).toBeInTheDocument();
+    expect(await screen.findByRole("heading", { name: "Add a date" })).toBeInTheDocument();
     expect(window.location.hash).toBe("#/add");
   });
 
@@ -776,14 +776,14 @@ describe("detail and history", () => {
   it("an unknown birthday shows Birthday not found with a plain link back", async () => {
     go("#/b/99");
     mount({ "GET /api/birthdays/99": () => json({ error: "not_found" }, 404) });
-    expect(await screen.findByRole("heading", { level: 2, name: "Birthday not found" })).toBeInTheDocument();
-    expect(screen.getByRole("link", { name: "Back to birthdays" })).toHaveAttribute("href", "#/birthdays");
+    expect(await screen.findByRole("heading", { level: 2, name: "Date not found" })).toBeInTheDocument();
+    expect(screen.getByRole("link", { name: "Back to dates" })).toHaveAttribute("href", "#/birthdays");
   });
 
   it("a malformed id is not found without calling the API", async () => {
     go("#/b/abc");
     mount();
-    expect(await screen.findByRole("heading", { level: 2, name: "Birthday not found" })).toBeInTheDocument();
+    expect(await screen.findByRole("heading", { level: 2, name: "Date not found" })).toBeInTheDocument();
     expect(calls.some((c) => c.key.startsWith("GET /api/birthdays/"))).toBe(false);
   });
 
@@ -819,7 +819,7 @@ describe("detail and history", () => {
     const { user } = mount();
     await screen.findByText("Sam Rivera's birthday");
     await user.click(within(nav()).getByRole("link", { name: /Add/ }));
-    await waitFor(() => expect(screen.getByRole("heading", { level: 2, name: "Add a birthday" })).toHaveFocus());
+    await waitFor(() => expect(screen.getByRole("heading", { level: 2, name: "Add a date" })).toHaveFocus());
   });
 
   it("does not move focus on first load", async () => {
@@ -886,7 +886,7 @@ describe("scroll and focus on route changes", () => {
     setScrollY(240);
     scrollTo.mockClear();
     await user.click(within(nav()).getByRole("link", { name: /Add/ }));
-    const addH = await screen.findByRole("heading", { level: 2, name: "Add a birthday" });
+    const addH = await screen.findByRole("heading", { level: 2, name: "Add a date" });
     await waitFor(() => expect(addH).toHaveFocus());
     expect(scrollTo).toHaveBeenLastCalledWith(0, 0);
     expect(focusArgs(focus, addH)).toEqual([undefined]);
@@ -907,7 +907,7 @@ describe("scroll and focus on route changes", () => {
     await screen.findByText("Sam Rivera's birthday");
     setScrollY(240);
     await browserNavigate("#/add");
-    const addH = await screen.findByRole("heading", { level: 2, name: "Add a birthday" });
+    const addH = await screen.findByRole("heading", { level: 2, name: "Add a date" });
     await waitFor(() => expect(addH).toHaveFocus());
     expect(focusArgs(focus, addH)).toEqual([undefined]);
 
@@ -945,7 +945,7 @@ describe("scroll and focus on route changes", () => {
     mount(detail2);
     await screen.findByRole("heading", { level: 2, name: "Ada Lovelace" });
     window.location.hash = "#/add";
-    const addH = await screen.findByRole("heading", { level: 2, name: "Add a birthday" });
+    const addH = await screen.findByRole("heading", { level: 2, name: "Add a date" });
     await waitFor(() => expect(addH).toHaveFocus());
     expect(focusArgs(focus, addH)).toEqual([undefined]);
   });
@@ -1106,7 +1106,7 @@ async function toTab(user: U, tab: RegExp, heading: string) {
   await screen.findByRole("heading", { name: heading });
 }
 const toSettings = (user: U) => toTab(user, /Settings/, "Settings");
-const toAdd = (user: U) => toTab(user, /Add/, "Add a birthday");
+const toAdd = (user: U) => toTab(user, /Add/, "Add a date");
 
 describe("Add timing picker", () => {
   it("prefills the picker from the defaults when Remind me is ticked and hides it when not", async () => {
@@ -1120,7 +1120,7 @@ describe("Add timing picker", () => {
     await fillAdd(user);
     await user.click(addButton());
     await waitFor(() => expect(count("POST /api/birthdays")).toBe(1));
-    expect(bodyOf("POST /api/birthdays")).toEqual({ name: "Mia", month: 3, day: 5, offsets: [14, 7, 1] });
+    expect(bodyOf("POST /api/birthdays")).toEqual({ name: "Mia", month: 3, day: 5, offsets: [14, 7, 1], kind_id: 1, yearly: true });
     await user.click(remindBox());
     expect(screen.queryByRole("group", { name: "When" })).not.toBeInTheDocument();
   });
@@ -1132,7 +1132,7 @@ describe("Add timing picker", () => {
     expect(screen.queryByRole("group", { name: "When" })).not.toBeInTheDocument();
     await user.click(addButton());
     await waitFor(() => expect(count("POST /api/birthdays")).toBe(1));
-    expect(bodyOf("POST /api/birthdays")).toEqual({ name: "Mia", month: 3, day: 5, offsets: [] });
+    expect(bodyOf("POST /api/birthdays")).toEqual({ name: "Mia", month: 3, day: 5, offsets: [], kind_id: 1, yearly: true });
   });
 
   it("a custom timing for one add becomes the default: next prefill and Settings show it, with no PATCH", async () => {
@@ -1149,7 +1149,7 @@ describe("Add timing picker", () => {
     await user.click(inPicker("1 day before"));
     await user.click(addButton());
     await waitFor(() => expect(count("POST /api/birthdays")).toBe(1));
-    expect(bodyOf("POST /api/birthdays")).toEqual({ name: "Mia", month: 3, day: 5, offsets: [28, 0] });
+    expect(bodyOf("POST /api/birthdays")).toEqual({ name: "Mia", month: 3, day: 5, offsets: [28, 0], kind_id: 1, yearly: true });
     await waitFor(() => expect(nameInput()).toHaveValue(""));
     expect(inPicker("On the day")).toBeChecked();
     expect(inPicker("1 day before")).not.toBeChecked();
@@ -1170,7 +1170,7 @@ describe("Add timing picker", () => {
     await waitFor(() => expect(remindBox()).toBeChecked());
     await user.click(addButton());
     await waitFor(() => expect(count("POST /api/birthdays")).toBe(1));
-    expect(bodyOf("POST /api/birthdays")).toEqual({ name: "Mia", month: 3, day: 5, offsets: [7, 1] });
+    expect(bodyOf("POST /api/birthdays")).toEqual({ name: "Mia", month: 3, day: 5, offsets: [7, 1], kind_id: 1, yearly: true });
     await waitFor(() => expect(chip("2 weeks")).toBeInTheDocument());
     await toSettings(user);
     expect(within(settingsPicker()).getByText("2 weeks", { selector: "li" })).toBeInTheDocument();
@@ -1189,7 +1189,7 @@ describe("Add timing picker", () => {
     await user.click(remindBox());
     await user.click(addButton());
     await waitFor(() => expect(count("POST /api/birthdays")).toBe(1));
-    expect(bodyOf("POST /api/birthdays")).toEqual({ name: "Mia", month: 3, day: 5, offsets: [] });
+    expect(bodyOf("POST /api/birthdays")).toEqual({ name: "Mia", month: 3, day: 5, offsets: [], kind_id: 1, yearly: true });
     await waitFor(() => expect(nameInput()).toHaveValue(""));
     expect(chip("4 weeks")).not.toBeInTheDocument();
     expect(chip("2 weeks")).toBeInTheDocument();
@@ -1285,7 +1285,7 @@ describe("Add timing picker", () => {
     await waitFor(() => expect(nameInput()).toHaveValue("Kept"));
     await user.click(addButton());
     await waitFor(() => expect(count("POST /api/birthdays")).toBe(1));
-    expect(bodyOf("POST /api/birthdays")).toEqual({ name: "Kept", month: 4, day: 9, offsets: [28] });
+    expect(bodyOf("POST /api/birthdays")).toEqual({ name: "Kept", month: 4, day: 9, offsets: [28], kind_id: 1, yearly: true });
     await waitFor(() => expect(chip("5 weeks")).toBeInTheDocument());
     expect(chip("4 weeks")).not.toBeInTheDocument();
     await toSettings(user);
@@ -1327,7 +1327,7 @@ describe("Add timing picker", () => {
     await waitFor(() => expect(remindBox()).toBeChecked());
     await user.click(inPicker("1 day before"));
     await user.click(addButton());
-    expect(screen.getByText("Enter a name.")).toBeInTheDocument();
+    expect(screen.getByText("Enter a title.")).toBeInTheDocument();
     expect(screen.getByText("Pick at least one reminder time.")).toBeInTheDocument();
     expect(nameInput()).toHaveFocus();
     await user.type(nameInput(), "Mia");
@@ -1341,7 +1341,7 @@ describe("Add timing picker", () => {
     expect(screen.queryByText("Pick at least one reminder time.")).not.toBeInTheDocument();
     await user.click(addButton());
     await waitFor(() => expect(count("POST /api/birthdays")).toBe(1));
-    expect(bodyOf("POST /api/birthdays")).toEqual({ name: "Mia", month: 3, day: 5, offsets: [0] });
+    expect(bodyOf("POST /api/birthdays")).toEqual({ name: "Mia", month: 3, day: 5, offsets: [0], kind_id: 1, yearly: true });
   });
 
   it("the picker error clears on unticking Remind me, and untick then re-tick keeps the chosen offsets", async () => {
@@ -1467,7 +1467,7 @@ describe("Add timing picker", () => {
     await fillAdd(user);
     await user.click(addButton());
     await waitFor(() => expect(count("POST /api/birthdays")).toBe(1));
-    expect(bodyOf("POST /api/birthdays")).toEqual({ name: "Mia", month: 3, day: 5, offsets: [14, 7, 0] });
+    expect(bodyOf("POST /api/birthdays")).toEqual({ name: "Mia", month: 3, day: 5, offsets: [14, 7, 0], kind_id: 1, yearly: true });
     await waitFor(() => expect(nameInput()).toHaveValue(""));
     expect(chip("4 weeks")).not.toBeInTheDocument();
     expect(inPicker("On the day")).toBeChecked();
@@ -2044,6 +2044,129 @@ describe("kind badge, filter and Past", () => {
     await waitFor(() => expect(stored()).toBe("[]"));
   });
 
+  it("adding a date never prunes the filter, and says when the new date is hidden by it", async () => {
+    window.localStorage.setItem(FILTER_KEY, "[2]");
+    go("#/add");
+    let gets = 0;
+    const created = bd(9, "Mia Chen", 11, 21);
+    const { user } = mount({
+      "GET /api/birthdays": () => {
+        gets += 1;
+        return json({ birthdays: gets === 1 ? [SAM, PAT] : [SAM, created] });
+      },
+      "POST /api/birthdays": () => json(created, 201),
+    });
+    await user.type(await nameField(), "Mia Chen");
+    await user.click(month("November"));
+    await user.type(dayInput(), "21");
+    await user.click(addButton());
+    await waitFor(() => expect(count("GET /api/birthdays")).toBe(2));
+    expect(screen.getByTestId("add-status")).toHaveTextContent("Hidden by your kind filter.");
+    expect(stored()).toBe("[2]");
+  });
+
+  it("a prune from a full refetch that a newer add refetch overtook is applied once by the winner", async () => {
+    window.localStorage.setItem(FILTER_KEY, "[2]");
+    go("#/add");
+    const held = deferred();
+    const winner = deferred();
+    const created = bd(9, "Mia Chen", 11, 21);
+    let gets = 0;
+    const setItem = vi.spyOn(Storage.prototype, "setItem");
+    const { user } = mount({
+      "GET /api/birthdays": () => {
+        gets += 1;
+        return gets === 1 ? held.promise : winner.promise;
+      },
+      "POST /api/birthdays": () => json(created, 201),
+    });
+    await user.type(await nameField(), "Mia Chen");
+    await user.click(month("November"));
+    await user.type(dayInput(), "21");
+    await user.click(addButton());
+    await waitFor(() => expect(count("GET /api/birthdays")).toBe(2));
+    // The overtaken mount response arrives first and hands its prune on; the add's response (the winner) applies it.
+    await act(async () => {
+      held.resolve(json({ birthdays: [SAM] }));
+      await held.promise;
+      await new Promise((r) => setTimeout(r, 20));
+    });
+    expect(stored()).toBe("[2]");
+    await act(async () => {
+      winner.resolve(json({ birthdays: [SAM, created] }));
+      await winner.promise;
+      await new Promise((r) => setTimeout(r, 20));
+    });
+    const writes = setItem.mock.calls.filter((c) => c[0] === FILTER_KEY && c[1] === "[]").length;
+    setItem.mockRestore();
+    expect(writes).toBe(1);
+    expect(stored()).toBe("[]");
+  });
+
+  it("a prune from a full refetch is applied once when the add refetch resolves first, and a later add never prunes", async () => {
+    window.localStorage.setItem(FILTER_KEY, "[2]");
+    go("#/add");
+    const held = deferred();
+    const created = bd(9, "Mia Chen", 11, 21);
+    const created2 = bd(10, "Noa Park", 12, 2);
+    let gets = 0;
+    const setItem = vi.spyOn(Storage.prototype, "setItem");
+    const { user } = mount({
+      "GET /api/birthdays": () => {
+        gets += 1;
+        if (gets === 1) return held.promise;
+        return json({ birthdays: gets === 2 ? [SAM, created] : [SAM, created, created2] });
+      },
+      "POST /api/birthdays": () => json(created, 201),
+    });
+    await user.type(await nameField(), "Mia Chen");
+    await user.click(month("November"));
+    await user.type(dayInput(), "21");
+    await user.click(addButton());
+    await waitFor(() => expect(count("GET /api/birthdays")).toBe(2));
+    // The add's response wins first and applies the mount fetch's prune; the late stale mount response changes nothing.
+    await waitFor(() => expect(stored()).toBe("[]"));
+    window.localStorage.setItem(FILTER_KEY, "[2]");
+    await act(async () => {
+      held.resolve(json({ birthdays: [SAM] }));
+      await held.promise;
+      await new Promise((r) => setTimeout(r, 20));
+    });
+    expect(stored()).toBe("[2]");
+    // A later add refetch must not prune.
+    await user.click(screen.getByRole("link", { name: /Add/ }));
+    await user.type(await nameField(), "Noa Park");
+    await user.click(month("December"));
+    await user.type(dayInput(), "2");
+    await user.click(addButton());
+    await waitFor(() => expect(count("GET /api/birthdays")).toBe(3));
+    await act(async () => {
+      await new Promise((r) => setTimeout(r, 20));
+    });
+    const writes = setItem.mock.calls.filter((c) => c[0] === FILTER_KEY && c[1] === "[]").length;
+    setItem.mockRestore();
+    expect(writes).toBe(1);
+    expect(stored()).toBe("[2]");
+  });
+
+  it("a kinds refetch that fails after an ok list keeps the Kind control's options", async () => {
+    let n = 0;
+    const { user } = mountList([SAM, PAT], {
+      "GET /api/kinds": () => (++n === 1 ? json({ kinds: KINDS3 }) : json({ error: "boom" }, 500)),
+      "POST /api/birthdays": () => json({ error: "invalid_kind_target" }, 400),
+    });
+    await screen.findByRole("group", { name: "Show kinds" });
+    expect(within(group()).getAllByRole("button")).toHaveLength(3);
+    await user.click(screen.getByRole("link", { name: /Add/ }));
+    await user.type(await nameField(), "Mia");
+    await user.click(month("November"));
+    await user.type(dayInput(), "21");
+    await user.click(addButton());
+    await waitFor(() => expect(count("GET /api/kinds")).toBe(2));
+    await user.click(screen.getByRole("link", { name: /Dates/ }));
+    expect(within(await screen.findByRole("group", { name: "Show kinds" })).getAllByRole("button")).toHaveLength(3);
+  });
+
   it("hides the filter row when only one kind is present", async () => {
     mountList([SAM, ADA]);
     await screen.findByText("Ada Lovelace");
@@ -2112,6 +2235,102 @@ describe("kind badge, filter and Past", () => {
     expect(stored()).toBe("[]");
     expect(document.activeElement?.textContent).toBe("All");
     expect(rowNames()).toEqual(["Passport"]);
+  });
+
+  const kindSelectEl = () => screen.getByRole("combobox", { name: "Kind" }) as HTMLSelectElement;
+
+  it("editing the last date of the filtered kind keeps the id and its pressed chip and shows the zero state", async () => {
+    const { user } = mountList([SAM, PAT, PASSPORT], {
+      "GET /api/birthdays/21": () => json({ birthday: PAT, shares: [], gifts: [] }),
+      "PUT /api/birthdays/21": () => json({ ...PAT, kind: RENEWAL }),
+    });
+    await screen.findByRole("group", { name: "Show kinds" });
+    await user.click(pill("Anniversary"));
+    await user.click(await screen.findByRole("link", { name: "Pat and Lee's 36th anniversary" }));
+    await nameField();
+    await waitFor(() => expect(within(kindSelectEl()).getAllByRole("option").length).toBe(3));
+    await user.selectOptions(kindSelectEl(), "Renewal");
+    await user.click(screen.getByRole("button", { name: "Save" }));
+    await waitFor(() => expect(count("PUT /api/birthdays/21")).toBe(1));
+    expect(bodyOf("PUT /api/birthdays/21")).toMatchObject({ kind_id: 10, yearly: true });
+    await waitFor(() => expect(document.querySelector(".dhead .chip.kind")?.textContent).toBe("Renewal"));
+    await user.click(within(screen.getByRole("navigation", { name: "Back" })).getByRole("link"));
+    expect(await screen.findByText("No dates of these kinds.")).toBeInTheDocument();
+    expect(pill("Anniversary")).toHaveAttribute("aria-pressed", "true");
+    expect(stored()).toBe("[2]");
+  });
+
+  it("a save that changes the kind updates the list row and the filter chips from the PUT response", async () => {
+    const { user } = mountList([SAM, PAT, PASSPORT], {
+      "GET /api/birthdays/21": () => json({ birthday: PAT, shares: [], gifts: [] }),
+      "PUT /api/birthdays/21": () => json({ ...PAT, kind: RENEWAL }),
+    });
+    await screen.findByRole("group", { name: "Show kinds" });
+    await user.click(await screen.findByRole("link", { name: "Pat and Lee" }));
+    await nameField();
+    await waitFor(() => expect(within(kindSelectEl()).getAllByRole("option").length).toBe(3));
+    await user.selectOptions(kindSelectEl(), "Renewal");
+    await user.click(screen.getByRole("button", { name: "Save" }));
+    await waitFor(() => expect(document.querySelector(".dhead .chip.kind")?.textContent).toBe("Renewal"));
+    await user.click(within(screen.getByRole("navigation", { name: "Back" })).getByRole("link"));
+    await screen.findByRole("group", { name: "Show kinds" });
+    expect(within(group()).queryByRole("button", { name: "Anniversary" })).toBeNull();
+    expect(within(group()).getByRole("button", { name: "Renewal" })).toBeInTheDocument();
+    const patRow = screen.getByRole("link", { name: /Pat and Lee/ }).closest("li") as HTMLElement;
+    expect(patRow.querySelector(".chip.kind")?.textContent).toBe("Renewal");
+    expect(count("GET /api/birthdays/21")).toBe(1);
+  });
+
+  it("a slow first kinds fetch resolving after the refetch from a stale-kind rejection does not overwrite it", async () => {
+    window.sessionStorage.clear();
+    window.sessionStorage.setItem(
+      "birthdays:edit-draft:21",
+      JSON.stringify({ name: "Pat and Lee", month: 11, day: "20", year: "1990", kindId: 10, yearly: true, who: draftTag(EMAIL) }),
+    );
+    const slow = deferred();
+    let n = 0;
+    go("#/b/21");
+    const { user } = mount({
+      "GET /api/birthdays/21": () => json({ birthday: PAT, shares: [], gifts: [] }),
+      "PUT /api/birthdays/21": () => json({ error: "invalid_kind_target" }, 400),
+      "GET /api/kinds": () => (++n === 1 ? slow.promise : json({ kinds: KINDS3 })),
+    });
+    await nameField();
+    // The draft's Renewal is kept while the first fetch is still loading, so Save sends it and the server rejects it.
+    await user.click(screen.getByRole("button", { name: "Save" }));
+    await waitFor(() => expect(count("GET /api/kinds")).toBe(2));
+    await waitFor(() => expect(within(kindSelectEl()).getAllByRole("option").length).toBe(3));
+    expect(kindSelectEl().value).toBe("2");
+    // The select was disabled while the first fetch loaded; focus lands on it once it is enabled.
+    await waitFor(() => expect(document.activeElement === kindSelectEl()).toBe(true));
+    await act(async () => {
+      slow.resolve(json({ kinds: KINDS }));
+      await slow.promise;
+      await new Promise((r) => setTimeout(r, 20));
+    });
+    expect(within(kindSelectEl()).getAllByRole("option").length).toBe(3);
+    expect(count("PUT /api/birthdays/21")).toBe(1);
+    window.sessionStorage.clear();
+  });
+
+  it("the kind list fails to load, a stale edit draft is restored, and Save omits kind_id", async () => {
+    window.sessionStorage.clear();
+    window.sessionStorage.setItem(
+      "birthdays:edit-draft:21",
+      JSON.stringify({ name: "Pat and Lee B", month: 11, day: "20", year: "1990", kindId: 2, yearly: true, who: draftTag(EMAIL) }),
+    );
+    go("#/b/21");
+    const { user } = mount({
+      "GET /api/birthdays/21": () => json({ birthday: PAT, shares: [], gifts: [] }),
+      "GET /api/kinds": () => json({ error: "boom" }, 500),
+      "PUT /api/birthdays/21": () => json({ ...PAT, name: "Pat and Lee B" }),
+    });
+    await screen.findByDisplayValue("Pat and Lee B");
+    await screen.findByText("Couldn't load kinds.");
+    await user.click(screen.getByRole("button", { name: "Save" }));
+    await waitFor(() => expect(count("PUT /api/birthdays/21")).toBe(1));
+    expect(bodyOf("PUT /api/birthdays/21")).toEqual({ name: "Pat and Lee B", month: 11, day: 20, year: 1990, yearly: true });
+    window.sessionStorage.clear();
   });
 
   // Eight kinds, the filter on Kind 0 (stored, so the filterbox starts closed), then Date 0 deleted: zero state, and
@@ -2259,5 +2478,446 @@ describe("kind badge, filter and Past", () => {
     const again = await screen.findByRole("link", { name: "Concert" });
     expect((document.querySelector("details.past") as HTMLElement).hasAttribute("open")).toBe(true);
     await waitFor(() => expect(document.activeElement === again).toBe(true));
+  });
+});
+
+describe("Add tab kind picker and repeats", () => {
+  const STALE = "That kind is no longer available. The kind is now Birthday; pick the one you want and add again.";
+  const ONE_OFF = "A one-off date needs its year.";
+  const OTHER = { id: 3, name: "Other kinds", built_in: true, tint: 2, gift_ideas: false, notes: true, date_count: 0 };
+  const custom = (id: number, name: string) => ({
+    id,
+    name,
+    built_in: false,
+    tint: 3,
+    gift_ideas: false,
+    notes: false,
+    date_count: 0,
+  });
+  const SIX = [...KINDS, custom(10, "Renewal"), custom(11, "Pet adoption"), custom(12, "Memorial"), custom(13, "Name day")];
+  const SEVEN = [...SIX, custom(14, "Car service")];
+  const kindsOf = (list: unknown[]): Routes => ({ "GET /api/kinds": () => json({ kinds: list }) });
+  const yearInput = () => screen.getByLabelText(/^(Wedding year|Year)/);
+  const kindGroup = () => screen.getByRole("group", { name: "Kind" });
+  // The pills replace the loading select only once GET /api/kinds has answered.
+  const ready = () => screen.findByRole("group", { name: "Kind" });
+  const kindSelect = () => screen.getByRole("combobox", { name: "Kind" });
+  const kindRadio = (name: string) => within(kindGroup()).getByRole("radio", { name });
+  const checkedKind = () => within(kindGroup()).getByRole("radio", { checked: true }).closest("label")?.textContent;
+  const repeatsBox = () => screen.getByRole("checkbox", { name: "Repeats every year" });
+  const status = () => screen.getByTestId("add-status");
+  const stored = () => window.localStorage.getItem("birthdays:kind-filter");
+  const draftOf = (over: Record<string, unknown>) =>
+    window.sessionStorage.setItem(
+      "birthdays:add-draft",
+      JSON.stringify({ who: draftTag(EMAIL), name: "Kept", month: 4, day: "9", year: "", remind: false, ...over }),
+    );
+
+  beforeEach(() => {
+    window.sessionStorage.clear();
+    window.localStorage.removeItem("birthdays:kind-filter");
+    go("#/add");
+  });
+  afterEach(() => {
+    window.sessionStorage.clear();
+    window.localStorage.removeItem("birthdays:kind-filter");
+  });
+
+  it("renders pills for two kinds and sends the chosen kind_id with yearly", async () => {
+    const { user } = mount({ "POST /api/birthdays": () => json(bd(9, "Mom & Dad", 6, 12, { year: 1991, kind: KINDS[1] }), 201) });
+    await nameField();
+    await ready();
+    await ready();
+    expect(within(kindGroup()).getAllByRole("radio").length).toBe(2);
+    expect(checkedKind()).toBe("Birthday");
+    await user.click(kindRadio("Anniversary"));
+    expect(checkedKind()).toBe("Anniversary");
+    expect(kindRadio("Anniversary").closest("label")?.className).toBe("on");
+    await user.type(nameInput(), "Mom & Dad");
+    await user.click(month("June"));
+    await user.type(dayInput(), "12");
+    await user.type(yearInput(), "1991");
+    await user.click(addButton());
+    await waitFor(() => expect(count("POST /api/birthdays")).toBe(1));
+    expect(bodyOf("POST /api/birthdays")).toEqual({
+      name: "Mom & Dad",
+      month: 6,
+      day: 12,
+      year: 1991,
+      offsets: [],
+      kind_id: 2,
+      yearly: true,
+    });
+    await waitFor(() => expect(status()).toHaveTextContent("Added Mom & Dad · Anniversary · Jun 12, in 208 days."));
+  });
+
+  it("uses pills for six kinds and a select for seven, and never offers Other kinds", async () => {
+    mount(kindsOf([...SIX.slice(0, 2), OTHER, ...SIX.slice(2)]));
+    await nameField();
+    await ready();
+    expect(within(kindGroup()).getAllByRole("radio").length).toBe(6);
+    expect(screen.queryByRole("radio", { name: "Other kinds" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("combobox", { name: "Kind" })).not.toBeInTheDocument();
+  });
+
+  it("select mode lists the seven kinds without Other kinds and sends the chosen one", async () => {
+    const { user } = mount({
+      ...kindsOf([...SEVEN.slice(0, 2), OTHER, ...SEVEN.slice(2)]),
+      "POST /api/birthdays": () => json(bd(9, "Mia", 3, 5, { kind: custom(14, "Car service") }), 201),
+    });
+    await nameField();
+    const select = await screen.findByRole("combobox", { name: "Kind" });
+    expect(within(select).getAllByRole("option").length).toBe(7);
+    expect(within(select).queryByRole("option", { name: "Other kinds" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("group", { name: "Kind" })).not.toBeInTheDocument();
+    await user.selectOptions(select, "Car service");
+    await fillAdd(user);
+    await user.click(addButton());
+    await waitFor(() => expect(count("POST /api/birthdays")).toBe(1));
+    expect((bodyOf("POST /api/birthdays") as { kind_id: number }).kind_id).toBe(14);
+  });
+
+  it("pill radios share one name, are disabled with the form, and move with the arrow keys", async () => {
+    const me = deferred();
+    const { user } = mount({
+      "GET /api/me": () => me.promise,
+      "POST /api/birthdays": () => json(bd(9, "Mia", 3, 5, { kind: KINDS[1] }), 201),
+    });
+    const group = await screen.findByRole("group", { name: "Kind" });
+    const radios = within(group).getAllByRole("radio") as HTMLInputElement[];
+    expect(new Set(radios.map((r) => r.name)).size).toBe(1);
+    expect(radios.every((r) => r.disabled)).toBe(true);
+    await act(async () => {
+      me.resolve(json({ email: EMAIL, settings: SETTINGS }));
+    });
+    await nameField();
+    expect(radios.every((r) => !r.disabled)).toBe(true);
+    await user.click(kindRadio("Birthday"));
+    await user.keyboard("{ArrowRight}");
+    expect(checkedKind()).toBe("Anniversary");
+    await fillAdd(user);
+    await user.click(addButton());
+    await waitFor(() => expect(count("POST /api/birthdays")).toBe(1));
+    expect((bodyOf("POST /api/birthdays") as { kind_id: number }).kind_id).toBe(2);
+  });
+
+  it("the select is disabled while the form is disabled", async () => {
+    const me = deferred();
+    mount({ ...kindsOf(SEVEN), "GET /api/me": () => me.promise });
+    const select = await screen.findByRole("combobox", { name: "Kind" });
+    expect(select).toBeDisabled();
+    await act(async () => {
+      me.resolve(json({ email: EMAIL, settings: SETTINGS }));
+    });
+    await waitFor(() => expect(select).toBeEnabled());
+  });
+
+  it("shows a disabled Kind select with one 'Current kind' option while the first kinds fetch is loading", async () => {
+    const kinds = deferred();
+    mount({ "GET /api/kinds": () => kinds.promise });
+    await nameField();
+    const select = kindSelect();
+    expect(select).toBeDisabled();
+    expect(within(select).getAllByRole("option").length).toBe(1);
+    expect(within(select).getByRole("option").textContent).toBe("Current kind");
+    await act(async () => {
+      kinds.resolve(json({ kinds: KINDS }));
+    });
+    await screen.findByRole("group", { name: "Kind" });
+    expect(screen.queryByRole("combobox", { name: "Kind" })).not.toBeInTheDocument();
+  });
+
+  it("a failed kinds fetch shows the alert and one enabled option, Try again refetches, and submit still works", async () => {
+    let ok = false;
+    const { user } = mount({
+      "GET /api/kinds": () => (ok ? json({ kinds: KINDS }) : json({ error: "boom" }, 500)),
+      "POST /api/birthdays": () => json(bd(9, "Mia", 3, 5), 201),
+    });
+    await nameField();
+    expect(await screen.findByText("Couldn't load kinds.")).toBeInTheDocument();
+    expect(kindSelect()).toBeEnabled();
+    expect(within(kindSelect()).getAllByRole("option").length).toBe(1);
+    expect(within(kindSelect()).getByRole("option").textContent).toBe("Current kind");
+    await fillAdd(user);
+    await user.click(addButton());
+    await waitFor(() => expect(count("POST /api/birthdays")).toBe(1));
+    expect((bodyOf("POST /api/birthdays") as { kind_id: number }).kind_id).toBe(1);
+    ok = true;
+    await user.click(screen.getByRole("button", { name: "Try again" }));
+    await screen.findByRole("group", { name: "Kind" });
+    expect(screen.queryByText("Couldn't load kinds.")).not.toBeInTheDocument();
+    expect(count("GET /api/kinds")).toBe(2);
+  });
+
+  it("fetches kinds once for the Add tab, and again only after an invalid_kind_target rejection", async () => {
+    const { user } = mount({ ...kindsOf(SIX), "POST /api/birthdays": () => json({ error: "invalid_kind_target" }, 400) });
+    await nameField();
+    await ready();
+    expect(count("GET /api/kinds")).toBe(1);
+    await fillAdd(user);
+    await user.click(addButton());
+    await waitFor(() => expect(count("GET /api/kinds")).toBe(2));
+    expect(count("POST /api/birthdays")).toBe(1);
+  });
+
+  it("a stale kind while the kinds fetch failed keeps the failed UI, resets to Birthday and focuses the select", async () => {
+    draftOf({ kindId: 99, remind: false });
+    const { user } = mount({
+      "GET /api/kinds": () => json({ error: "boom" }, 500),
+      "POST /api/birthdays": () => json({ error: "invalid_kind_target" }, 400),
+    });
+    await waitFor(() => expect(nameInput()).toHaveValue("Kept"));
+    await screen.findByText("Couldn't load kinds.");
+    await user.click(addButton());
+    await waitFor(() => expect(count("GET /api/kinds")).toBe(2));
+    expect(within(screen.getByTestId("add-alert")).getByText(STALE)).toBeInTheDocument();
+    expect(kindSelect()).toHaveValue("1");
+    expect(kindSelect()).toBeEnabled();
+    expect(kindSelect()).toHaveFocus();
+    expect(screen.getByRole("button", { name: "Try again" })).toBeInTheDocument();
+    expect(count("POST /api/birthdays")).toBe(1);
+  });
+
+  it("a stale kind on submit resets to Birthday, names it, focuses the Kind control and never resubmits", async () => {
+    const refetch = deferred();
+    let n = 0;
+    const { user } = mount({
+      "GET /api/kinds": () => (++n === 1 ? json({ kinds: SIX }) : refetch.promise),
+      "POST /api/birthdays": () => json({ error: "invalid_kind_target" }, 400),
+    });
+    await nameField();
+    await ready();
+    await user.click(kindRadio("Renewal"));
+    await fillAdd(user);
+    await user.click(addButton());
+    await waitFor(() => expect(count("GET /api/kinds")).toBe(2));
+    expect(await within(screen.getByTestId("add-alert")).findByText(STALE)).toBeInTheDocument();
+    expect(checkedKind()).toBe("Birthday");
+    // The refetch is still held open: the same control stays mounted, enabled and focused (stale-while-revalidate).
+    const birthday = kindRadio("Birthday");
+    expect(birthday).toBeEnabled();
+    expect(document.activeElement === birthday).toBe(true);
+    await act(async () => {
+      refetch.resolve(json({ kinds: SIX.filter((k) => k.id !== 10) }));
+    });
+    expect(document.activeElement === birthday).toBe(true);
+    expect(kindRadio("Birthday") === birthday).toBe(true);
+    expect(count("GET /api/kinds")).toBe(2);
+    expect(screen.queryByRole("radio", { name: "Renewal" })).not.toBeInTheDocument();
+    expect(count("POST /api/birthdays")).toBe(1);
+  });
+
+  it("a stale kind on submit in select mode focuses the select", async () => {
+    const { user } = mount({ ...kindsOf(SEVEN), "POST /api/birthdays": () => json({ error: "invalid_kind_target" }, 400) });
+    const select = await screen.findByRole("combobox", { name: "Kind" });
+    // The loading select exists before the list arrives; wait for all seven kinds before picking one.
+    await waitFor(() => expect(within(select).getAllByRole("option").length).toBe(SEVEN.length));
+    await user.selectOptions(select, "Car service");
+    await fillAdd(user);
+    await user.click(addButton());
+    expect(await within(screen.getByTestId("add-alert")).findByText(STALE)).toBeInTheDocument();
+    expect(select).toHaveValue("1");
+    expect(select).toHaveFocus();
+  });
+
+  it("restores kindId and yearly from the draft", async () => {
+    draftOf({ kindId: 2, yearly: false, year: "2027" });
+    mount();
+    await waitFor(() => expect(nameInput()).toHaveValue("Kept"));
+    await ready();
+    expect(checkedKind()).toBe("Anniversary");
+    expect(repeatsBox()).not.toBeChecked();
+    expect(yearInput()).toHaveValue("2027");
+  });
+
+  it("an old draft without kindId and yearly restores with Birthday and Repeats on", async () => {
+    draftOf({});
+    mount();
+    await waitFor(() => expect(nameInput()).toHaveValue("Kept"));
+    await ready();
+    expect(checkedKind()).toBe("Birthday");
+    expect(repeatsBox()).toBeChecked();
+  });
+
+  it("keeps and submits a restored custom kind while kinds are loading", async () => {
+    draftOf({ kindId: 99 });
+    const kinds = deferred();
+    const { user } = mount({ "GET /api/kinds": () => kinds.promise, "POST /api/birthdays": () => json(bd(9, "Kept", 4, 9), 201) });
+    await waitFor(() => expect(nameInput()).toHaveValue("Kept"));
+    expect(kindSelect()).toHaveValue("99");
+    await user.click(addButton());
+    await waitFor(() => expect(count("POST /api/birthdays")).toBe(1));
+    expect((bodyOf("POST /api/birthdays") as { kind_id: number }).kind_id).toBe(99);
+    await act(async () => {
+      kinds.resolve(json({ kinds: KINDS }));
+    });
+  });
+
+  it("keeps and submits a restored custom kind after the kinds fetch failed", async () => {
+    draftOf({ kindId: 99 });
+    const { user } = mount({
+      "GET /api/kinds": () => json({ error: "boom" }, 500),
+      "POST /api/birthdays": () => json(bd(9, "Kept", 4, 9), 201),
+    });
+    await waitFor(() => expect(nameInput()).toHaveValue("Kept"));
+    await screen.findByText("Couldn't load kinds.");
+    expect(kindSelect()).toHaveValue("99");
+    expect(status()).toHaveTextContent("");
+    await user.click(addButton());
+    await waitFor(() => expect(count("POST /api/birthdays")).toBe(1));
+    expect((bodyOf("POST /api/birthdays") as { kind_id: number }).kind_id).toBe(99);
+  });
+
+  it("resets a restored kind that is not in the loaded list once kinds are ok, announced, focus unchanged", async () => {
+    draftOf({ kindId: 99 });
+    const kinds = deferred();
+    mount({ "GET /api/kinds": () => kinds.promise });
+    await waitFor(() => expect(nameInput()).toHaveValue("Kept"));
+    const before = document.activeElement;
+    expect(kindSelect()).toHaveValue("99");
+    await act(async () => {
+      kinds.resolve(json({ kinds: KINDS }));
+    });
+    await screen.findByRole("group", { name: "Kind" });
+    expect(checkedKind()).toBe("Birthday");
+    await waitFor(() => expect(status()).toHaveTextContent(STALE));
+    expect(document.activeElement === before).toBe(true);
+  });
+
+  it("names the one-off year rule on the field, focuses it and sends nothing", async () => {
+    const { user } = mount();
+    await fillAdd(user);
+    await user.click(repeatsBox());
+    await user.click(addButton());
+    expect(yearInput()).toHaveAccessibleDescription(new RegExp(ONE_OFF));
+    expect(yearInput()).toHaveAttribute("aria-invalid", "true");
+    expect(yearInput()).toHaveFocus();
+    expect(count("POST /api/birthdays")).toBe(0);
+  });
+
+  it("a one-off sends yearly false", async () => {
+    const { user } = mount({ "POST /api/birthdays": () => json(bd(9, "Mia", 3, 5, { year: 2027, yearly: false }), 201) });
+    await fillAdd(user);
+    await user.click(repeatsBox());
+    await user.type(yearInput(), "2027");
+    await user.click(addButton());
+    await waitFor(() => expect(count("POST /api/birthdays")).toBe(1));
+    expect(bodyOf("POST /api/birthdays")).toEqual({
+      name: "Mia",
+      month: 3,
+      day: 5,
+      year: 2027,
+      offsets: [],
+      kind_id: 1,
+      yearly: false,
+    });
+  });
+
+  it("Anniversary shows the Wedding year label, the anniversaries hint, the Optional placeholder and the Title hint", async () => {
+    const { user } = mount();
+    await nameField();
+    await ready();
+    expect(yearInput()).toHaveAccessibleName(/^Year ?\(optional\)$/);
+    expect(nameInput()).not.toHaveAccessibleDescription(/anniversary/);
+    await user.click(kindRadio("Anniversary"));
+    const wedding = screen.getByLabelText(/^Wedding year/);
+    expect(wedding.id).toBe("add-year");
+    expect(wedding).toHaveAttribute("placeholder", "Optional");
+    expect(wedding.getAttribute("aria-describedby")).toContain("add-year-hint");
+    expect(wedding).toHaveAccessibleDescription(/Add the year to count the anniversaries\./);
+    expect(nameInput()).toHaveAccessibleDescription(/^For an anniversary, name both people, e\.g\. "Mom & Dad"\.\s*$/);
+  });
+
+  it("a custom kind shows the neutral years hint, and a one-off shows the required hint", async () => {
+    const { user } = mount(kindsOf(SIX));
+    await nameField();
+    await user.click(await screen.findByRole("radio", { name: "Renewal" }));
+    expect(screen.getByLabelText(/^Year/)).toHaveAccessibleDescription(/Add the year to count the years\./);
+    await user.click(repeatsBox());
+    expect(yearInput()).toHaveAttribute("placeholder", "Required");
+    expect(yearInput()).toHaveAccessibleDescription(
+      /A one-off date needs its year\. After it passes it moves to Past\./,
+    );
+  });
+
+  it("toggling Repeats flips the year suffix and aria-required without moving focus", async () => {
+    const { user } = mount();
+    await nameField();
+    expect(yearInput()).toHaveAccessibleName(/\(optional\)$/);
+    expect(yearInput()).not.toHaveAttribute("aria-required");
+    await user.click(repeatsBox());
+    expect(yearInput()).toHaveAccessibleName(/\(required\)$/);
+    expect(yearInput()).toHaveAttribute("aria-required", "true");
+    expect(repeatsBox()).toHaveFocus();
+    await user.click(repeatsBox());
+    expect(yearInput()).toHaveAccessibleName(/\(optional\)$/);
+    expect(yearInput()).not.toHaveAttribute("aria-required");
+    expect(repeatsBox()).toHaveFocus();
+  });
+
+  it("turning Repeats on clears only the one-off year error and leaves focus alone", async () => {
+    const { user } = mount();
+    await fillAdd(user);
+    await user.click(repeatsBox());
+    await user.click(addButton());
+    expect(yearInput()).toHaveFocus();
+    await user.click(repeatsBox());
+    expect(yearInput()).not.toHaveAttribute("aria-invalid");
+    expect(yearInput()).toHaveAccessibleDescription(/^(?!.*one-off date needs its year\.).*$/);
+    expect(screen.queryByText(ONE_OFF)).not.toBeInTheDocument();
+    expect(repeatsBox()).toHaveFocus();
+    // Another year error is not touched by the toggle.
+    await user.type(yearInput(), "abc");
+    await user.click(addButton());
+    expect(screen.getByText("Enter a year from 1900 to 2200.")).toBeInTheDocument();
+    await user.click(repeatsBox());
+    await user.click(repeatsBox());
+    expect(screen.getByText("Enter a year from 1900 to 2200.")).toBeInTheDocument();
+  });
+
+  it("adds a passed one-off with the passed text, the passed chip and no bell", async () => {
+    const past = bd(9, "Passport", 3, 5, { year: 2026, yearly: false, reminder_offsets: [1] });
+    const { user } = mount({ "POST /api/birthdays": () => json(past, 201) });
+    await user.type(await nameField(), "Passport");
+    await user.click(month("March"));
+    await user.type(dayInput(), "5");
+    await user.click(repeatsBox());
+    await user.type(yearInput(), "2026");
+    await user.click(addButton());
+    await waitFor(() =>
+      expect(status()).toHaveTextContent(
+        "Added Passport · Birthday · Mar 5, 2026. It has passed, so it is under Past (no reminders are sent).",
+      ),
+    );
+    const row = screen.getByRole("link", { name: "Passport" }).closest("li") as HTMLElement;
+    expect(row.querySelector(".chip:not(.kind)")?.textContent).toBe("passed");
+    expect(within(row).queryByText("Reminders on")).not.toBeInTheDocument();
+  });
+
+  it("keeps the kind after an add and turns Repeats back on", async () => {
+    const { user } = mount({ "POST /api/birthdays": () => json(bd(9, "Mia", 3, 5, { year: 2027, yearly: false, kind: KINDS[1] }), 201) });
+    await nameField();
+    await ready();
+    await user.click(kindRadio("Anniversary"));
+    await fillAdd(user);
+    await user.click(repeatsBox());
+    await user.type(yearInput(), "2027");
+    await user.click(addButton());
+    await waitFor(() => expect(count("POST /api/birthdays")).toBe(1));
+    await waitFor(() => expect(nameInput()).toHaveValue(""));
+    expect(checkedKind()).toBe("Anniversary");
+    expect(repeatsBox()).toBeChecked();
+  });
+
+  it("says when the new date is hidden by the kind filter", async () => {
+    window.localStorage.setItem("birthdays:kind-filter", JSON.stringify([1]));
+    const { user } = mount({ "POST /api/birthdays": () => json(bd(9, "Mia", 3, 5, { kind: KINDS[1] }), 201) });
+    await nameField();
+    expect(stored()).toBe("[1]");
+    await ready();
+    await user.click(kindRadio("Anniversary"));
+    await fillAdd(user);
+    await user.click(addButton());
+    await waitFor(() => expect(status()).toHaveTextContent(/Added Mia · Anniversary · Mar 5, in \d+ days\. Hidden by your kind filter\.$/));
   });
 });
