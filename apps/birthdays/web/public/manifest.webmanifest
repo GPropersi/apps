@@ -1,0 +1,9 @@
+{
+  "name": "dates",
+  "short_name": "dates",
+  "start_url": "/",
+  "display": "standalone",
+  "background_color": "#fff8f1",
+  "theme_color": "#b23621",
+  "icons": [{ "src": "/favicon.svg", "sizes": "any", "type": "image/svg+xml" }]
+}

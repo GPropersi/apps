@@ -215,19 +215,27 @@ describe("start tab and routes", () => {
 
   it("marks the current tab with aria-current and follows the tab links", async () => {
     const { user } = mount();
-    await screen.findByRole("heading", { name: "Birthdays" });
-    expect(within(nav()).getByRole("link", { name: /Birthdays/ })).toHaveAttribute("aria-current", "page");
+    await screen.findByRole("heading", { name: "Dates" });
+    expect(within(nav()).getByRole("link", { name: /Dates/ })).toHaveAttribute("aria-current", "page");
     expect(within(nav()).getByRole("link", { name: /Add/ })).not.toHaveAttribute("aria-current");
     await user.click(within(nav()).getByRole("link", { name: /Settings/ }));
     expect(await screen.findByRole("heading", { name: "Settings" })).toBeInTheDocument();
     expect(within(nav()).getByRole("link", { name: /Settings/ })).toHaveAttribute("aria-current", "page");
   });
 
+  it("brands the header as dates and labels the tab Dates", async () => {
+    mount();
+    await loaded();
+    expect(screen.getByRole("heading", { level: 1 }).textContent).toBe("dates");
+    expect(within(nav()).getByRole("link", { name: "Dates" }).textContent).toBe("Dates");
+    expect(within(nav()).getByRole("link", { name: "Dates" }).getAttribute("href")).toBe("#/birthdays");
+  });
+
   it("the tab links are real anchors", async () => {
     mount();
     await loaded();
     expect(within(nav()).getByRole("link", { name: /Add/ })).toHaveAttribute("href", "#/add");
-    expect(within(nav()).getByRole("link", { name: /Birthdays/ })).toHaveAttribute("href", "#/birthdays");
+    expect(within(nav()).getByRole("link", { name: /Dates/ })).toHaveAttribute("href", "#/birthdays");
     expect(within(nav()).getByRole("link", { name: /Settings/ })).toHaveAttribute("href", "#/settings");
   });
 
@@ -491,12 +499,14 @@ describe("session handling", () => {
   });
 });
 
-describe("Birthdays tab", () => {
+describe("Dates tab", () => {
   it("Upcoming view: hero is the next birthday, then the rest in date order with chips", async () => {
     go("#/birthdays");
     mount();
-    expect(await screen.findByText("Sam turns 36")).toBeInTheDocument();
+    expect(await screen.findByText("Sam Rivera's birthday")).toBeInTheDocument();
     expect(screen.getByText("Today")).toHaveClass("eyebrow");
+    const heroMeta = Array.from(document.querySelectorAll(".hero .meta"), (el) => el.textContent);
+    expect(heroMeta.some((t) => t?.includes("turns 36"))).toBe(true);
     const rows = screen.getAllByRole("listitem").filter((li) => li.querySelector("a.link"));
     expect(rows.map((li) => li.querySelector("a.link")?.textContent)).toEqual([
       "Ada Lovelace",
@@ -509,8 +519,8 @@ describe("Birthdays tab", () => {
     expect(within(rows[1] as HTMLElement).getByText("in 4 days")).toHaveClass("chip", "soon");
     expect(within(rows[2] as HTMLElement).getByText("39 days")).toHaveClass("chip");
     expect(within(rows[2] as HTMLElement).getByText("39 days")).not.toHaveClass("soon");
-    expect(screen.getByText("3 birthdays in the next 7 days")).toBeInTheDocument();
-    expect(screen.getByText("6 birthdays")).toBeInTheDocument();
+    expect(screen.getByText("3 dates in the next 7 days")).toBeInTheDocument();
+    expect(screen.getByText("6 dates")).toBeInTheDocument();
   });
 
   it("shows the meta line with the owner for shared birthdays, and a bell only with reminders on", async () => {
@@ -518,17 +528,17 @@ describe("Birthdays tab", () => {
     mount();
     const zed = (await screen.findByRole("link", { name: "Zed Young" })).closest("li") as HTMLElement;
     const zedMeta = Array.from(zed.querySelectorAll(".meta"), (el) => el.textContent);
-    expect(zedMeta).toEqual(["Fri, Nov 20", "from pat"]);
+    expect(zedMeta).toEqual(["Birthday Fri, Nov 20", "from pat"]);
     expect(within(zed).queryByText("Reminders on")).not.toBeInTheDocument();
     const ada = screen.getByRole("link", { name: "Ada Lovelace" }).closest("li") as HTMLElement;
-    expect(Array.from(ada.querySelectorAll(".meta"), (el) => el.textContent)).toEqual(["Tue, Nov 17"]);
+    expect(Array.from(ada.querySelectorAll(".meta"), (el) => el.textContent)).toEqual(["Birthday Tue, Nov 17"]);
   });
 
   it("every row name is a real anchor to #/b/<id>", async () => {
     go("#/birthdays");
     mount();
     expect(await screen.findByRole("link", { name: "Ada Lovelace" })).toHaveAttribute("href", "#/b/2");
-    expect(screen.getByRole("link", { name: "Sam turns 36" })).toHaveAttribute("href", "#/b/1");
+    expect(screen.getByRole("link", { name: "Sam Rivera's birthday" })).toHaveAttribute("href", "#/b/1");
   });
 
   it("By month view groups in month order, days ascending, and marks this month", async () => {
@@ -605,8 +615,8 @@ describe("Birthdays tab", () => {
   it("shows the empty state with a button to the Add tab", async () => {
     go("#/birthdays");
     const { user } = mount({ "GET /api/birthdays": BIRTHDAYS([]) });
-    await screen.findByText("No birthdays yet.");
-    await user.click(screen.getByRole("button", { name: "Add a birthday" }));
+    await screen.findByText("No dates yet.");
+    await user.click(screen.getByRole("button", { name: "Add a date" }));
     expect(await screen.findByRole("heading", { name: "Add a birthday" })).toBeInTheDocument();
     expect(window.location.hash).toBe("#/add");
   });
@@ -615,12 +625,12 @@ describe("Birthdays tab", () => {
     go("#/birthdays");
     let ok = false;
     const { user } = mount({ "GET /api/birthdays": () => (ok ? json({ birthdays: LIST }) : html(503)) });
-    expect(await screen.findByText("Couldn't load your birthdays.")).toBeInTheDocument();
+    expect(await screen.findByText("Couldn't load your dates.")).toBeInTheDocument();
     expect(screen.getByRole("alert")).toHaveTextContent("Can't reach the app right now.");
     ok = true;
     await user.click(screen.getByRole("button", { name: "Try again" }));
-    expect(await screen.findByText("Sam turns 36")).toBeInTheDocument();
-    expect(screen.queryByText("Couldn't load your birthdays.")).not.toBeInTheDocument();
+    expect(await screen.findByText("Sam Rivera's birthday")).toBeInTheDocument();
+    expect(screen.queryByText("Couldn't load your dates.")).not.toBeInTheDocument();
   });
 
   it("ignores a stale list response that a newer request overtook", async () => {
@@ -646,8 +656,8 @@ describe("Birthdays tab", () => {
     await act(async () => {
       slow.resolve(json({ birthdays: LIST }));
     });
-    await user.click(within(nav()).getByRole("link", { name: /Birthdays/ }));
-    expect(await screen.findByText("1 birthday")).toBeInTheDocument();
+    await user.click(within(nav()).getByRole("link", { name: /Dates/ }));
+    expect(await screen.findByText("1 date")).toBeInTheDocument();
     expect(screen.queryByText("Bob Stone")).not.toBeInTheDocument();
   });
 });
@@ -692,7 +702,7 @@ describe("no-destination notice", () => {
   it("hides the Birthdays banner when no birthday has a reminder", async () => {
     go("#/birthdays");
     mount({ "GET /api/me": ME(NONE), "GET /api/birthdays": BIRTHDAYS([ADA, BOB]) });
-    await screen.findByText("2 birthdays");
+    await screen.findByText("2 dates");
     expect(screen.queryByText(/nowhere to go/)).not.toBeInTheDocument();
   });
 });
@@ -707,7 +717,7 @@ describe("detail and history", () => {
     expect(window.location.hash).toBe("#/b/2");
     expect(window.history.state).toEqual({ origin: "birthdays" });
     expect(await screen.findByRole("heading", { level: 2, name: "Ada Lovelace" })).toBeInTheDocument();
-    expect(within(nav()).getByRole("link", { name: /Birthdays/ })).toHaveAttribute("aria-current", "page");
+    expect(within(nav()).getByRole("link", { name: /Dates/ })).toHaveAttribute("aria-current", "page");
     const back = vi.spyOn(window.history, "back").mockImplementation(() => {
       window.history.replaceState(null, "", "#/birthdays");
       window.dispatchEvent(new PopStateEvent("popstate"));
@@ -745,7 +755,7 @@ describe("detail and history", () => {
     expect(window.location.hash).toBe("#/birthdays");
     expect(push).not.toHaveBeenCalled();
     expect(window.history.length).toBe(before);
-    expect(await screen.findByRole("heading", { level: 2, name: "Birthdays" })).toBeInTheDocument();
+    expect(await screen.findByRole("heading", { level: 2, name: "Dates" })).toBeInTheDocument();
   });
 
   it("a modified click on a row link is left to the browser", async () => {
@@ -789,7 +799,7 @@ describe("detail and history", () => {
     await user.click(screen.getByRole("button", { name: "Yes, delete" }));
     await waitFor(() => expect(window.location.hash).toBe("#/birthdays"));
     expect(screen.getByTestId("app-notice")).toHaveTextContent("Deleted Ada Lovelace.");
-    expect(await screen.findByRole("heading", { level: 2, name: "Birthdays" })).toBeInTheDocument();
+    expect(await screen.findByRole("heading", { level: 2, name: "Dates" })).toBeInTheDocument();
   });
 
   it("a shared birthday offers Remove from my list", async () => {
@@ -807,7 +817,7 @@ describe("detail and history", () => {
   it("focuses the new screen's h2 after a tab change", async () => {
     go("#/birthdays");
     const { user } = mount();
-    await screen.findByText("Sam turns 36");
+    await screen.findByText("Sam Rivera's birthday");
     await user.click(within(nav()).getByRole("link", { name: /Add/ }));
     await waitFor(() => expect(screen.getByRole("heading", { level: 2, name: "Add a birthday" })).toHaveFocus());
   });
@@ -815,7 +825,7 @@ describe("detail and history", () => {
   it("does not move focus on first load", async () => {
     go("#/birthdays");
     mount();
-    await screen.findByText("Sam turns 36");
+    await screen.findByText("Sam Rivera's birthday");
     expect(document.body).toHaveFocus();
   });
 });
@@ -872,7 +882,7 @@ describe("scroll and focus on route changes", () => {
     const focus = vi.spyOn(HTMLElement.prototype, "focus");
     const scrollTo = vi.mocked(window.scrollTo);
     const { user } = mount();
-    await screen.findByText("Sam turns 36");
+    await screen.findByText("Sam Rivera's birthday");
     setScrollY(240);
     scrollTo.mockClear();
     await user.click(within(nav()).getByRole("link", { name: /Add/ }));
@@ -882,8 +892,8 @@ describe("scroll and focus on route changes", () => {
     expect(focusArgs(focus, addH)).toEqual([undefined]);
 
     setScrollY(90);
-    await user.click(within(nav()).getByRole("link", { name: /Birthdays/ }));
-    const bdH = await screen.findByRole("heading", { level: 2, name: "Birthdays" });
+    await user.click(within(nav()).getByRole("link", { name: /Dates/ }));
+    const bdH = await screen.findByRole("heading", { level: 2, name: "Dates" });
     await waitFor(() => expect(bdH).toHaveFocus());
     expect(scrollTo).toHaveBeenLastCalledWith(0, 240);
     expect(focusArgs(focus, bdH)).toEqual([{ preventScroll: true }]);
@@ -894,7 +904,7 @@ describe("scroll and focus on route changes", () => {
     const focus = vi.spyOn(HTMLElement.prototype, "focus");
     const scrollTo = vi.mocked(window.scrollTo);
     mount();
-    await screen.findByText("Sam turns 36");
+    await screen.findByText("Sam Rivera's birthday");
     setScrollY(240);
     await browserNavigate("#/add");
     const addH = await screen.findByRole("heading", { level: 2, name: "Add a birthday" });
@@ -904,7 +914,7 @@ describe("scroll and focus on route changes", () => {
     setScrollY(60);
     scrollTo.mockClear();
     await browserNavigate("#/birthdays");
-    const bdH = await screen.findByRole("heading", { level: 2, name: "Birthdays" });
+    const bdH = await screen.findByRole("heading", { level: 2, name: "Dates" });
     await waitFor(() => expect(bdH).toHaveFocus());
     expect(scrollTo).toHaveBeenCalledTimes(1);
     expect(scrollTo).toHaveBeenCalledWith(0, 240);
@@ -958,9 +968,9 @@ describe("scroll and focus on route changes", () => {
     await user.click(screen.getByRole("button", { name: "Yes, delete" }));
     await waitFor(() => expect(window.location.hash).toBe("#/birthdays"));
     expect(window.history.state).toBeNull();
-    const bdH = await screen.findByRole("heading", { level: 2, name: "Birthdays" });
+    const bdH = await screen.findByRole("heading", { level: 2, name: "Dates" });
     await waitFor(() => expect(bdH).toHaveFocus());
-    expect(within(nav()).getByRole("link", { name: /Birthdays/ })).toHaveAttribute("aria-current", "page");
+    expect(within(nav()).getByRole("link", { name: /Dates/ })).toHaveAttribute("aria-current", "page");
     expect(screen.getByTestId("app-notice")).toHaveTextContent("Deleted Mia Chen.");
   });
 
@@ -1009,7 +1019,7 @@ describe("Birthdays hero and view switcher", () => {
     mount({ "GET /api/birthdays": BIRTHDAYS([ADA, BOB]) });
     expect(await screen.findByText("Next up · Tomorrow")).toHaveClass("eyebrow");
     expect(screen.getByRole("link", { name: "Ada Lovelace's birthday" })).toHaveAttribute("href", "#/b/2");
-    expect(screen.getByText("1 birthday in the next 7 days")).toBeInTheDocument();
+    expect(screen.getByText("1 date in the next 7 days")).toBeInTheDocument();
   });
 
   it("the hero drops the week line when nothing falls in the next 7 days", async () => {
@@ -1023,7 +1033,7 @@ describe("Birthdays hero and view switcher", () => {
     go("#/birthdays");
     const me = deferred();
     mount({ "GET /api/me": () => me.promise });
-    await screen.findByText("Sam turns 36");
+    await screen.findByText("Sam Rivera's birthday");
     expect(screen.getByRole("radio", { name: "A–Z" })).toBeDisabled();
     await act(async () => {
       me.resolve(json({ email: EMAIL, settings: SETTINGS }));
@@ -1575,8 +1585,8 @@ describe("Calendar view", () => {
     expect(days).toHaveLength(30);
     const firstRow = table.querySelector("tbody tr") as HTMLElement;
     expect(firstRow.querySelectorAll("td")[0]?.querySelector("button")).toHaveAttribute("data-date", "2026-11-01");
-    expect(within(table).getByRole("button", { name: "November 16, today, 1 birthday" }).closest("td")).toHaveClass("today");
-    expect(within(table).getByRole("button", { name: "November 17, 1 birthday" })).toBeInTheDocument();
+    expect(within(table).getByRole("button", { name: "November 16, today, 1 date" }).closest("td")).toHaveClass("today");
+    expect(within(table).getByRole("button", { name: "November 17, 1 date" })).toBeInTheDocument();
     expect(within(table).getByRole("button", { name: "November 3" })).toBeInTheDocument();
     expect(heading("November 2026")).toBeInTheDocument();
     expect(screen.getByRole("radio", { name: "Month" })).toBeChecked();
@@ -1585,7 +1595,7 @@ describe("Calendar view", () => {
   it("selects today by default and lists its birthdays under the grid with the standard row", async () => {
     mountCalendar();
     expect(await screen.findByRole("button", { name: /^November 16/ })).toHaveAttribute("aria-pressed", "true");
-    expect(dayButton("November 17, 1 birthday")).toHaveAttribute("aria-pressed", "false");
+    expect(dayButton("November 17, 1 date")).toHaveAttribute("aria-pressed", "false");
     const line = heading("Monday, November 16").parentElement as HTMLElement;
     const row = within(line).getByRole("link", { name: "Sam Rivera" }).closest("li") as HTMLElement;
     expect(row).toHaveTextContent("Mon, Nov 16 · turns 36");
@@ -1594,7 +1604,7 @@ describe("Calendar view", () => {
 
   it("renders names as links inside the day cell (chips) and a dot for the phone layout", async () => {
     mountCalendar();
-    const cell = (await screen.findByRole("button", { name: "November 20, 1 birthday" })).closest("td") as HTMLElement;
+    const cell = (await screen.findByRole("button", { name: "November 20, 1 date" })).closest("td") as HTMLElement;
     const chip = within(cell).getByRole("link", { name: "Zed Young" });
     expect(chip).toHaveAttribute("href", "#/b/3");
     expect(chip.className).toMatch(/tint\d/);
@@ -1603,16 +1613,16 @@ describe("Calendar view", () => {
 
   it("selecting a day lists its people, announces it, and shows the empty line for a quiet day", async () => {
     const { user } = mountCalendar();
-    await user.click(await screen.findByRole("button", { name: "November 20, 1 birthday" }));
-    expect(dayButton("November 20, 1 birthday")).toHaveAttribute("aria-pressed", "true");
+    await user.click(await screen.findByRole("button", { name: "November 20, 1 date" }));
+    expect(dayButton("November 20, 1 date")).toHaveAttribute("aria-pressed", "true");
     expect(dayButton(/^November 16/)).toHaveAttribute("aria-pressed", "false");
-    expect(screen.getByTestId("day-status")).toHaveTextContent("November 20 - 1 birthday");
+    expect(screen.getByTestId("day-status")).toHaveTextContent("November 20 - 1 date");
     const line = heading("Friday, November 20").parentElement as HTMLElement;
     const zed = within(line).getByRole("link", { name: "Zed Young" }).closest("li") as HTMLElement;
-    expect(Array.from(zed.querySelectorAll(".meta"), (el) => el.textContent)).toEqual(["Fri, Nov 20", "from pat"]);
+    expect(Array.from(zed.querySelectorAll(".meta"), (el) => el.textContent)).toEqual(["Birthday Fri, Nov 20", "from pat"]);
     await user.click(dayButton("November 3"));
-    expect(screen.getByTestId("day-status")).toHaveTextContent("November 3 - 0 birthdays");
-    expect(screen.getByText("No birthdays on this day.")).toBeInTheDocument();
+    expect(screen.getByTestId("day-status")).toHaveTextContent("November 3 - 0 dates");
+    expect(screen.getByText("No dates on this day.")).toBeInTheDocument();
   });
 
   it("another month shows the tap prompt, keeps focus on Next, and Today resets", async () => {
@@ -1620,9 +1630,9 @@ describe("Calendar view", () => {
     const next = await screen.findByRole("button", { name: "Next month" });
     await user.click(next);
     expect(heading("December 2026")).toBeInTheDocument();
-    expect(screen.getByText("Tap a day to see its birthdays.")).toBeInTheDocument();
+    expect(screen.getByText("Tap a day to see its dates.")).toBeInTheDocument();
     expect(next).toHaveFocus();
-    expect(dayButton("December 25, 1 birthday")).toBeInTheDocument();
+    expect(dayButton("December 25, 1 date")).toBeInTheDocument();
     await user.click(next);
     expect(heading("January 2027")).toBeInTheDocument();
     const today = screen.getByRole("button", { name: "Today" });
@@ -1642,13 +1652,13 @@ describe("Calendar view", () => {
     const { user } = mountCalendar([...LIST, LEAP], "year");
     await user.click(await screen.findByRole("button", { name: "Next year" }));
     expect(heading("2027")).toBeInTheDocument();
-    const feb = screen.getByRole("button", { name: "February, 1 birthday. Open month" });
+    const feb = screen.getByRole("button", { name: "February, 1 date. Open month" });
     const mini = feb.closest(".mini") as HTMLElement;
     expect(mini.querySelector('td[data-date="2027-02-28"]')).toHaveClass("has");
     expect(mini.querySelectorAll("td[data-date]")).toHaveLength(28);
     await user.click(feb);
     expect(heading("February 2027")).toBeInTheDocument();
-    const cell = dayButton("February 28, 1 birthday").closest("td") as HTMLElement;
+    const cell = dayButton("February 28, 1 date").closest("td") as HTMLElement;
     expect(within(cell).getByRole("link", { name: "Leap Day" })).toBeInTheDocument();
     expect(screen.queryByRole("button", { name: /^February 29/ })).not.toBeInTheDocument();
   });
@@ -1658,15 +1668,15 @@ describe("Calendar view", () => {
     const next = await screen.findByRole("button", { name: "Next year" });
     await user.click(next);
     await user.click(next);
-    await user.click(screen.getByRole("button", { name: "February, 1 birthday. Open month" }));
+    await user.click(screen.getByRole("button", { name: "February, 1 date. Open month" }));
     expect(heading("February 2028")).toBeInTheDocument();
-    expect(dayButton("February 29, 1 birthday")).toBeInTheDocument();
+    expect(dayButton("February 29, 1 date")).toBeInTheDocument();
     expect(dayButton("February 28")).toBeInTheDocument();
   });
 
   it("Year view: a day that is both today and a birthday carries both classes", async () => {
     mountCalendar(LIST, "year");
-    await screen.findByRole("button", { name: "November, 3 birthdays. Open month" });
+    await screen.findByRole("button", { name: "November, 3 dates. Open month" });
     expect(document.querySelector('table.minical td[data-date="2026-11-16"]')).toHaveClass("today", "has");
   });
 
@@ -1698,9 +1708,9 @@ describe("Calendar view", () => {
     expect(bodyOf("PATCH /api/settings")).toEqual({ calendar_zoom: "year" });
     expect(count("PATCH /api/settings")).toBe(1);
     expect(screen.getAllByRole("button", { name: /Open month$/ })).toHaveLength(12);
-    expect(screen.getByRole("button", { name: "March, 1 birthday. Open month" })).toBeInTheDocument();
-    expect(screen.getByRole("button", { name: "November, 3 birthdays. Open month" })).toBeInTheDocument();
-    expect(screen.getByRole("button", { name: "January, 0 birthdays. Open month" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "March, 1 date. Open month" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "November, 3 dates. Open month" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "January, 0 dates. Open month" })).toBeInTheDocument();
     const minis = document.querySelectorAll("table.minical");
     expect(minis).toHaveLength(12);
     minis.forEach((t) => expect(t).toHaveAttribute("aria-hidden", "true"));
@@ -1713,19 +1723,19 @@ describe("Calendar view", () => {
 
   it("Year -> Month drill-down: opens the month, focuses its heading, PATCHes month, today is the anchor in its month", async () => {
     const { user } = mountCalendar(LIST, "year");
-    await user.click(await screen.findByRole("button", { name: "March, 1 birthday. Open month" }));
+    await user.click(await screen.findByRole("button", { name: "March, 1 date. Open month" }));
     expect(heading("March 2026")).toHaveFocus();
     expect(screen.getByRole("radio", { name: "Month" })).toBeChecked();
     await waitFor(() => expect(count("PATCH /api/settings")).toBe(1));
     expect(bodyOf("PATCH /api/settings")).toEqual({ calendar_zoom: "month" });
-    expect(screen.getByText("Tap a day to see its birthdays.")).toBeInTheDocument();
+    expect(screen.getByText("Tap a day to see its dates.")).toBeInTheDocument();
     await user.click(await zoomRadio("Year"));
     await user.click(screen.getByRole("button", { name: /^November, .* Open month$/ }));
     expect(heading("November 2026")).toHaveFocus();
     expect(dayButton(/^November 16/)).toHaveAttribute("aria-pressed", "true");
   });
 
-  it("Week zoom: seven Sunday-Saturday rows with people as links, a Today pill and 'No birthdays'", async () => {
+  it("Week zoom: seven Sunday-Saturday rows with people as links, a Today pill and 'No dates'", async () => {
     const { user } = mountCalendar();
     await user.click(await zoomRadio("Week"));
     expect(heading("Nov 15 – 21, 2026")).toHaveFocus();
@@ -1740,21 +1750,40 @@ describe("Calendar view", () => {
       "2026-11-21",
     ]);
     expect(rows[0]).toHaveTextContent("Sun 15");
-    expect(rows[0]).toHaveTextContent("No birthdays");
+    expect(rows[0]).toHaveTextContent("No dates");
     expect(within(rows[1] as HTMLElement).getByText("Today")).toBeInTheDocument();
     const sam = within(rows[1] as HTMLElement).getByRole("link", { name: "Sam Rivera" });
     expect(sam).toHaveAttribute("href", "#/b/1");
     expect(rows[1]).toHaveTextContent("turns 36");
     expect(rows[5]).toHaveTextContent("shared by pat");
-    expect(screen.getAllByText("No birthdays")).toHaveLength(4);
+    expect(screen.getAllByText("No dates")).toHaveLength(4);
     expect(bodyOf("PATCH /api/settings")).toEqual({ calendar_zoom: "week" });
+  });
+
+  it("Week zoom is kind-aware: an Anniversary reads 'Nth anniversary' and Other kinds show no count", async () => {
+    const anniv = bd(21, "Pat and Lee", 11, 17, {
+      year: 1990,
+      kind: { id: 2, name: "Anniversary", built_in: true, tint: 1, gift_ideas: true, notes: true },
+    });
+    const other = bd(22, "Dentist", 11, 18, {
+      year: 1990,
+      kind: { id: 3, name: "Other kinds", built_in: true, tint: 2, gift_ideas: false, notes: true },
+    });
+    const { user } = mountCalendar([...LIST, anniv, other]);
+    await user.click(await zoomRadio("Week"));
+    const a = document.querySelector('ul.week > li[data-date="2026-11-17"]') as HTMLElement;
+    expect(a).toHaveTextContent("36th anniversary");
+    expect(a).not.toHaveTextContent("turns");
+    const o = document.querySelector('ul.week > li[data-date="2026-11-18"]') as HTMLElement;
+    expect(within(o).getByRole("link", { name: "Dentist" })).toBeInTheDocument();
+    expect(o).not.toHaveTextContent(/turns|anniversary|\d+(st|nd|rd|th)/);
   });
 
   it("Feb 29 shows on Feb 28 in a week row", async () => {
     const { user } = mountCalendar([...LIST, LEAP], "year");
     await user.click(await screen.findByRole("button", { name: "Next year" }));
-    await user.click(screen.getByRole("button", { name: "February, 1 birthday. Open month" }));
-    await user.click(dayButton("February 28, 1 birthday"));
+    await user.click(screen.getByRole("button", { name: "February, 1 date. Open month" }));
+    await user.click(dayButton("February 28, 1 date"));
     await user.click(await zoomRadio("Week"));
     expect(heading("Feb 28 – Mar 6, 2027")).toBeInTheDocument();
     const row = document.querySelector('ul.week > li[data-date="2027-02-28"]') as HTMLElement;
@@ -1763,7 +1792,7 @@ describe("Calendar view", () => {
     expect(row).toHaveTextContent("turns 27");
   });
 
-  it("a week straddling New Year shows a Jan 1 birthday in the next year's cell", async () => {
+  it("a week straddling New Year shows a Jan 1 date in the next year's cell", async () => {
     const { user } = mountCalendar([...LIST, bd(8, "New Year", 1, 1)]);
     await user.click(await screen.findByRole("button", { name: "Next month" }));
     await user.click(dayButton("December 31"));
@@ -1772,7 +1801,7 @@ describe("Calendar view", () => {
     const row = document.querySelector('ul.week > li[data-date="2027-01-01"]') as HTMLElement;
     expect(within(row).getByRole("link", { name: "New Year" })).toBeInTheDocument();
     const dec = document.querySelector('ul.week > li[data-date="2026-12-27"]') as HTMLElement;
-    expect(dec).toHaveTextContent("No birthdays");
+    expect(dec).toHaveTextContent("No dates");
   });
 
   it("Month -> Week -> Month stays in December when today is in another month", async () => {
@@ -1814,7 +1843,7 @@ describe("Calendar view", () => {
   it("PATCHes only on zoom change, never for navigation or day selection", async () => {
     const { user } = mountCalendar();
     await user.click(await screen.findByRole("button", { name: "Next month" }));
-    await user.click(dayButton("December 25, 1 birthday"));
+    await user.click(dayButton("December 25, 1 date"));
     await user.click(screen.getByRole("button", { name: "Today" }));
     expect(count("PATCH /api/settings")).toBe(0);
     await user.click(await zoomRadio("Week"));
@@ -1823,7 +1852,7 @@ describe("Calendar view", () => {
 
   it("keeps the period and selected day across a detail round trip and a tab change", async () => {
     const { user } = mountCalendar();
-    await user.click(await screen.findByRole("button", { name: "November 20, 1 birthday" }));
+    await user.click(await screen.findByRole("button", { name: "November 20, 1 date" }));
     await user.click(within(heading("Friday, November 20").parentElement as HTMLElement).getByRole("link", { name: "Zed Young" }));
     expect(window.location.hash).toBe("#/b/3");
     const back = vi.spyOn(window.history, "back").mockImplementation(() => {
@@ -1833,27 +1862,402 @@ describe("Calendar view", () => {
     await screen.findByRole("heading", { level: 2, name: "Zed Young" });
     await user.click(backLink());
     expect(back).toHaveBeenCalled();
-    expect(await screen.findByRole("button", { name: "November 20, 1 birthday" })).toHaveAttribute("aria-pressed", "true");
+    expect(await screen.findByRole("button", { name: "November 20, 1 date" })).toHaveAttribute("aria-pressed", "true");
     await user.click(screen.getByRole("button", { name: "Next month" }));
     await user.click(within(nav()).getByRole("link", { name: /Settings/ }));
     await screen.findByRole("heading", { level: 2, name: "Settings" });
-    await user.click(within(nav()).getByRole("link", { name: /Birthdays/ }));
+    await user.click(within(nav()).getByRole("link", { name: /Dates/ }));
     expect(await screen.findByRole("heading", { level: 3, name: "December 2026" })).toBeInTheDocument();
   });
 
   it("keeps the selected day across a Settings tab round trip", async () => {
     const { user } = mountCalendar();
-    await user.click(await screen.findByRole("button", { name: "November 20, 1 birthday" }));
+    await user.click(await screen.findByRole("button", { name: "November 20, 1 date" }));
     await user.click(within(nav()).getByRole("link", { name: /Settings/ }));
     await screen.findByRole("heading", { level: 2, name: "Settings" });
-    await user.click(within(nav()).getByRole("link", { name: /Birthdays/ }));
-    expect(await screen.findByRole("button", { name: "November 20, 1 birthday" })).toHaveAttribute("aria-pressed", "true");
+    await user.click(within(nav()).getByRole("link", { name: /Dates/ }));
+    expect(await screen.findByRole("button", { name: "November 20, 1 date" })).toHaveAttribute("aria-pressed", "true");
     expect(heading("November 2026")).toBeInTheDocument();
   });
 
   it("an empty list shows the empty state instead of a calendar", async () => {
     mountCalendar([]);
-    expect(await screen.findByText("No birthdays yet.")).toBeInTheDocument();
+    expect(await screen.findByText("No dates yet.")).toBeInTheDocument();
     expect(screen.queryByRole("table")).not.toBeInTheDocument();
+  });
+});
+
+describe("kind badge, filter and Past", () => {
+  const FILTER_KEY = "birthdays:kind-filter";
+  const ANNIV_KIND = { id: 2, name: "Anniversary", built_in: true, tint: 1, gift_ideas: true, notes: true };
+  const RENEWAL = { id: 10, name: "Renewal", built_in: false, tint: 3, gift_ideas: false, notes: false };
+  const OTHER_KIND = { id: 3, name: "Other kinds", built_in: true, tint: 2, gift_ideas: false, notes: true };
+  const PAT = bd(21, "Pat and Lee", 11, 20, { year: 1990, kind: ANNIV_KIND });
+  const PASSPORT = bd(23, "Passport", 3, 12, { year: 2027, yearly: false, kind: RENEWAL });
+  const CONCERT = bd(22, "Concert", 10, 3, { year: 2026, yearly: false, kind: RENEWAL, reminder_offsets: [1] });
+  const DENTIST = bd(24, "Dentist", 11, 25, { kind: OTHER_KIND });
+  const KINDS3 = [...KINDS, { ...RENEWAL, date_count: 0 }];
+
+  beforeEach(() => {
+    window.localStorage.removeItem(FILTER_KEY);
+  });
+  afterEach(() => {
+    window.localStorage.removeItem(FILTER_KEY);
+  });
+
+  function mountList(list: Birthday[], over: Routes = {}, view: Settings["list_view"] = "upcoming") {
+    go("#/birthdays");
+    return mount({
+      "GET /api/me": ME(settings({ list_view: view })),
+      "GET /api/birthdays": BIRTHDAYS(list),
+      "GET /api/kinds": () => json({ kinds: KINDS3 }),
+      "PATCH /api/settings": (init) =>
+        json(settings({ list_view: view, ...(JSON.parse(String(init?.body)) as Partial<Settings>) })),
+      ...over,
+    });
+  }
+  const group = () => screen.getByRole("group", { name: "Show kinds" });
+  const pill = (name: string) => within(group()).getByRole("button", { name });
+  const rowOf = (name: string) => screen.getByRole("link", { name }).closest("li") as HTMLElement;
+  const rowNames = () =>
+    screen
+      .getAllByRole("listitem")
+      .filter((li) => li.querySelector("a.link") !== null)
+      .map((li) => li.querySelector("a.link")?.textContent);
+  const stored = () => window.localStorage.getItem(FILTER_KEY);
+
+  function many(n: number): Birthday[] {
+    return Array.from({ length: n }, (_, i) =>
+      bd(100 + i, `Date ${i}`, 11, 17 + (i % 10), {
+        kind: { id: 20 + i, name: `Kind ${i}`, built_in: false, tint: i % 6, gift_ideas: false, notes: false },
+      }),
+    );
+  }
+
+  it("renders a kind badge with the kind's tint class at the start of each meta line", async () => {
+    mountList([SAM, PAT]);
+    const row = (await screen.findByRole("link", { name: "Pat and Lee" })).closest("li") as HTMLElement;
+    const badge = row.querySelector(".chip.kind");
+    expect(badge?.textContent).toBe("Anniversary");
+    expect(badge?.className).toBe("chip kind tint1");
+    expect(row.querySelector(".meta")?.firstElementChild === badge).toBe(true);
+  });
+
+  it("fetches kinds once, on mount", async () => {
+    mountList([SAM, PAT]);
+    await screen.findByRole("group", { name: "Show kinds" });
+    expect(count("GET /api/kinds")).toBe(1);
+  });
+
+  it("a session_expired kinds response shows the page banner", async () => {
+    mountList([SAM, PAT], { "GET /api/kinds": () => html(200) });
+    expect(await screen.findByText("Your sign-in has expired.")).toBeInTheDocument();
+  });
+
+  it("All and kind toggles use aria-pressed, update the status and heading, and persist across a remount", async () => {
+    const first = mountList([SAM, ADA, PAT]);
+    await screen.findByRole("group", { name: "Show kinds" });
+    expect(pill("All")).toHaveAttribute("aria-pressed", "true");
+    expect(screen.getByTestId("filter-status")).toHaveTextContent("Showing all 3 dates");
+    await first.user.click(pill("Anniversary"));
+    expect(pill("Anniversary")).toHaveAttribute("aria-pressed", "true");
+    expect(pill("All")).toHaveAttribute("aria-pressed", "false");
+    expect(screen.getByTestId("filter-status")).toHaveTextContent("Showing 1 of 3 dates");
+    expect(screen.getByText("1 of 3 dates")).toBeInTheDocument();
+    expect(stored()).toBe("[2]");
+    first.unmount();
+    mountList([SAM, ADA, PAT]);
+    await screen.findByRole("group", { name: "Show kinds" });
+    expect(pill("Anniversary")).toHaveAttribute("aria-pressed", "true");
+    expect(screen.getByRole("link", { name: "Pat and Lee's 36th anniversary" })).toBeInTheDocument();
+    expect(screen.queryByText("Ada Lovelace")).not.toBeInTheDocument();
+    const user = userEvent.setup();
+    await user.click(pill("All"));
+    expect(pill("All")).toHaveAttribute("aria-pressed", "true");
+    expect(stored()).toBe("[]");
+  });
+
+  it("a blocked or corrupt stored filter means no filter", async () => {
+    window.localStorage.setItem(FILTER_KEY, "{not json");
+    mountList([SAM, PAT]);
+    await screen.findByRole("group", { name: "Show kinds" });
+    expect(pill("All")).toHaveAttribute("aria-pressed", "true");
+  });
+
+  it.each(["{}", "5"])("a stored filter of %s is not a list of ids, so no filter", async (raw) => {
+    window.localStorage.setItem(FILTER_KEY, raw);
+    mountList([SAM, PAT]);
+    await screen.findByRole("group", { name: "Show kinds" });
+    expect(pill("All")).toHaveAttribute("aria-pressed", "true");
+  });
+
+  it("a stored filter with non-integer entries keeps only the valid ids", async () => {
+    window.localStorage.setItem(FILTER_KEY, '["a",1.5,2]');
+    mountList([SAM, PAT]);
+    await screen.findByRole("group", { name: "Show kinds" });
+    expect(pill("Anniversary")).toHaveAttribute("aria-pressed", "true");
+    expect(pill("All")).toHaveAttribute("aria-pressed", "false");
+    expect(screen.getByRole("link", { name: "Pat and Lee's 36th anniversary" })).toBeInTheDocument();
+    expect(screen.queryByText("Sam Rivera's birthday")).not.toBeInTheDocument();
+  });
+
+  it("an anniversary hero shows no count meta line", async () => {
+    mountList([PAT]);
+    await screen.findByRole("link", { name: "Pat and Lee's 36th anniversary" });
+    const heroMeta = Array.from(document.querySelectorAll(".hero .meta"), (el) => el.textContent ?? "");
+    expect(heroMeta.some((t) => /turns|\d+(st|nd|rd|th)/.test(t))).toBe(false);
+  });
+
+  it("drops a stale stored id on first load and writes the cleaned set back", async () => {
+    window.localStorage.setItem(FILTER_KEY, "[2,99]");
+    mountList([SAM, PAT]);
+    await screen.findByRole("group", { name: "Show kinds" });
+    await waitFor(() => expect(stored()).toBe("[2]"));
+    expect(within(group()).getAllByRole("button")).toHaveLength(3);
+  });
+
+  it("does not apply or drop a stored filter before the list has loaded", async () => {
+    window.localStorage.setItem(FILTER_KEY, "[2]");
+    const gate = deferred();
+    mountList([SAM, PAT], { "GET /api/birthdays": () => gate.promise });
+    await screen.findByText("Loading dates…");
+    expect(stored()).toBe("[2]");
+    expect(screen.queryByRole("group", { name: "Show kinds" })).not.toBeInTheDocument();
+    gate.resolve(json({ birthdays: [SAM, PAT] }));
+    await screen.findByRole("group", { name: "Show kinds" });
+    expect(screen.getByRole("link", { name: "Pat and Lee's 36th anniversary" })).toBeInTheDocument();
+    expect(screen.queryByText("Sam Rivera's birthday")).not.toBeInTheDocument();
+  });
+
+  it("prunes on a full refetch (Retry), not on a failed one", async () => {
+    window.localStorage.setItem(FILTER_KEY, "[2]");
+    let n = 0;
+    const { user } = mountList([SAM], {
+      "GET /api/birthdays": () => {
+        n += 1;
+        return n === 1 ? json({ error: "boom" }, 500) : json({ birthdays: [SAM] });
+      },
+    });
+    const retry = await screen.findByRole("button", { name: "Try again" });
+    expect(stored()).toBe("[2]");
+    await user.click(retry);
+    await waitFor(() => expect(stored()).toBe("[]"));
+  });
+
+  it("hides the filter row when only one kind is present", async () => {
+    mountList([SAM, ADA]);
+    await screen.findByText("Ada Lovelace");
+    expect(screen.queryByRole("group", { name: "Show kinds" })).not.toBeInTheDocument();
+  });
+
+  it("orders the chips by the kinds order with Other kinds last, and by name when the kinds fetch failed", async () => {
+    const list = [DENTIST, PASSPORT, SAM, PAT];
+    // The list and the kinds arrive separately, so wait for the order itself, not just for the group.
+    const first = mountList(list);
+    await screen.findByRole("group", { name: "Show kinds" });
+    await waitFor(() => expect(group().textContent).toBe("AllBirthdayAnniversaryRenewalOther kinds"));
+    first.unmount();
+    mountList(list, { "GET /api/kinds": () => json({ error: "boom" }, 500) });
+    await screen.findByRole("group", { name: "Show kinds" });
+    await waitFor(() => expect(count("GET /api/kinds")).toBe(1));
+    await waitFor(() => expect(group().textContent).toBe("AllAnniversaryBirthdayOther kindsRenewal"));
+  });
+
+  it("uses Filter (n) only above six present kinds", async () => {
+    setMedia({ narrow: true, fine: true });
+    const seven = mountList(many(7));
+    await screen.findByText("Date 0");
+    const summary = document.querySelector("details.filterbox > summary");
+    expect(summary?.textContent).toBe("Filter");
+    await seven.user.click(pill("Kind 0"));
+    expect(document.querySelector("details.filterbox > summary")?.textContent).toBe("Filter (1)");
+    seven.unmount();
+    mountList(many(6));
+    await screen.findByText("Date 0");
+    expect(document.querySelector("details.filterbox")).toBeNull();
+    expect(within(group()).getAllByRole("button")).toHaveLength(7);
+  });
+
+  it("keeps an open filterbox open across kind toggles", async () => {
+    const { user } = mountList(many(7));
+    await screen.findByText("Date 0");
+    const box = document.querySelector("details.filterbox") as HTMLDetailsElement;
+    await user.click(box.querySelector("summary") as HTMLElement);
+    expect(box.hasAttribute("open")).toBe(true);
+    await user.click(pill("Kind 1"));
+    await user.click(pill("Kind 2"));
+    expect((document.querySelector("details.filterbox") as HTMLDetailsElement) === box).toBe(true);
+    expect(box.hasAttribute("open")).toBe(true);
+  });
+
+  it("filtered to zero keeps the toolbar, shows the zero state and Show all dates clears the filter and focuses All", async () => {
+    const detailRoutes: Routes = {
+      "GET /api/birthdays/21": () => json({ birthday: PAT, shares: [], gifts: [] }),
+      "DELETE /api/birthdays/21": () => new Response(null, { status: 204 }),
+    };
+    const { user } = mountList([SAM, PAT, PASSPORT], detailRoutes);
+    await screen.findByRole("group", { name: "Show kinds" });
+    await user.click(pill("Anniversary"));
+    await user.click(screen.getByRole("link", { name: "Pat and Lee's 36th anniversary" }));
+    await user.click(await screen.findByRole("button", { name: "Delete" }));
+    await user.click(screen.getByRole("button", { name: "Yes, delete" }));
+    expect(await screen.findByText("No dates of these kinds.")).toBeInTheDocument();
+    // A delete never prunes: the pressed chip stays, with no dates of that kind left.
+    expect(pill("Anniversary")).toHaveAttribute("aria-pressed", "true");
+    expect(stored()).toBe("[2]");
+    expect(screen.getByTestId("filter-status")).toHaveTextContent("Showing 0 of 2 dates");
+    expect(screen.getByRole("radio", { name: "Upcoming" })).toBeInTheDocument();
+    expect(screen.queryByText("Nothing coming up.")).not.toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: "Show all dates" }));
+    expect(stored()).toBe("[]");
+    expect(document.activeElement?.textContent).toBe("All");
+    expect(rowNames()).toEqual(["Passport"]);
+  });
+
+  // Eight kinds, the filter on Kind 0 (stored, so the filterbox starts closed), then Date 0 deleted: zero state, and
+  // seven kinds are still present after "Show all dates", so the filterbox survives.
+  async function zeroWithClosedFilterbox() {
+    window.localStorage.setItem(FILTER_KEY, "[20]");
+    const list = many(8);
+    const view = mountList(list, {
+      "GET /api/birthdays/100": () => json({ birthday: list[0], shares: [], gifts: [] }),
+      "DELETE /api/birthdays/100": () => new Response(null, { status: 204 }),
+    });
+    await view.user.click(await screen.findByRole("link", { name: "Date 0" }));
+    await view.user.click(await screen.findByRole("button", { name: "Delete" }));
+    await view.user.click(screen.getByRole("button", { name: "Yes, delete" }));
+    await screen.findByText("No dates of these kinds.");
+    return view.user;
+  }
+
+  it("Show all dates opens a closed filterbox and focuses All", async () => {
+    const user = await zeroWithClosedFilterbox();
+    const box = document.querySelector("details.filterbox") as HTMLDetailsElement;
+    expect(box.hasAttribute("open")).toBe(false);
+    await user.click(screen.getByRole("button", { name: "Show all dates" }));
+    expect(box.hasAttribute("open")).toBe(true);
+    expect(document.activeElement?.textContent).toBe("All");
+  });
+
+  it("Show all dates falls back to the summary when All cannot take focus", async () => {
+    const user = await zeroWithClosedFilterbox();
+    const all = within(group()).getByRole("button", { name: "All" });
+    vi.spyOn(all, "focus").mockImplementation(() => undefined);
+    await user.click(screen.getByRole("button", { name: "Show all dates" }));
+    expect(document.activeElement?.tagName).toBe("SUMMARY");
+  });
+
+  it("every view uses the same filtered set", async () => {
+    const list = [SAM, ADA, PAT, PASSPORT];
+    const { user } = mountList(list);
+    await screen.findByRole("group", { name: "Show kinds" });
+    await user.click(pill("Anniversary"));
+    // Upcoming: the hero is the only date.
+    expect(screen.getByRole("link", { name: "Pat and Lee's 36th anniversary" })).toBeInTheDocument();
+    expect(screen.queryByText("Sam Rivera's birthday")).not.toBeInTheDocument();
+    await user.click(screen.getByRole("radio", { name: "By month" }));
+    expect(rowNames()).toEqual(["Pat and Lee"]);
+    await user.click(screen.getByRole("radio", { name: "A–Z" }));
+    expect(rowNames()).toEqual(["Pat and Lee"]);
+    await user.click(screen.getByRole("radio", { name: "Calendar" }));
+    expect(await screen.findByRole("button", { name: "November 20, 1 date" })).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "November 17, 1 date" })).not.toBeInTheDocument();
+    expect(screen.getByText("1 of 4 dates")).toBeInTheDocument();
+    // The filter row and its status line stay visible in Calendar view.
+    expect(screen.getByRole("group", { name: "Show kinds" })).toBeInTheDocument();
+    expect(screen.getByTestId("filter-status")).toHaveTextContent("Showing 1 of 4 dates");
+  });
+
+  it("Past is collapsed by default with its count; the row has a passed chip and no bell, and never reads Today", async () => {
+    mountList([SAM, CONCERT, PASSPORT]);
+    await screen.findByText("Sam Rivera's birthday");
+    const past = document.querySelector("details.past") as HTMLDetailsElement;
+    expect(past.hasAttribute("open")).toBe(false);
+    expect(past.querySelector("summary")?.textContent).toBe("Past · 1");
+    const row = within(past).getByRole("link", { name: "Concert" }).closest("li") as HTMLElement;
+    expect(row.querySelector(".chip:not(.kind)")?.textContent).toBe("passed");
+    expect(row).not.toHaveTextContent("Today");
+    expect(within(row).queryByText("Reminders on")).not.toBeInTheDocument();
+    // The upcoming one-off stays out of Past and reads "one-off".
+    expect(past).not.toHaveTextContent("Passport");
+    expect(rowOf("Passport")).toHaveTextContent("one-off");
+  });
+
+  it.each(["month", "name"] as const)("the %s view groups upcoming dates only and keeps Past below", async (view) => {
+    mountList([SAM, CONCERT, PASSPORT], {}, view);
+    await screen.findByText("Passport");
+    expect(screen.queryByRole("heading", { level: 3, name: "October" })).not.toBeInTheDocument();
+    expect((document.querySelector("details.past") as HTMLElement).textContent).toContain("Concert");
+    expect(document.querySelector("details.past > summary")?.textContent).toBe("Past · 1");
+  });
+
+  it("shows Nothing coming up. above Past when only past dates match, and no zero message", async () => {
+    window.localStorage.setItem(FILTER_KEY, "[10]");
+    mountList([SAM, CONCERT]);
+    expect(await screen.findByText("Nothing coming up.")).toBeInTheDocument();
+    expect(document.querySelector("details.past")).not.toBeNull();
+    expect(screen.queryByText("No dates of these kinds.")).not.toBeInTheDocument();
+  });
+
+  it("Calendar view with only a past one-off matching shows the grid and neither message", async () => {
+    window.localStorage.setItem(FILTER_KEY, "[10]");
+    mountList([SAM, CONCERT], {}, "calendar");
+    expect(await screen.findByRole("table")).toBeInTheDocument();
+    expect(screen.queryByText("Nothing coming up.")).not.toBeInTheDocument();
+    expect(screen.queryByText("No dates of these kinds.")).not.toBeInTheDocument();
+    expect(document.querySelector("details.past")).toBeNull();
+  });
+
+  it("Calendar view filtered to zero keeps the grid with the message and Show all dates above it", async () => {
+    window.localStorage.setItem(FILTER_KEY, "[2]");
+    const gone = bd(30, "Gone", 11, 21, { kind: ANNIV_KIND });
+    const { user } = mountList([SAM, gone], {
+      "GET /api/birthdays/30": () => json({ birthday: gone, shares: [], gifts: [] }),
+      "DELETE /api/birthdays/30": () => new Response(null, { status: 204 }),
+    }, "calendar");
+    await user.click(await screen.findByRole("button", { name: "November 21, 1 date" }));
+    await user.click(screen.getAllByRole("link", { name: "Gone" })[0] as HTMLElement);
+    await user.click(await screen.findByRole("button", { name: "Delete" }));
+    await user.click(screen.getByRole("button", { name: "Yes, delete" }));
+    const zero = await screen.findByText("No dates of these kinds.");
+    const table = screen.getByRole("table");
+    expect(zero.compareDocumentPosition(table) === Node.DOCUMENT_POSITION_FOLLOWING).toBe(true);
+    expect(screen.getByRole("button", { name: "Show all dates" })).toBeInTheDocument();
+  });
+
+  it("a passed one-off on its own calendar day shows passed and no bell; a yearly date on a past day shows neither", async () => {
+    const early = bd(40, "Early Bird", 11, 2, { reminder_offsets: [1] });
+    const { user } = mountList([SAM, CONCERT, early], {}, "calendar");
+    const dayRow = () => document.querySelector(".dayline ul.items > li") as HTMLElement;
+    await user.click(await screen.findByRole("button", { name: "November 2, 1 date" }));
+    const yearly = dayRow();
+    expect(yearly).not.toHaveTextContent("passed");
+    expect(yearly).not.toHaveTextContent("Today");
+    expect(within(yearly).getByText("Reminders on")).toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: "Previous month" }));
+    await user.click(await screen.findByRole("button", { name: "October 3, 1 date" }));
+    const concert = dayRow();
+    expect(within(concert).getByRole("link", { name: "Concert" })).toBeInTheDocument();
+    expect(concert.querySelector(".chip:not(.kind)")?.textContent).toBe("passed");
+    expect(within(concert).queryByText("Reminders on")).not.toBeInTheDocument();
+  });
+
+  it("opening a past row opens Past, and Back returns focus to its link", async () => {
+    const { user } = mountList([SAM, CONCERT], {
+      "GET /api/birthdays/22": () => json({ birthday: CONCERT, shares: null, gifts: [] }),
+    });
+    const link = await screen.findByRole("link", { name: "Concert" });
+    expect((document.querySelector("details.past") as HTMLElement).hasAttribute("open")).toBe(false);
+    await user.click(link);
+    await screen.findByRole("heading", { level: 2, name: "Concert" });
+    const back = vi.spyOn(window.history, "back").mockImplementation(() => {
+      window.history.replaceState(null, "", "#/birthdays");
+      window.dispatchEvent(new PopStateEvent("popstate"));
+    });
+    await user.click(backLink());
+    expect(back).toHaveBeenCalled();
+    const again = await screen.findByRole("link", { name: "Concert" });
+    expect((document.querySelector("details.past") as HTMLElement).hasAttribute("open")).toBe(true);
+    await waitFor(() => expect(document.activeElement === again).toBe(true));
   });
 });

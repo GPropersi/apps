@@ -595,8 +595,8 @@ describe("owner edit form", () => {
     expect(screen.queryByText(/Unsaved changes restored/)).not.toBeInTheDocument();
     expect(window.sessionStorage.getItem("birthdays:edit-draft:1")).toBeNull();
     // Leave and return: the app-level draft is gone too, and the field shows the new server values.
-    await user.click(within(nav()).getByRole("link", { name: /Birthdays/ }));
-    await screen.findByRole("heading", { level: 2, name: "Birthdays" });
+    await user.click(within(nav()).getByRole("link", { name: /Dates/ }));
+    await screen.findByRole("heading", { level: 2, name: "Dates" });
     await user.click(await screen.findByRole("link", { name: /Sammy R/ }));
     expect(await nameField()).toHaveValue("Sammy R");
     expect(screen.queryByText(/Unsaved changes restored/)).not.toBeInTheDocument();
@@ -678,9 +678,9 @@ describe("owner edit form", () => {
     await user.type(name, "Sammy");
     expect(window.sessionStorage.getItem("birthdays:edit-draft:1")).toContain("Sammy");
     expect(screen.queryByText(/Unsaved changes restored/)).not.toBeInTheDocument();
-    await user.click(within(nav()).getByRole("link", { name: /Birthdays/ }));
-    await screen.findByRole("heading", { level: 2, name: "Birthdays" });
-    await user.click(await screen.findByRole("link", { name: "Sam turns 36" }));
+    await user.click(within(nav()).getByRole("link", { name: /Dates/ }));
+    await screen.findByRole("heading", { level: 2, name: "Dates" });
+    await user.click(await screen.findByRole("link", { name: "Sam Rivera's birthday" }));
     const again = await nameField();
     expect(again).toHaveValue("Sammy");
     expect(screen.getByText("Unsaved changes restored.").closest('[role="status"]')).not.toBeNull();
@@ -693,9 +693,9 @@ describe("owner edit form", () => {
     expect(window.sessionStorage.getItem("birthdays:edit-draft:1")).toBeNull();
     expect(screen.getByTestId("edit-status")).toHaveTextContent("Unsaved changes discarded.");
     // Leave and return: neither store brings the draft back.
-    await user.click(within(nav()).getByRole("link", { name: /Birthdays/ }));
-    await screen.findByRole("heading", { level: 2, name: "Birthdays" });
-    await user.click(await screen.findByRole("link", { name: "Sam turns 36" }));
+    await user.click(within(nav()).getByRole("link", { name: /Dates/ }));
+    await screen.findByRole("heading", { level: 2, name: "Dates" });
+    await user.click(await screen.findByRole("link", { name: "Sam Rivera's birthday" }));
     expect(await nameField()).toHaveValue("Sam Rivera");
     expect(screen.queryByText(/Unsaved changes restored/)).not.toBeInTheDocument();
   });
@@ -819,7 +819,7 @@ describe("My reminders", () => {
     expect(bodyOf("PUT /api/birthdays/2/reminders")).toEqual({ offsets: [] });
     expect(day).not.toBeChecked();
     expect(screen.getByText(/Clear every time to turn reminders off/)).toBeInTheDocument();
-    await user.click(within(nav()).getByRole("link", { name: /Birthdays/ }));
+    await user.click(within(nav()).getByRole("link", { name: /Dates/ }));
     const link = await screen.findByRole("link", { name: "Ada Lovelace" });
     expect(link.closest("li")).not.toHaveTextContent("Reminders on");
   });
@@ -860,7 +860,7 @@ describe("My reminders", () => {
     await user.click(day);
     await waitFor(() => expect(screen.getByTestId("reminders-status")).toHaveTextContent("Reminders saved."));
     expect(bodyOf("PUT /api/birthdays/3/reminders")).toEqual({ offsets: [1] });
-    await user.click(within(nav()).getByRole("link", { name: /Birthdays/ }));
+    await user.click(within(nav()).getByRole("link", { name: /Dates/ }));
     const link = await screen.findByRole("link", { name: "Zed Young" });
     expect(link.closest("li")).toHaveTextContent("Reminders on");
   });
@@ -879,7 +879,7 @@ describe("failures", () => {
     go("#/b/3");
     const { user } = mount({ "GET /api/birthdays/3": () => json({ error: "not_found" }, 404) });
     await screen.findByRole("heading", { level: 2, name: "Birthday not found" });
-    await user.click(within(nav()).getByRole("link", { name: /Birthdays/ }));
+    await user.click(within(nav()).getByRole("link", { name: /Dates/ }));
     await screen.findByRole("link", { name: "Ada Lovelace" });
     expect(screen.queryByRole("link", { name: "Zed Young" })).not.toBeInTheDocument();
   });

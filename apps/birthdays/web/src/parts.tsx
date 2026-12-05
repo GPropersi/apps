@@ -1,11 +1,17 @@
 import { useEffect, useRef } from "react";
 import type { KeyboardEvent, MouseEvent } from "react";
+import type { Kind } from "./api";
 import { initials, tintIndex } from "./colors";
-import { chipClass, fromText, metaText, whenText } from "./format";
+import { chipClass, fromText, isPassed, metaText, whenText } from "./format";
 import type { Dated } from "./format";
 import type { Origin } from "./route";
 
-export type OpenDetail = (e: MouseEvent<HTMLAnchorElement>, id: number, origin: Origin) => void;
+// `passed` is true only for a passed one-off's row: App then opens the Past section so Back finds the link again.
+export type OpenDetail = (e: MouseEvent<HTMLAnchorElement>, id: number, origin: Origin, passed?: boolean) => void;
+
+export function KindBadge({ kind }: { kind: Kind }) {
+  return <span className={`chip kind tint${kind.tint}`}>{kind.name}</span>;
+}
 
 export function Avatar({ name, big }: { name: string; big?: boolean }) {
   return (
@@ -47,49 +53,48 @@ export function Chevron() {
 }
 
 // A birthday row: tinted avatar, the name as a real link (its ::after stretches over the whole row), meta line, bell and
-// days-until chip. `origin` records which tab the detail was opened from.
-export function BirthdayRow({
-  d,
-  origin,
-  open,
-  showChip = true,
-}: {
-  d: Dated;
-  origin: Origin;
-  open: OpenDetail;
-  showChip?: boolean;
-}) {
+// days-until chip. `origin` records which tab the detail was opened from. A passed one-off shows "passed" and no bell;
+// a yearly date on a past calendar day (days < 0 but not passed) shows no chip; every other row shows the usual chip.
+export function BirthdayRow({ d, origin, open }: { d: Dated; origin: Origin; open: OpenDetail }) {
   const from = fromText(d.b);
+  const passed = isPassed(d);
   return (
     <li>
       <Avatar name={d.b.name} />
       <div className="pinfo">
-        <a className="link" href={`#/b/${d.b.id}`} data-bid={d.b.id} onClick={(e) => open(e, d.b.id, origin)}>
+        <a className="link" href={`#/b/${d.b.id}`} data-bid={d.b.id} onClick={(e) => open(e, d.b.id, origin, passed)}>
           {d.b.name}
         </a>
-        <div className="meta">{metaText(d)}</div>
+        <div className="meta">
+          <KindBadge kind={d.b.kind} /> {metaText(d)}
+        </div>
         {from !== null && <div className="meta">{from}</div>}
       </div>
-      {d.b.reminder_offsets.length > 0 && <Bell />}
-      {showChip && <Chip days={d.days} />}
+      {!passed && d.b.reminder_offsets.length > 0 && <Bell />}
+      {passed ? <span className="chip">passed</span> : d.days >= 0 && <Chip days={d.days} />}
       <Chevron />
     </li>
   );
 }
 
-export function CakeMark() {
+export function DatesMark() {
   return (
-    <svg viewBox="0 0 32 32" fill="none" aria-hidden="true">
-      <path d="M5 26h22v-8a3 3 0 0 0-3-3H8a3 3 0 0 0-3 3v8Z" fill="currentColor" opacity=".18" />
+    <svg
+      viewBox="0 0 32 32"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="2"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      aria-hidden="true"
+    >
+      <rect x="5" y="7" width="22" height="20" rx="4" fill="currentColor" fillOpacity=".18" stroke="none" />
+      <rect x="5" y="7" width="22" height="20" rx="4" />
+      <path d="M5 13h22M11 4v5M21 4v5" />
       <path
-        d="M5 26h22M5 26v-8a3 3 0 0 1 3-3h16a3 3 0 0 1 3 3v8M5 20c2 1.5 4 1.5 5.5 0s3.5-1.5 5.5 0 3.5 1.5 5.5 0 3.5-1.5 5.5 0M11 15v-4M16 15v-4M21 15v-4"
-        stroke="currentColor"
-        strokeWidth="2"
-        strokeLinecap="round"
-      />
-      <path
-        d="M11 8.5c-.8-.8-.8-2 0-3 .8 1 .8 2.2 0 3ZM16 8.5c-.8-.8-.8-2 0-3 .8 1 .8 2.2 0 3ZM21 8.5c-.8-.8-.8-2 0-3 .8 1 .8 2.2 0 3Z"
+        d="m16 15.5 1.4 2.9 3.1.4-2.3 2.2.6 3.1-2.8-1.5-2.8 1.5.6-3.1-2.3-2.2 3.1-.4Z"
         fill="currentColor"
+        stroke="none"
       />
     </svg>
   );
