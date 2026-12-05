@@ -27,15 +27,40 @@ export type Counters = { ntfy: boolean; destinations: number; stale_destinations
 
 export type Settings = Prefs & Counters;
 
+export const BIRTHDAY_KIND_ID = 1;
+export const ANNIVERSARY_KIND_ID = 2;
+export const OTHER_KINDS_ID = 3;
+// Up to this many kinds show as an inline row of pills (list filter, Add picker); more collapse into a disclosure or select.
+export const KIND_PILL_MAX = 6;
+
+export const KIND_SOURCES = ["owner", "refiled", "default"] as const;
+export type KindSource = (typeof KIND_SOURCES)[number];
+
+export type Kind = {
+  id: number;
+  name: string;
+  built_in: boolean;
+  tint: number;
+  gift_ideas: boolean;
+  notes: boolean;
+};
+export type KindWithCount = Kind & { date_count: number };
+// The App-owned kinds state: `status` is "loading" only before the first list arrives; a refetch keeps the old list.
+export type KindsInfo = { kinds: KindWithCount[]; status: "loading" | "ok" | "failed"; refetch: () => void };
+
 export type Birthday = {
   id: number;
   name: string;
   month: number;
   day: number;
   year: number | null;
+  yearly: boolean;
   is_mine: boolean;
   owner_email: string;
   reminder_offsets: number[];
+  kind: Kind;
+  owner_kind_name: string;
+  kind_source: KindSource;
 };
 
 export type Gift = { id: number; text: string; shared: boolean; author_email: string; mine: boolean };
@@ -66,6 +91,12 @@ const SERVER_CODES = [
   "rate_limited",
   "notify_unavailable",
   "destination_stale",
+  "duplicate_kind",
+  "too_many_kinds",
+  "kind_not_found",
+  "builtin_kind_immutable",
+  "invalid_kind_target",
+  "too_many_ids",
 ] as const;
 export type ServerCode = (typeof SERVER_CODES)[number];
 
@@ -121,18 +152,63 @@ export function toSettings(v: unknown): Settings | null {
   };
 }
 
-function isBirthday(v: unknown): v is Birthday {
+function isKind(v: unknown): v is Kind {
   return (
     isRecord(v) &&
     typeof v.id === "number" &&
     typeof v.name === "string" &&
-    typeof v.month === "number" &&
-    typeof v.day === "number" &&
-    (v.year === null || typeof v.year === "number") &&
-    typeof v.is_mine === "boolean" &&
-    typeof v.owner_email === "string" &&
-    isIntArray(v.reminder_offsets)
+    typeof v.built_in === "boolean" &&
+    typeof v.tint === "number" &&
+    Number.isInteger(v.tint) &&
+    v.tint >= 0 &&
+    v.tint <= 5 &&
+    typeof v.gift_ideas === "boolean" &&
+    typeof v.notes === "boolean"
   );
+}
+
+function toKind(v: unknown): Kind | null {
+  return isKind(v)
+    ? { id: v.id, name: v.name, built_in: v.built_in, tint: v.tint, gift_ideas: v.gift_ideas, notes: v.notes }
+    : null;
+}
+
+// Validates one date and returns a copy with kind_source normalised (an unknown value becomes "default" so the list
+// still loads). A missing yearly or kind is malformed, and a one-off (yearly false) always has a year.
+function toBirthday(v: unknown): Birthday | null {
+  if (
+    !isRecord(v) ||
+    typeof v.id !== "number" ||
+    typeof v.name !== "string" ||
+    typeof v.month !== "number" ||
+    typeof v.day !== "number" ||
+    !(v.year === null || typeof v.year === "number") ||
+    typeof v.yearly !== "boolean" ||
+    typeof v.is_mine !== "boolean" ||
+    typeof v.owner_email !== "string" ||
+    !isIntArray(v.reminder_offsets) ||
+    typeof v.owner_kind_name !== "string"
+  ) {
+    return null;
+  }
+  const kind = toKind(v.kind);
+  if (kind === null || (!v.yearly && v.year === null)) {
+    return null;
+  }
+  return {
+    id: v.id,
+    name: v.name,
+    month: v.month,
+    day: v.day,
+    year: v.year,
+    yearly: v.yearly,
+    is_mine: v.is_mine,
+    owner_email: v.owner_email,
+    reminder_offsets: v.reminder_offsets,
+    kind,
+    owner_kind_name: v.owner_kind_name,
+    kind_source: oneOf(KIND_SOURCES, v.kind_source, "default"),
+  };
 }
 
 function isGift(v: unknown): v is Gift {
@@ -168,12 +244,42 @@ export const validateMe: Validate<Me> = (b) => {
 };
 
 export const validateSettings: Validate<Settings> = (b) => toSettings(b);
-export const validateBirthday: Validate<Birthday> = (b) => (isBirthday(b) ? b : null);
-export const validateBirthdays: Validate<Birthday[]> = (b) =>
-  isRecord(b) && Array.isArray(b.birthdays) && b.birthdays.every(isBirthday) ? (b.birthdays as Birthday[]) : null;
+export const validateBirthday: Validate<Birthday> = (b) => toBirthday(b);
+export const validateBirthdays: Validate<Birthday[]> = (b) => {
+  if (!isRecord(b) || !Array.isArray(b.birthdays)) {
+    return null;
+  }
+  const out: Birthday[] = [];
+  for (const item of b.birthdays) {
+    const d = toBirthday(item);
+    if (d === null) {
+      return null;
+    }
+    out.push(d);
+  }
+  return out;
+};
+export const validateKinds: Validate<KindWithCount[]> = (b) => {
+  if (!isRecord(b) || !Array.isArray(b.kinds)) {
+    return null;
+  }
+  const out: KindWithCount[] = [];
+  for (const item of b.kinds) {
+    const k = toKind(item);
+    if (k === null || !isRecord(item) || typeof item.date_count !== "number") {
+      return null;
+    }
+    out.push({ ...k, date_count: item.date_count });
+  }
+  return out;
+};
 export const validateGift: Validate<Gift> = (b) => (isGift(b) ? b : null);
 export const validateDetail: Validate<BirthdayDetail> = (b) => {
-  if (!isRecord(b) || !isBirthday(b.birthday) || !Array.isArray(b.gifts) || !b.gifts.every(isGift)) {
+  if (!isRecord(b) || !Array.isArray(b.gifts) || !b.gifts.every(isGift)) {
+    return null;
+  }
+  const birthday = toBirthday(b.birthday);
+  if (birthday === null) {
     return null;
   }
   if (
@@ -183,7 +289,7 @@ export const validateDetail: Validate<BirthdayDetail> = (b) => {
   ) {
     return null;
   }
-  return { birthday: b.birthday, shares: (b.shares as string[] | undefined) ?? null, gifts: b.gifts as Gift[] };
+  return { birthday, shares: (b.shares as string[] | undefined) ?? null, gifts: b.gifts as Gift[] };
 };
 export const validateOffsets: Validate<{ offsets: number[] }> = (b) =>
   isRecord(b) && isIntArray(b.offsets) ? { offsets: b.offsets } : null;
@@ -341,7 +447,19 @@ export function getBirthdays(): Promise<ApiResult<Birthday[]>> {
   return get("/api/birthdays", validateBirthdays);
 }
 
-export type NewBirthday = { name: string; month: number; day: number; year?: number; offsets: number[] };
+export function getKinds(): Promise<ApiResult<KindWithCount[]>> {
+  return get("/api/kinds", validateKinds);
+}
+
+export type NewBirthday = {
+  name: string;
+  month: number;
+  day: number;
+  year?: number;
+  offsets: number[];
+  kind_id?: number;
+  yearly?: boolean;
+};
 
 export function postBirthday(b: NewBirthday): Promise<ApiResult<Birthday>> {
   return send("POST", "/api/birthdays", b, validateBirthday);
@@ -353,8 +471,9 @@ export function getBirthday(id: number): Promise<ApiResult<BirthdayDetail>> {
 
 export function putBirthday(
   id: number,
-  b: { name: string; month: number; day: number; year: number | null },
+  b: { name: string; month: number; day: number; year: number | null; kind_id?: number; yearly?: boolean },
 ): Promise<ApiResult<Birthday>> {
+  // JSON.stringify drops undefined fields, so kind_id and yearly are sent only when defined.
   return send("PUT", `/api/birthdays/${id}`, b, validateBirthday);
 }
 

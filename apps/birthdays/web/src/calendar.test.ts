@@ -14,7 +14,20 @@ import {
 } from "./calendar";
 
 function bd(id: number, name: string, month: number, day: number): Birthday {
-  return { id, name, month, day, year: null, is_mine: true, owner_email: "a@example.com", reminder_offsets: [] };
+  return {
+    id,
+    name,
+    month,
+    day,
+    year: null,
+    yearly: true,
+    is_mine: true,
+    owner_email: "a@example.com",
+    reminder_offsets: [],
+    kind: { id: 1, name: "Birthday", built_in: true, tint: 0, gift_ideas: true, notes: true },
+    owner_kind_name: "",
+    kind_source: "owner",
+  };
 }
 
 describe("period maths", () => {
@@ -110,6 +123,14 @@ describe("indexBirthdays", () => {
     expect(indexBirthdays([leap], [2027]).get("2027-02-28")).toEqual([leap]);
     expect(indexBirthdays([leap], [2027]).has("2027-03-01")).toBe(false);
     expect(indexBirthdays([leap], [2028]).get("2028-02-29")).toEqual([leap]);
+  });
+
+  it("indexes a one-off only in its own year", () => {
+    const once: Birthday = { ...bd(1, "Once", 7, 4), year: 2026, yearly: false };
+    const idx = indexBirthdays([once], [2025, 2026, 2027]);
+    expect(idx.get("2026-07-04")).toEqual([once]);
+    expect(idx.has("2025-07-04")).toBe(false);
+    expect(idx.has("2027-07-04")).toBe(false);
   });
 
   it("orders the people on a day by name", () => {

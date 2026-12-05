@@ -4,8 +4,8 @@ import type { Birthday } from "./api";
 import { effectiveSelection, indexBirthdays, monthDays, monthWeeks, periodLabel, startOfPeriod, yearsOf } from "./calendar";
 import type { DayIndex } from "./calendar";
 import { tintIndex } from "./colors";
-import { MONTHS, WD, WDL, addDays, daysUntil, formatDate, parseDate, turning, weekday } from "./dates";
-import { isObservedEarly, ownerName, plural } from "./format";
+import { MONTHS, WD, WDL, addDays, daysUntil, formatDate, parseDate, weekday } from "./dates";
+import { countLabel, feb29Text, ownerName, plural } from "./format";
 import type { Dated } from "./format";
 import { Avatar, BirthdayRow, Chevron } from "./parts";
 import type { OpenDetail } from "./parts";
@@ -41,7 +41,7 @@ function PeriodNav({ cal, label, headingRef }: { cal: Calendar; label: string; h
 }
 
 function dayLabel(date: string, today: string, count: number): string {
-  return [longDay(date), date === today ? "today" : null, count > 0 ? plural(count, "birthday") : null]
+  return [longDay(date), date === today ? "today" : null, count > 0 ? plural(count, "date") : null]
     .filter((p): p is string => p !== null)
     .join(", ");
 }
@@ -96,7 +96,7 @@ function MonthGrid({
                       aria-label={dayLabel(date, today, people.length)}
                       onClick={() => {
                         cal.select(date);
-                        announceDay(`${longDay(date)} - ${plural(people.length, "birthday")}`);
+                        announceDay(`${longDay(date)} - ${plural(people.length, "date")}`);
                       }}
                     >
                       <span className="num" aria-hidden="true">
@@ -128,19 +128,19 @@ function MonthGrid({
         </tbody>
       </table>
       {chosen === null ? (
-        <p className="empty dayline">Tap a day to see its birthdays.</p>
+        <p className="empty dayline">Tap a day to see its dates.</p>
       ) : (
         <div className="dayline">
           <h3>
             {WDL[weekday(chosen)]}, {longDay(chosen)}
           </h3>
           {chosenPeople.length === 0 ? (
-            <p className="empty">No birthdays on this day.</p>
+            <p className="empty">No dates on this day.</p>
           ) : (
             <ul className="items">
               {chosenPeople.map((b) => {
                 const d: Dated = { b, occ: chosen, days: daysUntil(today, chosen) };
-                return <BirthdayRow key={b.id} d={d} origin="birthdays" open={open} showChip={d.days >= 0} />;
+                return <BirthdayRow key={b.id} d={d} origin="birthdays" open={open} />;
               })}
             </ul>
           )}
@@ -166,7 +166,7 @@ function YearGrid({ cal, index, today, disabled }: { cal: Calendar; index: DayIn
                 className="link"
                 type="button"
                 disabled={disabled}
-                aria-label={`${name}, ${plural(count, "birthday")}. Open month`}
+                aria-label={`${name}, ${plural(count, "date")}. Open month`}
                 onClick={() => cal.drillToMonth(monthStart)}
               >
                 {name}
@@ -224,17 +224,18 @@ function WeekList({ cal, index, today, open }: { cal: Calendar; index: DayIndex;
               {date === today && <div className="chip today">Today</div>}
             </div>
             {people.length === 0 ? (
-              <span className="meta">No birthdays</span>
+              <span className="meta">No dates</span>
             ) : (
               <ul className="wlist">
                 {people.map((b) => {
                   const bits: string[] = [];
-                  const age = turning(b.year, date);
-                  if (age !== null) {
-                    bits.push(`turns ${age}`);
+                  const count = countLabel(b, parseDate(date).y);
+                  if (count !== null) {
+                    bits.push(count);
                   }
-                  if (isObservedEarly(b, date)) {
-                    bits.push("born Feb 29");
+                  const feb = feb29Text(b, date);
+                  if (feb !== null) {
+                    bits.push(feb);
                   }
                   if (!b.is_mine) {
                     bits.push(`shared by ${ownerName(b)}`);

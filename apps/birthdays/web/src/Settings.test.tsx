@@ -46,7 +46,21 @@ function settings(over: Partial<Settings> = {}): Settings {
 }
 
 function bd(id: number, name: string, over: Partial<Birthday> = {}): Birthday {
-  return { id, name, month: 11, day: 20, year: null, is_mine: true, owner_email: EMAIL, reminder_offsets: [], ...over };
+  return {
+    id,
+    name,
+    month: 11,
+    day: 20,
+    year: null,
+    yearly: true,
+    is_mine: true,
+    owner_email: EMAIL,
+    reminder_offsets: [],
+    kind: { id: 1, name: "Birthday", built_in: true, tint: 0, gift_ideas: true, notes: true },
+    owner_kind_name: "",
+    kind_source: "owner",
+    ...over,
+  };
 }
 const SAM = bd(1, "Sam Rivera", { reminder_offsets: [7, 1] });
 const ADA = bd(2, "Ada Lovelace");
@@ -105,12 +119,12 @@ const secretSections = () => Array.from(document.querySelectorAll("section[data-
 const NTFY_REGION = "Your phone notification password";
 const HOOK_REGION = (label: string) => `Signing secret for webhook: ${label}`;
 
-// Visit the Birthdays tab and wait for a name, so the app-level list is known to be loaded; then come back.
+// Visit the Dates tab and wait for a name, so the app-level list is known to be loaded; then come back.
 async function loadListThenSettings(user: ReturnType<typeof userEvent.setup>, name: string) {
-  await user.click(within(nav()).getByRole("link", { name: /Birthdays/ }));
+  await user.click(within(nav()).getByRole("link", { name: /Dates/ }));
   await screen.findAllByText(new RegExp(name));
   await user.click(within(nav()).getByRole("link", { name: /Settings/ }));
-  await screen.findByLabelText("Birthdays view");
+  await screen.findByLabelText("Dates view");
 }
 
 async function open(routes: Routes = {}, s: Settings = BASE, list?: Birthday[]) {
@@ -220,20 +234,20 @@ describe("app preferences", () => {
     expect(screen.getByRole("radio", { name: "Always Add" })).toBeChecked();
   });
 
-  it("the view select and the Birthdays switcher stay in sync", async () => {
+  it("the view select and the Dates switcher stay in sync", async () => {
     const { user } = await open({
       "PATCH /api/settings": (init) => json(settings(JSON.parse(String(init?.body)) as Partial<Settings>)),
     });
-    await user.selectOptions(screen.getByLabelText("Birthdays view"), "month");
+    await user.selectOptions(screen.getByLabelText("Dates view"), "month");
     await waitFor(() => expect(count("PATCH /api/settings")).toBe(1));
-    await user.click(within(nav()).getByRole("link", { name: /Birthdays/ }));
+    await user.click(within(nav()).getByRole("link", { name: /Dates/ }));
     const switcher = await screen.findByRole("radio", { name: "By month" });
     expect(switcher).toBeChecked();
     await user.click(screen.getByRole("radio", { name: "A–Z" }));
     await waitFor(() => expect(count("PATCH /api/settings")).toBe(2));
     expect(bodyOf("PATCH /api/settings", 1)).toEqual({ list_view: "name" });
     await user.click(within(nav()).getByRole("link", { name: /Settings/ }));
-    expect(await screen.findByLabelText("Birthdays view")).toHaveValue("name");
+    expect(await screen.findByLabelText("Dates view")).toHaveValue("name");
   });
 
   it("the calendar zoom select PATCHes", async () => {
@@ -248,7 +262,7 @@ describe("reminder defaults", () => {
     const { user } = await open({
       "PATCH /api/settings": (init) => json(settings(JSON.parse(String(init?.body)) as Partial<Settings>)),
     });
-    await user.click(screen.getByRole("checkbox", { name: "Turn reminders on when I add a birthday" }));
+    await user.click(screen.getByRole("checkbox", { name: "Turn reminders on when I add a date" }));
     await waitFor(() => expect(count("PATCH /api/settings")).toBe(1));
     expect(bodyOf("PATCH /api/settings")).toEqual({ auto_remind: true });
     await user.click(screen.getByRole("checkbox", { name: "On the day" }));
@@ -1320,7 +1334,7 @@ describe("the no-destination warning", () => {
   it("shows when a loaded birthday has reminders on and there is nowhere to send them", async () => {
     await open({}, NONE);
     expect(await screen.findByText("No place to send reminders yet.")).toBeInTheDocument();
-    expect(screen.getByText(/Reminders are on for 1 birthday, but you haven't set up a destination/)).toBeInTheDocument();
+    expect(screen.getByText(/Reminders are on for 1 date, but you haven't set up a destination/)).toBeInTheDocument();
   });
 
   it("names the stale destinations when that is the cause", async () => {
@@ -1357,12 +1371,12 @@ describe("the no-destination warning", () => {
       "POST /api/notify/destinations": WEBHOOK_CREATED(9, "Hooks", HOOK_SECRET, { ntfy: false, list_view: "upcoming", color_scheme: "confetti" }),
     }, NONE);
     await screen.findByText("No place to send reminders yet.");
-    await user.selectOptions(screen.getByLabelText("Birthdays view"), "month");
+    await user.selectOptions(screen.getByLabelText("Dates view"), "month");
     await user.click(screen.getByRole("radio", { name: "Frosting" }));
     await fillAdd(user, "Hooks", "https://example.com/hook");
     await waitFor(() => expect(warning()).not.toBeInTheDocument());
     // The notify response carried older preference values: the pending ones stay.
-    expect(screen.getByLabelText("Birthdays view")).toHaveValue("month");
+    expect(screen.getByLabelText("Dates view")).toHaveValue("month");
     expect(screen.getByRole("radio", { name: "Frosting" })).toBeChecked();
     expect(root().getAttribute("data-palette")).toBe("frosting");
     await act(async () => {
@@ -1402,7 +1416,7 @@ describe("one-time secrets", () => {
     const { user } = await open({ "POST /api/notify/destinations": () => pending.promise });
     await fillAdd(user, "old-server", "https://example.com/hook");
     await user.click(within(nav()).getByRole("link", { name: /Add/ }));
-    expect(screen.queryByLabelText("Birthdays view")).not.toBeInTheDocument();
+    expect(screen.queryByLabelText("Dates view")).not.toBeInTheDocument();
     await act(async () => {
       pending.resolve(WEBHOOK_CREATED(9, "old-server", HOOK_SECRET)());
     });
@@ -1471,7 +1485,7 @@ describe("one-time secrets", () => {
     });
     await fillAdd(user, "old-server", "https://example.com/hook");
     await screen.findByRole("region", { name: "Signing secret for webhook: old-server" });
-    await user.click(within(nav()).getByRole("link", { name: /Birthdays/ }));
+    await user.click(within(nav()).getByRole("link", { name: /Dates/ }));
     expect(screen.getByRole("region", { name: "Signing secret for webhook: old-server" })).toBeInTheDocument();
     await user.click(within(nav()).getByRole("link", { name: /Add/ }));
     expect(screen.getByRole("region", { name: "Signing secret for webhook: old-server" })).toBeInTheDocument();
@@ -1479,7 +1493,7 @@ describe("one-time secrets", () => {
       window.history.pushState(null, "", "#/settings");
       window.dispatchEvent(new HashChangeEvent("hashchange"));
     });
-    await user.selectOptions(await screen.findByLabelText("Birthdays view"), "month");
+    await user.selectOptions(await screen.findByLabelText("Dates view"), "month");
     expect(await screen.findByText("Your sign-in has expired.")).toBeInTheDocument();
     expect(screen.getByRole("region", { name: "Signing secret for webhook: old-server" })).toHaveTextContent(HOOK_SECRET);
   });

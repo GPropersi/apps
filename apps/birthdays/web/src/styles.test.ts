@@ -160,6 +160,44 @@ function decl(body: string, prop: string): string | undefined {
   return new RegExp(`(?:^|;)\\s*${prop}\\s*:\\s*([^;]+)`).exec(body)?.[1]?.trim();
 }
 
+describe("kind badge, filter and Past styles", () => {
+  it("puts the 320px chip rule inside the existing max-width: 22.49rem block", () => {
+    const blocks = [...strippedCss.matchAll(/@media \(max-width: 22\.49rem\) \{([\s\S]*?)\n\}/g)].map((m) => m[1] ?? "");
+    expect(blocks.some((b) => /\.chip\.kind\s*\{/.test(b))).toBe(true);
+  });
+
+  it("keeps the filterbox and Past summaries at least 2.75rem tall", () => {
+    expect(decl(bodyOf("details.filterbox > summary"), "min-height")).toBe("2.75rem");
+    expect(decl(bodyOf("details.past > summary"), "min-height")).toBe("2.75rem");
+  });
+
+  it("sets the badge, pressed filter and Past colours from tokens", () => {
+    expect(decl(bodyOf(".chip.kind"), "color")).toBe("var(--text)");
+    expect(decl(bodyOf(".filters button[aria-pressed=true]"), "background")).toBe("var(--accent-soft)");
+    expect(decl(bodyOf(".filters button[aria-pressed=true]"), "border-color")).toBe("var(--accent)");
+    expect(decl(bodyOf("details.past > summary"), "color")).toBe("var(--muted)");
+    expect(decl(bodyOf("details.past a.link"), "color")).toBe("var(--muted)");
+  });
+
+  it("never fades Past with opacity", () => {
+    for (const sel of ["details.past", "details.past > summary", "details.past a.link"]) {
+      expect(decl(bodyOf(sel), "opacity"), sel).toBeUndefined();
+    }
+  });
+
+  it("covers the text pairs the badge, filter and Past rely on", () => {
+    for (const pair of [
+      ["--text", "--surface"],
+      ["--text", "--accent-soft"],
+      ["--muted", "--surface"],
+      ["--text", "--t0"],
+      ["--text", "--t5"],
+    ]) {
+      expect(PAIRS.some(([fg, bg]) => fg === pair[0] && bg === pair[1]), pair.join(" on ")).toBe(true);
+    }
+  });
+});
+
 describe("combobox styles", () => {
   it("gives the wrapper a positioning context and the input full width", () => {
     expect(decl(bodyOf(".combobox"), "position")).toBe("relative");
@@ -197,5 +235,39 @@ describe("combobox styles", () => {
     expect(decl(body, "z-index")).toBeDefined();
     expect(decl(body, "background")).toBe("var(--surface)");
     expect(decl(bodyOf(".combobox-list"), "z-index")).toBeDefined();
+  });
+});
+
+describe("Add kind pills", () => {
+  it("makes every pill a 2.75rem touch target that wraps long names", () => {
+    const body = bodyOf(".kinds label");
+    expect(decl(body, "min-height")).toBe("2.75rem");
+    expect(decl(body, "overflow-wrap")).toBe("anywhere");
+    expect(decl(bodyOf(".chip.kind"), "overflow-wrap")).toBe("anywhere");
+  });
+
+  it("colours the selected pill with the accent pair and the others with text on surface", () => {
+    const on = bodyOf(".kinds label.on");
+    expect(decl(on, "background")).toBe("var(--accent)");
+    expect(decl(on, "color")).toBe("var(--accent-text)");
+    expect(decl(bodyOf(".kinds label"), "background")).toBe("var(--surface)");
+    expect(decl(bodyOf(".kinds label"), "color")).toBe("var(--text)");
+    for (const pair of [
+      ["--accent-text", "--accent"],
+      ["--text", "--surface"],
+    ]) {
+      expect(PAIRS.some(([fg, bg]) => fg === pair[0] && bg === pair[1]), pair.join(" on ")).toBe(true);
+    }
+  });
+
+  it("wraps the row, shrinks a long name and dims a disabled pill", () => {
+    expect(decl(bodyOf(".kinds"), "flex-wrap")).toBe("wrap");
+    expect(decl(bodyOf(".kinds label"), "min-width")).toBe("0");
+    expect(decl(bodyOf(".kinds label span"), "min-width")).toBe("0");
+    expect(decl(bodyOf(".kinds input:disabled + span"), "opacity")).toBe("0.7");
+  });
+
+  it("extends the focus ring to the pill radios", () => {
+    expect(decl(bodyOf(".kinds input:focus-visible + span"), "outline")).toBe("3px solid var(--focus)");
   });
 });

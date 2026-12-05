@@ -99,13 +99,24 @@ export function occurrence(month: number, day: number, from: string): string {
   }
 }
 
-// The age reached on `occ`, or null with no (or a not yet reached) birth year.
-export function turning(year: number | null, occ: string): number | null {
+// The next observed date on or after `from`, or null for a passed one-off. A one-off (yearly false) happens once, on
+// its own date (Feb 29 observation as in Go); a yearly date delegates to `occurrence`.
+export function nextOccurrence(
+  month: number,
+  day: number,
+  year: number | null,
+  yearly: boolean,
+  from: string,
+): string | null {
+  if (yearly) {
+    return occurrence(month, day, from);
+  }
   if (year === null) {
+    // Invalid (the server forbids a one-off without a year): fail closed as passed.
     return null;
   }
-  const n = parseDate(occ).y - year;
-  return n > 0 ? n : null;
+  const own = formatDate(year, month, observedDay(month, day, year));
+  return own >= from ? own : null;
 }
 
 export function shortDate(s: string): string {

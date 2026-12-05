@@ -1,14 +1,14 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { FormEvent, MouseEvent } from "react";
 import { deleteBirthday, deleteShare, getBirthday, postShare, searchMembers } from "./api";
-import type { Birthday, BirthdayDetail, Failure, Gift, Settings } from "./api";
+import type { Birthday, BirthdayDetail, Failure, Gift, KindsInfo, Settings } from "./api";
 import { Combobox } from "./Combobox";
-import { longDate, turning } from "./dates";
+import { longDate, parseDate } from "./dates";
 import type { EditDraft } from "./draft";
 import { EditForm } from "./EditForm";
-import { isObservedEarly, withDates } from "./format";
+import { countLabel, feb29Text, isPassed, withDates } from "./format";
 import { MSG_GENERIC, MSG_UNAVAILABLE, failureText } from "./messages";
-import { Avatar, Chip, ConfirmPrompt } from "./parts";
+import { Avatar, Chip, ConfirmPrompt, KindBadge } from "./parts";
 import { MyGifts, OthersGifts, Reminders } from "./DetailSections";
 import type { Origin } from "./route";
 import { announce } from "./util";
@@ -31,6 +31,7 @@ export function Detail({
   tag,
   settings,
   disabled,
+  kinds,
   edit,
   setEdit,
   onBack,
@@ -45,6 +46,7 @@ export function Detail({
   tag: string | null;
   settings: Settings | null;
   disabled: boolean;
+  kinds: KindsInfo;
   edit: EditDraft | undefined;
   setEdit: (id: number, d: EditDraft | null) => void;
   onBack: (e: MouseEvent<HTMLAnchorElement>) => void;
@@ -250,9 +252,16 @@ export function Detail({
   }
 
   const dated = b === null ? null : withDates([b], today)[0];
-  const age = dated === undefined || dated === null ? null : turning(dated.b.year, dated.occ);
-  const heading = b !== null ? b.name : load.k === "notfound" ? "Birthday not found" : "Birthday";
-  const label = origin === "add" ? "Add" : "Birthdays";
+  const count =
+    dated === undefined || dated === null
+      ? null
+      : dated.b.yearly
+        ? countLabel(dated.b, parseDate(dated.occ).y)
+        : "one-off";
+  const passed = dated !== undefined && dated !== null && isPassed(dated);
+  const feb = b === null || dated === undefined || dated === null ? null : feb29Text(b, dated.occ);
+  const heading = b !== null ? b.name : load.k === "notfound" ? "Date not found" : "Date";
+  const label = origin === "add" ? "Add" : "Dates";
   const deleteQuestion =
     b === null ? "" : b.is_mine ? `Delete ${b.name} for everyone?` : `Remove ${b.name} from your list?`;
   const allGifts: Gift[] | null = data === null ? null : data.gifts;
@@ -278,38 +287,38 @@ export function Detail({
           </h2>
           {dated !== undefined && dated !== null && (
             <span className="push">
-              <Chip days={dated.days} />
+              {passed ? <span className="chip">passed</span> : <Chip days={dated.days} />}
             </span>
           )}
           {b !== null && dated !== undefined && dated !== null && (
             <p className="meta">
-              {longDate(dated.occ)}
-              {age !== null && ` · turns ${age}`}
-              {isObservedEarly(b, dated.occ) && " · born Feb 29"}
+              <KindBadge kind={b.kind} /> {longDate(dated.occ)}
+              {count !== null && ` · ${count}`}
+              {feb !== null && ` · ${feb}`}
             </p>
           )}
         </div>
 
         {load.k === "loading" && (
           <>
-            <p className="loading" role="status">Loading birthday&hellip;</p>
+            <p className="loading" role="status">Loading date&hellip;</p>
             <div className="skeleton w1" aria-hidden="true" />
           </>
         )}
         {load.k === "notfound" && (
           <div className="alert" role="alert">
             <p>
-              <strong>That birthday isn't here.</strong> {failureText("not_found")}
+              <strong>That date isn't here.</strong> {failureText("not_found")}
             </p>
             <a className="button secondary" href="#/birthdays">
-              Back to birthdays
+              Back to dates
             </a>
           </div>
         )}
         {load.k === "error" && (
           <div className="alert" role="alert">
             <p>
-              <strong>Couldn't load this birthday.</strong> {load.unavailable ? MSG_UNAVAILABLE : MSG_GENERIC}
+              <strong>Couldn't load this date.</strong> {load.unavailable ? MSG_UNAVAILABLE : MSG_GENERIC}
             </p>
             <button className="secondary" type="button" onClick={() => void fetchDetail()}>
               Try again
@@ -323,6 +332,9 @@ export function Detail({
             setEdit={setEdit}
             tag={tag}
             disabled={disabled}
+            kinds={kinds.kinds}
+            kindsStatus={kinds.status}
+            refetchKinds={kinds.refetch}
             onSaved={(saved) => {
               patch((d) => ({ ...d, birthday: saved }));
               onChanged(saved);
@@ -340,6 +352,7 @@ export function Detail({
           id={b.id}
           offsets={b.reminder_offsets}
           owner={b.is_mine}
+          passed={passed}
           settings={settings}
           disabled={disabled}
           onSaved={(offsets) => {
@@ -373,7 +386,7 @@ export function Detail({
           {shares.length === 0 ? (
             <p className="empty">Not shared with anyone.</p>
           ) : (
-            <ul className="items" aria-label="People this birthday is shared with">
+            <ul className="items" aria-label="People this date is shared with">
               {shares.map((s) => (
                 <li key={s}>
                   <span className="pinfo">{s}</span>
@@ -392,7 +405,7 @@ export function Detail({
               ))}
             </ul>
           )}
-          <p className="hint">Stopping removes their reminders and gift ideas for this birthday.</p>
+          <p className="hint">Stopping removes their reminders and gift ideas for this date.</p>
           {confirm !== null && confirm.k === "stop" && (
             <ConfirmPrompt
               key={`stop:${confirm.email}:${confirm.n}`}
@@ -404,7 +417,7 @@ export function Detail({
             />
           )}
           <div role="alert">{shareAlert !== "" && <p className="status err">{shareAlert}</p>}</div>
-          <form className="detailform" onSubmit={(e) => void onShare(e)} noValidate aria-label="Share this birthday">
+          <form className="detailform" onSubmit={(e) => void onShare(e)} noValidate aria-label="Share this date">
             <div className="field name">
               <Combobox
                 id="share-email"

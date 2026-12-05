@@ -113,6 +113,9 @@ export function indexBirthdays(list: Birthday[], years: number[]): DayIndex {
   const index: DayIndex = new Map();
   for (const y of years) {
     for (const b of list) {
+      if (!b.yearly && b.year !== y) {
+        continue;
+      }
       const date = formatDate(y, b.month, observedDay(b.month, b.day, y));
       index.set(date, [...(index.get(date) ?? []), b]);
     }

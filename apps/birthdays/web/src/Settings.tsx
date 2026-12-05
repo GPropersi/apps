@@ -27,9 +27,9 @@ const SCHEMES: { value: ColorScheme; label: string; swatch: [string, string, str
 ];
 
 const START_TABS: { value: StartTab; label: string }[] = [
-  { value: "auto", label: "Add on phones, Birthdays on bigger screens" },
+  { value: "auto", label: "Add on phones, Dates on bigger screens" },
   { value: "add", label: "Always Add" },
-  { value: "view", label: "Always Birthdays" },
+  { value: "view", label: "Always Dates" },
 ];
 
 const VIEWS: { value: ListView; label: string }[] = [
@@ -617,7 +617,7 @@ export function SettingsTab({
         </fieldset>
         <div className="row spaced-top">
           <div className="field">
-            <label htmlFor="pref-view">Birthdays view</label>
+            <label htmlFor="pref-view">Dates view</label>
             <select
               id="pref-view"
               disabled={locked}
@@ -648,7 +648,7 @@ export function SettingsTab({
           </div>
         </div>
         <p className="hint spaced-top">
-          The Birthdays tab also remembers the last view you picked, on every device you sign in on.
+          The Dates tab also remembers the last view you picked, on every device you sign in on.
         </p>
         <p className={saver.error ?"status err" : "status ok"} role="status" data-testid="settings-status">
           {saver.status}
@@ -656,7 +656,7 @@ export function SettingsTab({
       </section>
 
       <section aria-labelledby="def-h">
-        <h2 id="def-h">Reminders for new birthdays</h2>
+        <h2 id="def-h">Reminders for new dates</h2>
         <label className="check">
           <input
             type="checkbox"
@@ -664,7 +664,7 @@ export function SettingsTab({
             checked={settings?.auto_remind ?? false}
             onChange={(e) => saver.save({ auto_remind: e.target.checked })}
           />
-          Turn reminders on when I add a birthday
+          Turn reminders on when I add a date
         </label>
         <TimingPicker
           idPrefix="dt"
@@ -885,7 +885,7 @@ export function SettingsTab({
         <div className="alert" role="alert">
           <strong>No place to send reminders yet.</strong>
           <span>
-            {`Reminders are on for ${remindersOn} ${remindersOn === 1 ? "birthday" : "birthdays"}, but ${
+            {`Reminders are on for ${remindersOn} ${remindersOn === 1 ? "date" : "dates"}, but ${
               noDest === "stale"
                 ? staleNames.length > 0
                   ? `${staleNames.join(", ")} can't be reached, so nothing will be sent.`

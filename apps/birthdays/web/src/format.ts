@@ -1,5 +1,6 @@
+import { ANNIVERSARY_KIND_ID, BIRTHDAY_KIND_ID, OTHER_KINDS_ID } from "./api";
 import type { Birthday, Settings } from "./api";
-import { daysUntil, observedDay, occurrence, parseDate, shortDate, turning, weekdayShort } from "./dates";
+import { daysUntil, formatDate, nextOccurrence, observedDay, parseDate, shortDate, weekdayShort } from "./dates";
 
 export type Dated = { b: Birthday; occ: string; days: number };
 
@@ -9,11 +10,81 @@ export function compareNames(a: string, b: string): number {
   return collator.compare(a, b) || (a < b ? -1 : a > b ? 1 : 0);
 }
 
+// One Dated per input. A passed one-off carries its own date as `occ` and a negative `days`; nothing else is negative.
 export function withDates(list: Birthday[], today: string): Dated[] {
   return list.map((b) => {
-    const occ = occurrence(b.month, b.day, today);
+    const next = nextOccurrence(b.month, b.day, b.year, b.yearly, today);
+    const ownYear = b.year ?? parseDate(today).y - 1;
+    const own = formatDate(ownYear, b.month, observedDay(b.month, b.day, ownYear));
+    const occ = next ?? own;
     return { b, occ, days: daysUntil(today, occ) };
   });
+}
+
+// The one "passed" predicate: a one-off whose date is before today. Never test `days < 0` alone (the calendar builds
+// Dated values for past days of yearly dates).
+export function isPassed(d: Dated): boolean {
+  return !d.b.yearly && d.days < 0;
+}
+
+// Upcoming (including a one-off dated today) and past (newest first).
+export function splitPast(list: Dated[]): { upcoming: Dated[]; past: Dated[] } {
+  const upcoming = list.filter((d) => !isPassed(d));
+  const past = list
+    .filter(isPassed)
+    .sort((a, b) => (a.occ > b.occ ? -1 : a.occ < b.occ ? 1 : compareNames(a.b.name, b.b.name)));
+  return { upcoming, past };
+}
+
+// 1st, 2nd, 3rd, 4th, 11th, 12th, 13th, 21st ... (mirrors Go's ordinal).
+export function ordinal(n: number): string {
+  const r100 = n % 100;
+  if (r100 >= 11 && r100 <= 13) {
+    return `${n}th`;
+  }
+  const suffix = ["th", "st", "nd", "rd"][n % 10 < 4 ? n % 10 : 0] ?? "th";
+  return `${n}${suffix}`;
+}
+
+// The count reached in `occYear`: the kind-aware count N, or null with no count to show (Other kinds, a one-off, no
+// year, N < 1).
+function countOf(b: Birthday, occYear: number): number | null {
+  if (!b.yearly || b.year === null || b.kind.id === OTHER_KINDS_ID) {
+    return null;
+  }
+  const n = occYear - b.year;
+  return n >= 1 ? n : null;
+}
+
+// "turns N" (Birthday), "Nth anniversary" (Anniversary), "Nth <Kind>" (custom kind), else null.
+export function countLabel(b: Birthday, occYear: number): string | null {
+  const n = countOf(b, occYear);
+  if (n === null) {
+    return null;
+  }
+  if (b.kind.id === BIRTHDAY_KIND_ID) {
+    return `turns ${n}`;
+  }
+  if (b.kind.id === ANNIVERSARY_KIND_ID) {
+    return `${ordinal(n)} anniversary`;
+  }
+  return `${ordinal(n)} ${b.kind.name}`;
+}
+
+// The Upcoming hero's title: "<name>'s birthday", "<name>'s 35th anniversary", "<name>'s 3rd <Kind>", or just the name
+// for Other kinds, one-offs and dates with no count.
+export function heroTitle(b: Birthday, occYear: number): string {
+  const n = countOf(b, occYear);
+  if (n === null) {
+    return b.kind.id === BIRTHDAY_KIND_ID && b.yearly ? `${b.name}'s birthday` : b.name;
+  }
+  if (b.kind.id === BIRTHDAY_KIND_ID) {
+    return `${b.name}'s birthday`;
+  }
+  if (b.kind.id === ANNIVERSARY_KIND_ID) {
+    return `${b.name}'s ${ordinal(n)} anniversary`;
+  }
+  return `${b.name}'s ${ordinal(n)} ${b.kind.name}`;
 }
 
 export function sortUpcoming(list: Dated[]): Dated[] {
@@ -55,15 +126,24 @@ export function isObservedEarly(b: Birthday, date: string): boolean {
   return b.month === 2 && b.day === 29 && observedDay(b.month, b.day, parseDate(date).y) !== b.day;
 }
 
-// "Wkd, Mon D - turns N - born Feb 29" (joined with a middle dot).
+// The Feb 29 suffix on `date`, or null: "born Feb 29" for a yearly Birthday, else the neutral "observed Feb 28".
+export function feb29Text(b: Birthday, date: string): string | null {
+  if (!isObservedEarly(b, date)) {
+    return null;
+  }
+  return b.yearly && b.kind.id === BIRTHDAY_KIND_ID ? "born Feb 29" : "observed Feb 28";
+}
+
+// "Wkd, Mon D - turns N - born Feb 29" (joined with a middle dot); a one-off shows "one-off" instead of a count.
 export function metaText(d: Dated): string {
   const parts = [`${weekdayShort(d.occ)}, ${shortDate(d.occ)}`];
-  const age = turning(d.b.year, d.occ);
-  if (age !== null) {
-    parts.push(`turns ${age}`);
+  const count = d.b.yearly ? countLabel(d.b, parseDate(d.occ).y) : "one-off";
+  if (count !== null) {
+    parts.push(count);
   }
-  if (isObservedEarly(d.b, d.occ)) {
-    parts.push("born Feb 29");
+  const feb = feb29Text(d.b, d.occ);
+  if (feb !== null) {
+    parts.push(feb);
   }
   return parts.join(" · ");
 }
@@ -73,14 +153,18 @@ export function fromText(b: Birthday): string | null {
   return b.is_mine ? null : `from ${ownerName(b)}`;
 }
 
-// "Added Sam - Nov 14, in 5 days."
+// "Added Sam · Birthday · Nov 14, in 5 days." A one-off that has already passed names its full date and where it went.
 export function addedText(b: Birthday, today: string): string {
   const d = withDates([b], today)[0];
   if (d === undefined) {
     return `Added ${b.name}.`;
   }
+  const head = `Added ${b.name} · ${b.kind.name} · `;
+  if (isPassed(d)) {
+    return `${head}${shortDate(d.occ)}, ${parseDate(d.occ).y}. It has passed, so it is under Past (no reminders are sent).`;
+  }
   const when = d.days === 0 ? "today" : d.days === 1 ? "tomorrow" : `in ${d.days} days`;
-  return `Added ${b.name} - ${shortDate(d.occ)}, ${when}.`;
+  return `${head}${shortDate(d.occ)}, ${when}.`;
 }
 
 // No usable place to send a reminder: no ntfy and no non-stale destination. "stale" when destinations exist but all
