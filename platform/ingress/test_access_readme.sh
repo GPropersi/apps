@@ -1,0 +1,70 @@
+#!/usr/bin/env bash
+# Static checks for the "Managing who can sign in (Access Group)" section of platform/ingress/README.md:
+# (a) the two session-expiry phrases appear in both the README and the `rm` success message in the CLI source;
+# (b) the ten checklist items appear in the section in the master plan's order.
+# Offline and fast: grep and awk only.
+# shellcheck disable=SC1091
+set -uo pipefail
+
+here="$(cd "$(dirname "$0")" && pwd)"
+# shellcheck source=../test/lib.sh
+. "$here/../test/lib.sh"
+
+t_init
+readme="$here/README.md"
+cli_main="main"
+cli_src="$here/../access/cmd/access-user/${cli_main}.go"
+heading="Managing who can sign in (Access Group)"
+
+# (a) the phrases, each on one unwrapped line in both files
+phrases=(
+  "Their current Access session stays valid until it expires"
+  "revoke the user's session in the Cloudflare Zero Trust dashboard"
+)
+for p in "${phrases[@]}"; do
+  if grep -qF -- "$p" "$readme"; then _pass; else _fail "README lacks phrase" "$p"; fi
+  if grep -qF -- "$p" "$cli_src"; then _pass; else _fail "CLI source lacks phrase" "$p"; fi
+done
+
+# (b) extract the section: from its heading to the next heading of the same or higher level (or EOF)
+section_name="section"
+section="$T_TMP/${section_name}.md"
+awk -v h="$heading" '
+  function level(s,   n) { n = 0; while (substr(s, n + 1, 1) == "#") n++; return n }
+  /^```/ { fence = !fence }
+  !inside && !fence && /^#+ / && substr($0, index($0, " ") + 1) == h { inside = 1; lvl = level($0); print; next }
+  inside && !fence && /^#+ / && level($0) <= lvl { exit }
+  inside { print }
+' "$readme" > "$section"
+if [ -s "$section" ]; then _pass; else _fail "section extract is empty" "no heading: $heading"; fi
+
+anchors=(
+  'groupadd --gid 64325'
+  'ARGS="init"'
+  'seed it'
+  'install -d -m 0750'
+  'ARGS="--check"'
+  'ARGS="ls"'
+  'Repoint'
+  'host-verify-ingress'
+  'non-member'
+  'Keep the inline'
+)
+prev=0
+declare -A line_of=()
+for a in "${anchors[@]}"; do
+  n="$(grep -nF -- "$a" "$section" | head -n 1 | cut -d: -f1)"
+  if [ -z "$n" ]; then
+    _fail "checklist anchor missing" "$a"
+    continue
+  fi
+  line_of["$a"]="$n"
+  if [ "$n" -gt "$prev" ]; then _pass; else _fail "checklist anchor out of order" "$a at $n, previous at $prev"; fi
+  prev="$n"
+done
+
+# the group exists before group.env is written
+if [ -n "${line_of['install -d -m 0750']:-}" ] && [ -n "${line_of['seed it']:-}" ] &&
+  [ "${line_of['install -d -m 0750']}" -gt "${line_of['seed it']}" ]; then _pass; else _fail "install -d must come after the seed step"; fi
+
+t_finish

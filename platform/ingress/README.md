@@ -1,7 +1,8 @@
 # platform/ingress/
 
 The front door of the app host: any name under the home domain reaches Traefik on the Pi through one wildcard
-Cloudflare Tunnel route, behind one wildcard Cloudflare Access app (family email list, one-time PIN). Everything
+Cloudflare Tunnel route, behind one wildcard Cloudflare Access app (its Allow policy includes the Access Group
+managed with `make host-access-user`, one-time PIN). Everything
 here is **run by you**; Claude never touches the live host or the Cloudflare account.
 
 ## What is here
@@ -31,8 +32,10 @@ Order matters: the Access app must exist before the route, so the name is never 
 ### 1. Cloudflare dashboard (you, in this order)
 
 1. **Access app first.** Zero Trust, Access, Applications: add a self-hosted application for the wildcard
-   hostname `*.<your domain>`. Policy: Allow, selector **Emails** (the family list), login method one-time PIN.
-   The family list lives only in the dashboard, never in this repo.
+   hostname `*.<your domain>`. Policy: Allow, selector **Access Group** (the sign-in list, managed with
+   `make host-access-user`, see "Managing who can sign in (Access Group)" below), login method one-time PIN.
+   The list lives only in Cloudflare, never in this repo. (On a first setup, start with the group selector once the
+   group exists; until then an inline Emails selector is the stopgap the migration section replaces.)
 2. **Tunnel route.** Create (or open) the remotely managed tunnel and add a public hostname route for
    `*.<your domain>`: Service type **HTTP**, URL `traefik:80` (the Compose service name and the container's
    entrypoint port), **HTTP Host Header override left empty**. Never an IP address.
@@ -139,6 +142,104 @@ make host-verify-ingress HOST=<alias> ARGS="--domain <your domain>"
 - `make host-verify-ingress` is the public check, run from your machine: it requests a random unused name like a
   stranger and passes only when the Access login wall is seen. Open, unreachable and unconfirmed each fail with a
   distinct message. `PLATFORM_DOMAIN` in the environment can replace `--domain`.
+
+## Managing who can sign in (Access Group)
+
+The wildcard Access app's Allow policy includes one Cloudflare **Access Group** that holds the sign-in emails. The
+`access-user` tool (`platform/access`) adds, removes and lists them, replacing hand edits in the dashboard, and keeps an
+audit log on the host. Do these by hand, in this order; each step is yours to run (Claude never touches the live host
+or the Cloudflare account). `<alias>` is the host alias, and every value below is a placeholder.
+
+1. Create the dedicated system group on the host, at the fixed gid `64325`. It has no members, is no account's primary
+   group, and is never 64321-64324 (the CI deploy runner holds 64323 and 64324):
+   `sudo groupadd --gid 64325 platform-access`
+2. Create the state directory (`/var/lib/platform/access`, with the audit log and lock; needs no token):
+   `make host-access-user HOST=<alias> ARGS="init"`
+3. In the Cloudflare dashboard (Zero Trust, Access, Groups) create the group and seed it with every email from the
+   current inline Emails policy. This yields the group id that `group.env` needs below.
+4. Create the token directory and its two files. The directory is `root:platform-access` `0750`; `token` and
+   `group.env` are `0640`. Pre-create each file empty, then fill it with `tee`, so the token is never world-readable
+   and stays out of argv and shell history. First-time setup only: `install ... /dev/null` empties an existing file,
+   so never re-run it on a file that already holds a value (rotation uses `tee` alone, below). Do not add yourself to
+   `platform-access`; the tool reads these files as root through `sudo -n`:
+
+   ```
+   sudo install -d -m 0750 -o root -g platform-access /etc/platform/access-token
+   sudo install -m 0640 -o root -g platform-access /dev/null /etc/platform/access-token/token
+   sudo tee /etc/platform/access-token/token >/dev/null
+   sudo install -m 0640 -o root -g platform-access /dev/null /etc/platform/access-token/group.env
+   sudo tee /etc/platform/access-token/group.env >/dev/null
+   ```
+
+   Paste the token (one line, Enter, Ctrl-D) for the first `tee`. For the second, paste exactly two lines, no quotes
+   or spaces: `ACCESS_ACCOUNT_ID=<32 lowercase hex characters>` and `ACCESS_GROUP_ID=<lowercase group uuid>`.
+5. Check the setup, read-only: `make host-access-user HOST=<alias> ARGS="--check"`
+6. Compare the group with the inline list: `make host-access-user HOST=<alias> ARGS="ls"` must show the same emails.
+7. Repoint the wildcard Allow policy to also include the group (Zero Trust, Access, Applications, the wildcard app).
+   ADD the group as an extra include and keep the inline Emails rule in place until step 10; only do this once step 6
+   showed a non-empty group matching the inline list.
+8. Run the public gate check: `make host-verify-ingress HOST=<alias> ARGS="--domain <your domain>"`
+9. Sign in once as a listed member (positive: the app loads) and once as a non-member (negative: refused at the login wall).
+10. Keep the inline emails until both sign-ins are confirmed, then remove them from the policy.
+
+**The token.** An account-owned API token scoped to the one account, with only the permission
+`Access: Organizations, Identity Providers, and Groups` set to Edit (never `Zero Trust` write), plus an optional
+client-IP filter and an expiry. Rotation means replacing the `token` file (`sudo tee` on the existing file keeps its
+owner and mode), then `ARGS="--check"`.
+
+### Usage
+
+Run as `make host-access-user HOST=<alias> ARGS="<command>"`. The make target builds a static binary locally, streams
+it to the host, runs it under `sudo -n` on your terminal and always removes it.
+
+| Command | What it does | Notes |
+|---|---|---|
+| `ls` | Prints the email members of the group | Read-only |
+| `add <email>` | Adds one email | Shows a preview and asks `[y/N]` |
+| `rm <email>` | Removes every include email rule matching it | Asks `[y/N]`; refuses to empty the group |
+| `init` | Creates the state directory, audit log and lock | Needs no token; safe to repeat |
+| `--check` | Verifies host files, modes, group and API access | Read-only; rc 1 always prints `FAIL` lines |
+
+`--yes` skips the prompt. With no terminal and no `--yes` the tool refuses, so a pipe or CI cannot change the group by
+accident. Emails are trimmed and lowercased; non-email rules in the group are preserved untouched.
+
+A stored email rule that is not a valid normalized email (for example one added by hand in the dashboard with odd
+spacing or characters) is listed by `ls` but cannot be removed with `rm`, because `rm` validates its argument first, and
+it still counts toward the "refuses to empty the group" guard. Remove such a rule only in the Cloudflare dashboard (Zero
+Trust, Access, Groups).
+
+The wrapper passes your local login to the tool as `--operator=<login>`; the audit log records it as the actor
+(`cli:<login>`) when `sudo` did not set `SUDO_USER`. Before running, the host verifies the streamed binary's sha256 (a
+mismatch exits `126` and nothing runs); each run uses its own directory under `/var/lib/platform/access-user-bin`, so
+concurrent runs do not collide.
+
+Exit codes of the tool:
+
+| Code | Meaning |
+|---|---|
+| `0` | Success, no-op, or `--check` OK |
+| `1` | `--check` found a problem |
+| `2` | Usage error |
+| `3` | Refused (invalid email, no terminal and no `--yes`, you declined, would empty the group, host files missing or loose, not root) or `stale` (the group changed between the preview and the write; nothing written, retry) |
+| `4` | Error or busy, group unchanged (API error, unparseable response, lock timeout) |
+| `5` | Write state unknown or not audited: `mismatch` (the re-read did not match) or `audit_failed` (written and verified, but the audit line is missing) |
+
+Codes `124`, `126`, `127` and `255` are delivery failures (timeout, sudo or the remote shell, ssh), not tool results.
+Codes `129`, `130` and `143` mean the tool was killed by a signal at the prompt, before any write.
+
+Manual check: run `add` once interactively and confirm the `[y/N]` prompt appears and `n` changes nothing.
+
+**Revocation.** Removing an email revokes access to every app, including the future admin portal, but only when the
+person's current Access session expires (up to the session duration). The tool prints the same reminder after `rm`:
+
+Their current Access session stays valid until it expires.
+
+For an incident, revoke the user's session in the Cloudflare Zero Trust dashboard; the tool does not.
+
+**Concurrency and rollback.** The tool serializes its own writers, but a dashboard edit made at the same moment can still
+be overwritten, so avoid dashboard edits to the group. On `stale` or `busy` just rerun the command. Rollback is by
+hand: before step 10, repoint the policy back to the kept inline list; after step 10, re-add the emails to an inline
+Emails rule by hand (keep a copy of `ls` output). The token and `group.env` files can stay in place.
 
 ## Routing and label contract
 

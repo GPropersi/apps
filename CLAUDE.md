@@ -79,6 +79,7 @@ Design and phases live in the stronghold: `~/code/plans/stronghold/open/app-host
   | Live host: claude identity installer (you run it; `HOST` required) | `make host-claude-access HOST=<alias> ARGS="install --pubkey-file PATH"` |
   | Live host: ingress stack installer (you run it; `HOST` required) | `make host-ingress HOST=<alias> ARGS="install"` |
   | Live host: write `/etc/platform/access.env` from `ACCESS_TEAM_DOMAIN` / `ACCESS_AUD` in the environment, else the GitHub `production` environment variables; idempotent, `--force` to replace different values, `--check` is read-only (you run it; `HOST` required) | `make host-access-env HOST=<alias> ARGS="--check"` |
+  | Live host: list/add/remove Cloudflare Access group members, init the state dir or --check host files; builds locally with docker, runs on your TTY (you run it; `HOST` required) | `make host-access-user HOST=<alias> ARGS="ls"` |
   | Live host: shared Postgres and Redis installer (you run it; `HOST` required) | `make host-data HOST=<alias> ARGS="install"` |
   | Live host: jobs runner installer, incl. the explicit `testapp-up` / `testapp-down` (you run it; also runnable from a worktree to install branch code before merge; `HOST` required) | `make host-jobs HOST=<alias> ARGS="install"` |
   | Live host: status page, alerter and collector-timer installer; `verify` is read-only (you run it; `HOST` required) | `make host-status HOST=<alias> ARGS="install"` |
