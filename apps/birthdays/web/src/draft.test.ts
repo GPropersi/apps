@@ -1,8 +1,9 @@
 import { describe, expect, it } from "vitest";
-import { EMPTY_DRAFT, draftTag, loadDraft, loadEditDraft, saveDraft, saveEditDraft, sha256Hex } from "./draft";
+import { EMPTY_DRAFT, draftTag, isEmptyDraft, loadDraft, loadEditDraft, saveDraft, saveEditDraft, sha256Hex } from "./draft";
 
 const DRAFT = { ...EMPTY_DRAFT, name: "Kept", month: 4, day: "9" };
-const EDIT = { name: "Sammy", month: 11, day: "16", year: "1990" };
+const EDIT = { name: "Sammy", month: 11, day: "16", year: "1990", kindId: 3, yearly: true };
+const OWN = { kindId: 2, yearly: false };
 
 describe("sha256Hex", () => {
   it.each([
@@ -53,7 +54,59 @@ describe("draft storage", () => {
       "birthdays:add-draft",
       JSON.stringify({ name: "Old", month: 4, day: "9", year: "", remind: true, who: tag }),
     );
-    expect(loadDraft(tag)).toEqual({ name: "Old", month: 4, day: "9", year: "", remind: true, offsets: null });
+    expect(loadDraft(tag)).toEqual({
+      name: "Old",
+      month: 4,
+      day: "9",
+      year: "",
+      remind: true,
+      offsets: null,
+      kindId: 1,
+      yearly: true,
+    });
+  });
+
+  it("restores a draft stored before kinds existed with Birthday and Repeats on", () => {
+    const tag = draftTag("a@example.com");
+    window.sessionStorage.setItem(
+      "birthdays:add-draft",
+      JSON.stringify({ name: "Old", month: 4, day: "9", year: "", remind: false, offsets: null, who: tag }),
+    );
+    const d = loadDraft(tag);
+    expect(d?.kindId).toBe(1);
+    expect(d?.yearly).toBe(true);
+  });
+
+  it("round-trips a kind and a one-off", () => {
+    const tag = draftTag("a@example.com");
+    saveDraft(tag, { ...DRAFT, kindId: 9, yearly: false });
+    const d = loadDraft(tag);
+    expect(d?.kindId).toBe(9);
+    expect(d?.yearly).toBe(false);
+  });
+
+  it.each([["x"], [0], [1.5], [null], [-2]])("falls back to Birthday for a stored kindId of %j and keeps the draft", (kindId) => {
+    const tag = draftTag("a@example.com");
+    window.sessionStorage.setItem("birthdays:add-draft", JSON.stringify({ ...DRAFT, kindId, who: tag }));
+    expect(loadDraft(tag)?.kindId).toBe(1);
+    expect(loadDraft(tag)?.name).toBe("Kept");
+  });
+
+  it.each([["no"], [0], [null]])("falls back to yearly for a stored yearly of %j and keeps the draft", (yearly) => {
+    const tag = draftTag("a@example.com");
+    window.sessionStorage.setItem("birthdays:add-draft", JSON.stringify({ ...DRAFT, yearly, who: tag }));
+    expect(loadDraft(tag)?.yearly).toBe(true);
+    expect(loadDraft(tag)?.name).toBe("Kept");
+  });
+
+  it("counts a draft that differs only by kindId as empty, but not one with yearly false", () => {
+    expect(isEmptyDraft({ ...EMPTY_DRAFT, kindId: 7 })).toBe(true);
+    expect(isEmptyDraft({ ...EMPTY_DRAFT, yearly: false })).toBe(false);
+    const tag = draftTag("a@example.com");
+    saveDraft(tag, { ...EMPTY_DRAFT, kindId: 7 });
+    expect(window.sessionStorage.getItem("birthdays:add-draft")).toBeNull();
+    saveDraft(tag, { ...EMPTY_DRAFT, yearly: false });
+    expect(window.sessionStorage.getItem("birthdays:add-draft")).not.toBeNull();
   });
 
   it.each([["x"], [[2]], [[400]], [[1, 14]], [[7, 7]], [[1.5]], [["7"]]])(
@@ -111,8 +164,23 @@ describe("edit draft storage", () => {
     saveEditDraft(draftTag("alex@example.com"), 7, EDIT);
     const stored = window.sessionStorage.getItem("birthdays:edit-draft:7") ?? "";
     expect(stored).not.toContain("example.com");
-    expect(loadEditDraft(draftTag("Alex@Example.com"), 7)).toEqual(EDIT);
-    expect(loadEditDraft(draftTag("b@example.com"), 7)).toBeNull();
+    expect(loadEditDraft(draftTag("Alex@Example.com"), 7, OWN)).toEqual(EDIT);
+    expect(loadEditDraft(draftTag("b@example.com"), 7, OWN)).toBeNull();
     expect(window.sessionStorage.getItem("birthdays:edit-draft:7")).toBeNull();
+  });
+
+  it("falls back to the date's own kind and repeat setting for an old draft or bad values", () => {
+    const tag = draftTag("alex@example.com");
+    window.sessionStorage.setItem(
+      "birthdays:edit-draft:8",
+      JSON.stringify({ name: "Old", month: 1, day: "2", year: "", who: tag }),
+    );
+    expect(loadEditDraft(tag, 8, OWN)).toEqual({ name: "Old", month: 1, day: "2", year: "", kindId: 2, yearly: false });
+    window.sessionStorage.setItem(
+      "birthdays:edit-draft:8",
+      JSON.stringify({ name: "Bad", month: 1, day: "2", year: "", kindId: "x", yearly: 1, who: tag }),
+    );
+    expect(loadEditDraft(tag, 8, OWN)?.kindId).toBe(2);
+    expect(loadEditDraft(tag, 8, OWN)?.yearly).toBe(false);
   });
 });

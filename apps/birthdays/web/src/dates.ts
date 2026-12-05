@@ -119,15 +119,6 @@ export function nextOccurrence(
   return own >= from ? own : null;
 }
 
-// The age reached on `occ`, or null with no (or a not yet reached) birth year.
-export function turning(year: number | null, occ: string): number | null {
-  if (year === null) {
-    return null;
-  }
-  const n = parseDate(occ).y - year;
-  return n > 0 ? n : null;
-}
-
 export function shortDate(s: string): string {
   const { m, d } = parseDate(s);
   return `${MON[m - 1]} ${d}`;

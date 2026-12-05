@@ -18,6 +18,7 @@ export function Reminders({
   id,
   offsets,
   owner,
+  passed,
   settings,
   disabled,
   onSaved,
@@ -26,6 +27,7 @@ export function Reminders({
   id: number;
   offsets: number[];
   owner: boolean;
+  passed: boolean;
   settings: Settings | null;
   disabled: boolean;
   onSaved: (offsets: number[]) => void;
@@ -81,6 +83,18 @@ export function Reminders({
   }
 
   const dest = noDestination(settings);
+  if (passed) {
+    return (
+      <section aria-labelledby="rm-h">
+        <h2 id="rm-h">My reminders</h2>
+        <p className="hint" id="rm-passed">
+          {owner
+            ? "This date has passed, so no reminders are sent. Change its date or make it repeat to get reminders again."
+            : "This date has passed, so no reminders are sent."}
+        </p>
+      </section>
+    );
+  }
   return (
     <section aria-labelledby="rm-h">
       <h2 id="rm-h">My reminders</h2>
@@ -98,7 +112,7 @@ export function Reminders({
         onChange={change}
       />
       <p className="hint">
-        Clear every time to turn reminders off for this birthday. A time that has already passed this year starts next
+        Clear every time to turn reminders off for this date. A time that has already passed this year starts next
         year.
       </p>
       <p className="status ok" role="status" data-testid="reminders-status">
@@ -234,7 +248,7 @@ export function MyGifts({
     <section aria-labelledby="gi-h" ref={sectionRef}>
       <h2 id="gi-h">My gift ideas</h2>
       <p className="hint">
-        Private unless you share one. A shared idea is seen only by people this birthday is shared with.
+        Private unless you share one. A shared idea is seen only by people this date is shared with.
       </p>
       {gifts.length === 0 ? (
         <p className="empty">No gift ideas yet.</p>
