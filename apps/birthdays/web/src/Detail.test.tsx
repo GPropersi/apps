@@ -41,7 +41,21 @@ const SETTINGS: Settings = {
 };
 
 function bd(id: number, name: string, month: number, day: number, over: Partial<Birthday> = {}): Birthday {
-  return { id, name, month, day, year: null, is_mine: true, owner_email: EMAIL, reminder_offsets: [], ...over };
+  return {
+    id,
+    name,
+    month,
+    day,
+    year: null,
+    yearly: true,
+    is_mine: true,
+    owner_email: EMAIL,
+    reminder_offsets: [],
+    kind: { id: 1, name: "Birthday", built_in: true, tint: 0, gift_ideas: true, notes: true },
+    owner_kind_name: "",
+    kind_source: "owner",
+    ...over,
+  };
 }
 
 const SAM = bd(1, "Sam Rivera", 11, 16, { year: 1990, reminder_offsets: [7, 1] });
@@ -388,7 +402,7 @@ describe("sharing and confirms", () => {
     await user.type(input, EMAIL);
     await user.click(screen.getByRole("button", { name: "Share" }));
     await waitFor(() => expect(input).toHaveAttribute("aria-invalid", "true"));
-    expect(input).toHaveAccessibleDescription("You already have this birthday.");
+    expect(input).toHaveAccessibleDescription("You already have this date.");
     expect(input).toHaveFocus();
     await user.clear(input);
     await user.type(input, "sam@example.com");
@@ -535,7 +549,7 @@ describe("share box member suggestions", () => {
     await user.type(input, EMAIL);
     await user.click(screen.getByRole("button", { name: "Share" }));
     await waitFor(() => expect(input).toHaveAttribute("aria-invalid", "true"));
-    expect(input).toHaveAccessibleDescription("You already have this birthday.");
+    expect(input).toHaveAccessibleDescription("You already have this date.");
     await user.clear(input);
     await user.type(input, "ma");
     await user.click(await screen.findByRole("option", { name: "max@example.com" }));
@@ -608,9 +622,9 @@ describe("owner edit form", () => {
   });
 
   it.each([
-    ["invalid_name", "Name", "Enter a name of up to 100 characters."],
+    ["invalid_name", "Name", "Enter a title of up to 100 characters."],
     ["invalid_date", "Day", "That date doesn't exist. Check the month and day."],
-    ["invalid_year", "Year", "Enter a year from 1900 to 2200, or leave it empty."],
+    ["invalid_year", "Year", "Enter a year from 1900 to 2200, or leave it empty. A one-off date needs its year."],
   ])("maps the server's %s to its field with focus and keeps the draft", async (code, label, copy) => {
     go("#/b/1");
     const { user } = mount({ ...OWNER_DETAIL, "PUT /api/birthdays/1": () => json({ error: code }, 400) });
@@ -889,7 +903,7 @@ describe("failures", () => {
     await waitFor(() => expect(input).toBeEnabled());
     await user.type(input, "Scarf");
     await user.click(screen.getByRole("button", { name: "Add idea" }));
-    expect(await screen.findByText(/Your birthday details are still here/)).toBeInTheDocument();
+    expect(await screen.findByText(/Your date details are still here/)).toBeInTheDocument();
     expect(screen.getByDisplayValue("Sammy")).toBeInTheDocument();
     expect(window.sessionStorage.getItem("birthdays:edit-draft:1")).toContain("Sammy");
   });

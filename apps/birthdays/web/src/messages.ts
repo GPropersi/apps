@@ -10,9 +10,9 @@ const BY_KIND: Record<Failure["kind"], string> = {
   session_expired: "Your sign-in has expired. Reload the page to sign in again.",
   unauthenticated: "We couldn't confirm your sign-in. Reload the page to try again.",
   generic: MSG_GENERIC,
-  invalid_name: "Enter a name of up to 100 characters.",
+  invalid_name: "Enter a title of up to 100 characters.",
   invalid_date: "That date doesn't exist. Check the month and day.",
-  invalid_year: "Enter a year from 1900 to 2200, or leave it empty.",
+  invalid_year: "Enter a year from 1900 to 2200, or leave it empty. A one-off date needs its year.",
   invalid_offsets: "Pick at least one reminder time.",
   invalid_setting: "That setting isn't valid.",
   invalid_email: "Enter a valid email address.",
@@ -20,18 +20,24 @@ const BY_KIND: Record<Failure["kind"], string> = {
   invalid_url: "That address doesn't look right. Check it and try again.",
   invalid_label: "Enter a label of up to 50 characters.",
   url_not_public: "That address isn't reachable from the internet.",
-  self_share: "You already have this birthday.",
+  self_share: "You already have this date.",
   empty: "Nothing to save.",
-  not_owner: "Only the person who added this birthday can change it.",
-  not_found: "That birthday isn't available any more.",
-  too_many_birthdays: "You have reached the limit of 500 birthdays. Remove one to add another.",
-  too_many_shares: "This birthday is already shared with 20 people.",
-  too_many_gifts: "You have reached the limit of 50 gift ideas on this birthday.",
+  not_owner: "Only the person who added this date can change it.",
+  not_found: "That date isn't available any more.",
+  too_many_birthdays: "You have reached the limit of 500 dates. Remove one to add another.",
+  too_many_shares: "This date is already shared with 20 people.",
+  too_many_gifts: "You have reached the limit of 50 gift ideas on this date.",
   too_many_destinations: "You have reached the limit of 10 reminder destinations.",
   ntfy_not_set_up: "Phone notifications aren't set up yet.",
   rate_limited: "Too many tries. Wait a minute and try again.",
   notify_unavailable: "Reminders are unavailable right now. Try again in a minute.",
   destination_stale: "That destination didn't accept the test, so it's marked stale. Check the address, then tap Check again.",
+  duplicate_kind: "You already have a kind with that name.",
+  too_many_kinds: "You have reached the limit of kinds. Remove one to add another.",
+  kind_not_found: "That kind isn't available any more.",
+  builtin_kind_immutable: "Built-in kinds can't be changed.",
+  invalid_kind_target: "Pick one of your kinds for this date.",
+  too_many_ids: "Too many dates were selected at once.",
 };
 
 export function failureText(kind: Failure["kind"]): string {
@@ -43,5 +49,5 @@ export function goneText(label: string): string {
   return `${label} no longer exists, so it was removed. Add it again below.`;
 }
 
-export const RELOAD_WITH_DRAFT = "Reload to sign in again. Your birthday details are still here.";
+export const RELOAD_WITH_DRAFT = "Reload to sign in again. Your date details are still here.";
 export const RELOAD_PLAIN = "Reload to sign in again.";

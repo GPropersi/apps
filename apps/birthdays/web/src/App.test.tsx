@@ -50,9 +50,13 @@ function bd(id: number, name: string, month: number, day: number, over: Partial<
     month,
     day,
     year: null,
+    yearly: true,
     is_mine: true,
     owner_email: EMAIL,
     reminder_offsets: [],
+    kind: { id: 1, name: "Birthday", built_in: true, tint: 0, gift_ideas: true, notes: true },
+    owner_kind_name: "",
+    kind_source: "owner",
     ...over,
   };
 }
@@ -67,13 +71,23 @@ const NUM = bd(6, "1st Boy", 5, 5);
 const LIST = [BOB, ELO, ZED, SAM, NUM, ADA];
 
 const ME = (s: Settings = SETTINGS): Handler => () => json({ email: EMAIL, settings: s });
+const KINDS = [
+  { id: 1, name: "Birthday", built_in: true, tint: 0, gift_ideas: true, notes: true, date_count: 0 },
+  { id: 2, name: "Anniversary", built_in: true, tint: 1, gift_ideas: true, notes: true, date_count: 0 },
+];
+
 const BIRTHDAYS = (list: Birthday[]): Handler => () => json({ birthdays: list });
 
 let calls: { key: string; body: unknown }[] = [];
 
 function mount(routes: Routes = {}) {
   calls = [];
-  const table: Routes = { "GET /api/me": ME(), "GET /api/birthdays": BIRTHDAYS(LIST), ...routes };
+  const table: Routes = {
+    "GET /api/me": ME(),
+    "GET /api/birthdays": BIRTHDAYS(LIST),
+    "GET /api/kinds": () => json({ kinds: KINDS }),
+    ...routes,
+  };
   vi.stubGlobal(
     "fetch",
     vi.fn((path: string, init?: RequestInit) => {
@@ -272,7 +286,7 @@ describe("Add tab", () => {
     expect(screen.getByRole("link", { name: "Mia Chen" })).toHaveAttribute("href", "#/b/9");
     expect(nameInput()).toHaveValue("");
     expect(nameInput()).toHaveFocus();
-    expect(screen.getByTestId("add-status")).toHaveTextContent("Added Mia Chen - Nov 21, in 5 days.");
+    expect(screen.getByTestId("add-status")).toHaveTextContent("Added Mia Chen · Birthday · Nov 21, in 5 days.");
   });
 
   it("sends the year and the default offsets when remind is ticked", async () => {
@@ -342,7 +356,7 @@ describe("Add tab", () => {
     await user.click(month("March"));
     await user.type(dayInput(), "5");
     await user.click(addButton());
-    expect(await within(screen.getByTestId("add-alert")).findByText(/limit of 500 birthdays/)).toBeInTheDocument();
+    expect(await within(screen.getByTestId("add-alert")).findByText(/limit of 500 dates/)).toBeInTheDocument();
   });
 
   it("ignores a second submit while one is in flight", async () => {
@@ -441,7 +455,7 @@ describe("session handling", () => {
     go("#/add");
     mount({ "GET /api/me": () => html(200), "GET /api/birthdays": () => html(200) });
     const alert = (await screen.findByText("Your sign-in has expired.")).closest(".alert") as HTMLElement;
-    expect(alert).toHaveTextContent("Your birthday details are still here.");
+    expect(alert).toHaveTextContent("Your date details are still here.");
     // The banner text commits before App's focus effect runs (a passive effect, run in a later task), so wait for it.
     await waitFor(() => expect(screen.getByRole("button", { name: "Reload" })).toHaveFocus());
     expect(nameInput()).toBeDisabled();

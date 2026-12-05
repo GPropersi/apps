@@ -1,5 +1,5 @@
 {
-  "note": "Shared by internal/app/dates_test.go and (Step 8) web/src/dates.test.ts and colors.test.ts. The oneOff key is Go-only until master Step 10 (the TS loader ignores it). Dates are YYYY-MM-DD civil dates. tintIndex: h = h*31 + UTF-16 code unit, unsigned 32-bit, index = h % 6.",
+  "note": "Shared by internal/app/dates_test.go and (Step 8) web/src/dates.test.ts and colors.test.ts. The oneOff key is consumed by both Go and TS (web/src/dates.test.ts, master Step 10). Dates are YYYY-MM-DD civil dates. tintIndex: h = h*31 + UTF-16 code unit, unsigned 32-bit, index = h % 6.",
   "occurrence": [
     {"month": 7, "day": 4, "from": "2026-01-01", "want": "2026-07-04"},
     {"month": 7, "day": 4, "from": "2026-07-04", "want": "2026-07-04"},

@@ -46,7 +46,21 @@ function settings(over: Partial<Settings> = {}): Settings {
 }
 
 function bd(id: number, name: string, over: Partial<Birthday> = {}): Birthday {
-  return { id, name, month: 11, day: 20, year: null, is_mine: true, owner_email: EMAIL, reminder_offsets: [], ...over };
+  return {
+    id,
+    name,
+    month: 11,
+    day: 20,
+    year: null,
+    yearly: true,
+    is_mine: true,
+    owner_email: EMAIL,
+    reminder_offsets: [],
+    kind: { id: 1, name: "Birthday", built_in: true, tint: 0, gift_ideas: true, notes: true },
+    owner_kind_name: "",
+    kind_source: "owner",
+    ...over,
+  };
 }
 const SAM = bd(1, "Sam Rivera", { reminder_offsets: [7, 1] });
 const ADA = bd(2, "Ada Lovelace");
