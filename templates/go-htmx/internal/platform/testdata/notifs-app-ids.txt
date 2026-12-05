@@ -1,0 +1,24 @@
+# notifs_id stem -> 4irl-notifs app_id vectors, read by BOTH the shell function (platform/lib/notifs-app-id.sh, tested in
+# platform/registry/test_notifs_app_id.sh) and the Go helper, so the two cannot drift. The stem comes from an app's
+# app.yaml `notifs_id`; the app's name is never an input (name-differs-from-stem cases are tested separately).
+# Format: <stem> TAB <app_id>, or <stem> TAB REFUSED when the stem must be rejected. Blank lines and # lines are ignored.
+# Overlap (one id an underscore-extension of another) is a property of two ids, so it is tested only in
+# platform/lint/test_check_notifs_ids.sh.
+abc1234567	apps_abc1234567
+q0w9e8r7t6	apps_q0w9e8r7t6
+birthdays	apps_birthdays
+my_app	apps_my_app
+chores	apps_chores
+a_b	apps_a_b
+a1	apps_a1
+7up	apps_7up
+abcdefghijklmnopqrstuvwxyzabcdefghijklmnopqrstuvwxyzabcdef	apps_abcdefghijklmnopqrstuvwxyzabcdefghijklmnopqrstuvwxyzabcdef
+abcdefghijklmnopqrstuvwxyzabcdefghijklmnopqrstuvwxyzabcdefg	REFUSED
+Birthdays	REFUSED
+my-app	REFUSED
+_lead	REFUSED
+-lead	REFUSED
+has space	REFUSED
+dot.ted	REFUSED
+ABC1234567	REFUSED
+	REFUSED

@@ -4,14 +4,15 @@
 #
 #   platform/lint/check-template-copies.sh [--root DIR]      DIR is a git work tree (default: the git top level)
 #
-# The go-react template's Go helper package, templates/go-react/internal/platform/, is copied into every app by
-# `make app-new` (an app's Docker build context is apps/<name>/ only, so it cannot import from templates/). For every
-# tracked apps/<name>/app.yaml declaring `template: go-react`:
+# The go-react template's Go helper package, templates/go-react/internal/platform/, is the single source of truth and is
+# copied into every Go app by `make app-new` (an app's Docker build context is apps/<name>/ only, so it cannot import
+# from templates/). templates/go-htmx/internal/platform/ (when tracked) must equal it too. For every tracked
+# apps/<name>/app.yaml declaring `template: go-react` or `template: go-htmx`:
 #   1. apps/<name>/internal/platform/ must hold the same file set as the template's, every file byte-identical;
 #      a mismatch lists the differing files, with the fix (copy the template's directory over the app's);
 #   2. the template's helper directory must not contain the placeholder app name.
-# Also, the member picker web/src/Combobox.tsx and Combobox.test.tsx, when both the template and the app track them, must
-# be byte-identical.
+# Also, for go-react apps only, the member picker web/src/Combobox.tsx and Combobox.test.tsx, when both the template and
+# the app track them, must be byte-identical.
 # Compares git index entries (mode and blob hash), so a symlink or an executable-bit difference is drift too. Reads only
 # git-tracked files, so a file that is not `git add`ed is not seen. With no go-react app the lint passes trivially.
 set -uo pipefail
@@ -20,7 +21,7 @@ root=""
 while [ $# -gt 0 ]; do
   case "$1" in
     --root) [ $# -ge 2 ] || { echo "missing value for --root" >&2; exit 2; }; root="$2"; shift 2 ;;
-    -h | --help) sed -n '2,15p' "$0"; exit 0 ;;
+    -h | --help) sed -n '2,17p' "$0"; exit 0 ;;
     *) echo "unknown argument: $1" >&2; exit 2 ;;
   esac
 done
@@ -29,7 +30,7 @@ done
 placeholder="tmpl""goreact"
 helper="templates/go-react/internal/platform"
 web_files=(web/src/Combobox.tsx web/src/Combobox.test.tsx)
-fix="copy the template's directory over the app's: rm -r apps/<name>/internal/platform && cp -R $helper apps/<name>/internal/platform"
+fix="copy the go-react directory over the stale one: rm -r <apps/<name>|templates/go-htmx>/internal/platform && cp -R $helper <apps/<name>|templates/go-htmx>/internal/platform"
 
 problems=0
 problem() {
@@ -68,38 +69,53 @@ if [ -n "$template_files" ]; then
   done <<< "$template_files"
 fi
 
-# 1. every go-react app's copy equals the template's.
-while IFS= read -r yaml; do
-  [ -n "$yaml" ] || continue
-  case "$yaml" in apps/*/app.yaml) ;; *) continue ;; esac
-  dir="${yaml%/app.yaml}"
-  case "${dir#apps/}" in */*) continue ;; *) ;; esac
-  [ "$(top_value "$yaml" template)" = "go-react" ] || continue
-  if [ -z "$template_files" ]; then
-    problem "$dir" "declares template go-react but $helper has no tracked files to compare against"
-    continue
+# compare_helpers <dir> <what>: dir's tracked file set and index entries must equal the go-react helper's. Returns 1
+# after reporting a problem, 0 when identical.
+compare_helpers() {
+  local d="$1" what="$2" files differ="" f
+  files="$(files_under "$d")"
+  if [ -z "$files" ]; then
+    problem "$d" "missing: a $what carries a copy of $helper ($fix)"
+    return 1
   fi
-  app_files="$(files_under "$dir/internal/platform")"
-  if [ -z "$app_files" ]; then
-    problem "$dir/internal/platform" "missing: a go-react app carries a copy of $helper ($fix)"
-    continue
-  fi
-  differ=""
   while IFS= read -r f; do
-    if ! grep -qxF -- "$f" <<< "$app_files"; then
+    if ! grep -qxF -- "$f" <<< "$files"; then
       differ="$differ $f(missing)"
-    elif [ "$(entry "$helper" "$f")" != "$(entry "$dir/internal/platform" "$f")" ]; then
+    elif [ "$(entry "$helper" "$f")" != "$(entry "$d" "$f")" ]; then
       differ="$differ $f(differs)"
     fi
   done <<< "$template_files"
   while IFS= read -r f; do
     grep -qxF -- "$f" <<< "$template_files" || differ="$differ $f(extra)"
-  done <<< "$app_files"
+  done <<< "$files"
   if [ -n "$differ" ]; then
-    problem "$dir/internal/platform" "differs from $helper:$differ ($fix)"
+    problem "$d" "differs from $helper:$differ ($fix)"
+    return 1
   fi
-  # 3. a copied web file (the member picker) the app carries equals the template's. An app without the file is not
-  # flagged: the picker is optional.
+  return 0
+}
+
+# 1b. templates/go-htmx's own helper copy, when tracked (skipped silently while absent), equals go-react's.
+if [ -n "$template_files" ] && [ -n "$(files_under templates/go-htmx/internal/platform)" ]; then
+  compare_helpers templates/go-htmx/internal/platform "templates/go-htmx template"
+fi
+
+# 1. every go-react or go-htmx app's copy equals the go-react template's.
+while IFS= read -r yaml; do
+  [ -n "$yaml" ] || continue
+  case "$yaml" in apps/*/app.yaml) ;; *) continue ;; esac
+  dir="${yaml%/app.yaml}"
+  case "${dir#apps/}" in */*) continue ;; *) ;; esac
+  tpl_name="$(top_value "$yaml" template)"
+  case "$tpl_name" in go-react | go-htmx) ;; *) continue ;; esac
+  if [ -z "$template_files" ]; then
+    problem "$dir" "declares template $tpl_name but $helper has no tracked files to compare against"
+    continue
+  fi
+  compare_helpers "$dir/internal/platform" "$tpl_name app" || continue
+  # 3. a copied web file (the member picker) the app carries equals the template's. go-react only; an app without the
+  # file is not flagged: the picker is optional.
+  [ "$tpl_name" = "go-react" ] || continue
   for wf in "${web_files[@]}"; do
     [ -n "$(entry templates/go-react "$wf")" ] || continue
     [ -n "$(entry "$dir" "$wf")" ] || continue

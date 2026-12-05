@@ -92,8 +92,30 @@ expect_fail "a placeholder in a binary helper file" "^$helper/blob\\.bin: names 
 new_root; add_app one; track; git -C "$root" rm -r -q --cached apps/one/internal/platform; run_check
 expect_fail "an untracked copy is not read (fails, never passes vacuously)" "^apps/one/internal/platform: missing"
 
-new_root; add_app other go-htmx; rm -r "$root/apps/other/internal/platform"; track; run_check
+new_root; add_app other node-spa; rm -r "$root/apps/other/internal/platform"; track; run_check
 expect_pass "an app of another template is not compared"
+
+# go-htmx apps and the go-htmx template are compared against go-react's helpers.
+new_root; add_app hx go-htmx; track; run_check
+expect_pass "an identical go-htmx app copy passes"
+
+new_root; add_app hx go-htmx; printf 'x' >> "$root/apps/hx/internal/platform/a.go"; track; run_check
+expect_fail "a drifted go-htmx app helper" "^apps/hx/internal/platform: differs from $helper: a\\.go\\(differs\\) .*cp -R"
+
+new_root; add_app hx go-htmx; rm -r "$root/apps/hx/internal/platform"; track; run_check
+expect_fail "a go-htmx app with no copy" "^apps/hx/internal/platform: missing"
+
+new_root; add_app hx go-htmx; printf 'x' >> "$root/apps/hx/internal/platform/web.go"; track; run_check
+expect_fail "a go-htmx app extra helper file" "web\\.go\\(extra\\)"
+
+new_root; mkdir -p "$root/templates/go-htmx/internal"; cp -R "$root/$helper" "$root/templates/go-htmx/internal/platform"; track; run_check
+expect_pass "an identical templates/go-htmx helper copy passes"
+
+new_root; mkdir -p "$root/templates/go-htmx/internal"; cp -R "$root/$helper" "$root/templates/go-htmx/internal/platform"; printf 'package platform\n\nconst X = 1\n' > "$root/templates/go-htmx/internal/platform/x.go"; track; run_check
+expect_fail "a drifted templates/go-htmx helper" "^templates/go-htmx/internal/platform: differs from $helper: x\\.go\\(extra\\)"
+
+new_root; add_app hx go-htmx; track; git -C "$root" rm -r -q -f "$helper"; run_check
+expect_fail "a go-htmx app with no template helpers to compare against" "declares template go-htmx but $helper has no tracked files"
 
 new_root; add_app one; track; git -C "$root" rm -r -q -f "$helper"; run_check
 expect_fail "a go-react app with no template helpers to compare against" "declares template go-react but $helper has no tracked files"
