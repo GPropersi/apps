@@ -1,0 +1,96 @@
+/* Tokens: the zinc pair from platform/ingress/down-page/index.html (#f4f4f5 / #18181b), the rest of the zinc ramp for
+   surfaces, borders and muted text, plus one red and one green for error/success text. Layout and copy follow the
+   starter-page mock in the plans store. */
+:root {
+  --bg: #f4f4f5; --text: #18181b; --surface: #ffffff; --border: #d4d4d8; --muted: #52525b;
+  --btn-bg: #18181b; --btn-text: #f4f4f5; --btn2-bg: #e4e4e7; --error: #b91c1c; --ok: #15803d;
+  --focus: #18181b;
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    --bg: #18181b; --text: #f4f4f5; --surface: #27272a; --border: #3f3f46; --muted: #a1a1aa;
+    --btn-bg: #f4f4f5; --btn-text: #18181b; --btn2-bg: #3f3f46; --error: #fca5a5; --ok: #86efac; --focus: #f4f4f5;
+  }
+}
+* { box-sizing: border-box; }
+[hidden] { display: none !important; }
+body { margin: 0; background: var(--bg); color: var(--text); font-family: system-ui, sans-serif; line-height: 1.5; }
+
+.app { min-height: 100dvh; }
+header { border-bottom: 1px solid var(--border); background: var(--surface); }
+.bar { max-width: 40rem; margin: 0 auto; padding: 0.75rem 1rem; display: flex; flex-wrap: wrap; gap: 0.5rem 1rem; align-items: center; justify-content: space-between; }
+h1 { font-size: 1.25rem; margin: 0; overflow-wrap: anywhere; }
+.who { display: flex; flex-wrap: wrap; align-items: center; gap: 0.25rem 0.75rem; color: var(--muted); font-size: 0.9375rem; }
+.who strong { color: var(--text); font-weight: 600; overflow-wrap: anywhere; }
+a.signout { color: var(--text); min-height: 2.75rem; display: inline-flex; align-items: center; padding: 0 0.25rem; }
+main { max-width: 40rem; margin: 0 auto; padding: 1.5rem 1rem; display: grid; gap: 1.5rem; }
+section { background: var(--surface); border: 1px solid var(--border); border-radius: 0.5rem; padding: 1rem; }
+h2 { font-size: 1.0625rem; margin: 0 0 0.75rem; }
+form { display: flex; gap: 0.5rem; flex-wrap: wrap; }
+label { flex-basis: 100%; font-weight: 600; font-size: 0.9375rem; }
+input[type=text], input[type=email] { flex: 1 1 12rem; min-width: 0; min-height: 2.75rem; font-size: 1rem; padding: 0.5rem 0.75rem; border: 1px solid var(--border); border-radius: 0.375rem; background: var(--bg); color: var(--text); }
+.hint { flex-basis: 100%; margin: 0; font-size: 0.875rem; color: var(--muted); }
+button.primary, button.secondary { min-height: 2.75rem; min-width: 2.75rem; font: inherit; font-weight: 600; padding: 0 1rem; border-radius: 0.375rem; border: 1px solid transparent; cursor: pointer; }
+button.primary { background: var(--btn-bg); color: var(--btn-text); }
+button.secondary { background: var(--btn2-bg); color: var(--text); border-color: var(--border); }
+button[disabled], button[aria-disabled="true"] { opacity: 0.6; cursor: not-allowed; }
+:focus-visible { outline: 3px solid var(--focus); outline-offset: 2px; }
+.status { min-height: 1.5rem; margin: 0.5rem 0 0; font-size: 0.9375rem; }
+.status.err, .fielderr { color: var(--error); }
+.fielderr { flex-basis: 100%; margin: 0; font-size: 0.875rem; }
+ul.items { list-style: none; margin: 1rem 0 0; padding: 0; border-top: 1px solid var(--border); }
+ul.items li { padding: 0.75rem 0; border-bottom: 1px solid var(--border); }
+.itemtext { overflow-wrap: anywhere; }
+.meta { font-size: 0.8125rem; color: var(--muted); overflow-wrap: anywhere; }
+.empty, .loading { margin: 1rem 0 0; color: var(--muted); }
+.skeleton { height: 1rem; border-radius: 0.25rem; background: var(--border); margin: 0.75rem 0; }
+@media (prefers-reduced-motion: no-preference) { .skeleton { animation: pulse 1.4s ease-in-out infinite; } }
+@keyframes pulse { 50% { opacity: 0.45; } }
+.alert { border: 1px solid var(--error); border-radius: 0.5rem; padding: 0.75rem 1rem; display: grid; gap: 0.5rem; justify-items: start; margin-top: 1rem; }
+main > .alert { margin-top: 0; }
+.alert p { margin: 0; }
+.alert strong { color: var(--error); }
+.row { display: flex; gap: 0.5rem; flex-wrap: wrap; align-items: center; }
+.desc { margin: 0 0 0.75rem; color: var(--muted); font-size: 0.9375rem; }
+.status:empty { min-height: 0; }
+.status.ok { color: var(--ok); }
+.sr-only { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+.secretval { font-family: ui-monospace, monospace; font-size: 1rem; overflow-wrap: anywhere; }
+section.secret { border: 1px solid var(--text); border-radius: 0.5rem; padding: 0.75rem; display: grid; gap: 0.5rem; }
+section.secret p { margin: 0; }
+.secret h2 { margin: 0; }
+button.danger { min-height: 2.75rem; min-width: 2.75rem; font: inherit; font-weight: 600; padding: 0 1rem; border-radius: 0.375rem; border: 1px solid var(--error); background: var(--surface); color: var(--error); cursor: pointer; }
+.alert.confirm { margin: 0.75rem 0 0; }
+.alert.confirm .row { margin-top: 0.25rem; }
+/* Phone notifications: the rules are scoped to ul.items.dests so the Notes list and form are unchanged. */
+ul.items.dests > li { display: flex; flex-wrap: wrap; align-items: center; gap: 0.5rem 0.75rem; }
+ul.items.dests .pinfo { flex: 1 1 10rem; min-width: 0; overflow-wrap: anywhere; }
+ul.items.dests .actions { display: flex; flex-wrap: wrap; gap: 0.5rem; }
+ul.items.dests .actions button { flex: none; }
+.ntfysetup { flex: 1 1 100%; display: grid; gap: 0.5rem; padding: 0.75rem; border-radius: 0.5rem; background: var(--bg); border: 1px solid var(--border); }
+.ntfysetup p, .ntfysetup h3 { margin: 0; }
+ul.items.dests .destform { flex: 1 1 100%; display: grid; gap: 0.75rem; }
+ul.items.dests .destform h3 { margin: 0; font-size: 1rem; }
+ul.items.dests .destform .fields { display: flex; flex-wrap: wrap; gap: 0.75rem; align-items: flex-start; }
+ul.items.dests .destform .field { display: grid; gap: 0.25rem; flex: 1 1 9rem; min-width: 0; align-content: start; }
+ul.items.dests .destform .field:last-child { flex: 1 1 100%; }
+ul.items.dests .destform label { flex-basis: auto; }
+ul.items.dests .destform .hint, ul.items.dests .destform .fielderr { margin: 0; }
+ul.items.dests .destform .fielderr:empty { display: none; }
+ul.items.dests input[type=text], ul.items.dests input[type=url], ul.items.dests select { width: 100%; min-width: 0; min-height: 2.75rem; font: inherit; font-size: 1rem; padding: 0.5rem 0.75rem; border: 1px solid var(--border); border-radius: 0.375rem; background: var(--bg); color: var(--text); }
+ul.items.dests .destform > button { justify-self: start; }
+/* Member combobox: the listbox and the no-match hint overlay the content below, so opening or closing them never reflows the form. */
+.combobox { position: relative; display: grid; gap: 0.25rem; flex-basis: 100%; }
+.combobox input { width: 100%; box-sizing: border-box; }
+.combobox .hint { position: absolute; top: 100%; left: 0; right: 0; z-index: 10; background: var(--surface); }
+.combobox-list { position: absolute; top: 100%; left: 0; right: 0; z-index: 10; margin: 0.25rem 0 0; padding: 0.25rem 0; list-style: none; background: var(--surface); border: 1px solid var(--border); border-radius: 0.75rem; max-height: 14rem; overflow-y: auto; }
+.combobox-option { display: flex; align-items: center; min-height: 2.75rem; padding: 0 0.75rem; cursor: pointer; overflow-wrap: anywhere; }
+.combobox-option[aria-selected="true"] { background: var(--btn2-bg); box-shadow: inset 3px 0 0 var(--focus); }
+
+/* htmx's own indicator <style> is disabled (CSP default-src 'self'), so the template ships these. */
+#newnote-msg, #dest-label-msg, #dest-url-msg { flex-basis: 100%; }
+#dest-label-msg, #dest-url-msg { display: grid; gap: 0.25rem; }
+.htmx-indicator { display: none; }
+.htmx-request .htmx-indicator, .htmx-request.htmx-indicator { display: inline; }
+
+@media (min-width: 992px) { main, .bar { max-width: 44rem; } }
