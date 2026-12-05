@@ -140,6 +140,19 @@ expect_fail "unformatted platform/status file" "^FAIL gofmt: main\\.go is not fo
 new_root; add_module platform/status; printf 'package main\n\nfunc broken() { undefinedSymbol() }\n' > "$root/platform/status/bad.go"; run_check
 expect_fail "platform/status file that does not compile" "^FAIL go vet \\./\\.\\.\\. failed .*\\(in platform/status\\)"
 
+# platform/access is covered the same way.
+new_root; add_module platform/access; run_check
+expect_pass "a clean platform/access module passes"
+
+new_root; add_module platform/access; sed -i "s/^toolchain go.*/toolchain go9.9.9/" "$root/platform/access/go.mod"; run_check
+expect_fail "platform/access toolchain line differs" "^FAIL go.mod toolchain line mismatch: .*go9\\.9\\.9 \\(in platform/access\\)"
+
+new_root; add_module platform/access; printf 'package main\n\nfunc   main( ) {  }\n' > "$root/platform/access/main.go"; run_check
+expect_fail "unformatted platform/access file" "^FAIL gofmt: main\\.go is not formatted .*\\(in platform/access\\)"
+
+new_root; add_module platform/access; printf 'package main\n\nfunc broken() { undefinedSymbol() }\n' > "$root/platform/access/bad.go"; run_check
+expect_fail "platform/access file that does not compile" "^FAIL go vet \\./\\.\\.\\. failed .*\\(in platform/access\\)"
+
 # The golang builder of a template or app Dockerfile equals platform/jobs/Dockerfile's.
 jobs_ref="golang:1.26.0@sha256:$(printf 'a%.0s' $(seq 64))"
 other_ref="golang:1.26.0@sha256:$(printf 'b%.0s' $(seq 64))"
@@ -160,6 +173,11 @@ new_root; add_module platform/status
 printf 'FROM %s AS build\n' "$jobs_ref" > "$root/platform/jobs/Dockerfile"
 set_dockerfile platform/status "$other_ref"; run_check
 expect_fail "a platform/status builder digest differs" "^FAIL golang builder mismatch: platform/status/Dockerfile has "
+
+new_root; add_module platform/access
+printf 'FROM %s AS build\n' "$jobs_ref" > "$root/platform/jobs/Dockerfile"
+set_dockerfile platform/access "$other_ref"; run_check
+expect_fail "a platform/access builder digest differs" "^FAIL golang builder mismatch: platform/access/Dockerfile has golang:1\\.26\\.0@sha256:b+, "
 
 new_root; add_module templates/t1
 printf 'FROM %s AS build\n' "$jobs_ref" > "$root/platform/jobs/Dockerfile"

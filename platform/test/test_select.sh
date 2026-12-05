@@ -22,7 +22,7 @@ dummy_test() { # path: a passing dummy test
   mkdir -p "$(dirname "$S/$1")"
   printf '#!/usr/bin/env bash\nexit 0\n' > "$S/$1"
 }
-for a in host data jobs lint registry ingress backup deploy ci scaffold status; do dummy_test "platform/$a/test_$a.sh"; done
+for a in access host data jobs lint registry ingress backup deploy ci scaffold status; do dummy_test "platform/$a/test_$a.sh"; done
 dummy_test platform/test/test_t.sh
 mkdir -p "$S/platform/lib" "$S/docs"
 echo lib > "$S/platform/lib/l.sh"
@@ -41,7 +41,7 @@ g add -A
 g commit -q -m base
 
 APPS=(apps/foo-bar/test_b.sh apps/foo/test_a.sh)
-ALL=(platform/backup/test_backup.sh platform/ci/test_ci.sh platform/data/test_data.sh platform/deploy/test_deploy.sh platform/host/test_host.sh platform/ingress/test_ingress.sh
+ALL=(platform/access/test_access.sh platform/backup/test_backup.sh platform/ci/test_ci.sh platform/data/test_data.sh platform/deploy/test_deploy.sh platform/host/test_host.sh platform/ingress/test_ingress.sh
   platform/jobs/test_jobs.sh platform/scaffold/test_scaffold.sh platform/lint/test_lint.sh platform/registry/test_registry.sh platform/status/test_status.sh platform/test/test_t.sh "${APPS[@]}" "$TPL")
 
 # want <files...>: the sorted list. Every area that lists scaffold also lists templates (the template tests read the same
@@ -106,7 +106,7 @@ case_sel "platform/deploy row: deploy, host, lint and data (the removal tests ru
   platform/data/test_data.sh platform/deploy/test_deploy.sh platform/scaffold/test_scaffold.sh platform/host/test_host.sh platform/lint/test_lint.sh
 case_sel "platform/ci row: ci only" "platform/ci/c.txt" platform/ci/test_ci.sh
 case_sel "platform/jobs row: jobs, host, lint, scaffold and every app" "platform/jobs/j.txt" platform/jobs/test_jobs.sh platform/scaffold/test_scaffold.sh \
-  platform/status/test_status.sh platform/host/test_host.sh platform/lint/test_lint.sh platform/test/test_t.sh "${APPS[@]}"
+  platform/access/test_access.sh platform/status/test_status.sh platform/host/test_host.sh platform/lint/test_lint.sh platform/test/test_t.sh "${APPS[@]}"
 case_sel "platform/backup row" "platform/backup/b.txt" platform/backup/test_backup.sh platform/host/test_host.sh \
   platform/data/test_data.sh platform/lint/test_lint.sh "${APPS[@]}"
 case_sel "platform/ingress row" "platform/ingress/i.txt" platform/ingress/test_ingress.sh platform/host/test_host.sh \
