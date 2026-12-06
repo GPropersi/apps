@@ -1,0 +1,13 @@
+schema_version: 1
+name: tmplgohtmx
+owner: gpropersi
+purpose: Starter app for the go-htmx template; make app-new replaces this text.
+template: go-htmx
+memory_cap: 64m
+port: 8080
+health_path: /healthz
+notifs_id: a0b0c0d0e0
+display_name: tmplgohtmx
+jobs:
+  - name: add-note
+    timeout: 30s
