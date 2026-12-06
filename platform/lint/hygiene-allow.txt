@@ -4,3 +4,7 @@
 # birthdays notify tests: fake Discord-shaped webhook URLs and loopback/private/link-local IP literals that the URL validator must reject.
 apps/birthdays/internal/app/notify_test.go webhook-url
 apps/birthdays/internal/app/notify_test.go ipv4
+# go-htmx template destinations: a fake Discord-shaped webhook URL probe for the label check, and tests with fake webhook URLs and private/loopback IP literals the validator must reject.
+templates/go-htmx/internal/app/notify_destinations.go webhook-url
+templates/go-htmx/internal/app/notify_destinations_test.go webhook-url
+templates/go-htmx/internal/app/notify_destinations_test.go ipv4
