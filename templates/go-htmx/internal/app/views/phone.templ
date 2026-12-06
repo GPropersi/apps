@@ -1,0 +1,560 @@
+package views
+
+import "strconv"
+
+// Copy for the destinations (go-react's messages.ts and PhoneNotifications.tsx, verbatim).
+const (
+	DestAddedText          = "Destination added."
+	DestWorkingText        = "That destination is working again."
+	DestStillStaleText     = "That destination is still not working. Check the address, then tap Check again."
+	DestRemovedText        = "That destination was removed."
+	DestAlreadyWorkingText = "That destination is already working."
+	DestNotFoundText       = "That destination isn't available any more."
+	DestStaleText          = "That destination didn't accept the test, so it's marked stale. Check the address, then tap Check again."
+	DestLimitText          = "You have reached the limit of 10 notification destinations."
+	DestLabelErrText       = "Enter a label of up to 50 characters."
+	DestURLInvalidText     = "That address doesn't look right. Check it and try again."
+	DestURLNotPublicText   = "That address isn't reachable from the internet."
+	DestHintDiscordText    = "Paste a Discord webhook address"
+	DestHintWebhookText    = "Your app will receive a signed POST; a signing secret is shown once after you add it"
+	DestRemoveNote         = "This app doesn't store the address, so adding it again means pasting it again. A webhook gets a new signing secret."
+	WebhookSecretIntro     = "Your webhook receiver uses this to check that messages really come from us."
+	WebhookSecretOnceHint  = "Shown only once and never stored by this app. Copy it before you leave this page."
+	WebhookSecretLostHint  = "Lost it? Remove this destination and add it again."
+)
+
+// DestTestSentText is the status after a destination's test send.
+func DestTestSentText(label string) string {
+	return "Test sent to " + label + ". It can take a few seconds to arrive."
+}
+
+// Copy shared by the handlers and the tests (go-react's messages.ts, verbatim).
+const (
+	PhoneUnknownText         = "Phone status is unavailable right now. Try again in a minute."
+	PhoneRefreshFailedText   = "Couldn't refresh the list. Reload the page."
+	NotifyUnavailableText    = "Notifications are unavailable right now. Try again in a minute."
+	PhoneInternalText        = "Something went wrong on our side. Try again in a minute."
+	RateLimitedText          = "Too many tries. Wait a minute and try again."
+	NtfyNotSetUpText         = "Phone notifications aren't set up yet."
+	TestSentPhoneText        = "Test sent to your phone. It can take a few seconds to arrive."
+	PhoneNoscriptText        = "The phone section needs JavaScript. Turn it on to set up phone notifications."
+	NtfySecretTitle          = "Your phone notification password"
+	NtfySetupIntro           = "Install the ntfy app, then follow the setup page to subscribe."
+	NtfySecretShownOnceHint  = "Shown only once. It replaces any earlier password for this person. Copy it before you leave this page."
+	NtfySecretLostHint       = "Lost it? Use Generate a new password in the Phone notifications section."
+	NtfySetupPanelHint       = "Your password was shown once when you set this up. If you lost it, generate a new one."
+	NtfyResetQuestion        = "Generate a new password?"
+	NtfyResetNote            = "The old password stops working. You will need to enter the new one in the ntfy app."
+	phoneDescription         = "Get notifications from this app on your phone with ntfy, or send them to a Discord or webhook address."
+)
+
+// DestinationView is one destination row. It never carries the address, only the 3-character hint.
+type DestinationView struct {
+	ID    int64
+	Kind  string
+	Label string
+	Hint  string
+	Stale bool
+}
+
+// PhoneBody is what #phone-body renders: the ntfy row with its setup panel (for a person who is set up), the destination
+// rows and the add form.
+type PhoneBody struct {
+	SetUp        bool   // the person has a notifs_users row
+	SetupURL     string // the setup page link (used only when SetUp)
+	Collapsed    bool   // the setup panel is hidden ("Show setup again")
+	FocusToggle  bool   // the Hide/Show button carries autofocus (the answer to GET /notify, which replaced the button)
+	Destinations []DestinationView
+	FocusDest    int64 // that row's Send test (or Check again when stale) carries data-focus
+	FocusLabel   bool  // #dest-label carries autofocus (a create without a secret panel)
+	FocusHeading bool  // the response holds the marker that sends focus to #phone-h
+}
+
+// WebhookSecret is the one-time signing-secret panel of a new webhook destination.
+type WebhookSecret struct {
+	Label  string
+	Secret string
+}
+
+// PhoneSection is the phone section of the full page. Enabled is false when app.yaml has no `notifs: true`. When the
+// phone-state read failed, ReadFailed is true: #phone-body stays empty and Alert holds the message.
+type PhoneSection struct {
+	Enabled    bool
+	ReadFailed bool
+	Alert      string
+	Body       PhoneBody
+}
+
+// NtfySecret is the one-time ntfy password panel.
+type NtfySecret struct {
+	Password string
+	SetupURL string
+}
+
+// Phone renders the persistent phone shell, in the contract order. It is never swapped: only #phone-body, #secret-slot,
+// #confirm-slot, #phone-alert and the status regions are written into.
+templ Phone(p PhoneSection) {
+	<section id="phone" aria-labelledby="phone-h">
+		<h2 id="phone-h" tabindex="-1">Phone notifications</h2>
+		<p class="desc">{ phoneDescription }</p>
+		<div id="phone-alert" role="alert">
+			if p.Alert != "" {
+				@PhoneAlertFragment(p.Alert)
+			}
+		</div>
+		<div id="secret-slot"></div>
+		<div id="phone-body" data-alert="phone-alert">
+			if !p.ReadFailed {
+				@PhoneBodyContent(p.Body)
+			}
+		</div>
+		<p class="status" id="test-status" role="status" aria-live="polite">
+			@TestStatusContent("")
+		</p>
+		<p class="status" id="destinations-status" role="status" aria-live="polite">
+			@DestinationsStatusContent("")
+		</p>
+		<div id="confirm-slot"></div>
+		<noscript><p class="hint">{ PhoneNoscriptText }</p></noscript>
+	</section>
+}
+
+// PhoneAlertFragment is the content of #phone-alert: one failure message.
+templ PhoneAlertFragment(msg string) {
+	<div class="alert"><p>{ msg }</p></div>
+}
+
+// TestStatusContent is the content of #test-status: the hidden "Sending test…" indicator (kept on every write) followed
+// by the message.
+templ TestStatusContent(text string) {
+	<span class="htmx-indicator" id="test-indicator">Sending test…</span>
+	{ text }
+}
+
+// TestStatusOOB updates #test-status out of band.
+templ TestStatusOOB(text string) {
+	<p id="test-status" hx-swap-oob="innerHTML">
+		@TestStatusContent(text)
+	</p>
+}
+
+// DestinationsStatusContent is the content of #destinations-status: the hidden "Working…" indicator (kept on every write)
+// followed by the message.
+templ DestinationsStatusContent(text string) {
+	<span class="htmx-indicator" id="destinations-indicator">Working…</span>
+	{ text }
+}
+
+// DestinationsStatusOOB updates #destinations-status out of band.
+templ DestinationsStatusOOB(text string) {
+	<p id="destinations-status" hx-swap-oob="innerHTML">
+		@DestinationsStatusContent(text)
+	</p>
+}
+
+// destPath is /notify/destinations/<id>/<action>.
+func destPath(id int64, action string) string {
+	return "/notify/destinations/" + strconv.FormatInt(id, 10) + "/" + action
+}
+
+// destDomID is the id of one destination's element: dest-<id> (the row) or dest-<id>-<part>.
+func destDomID(id int64, part string) string {
+	s := "dest-" + strconv.FormatInt(id, 10)
+	if part != "" {
+		s += "-" + part
+	}
+	return s
+}
+
+// FocusHeadingMarker sends focus to #phone-h (app.js reads data-focus-id after the swap).
+templ FocusHeadingMarker() {
+	<span hidden data-focus-id="phone-h"></span>
+}
+
+// DestRow is one destination row. focus puts data-focus on its primary button (Send test, or Check again when stale); oob
+// renders it as an out-of-band replacement of the row already on the page.
+templ DestRow(d DestinationView, focus, oob bool) {
+	<li
+		id={ destDomID(d.ID, "") }
+		if oob {
+			hx-swap-oob="true"
+		}
+	>
+		<div class="pinfo">
+			<strong>{ d.Label }</strong>
+			<div class="meta">
+				{ d.Kind } · { d.Hint }
+				if d.Stale {
+					{ "· stale, not used" }
+				}
+			</div>
+		</div>
+		<div class="actions">
+			if d.Stale {
+				<button
+					class="secondary"
+					type="button"
+					id={ destDomID(d.ID, "check") }
+					aria-label={ "Check again: " + d.Label }
+					hx-post={ destPath(d.ID, "check") }
+					hx-target="#phone-body"
+					hx-swap="innerHTML"
+					hx-sync="#phone-body:queue last"
+					hx-indicator="#destinations-status"
+					data-busy-lock
+					data-alert="phone-alert"
+					if focus {
+						data-focus
+					}
+				>Check again</button>
+			} else {
+				<button
+					class="secondary"
+					type="button"
+					id={ destDomID(d.ID, "test") }
+					aria-label={ "Send test to " + d.Label }
+					hx-post={ destPath(d.ID, "test") }
+					hx-swap="none"
+					hx-sync="#phone-body:queue last"
+					hx-indicator="#test-status"
+					data-alert="phone-alert"
+					data-clear-status="test-status"
+					if focus {
+						data-focus
+					}
+				>Send test</button>
+			}
+			<button
+				class="secondary"
+				type="button"
+				id={ destDomID(d.ID, "remove") }
+				aria-label={ "Remove destination " + d.Label }
+				hx-get={ destPath(d.ID, "remove-confirm") }
+				hx-target="#confirm-slot"
+				hx-swap="innerHTML"
+				hx-sync="#confirm-slot:replace"
+				data-alert="phone-alert"
+			>Remove</button>
+		</div>
+	</li>
+}
+
+// DestRemoveConfirm is the confirm fragment for removing one destination, rendered into #confirm-slot.
+templ DestRemoveConfirm(id int64, label string) {
+	<div class="alert confirm" role="group" aria-labelledby="confirm-q" data-opener={ destDomID(id, "remove") }>
+		<p id="confirm-q"><strong>Remove destination { label }?</strong></p>
+		<p>{ DestRemoveNote }</p>
+		<div class="row">
+			<button class="danger" type="button" hx-post={ destPath(id, "remove") } hx-target="#phone-body" hx-swap="innerHTML" hx-sync="#phone-body:queue last" hx-indicator="#destinations-status" data-busy-lock data-alert="phone-alert">Yes, remove</button>
+			<button class="secondary" type="button" data-cancel autofocus>Cancel</button>
+		</div>
+	</div>
+}
+
+// DestLabelInput is the label input. oob renders it as an out-of-band replacement echoing only the value just submitted.
+templ DestLabelInput(value string, invalid, autofocus, dataFocus, oob bool) {
+	<input
+		id="dest-label"
+		name="label"
+		type="text"
+		maxlength="50"
+		autocomplete="off"
+		aria-describedby="dest-label-msg"
+		value={ value }
+		if invalid {
+			aria-invalid="true"
+		}
+		if autofocus {
+			autofocus
+		}
+		if dataFocus {
+			data-focus
+		}
+		if oob {
+			hx-swap-oob="true"
+		}
+	/>
+}
+
+// DestURLInput is the address input; see DestLabelInput.
+templ DestURLInput(value string, invalid, dataFocus, oob bool) {
+	<input
+		id="dest-url"
+		name="url"
+		type="url"
+		maxlength="2000"
+		autocomplete="off"
+		aria-describedby="dest-url-msg"
+		value={ value }
+		if invalid {
+			aria-invalid="true"
+		}
+		if dataFocus {
+			data-focus
+		}
+		if oob {
+			hx-swap-oob="true"
+		}
+	/>
+}
+
+// DestLabelMsg is the content of #dest-label-msg: the error, or only the empty error paragraph when valid.
+templ DestLabelMsg(errText string) {
+	<p class="fielderr" id="dest-label-err">{ errText }</p>
+}
+
+// DestURLMsg is the content of #dest-url-msg: the error, or both kind hints (the one not matching kind hidden).
+templ DestURLMsg(errText, kind string) {
+	if errText != "" {
+		<p class="fielderr" id="dest-url-err">{ errText }</p>
+	} else {
+		<p
+			class="hint"
+			id="dest-url-hint"
+			if kind == "webhook" {
+				hidden
+			}
+		>{ DestHintDiscordText }</p>
+		<p
+			class="hint"
+			id="dest-url-hint-webhook"
+			if kind != "webhook" {
+				hidden
+			}
+		>{ DestHintWebhookText }</p>
+	}
+}
+
+// DestForm is the add-destination form (an li of the destinations list). Without JavaScript it posts and is refused
+// (400), so the address never travels in a query string.
+templ DestForm(focusLabel bool) {
+	<li>
+		<form class="destform" method="post" action="/notify/destinations" hx-post="/notify/destinations" hx-target="#phone-body" hx-swap="innerHTML" hx-sync="#phone-body:queue last" hx-indicator="#destinations-status" data-alert="phone-alert" novalidate>
+			<h3 id="dest-add-h">Add a destination</h3>
+			<div class="fields" role="group" aria-labelledby="dest-add-h">
+				<div class="field">
+					<label for="dest-kind">Type</label>
+					<select id="dest-kind" name="kind">
+						<option value="discord">Discord</option>
+						<option value="webhook">Webhook</option>
+					</select>
+				</div>
+				<div class="field">
+					<label for="dest-label">Label</label>
+					@DestLabelInput("", false, focusLabel, false, false)
+					<div id="dest-label-msg">
+						@DestLabelMsg("")
+					</div>
+				</div>
+				<div class="field">
+					<label for="dest-url">Address</label>
+					@DestURLInput("", false, false, false)
+					<div id="dest-url-msg">
+						@DestURLMsg("", "discord")
+					</div>
+				</div>
+			</div>
+			<button class="secondary" type="submit" aria-label="Add destination" data-busy-lock>Add</button>
+		</form>
+	</li>
+}
+
+// DestFieldErrorFragment is the htmx 422 body of a destination create: only out-of-band elements (the offending inputs
+// echoing the value just submitted, and both message containers), so nothing lands in the alert region. Only the
+// first offending input carries data-focus.
+templ DestFieldErrorFragment(label, rawURL, kind, labelErr, urlErr string) {
+	if labelErr != "" {
+		@DestLabelInput(label, true, false, true, true)
+	}
+	if urlErr != "" {
+		@DestURLInput(rawURL, true, labelErr == "", true)
+	}
+	<div id="dest-label-msg" hx-swap-oob="innerHTML">
+		@DestLabelMsg(labelErr)
+	</div>
+	<div id="dest-url-msg" hx-swap-oob="innerHTML">
+		@DestURLMsg(urlErr, kind)
+	</div>
+}
+
+// DestStaleFragment is the 409 body of a rejected destination test: the message for #test-status and the out-of-band stale
+// rendering of that one row.
+templ DestStaleFragment(status string, d DestinationView) {
+	@TestStatusContent(status)
+	@DestRow(d, true, true)
+}
+
+// DestGoneFragment is the 404 body of a destination action: the message for #phone-alert, the out-of-band delete of the
+// row (only when the id is known to be a number) and the focus marker.
+templ DestGoneFragment(msg string, id int64, hasID bool) {
+	@PhoneAlertFragment(msg)
+	if hasID {
+		<li id={ destDomID(id, "") } hx-swap-oob="delete"></li>
+	}
+	@FocusHeadingMarker()
+}
+
+// PhoneBodyContent is the content of #phone-body: the ntfy row with its setup panel, the destination rows and the add
+// form.
+templ PhoneBodyContent(b PhoneBody) {
+	<ul class="items dests" aria-label="Notification destinations">
+		<li>
+			<div class="pinfo">
+				<strong>Phone (ntfy)</strong>
+				<div class="meta">
+					if b.SetUp {
+						Set up
+					} else {
+						Not set up yet
+					}
+				</div>
+			</div>
+			<div class="actions">
+				if b.SetUp {
+					<button class="secondary" type="button" aria-label="Send test to your phone" hx-post="/notify/ntfy/test" hx-swap="none" hx-sync="this:drop" hx-indicator="#test-status" data-alert="phone-alert" data-clear-status="test-status">Send test</button>
+					if b.Collapsed {
+						<button
+							class="secondary"
+							type="button"
+							id="ntfy-toggle"
+							aria-expanded="false"
+							hx-get="/notify"
+							hx-target="#phone-body"
+							hx-swap="innerHTML"
+							hx-sync="#phone-body:queue last"
+							data-alert="phone-alert"
+							if b.FocusToggle {
+								autofocus
+							}
+						>Show setup again</button>
+					} else {
+						<button
+							class="secondary"
+							type="button"
+							id="ntfy-toggle"
+							aria-expanded="true"
+							aria-controls="ntfy-setup"
+							hx-get="/notify?setup=hidden"
+							hx-target="#phone-body"
+							hx-swap="innerHTML"
+							hx-sync="#phone-body:queue last"
+							data-alert="phone-alert"
+							if b.FocusToggle {
+								autofocus
+							}
+						>Hide setup</button>
+					}
+				} else {
+					<button class="secondary" type="button" id="ntfy-setup-btn" hx-post="/notify/ntfy" hx-target="#phone-body" hx-swap="innerHTML" hx-sync="#phone-body:queue last" data-busy-lock data-alert="phone-alert">Set up phone</button>
+				}
+			</div>
+			if b.SetUp && !b.Collapsed {
+				<div class="ntfysetup" id="ntfy-setup" role="group" aria-labelledby="pw-h">
+					<h3 id="pw-h" tabindex="-1">Phone notifications are set up</h3>
+					<p>{ NtfySetupIntro }</p>
+					<p class="hint">{ NtfySetupPanelHint }</p>
+					<div class="row">
+						<a class="signout" href={ templ.URL(b.SetupURL) } target="_blank" rel="noopener noreferrer">Open the setup page</a>
+						<button class="secondary" type="button" id="ntfy-generate" hx-get="/notify/ntfy/reset-confirm" hx-target="#confirm-slot" hx-swap="innerHTML" hx-sync="#confirm-slot:replace" data-alert="phone-alert">Generate a new password</button>
+					</div>
+				</div>
+			}
+		</li>
+		for _, d := range b.Destinations {
+			@DestRow(d, b.FocusDest == d.ID, false)
+		}
+		@DestForm(b.FocusLabel)
+	</ul>
+	if b.FocusHeading {
+		@FocusHeadingMarker()
+	}
+}
+
+// NtfySecretPanel is the one-time password panel. It is written only into #secret-slot, by the POST that created it.
+templ NtfySecretPanel(s NtfySecret) {
+	<section class="secret" aria-labelledby="secret-h">
+		<h2 id="secret-h" tabindex="-1" autofocus>{ NtfySecretTitle }</h2>
+		<p>{ NtfySetupIntro }</p>
+		<p class="secretval">Password: <span>{ s.Password }</span></p>
+		<div class="row">
+			<a class="signout" href={ templ.URL(s.SetupURL) } target="_blank" rel="noopener noreferrer">Open the setup page</a>
+			<button class="secondary" type="button" data-copy={ s.Password } data-status="destinations-status">Copy password</button>
+			<button class="secondary" type="button" data-dismiss>Dismiss</button>
+		</div>
+		<p class="hint">{ NtfySecretShownOnceHint }</p>
+		<p class="hint">{ NtfySecretLostHint }</p>
+	</section>
+}
+
+// WebhookSecretPanel is the one-time signing-secret panel. It is written only into #secret-slot, by the create POST.
+templ WebhookSecretPanel(s WebhookSecret) {
+	<section class="secret" aria-labelledby="secret-h">
+		<h2 id="secret-h" tabindex="-1" autofocus>Signing secret for { s.Label }</h2>
+		<p>{ WebhookSecretIntro }</p>
+		<p class="secretval">Signing secret: <span>{ s.Secret }</span></p>
+		<div class="row">
+			<button class="secondary" type="button" data-copy={ s.Secret } data-status="destinations-status">Copy signing secret</button>
+			<button class="secondary" type="button" data-dismiss>Dismiss</button>
+		</div>
+		<p class="hint">{ WebhookSecretOnceHint }</p>
+		<p class="hint">{ WebhookSecretLostHint }</p>
+	</section>
+}
+
+// SecretSlotOOB puts a one-time secret panel (ntfy password or webhook signing secret) into #secret-slot.
+templ SecretSlotOOB(panel templ.Component) {
+	<div id="secret-slot" hx-swap-oob="innerHTML">
+		@panel
+	</div>
+}
+
+// ConfirmSlotClearOOB empties #confirm-slot.
+templ ConfirmSlotClearOOB() {
+	<div id="confirm-slot" hx-swap-oob="innerHTML"></div>
+}
+
+// PhoneAlertOOB writes one message into #phone-alert out of band.
+templ PhoneAlertOOB(msg string) {
+	<div id="phone-alert" role="alert" hx-swap-oob="innerHTML">
+		@PhoneAlertFragment(msg)
+	</div>
+}
+
+// PhoneMutated is the success response of a phone POST: the new #phone-body plus the out-of-band password panel (when
+// one was issued) and, for a reset, the emptied confirm slot.
+templ PhoneMutated(b PhoneBody, secret templ.Component, clearConfirm bool, status string) {
+	@PhoneBodyContent(b)
+	if secret != nil {
+		@SecretSlotOOB(secret)
+	}
+	if clearConfirm {
+		@ConfirmSlotClearOOB()
+	}
+	if status != "" {
+		@DestinationsStatusOOB(status)
+	}
+}
+
+// PhoneReadFailed is the answer when the phone-state read failed after a completed mutation: sent with HX-Reswap none,
+// so only these out-of-band parts apply and the one-time password still arrives.
+templ PhoneReadFailed(secret templ.Component, clearConfirm bool) {
+	if secret != nil {
+		@SecretSlotOOB(secret)
+	}
+	if clearConfirm {
+		@ConfirmSlotClearOOB()
+	}
+	@PhoneAlertOOB(PhoneRefreshFailedText)
+}
+
+// NtfyResetConfirm is the confirm fragment for Generate a new password, rendered into #confirm-slot.
+templ NtfyResetConfirm() {
+	<div class="alert confirm" role="group" aria-labelledby="confirm-q" data-opener="ntfy-generate">
+		<p id="confirm-q"><strong>{ NtfyResetQuestion }</strong></p>
+		<p>{ NtfyResetNote }</p>
+		<div class="row">
+			<button class="danger" type="button" hx-post="/notify/ntfy/reset" hx-target="#phone-body" hx-swap="innerHTML" hx-sync="#phone-body:queue last" data-busy-lock data-alert="phone-alert">Yes, generate</button>
+			<button class="secondary" type="button" data-cancel autofocus>Cancel</button>
+		</div>
+	</div>
+}
