@@ -1,0 +1,166 @@
+package views
+
+// Copy shared by the handlers and the tests.
+const (
+	NoteFieldErrorText = "Write something first (up to 200 characters)."
+	NoteHintText       = "Up to 200 characters."
+)
+
+// NoteView is one note row as the page shows it: the time is already formatted in the schedule zone.
+type NoteView struct {
+	Text     string
+	By       string
+	Datetime string // RFC3339 UTC, for <time datetime>
+	Label    string // e.g. "Jan 2, 2006, 3:04 PM MST"
+}
+
+// NotesSection is everything the notes section renders: the list (or its load error) and the add form's state.
+type NotesSection struct {
+	Notes      []NoteView
+	ListError  bool
+	Value      string // the text kept in #newnote after a refused add
+	FieldError bool   // the text was refused: the error shows in #newnote-msg and the input is marked invalid
+	Autofocus  bool   // the input carries autofocus (a refused no-JS add)
+	AddAlert   string // a non-field failure message for #add-alert (a no-JS 500)
+}
+
+// Page is the whole page.
+type Page struct {
+	Title string
+	Email string
+	Notes NotesSection
+	Task  TaskSection
+	Phone PhoneSection
+}
+
+// Notes renders the notes section: the add form, its status and alert regions and the list region.
+templ Notes(n NotesSection) {
+	<section aria-labelledby="notes-h">
+		<h2 id="notes-h">Notes</h2>
+		<form method="post" action="/notes" hx-post="/notes" hx-target="#notes-region" hx-swap="innerHTML" hx-sync="#notes-region:queue last" hx-indicator="#add-status" data-alert="add-alert" novalidate>
+			<label for="newnote">New note</label>
+			@NoteInput(n.Value, n.FieldError, n.Autofocus, false, false)
+			<button class="primary" type="submit" data-busy-lock>Add</button>
+			<div id="newnote-msg">
+				@NoteMessage(n.FieldError)
+			</div>
+		</form>
+		<p class="status" id="add-status" role="status" aria-live="polite">
+			@AddStatusContent("")
+		</p>
+		<div id="add-alert" role="alert">
+			if n.AddAlert != "" {
+				@AddAlertFragment(n.AddAlert)
+			}
+		</div>
+		<div id="notes-region">
+			@NotesRegion(n.Notes, n.ListError)
+		</div>
+	</section>
+}
+
+// AddAlertFragment is the content of #add-alert: one failure message.
+templ AddAlertFragment(msg string) {
+	<div class="alert"><p>{ msg }</p></div>
+}
+
+// NoteInput is the note text input. oob renders it as an out-of-band replacement of the one on the page; dataFocus asks
+// app.js to focus it after the swap.
+templ NoteInput(value string, invalid, autofocus, dataFocus, oob bool) {
+	<input
+		id="newnote"
+		name="text"
+		type="text"
+		maxlength="200"
+		autocomplete="off"
+		aria-describedby="newnote-msg"
+		value={ value }
+		if invalid {
+			aria-invalid="true"
+		}
+		if autofocus {
+			autofocus
+		}
+		if dataFocus {
+			data-focus
+		}
+		if oob {
+			hx-swap-oob="true"
+		}
+	/>
+}
+
+// NoteMessage is the content of #newnote-msg: exactly one paragraph, the hint or the error.
+templ NoteMessage(invalid bool) {
+	if invalid {
+		<p class="fielderr" id="newnote-err">{ NoteFieldErrorText }</p>
+	} else {
+		<p class="hint" id="newnote-hint">{ NoteHintText }</p>
+	}
+}
+
+// AddStatusContent is the content of #add-status: the hidden "Adding…" indicator (kept on every write, so the next
+// request can show it) followed by the message.
+templ AddStatusContent(text string) {
+	<span class="htmx-indicator" id="add-indicator">Adding…</span>
+	{ text }
+}
+
+// AddStatusOOB updates #add-status out of band.
+templ AddStatusOOB(text string) {
+	<p id="add-status" hx-swap-oob="innerHTML">
+		@AddStatusContent(text)
+	</p>
+}
+
+// NotesRegion is the content of #notes-region: the list, the empty-state copy or the list-load error.
+templ NotesRegion(notes []NoteView, listError bool) {
+	if listError {
+		<div class="alert" role="alert">
+			<p><strong>Couldn't load your notes.</strong> Something went wrong on our side. Try again in a minute.</p>
+			<button class="secondary" type="button" hx-get="/notes" hx-target="#notes-region" hx-swap="innerHTML" hx-sync="#notes-region:queue last" data-alert="add-alert">Try again</button>
+		</div>
+	} else if len(notes) == 0 {
+		<p class="empty">No notes yet. Add your first one above.</p>
+	} else {
+		<ul class="items" aria-label="Notes">
+			for _, n := range notes {
+				<li>
+					<div class="itemtext">{ n.Text }</div>
+					<div class="meta">{ n.By } · <time datetime={ n.Datetime }>{ n.Label }</time></div>
+				</li>
+			}
+		</ul>
+	}
+}
+
+// NoteAdded is the htmx success response of POST /notes: the new list plus the out-of-band input reset (empty,
+// autofocus), hint and status.
+templ NoteAdded(notes []NoteView, listError bool, status string) {
+	@NotesRegion(notes, listError)
+	@NoteInput("", false, true, false, true)
+	<div id="newnote-msg" hx-swap-oob="innerHTML">
+		@NoteMessage(false)
+	</div>
+	@AddStatusOOB(status)
+}
+
+// NotesRefreshed is the response of GET /notes: the list plus the out-of-band status, written to #task-status when the
+// refresh came from the task section's Refresh notes button and to #add-status otherwise.
+templ NotesRefreshed(notes []NoteView, listError bool, status string, task bool) {
+	@NotesRegion(notes, listError)
+	if task {
+		@TaskStatusOOB(status)
+	} else {
+		@AddStatusOOB(status)
+	}
+}
+
+// NoteFieldErrorFragment is the htmx 422 body of POST /notes: only out-of-band elements (the input marked invalid with
+// the submitted value, and the message), so nothing lands in the alert region and the error is announced once.
+templ NoteFieldErrorFragment(value string) {
+	@NoteInput(value, true, false, true, true)
+	<div id="newnote-msg" hx-swap-oob="innerHTML">
+		@NoteMessage(true)
+	</div>
+}

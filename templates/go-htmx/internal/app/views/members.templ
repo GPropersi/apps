@@ -1,0 +1,9 @@
+package views
+
+// MemberOptions is the body of GET /members: one <option> per matching member email, for an app's picker to use as a
+// datalist or select. templ escapes each value.
+templ MemberOptions(emails []string) {
+	for _, e := range emails {
+		<option value={ e }></option>
+	}
+}

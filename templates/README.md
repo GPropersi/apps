@@ -2,22 +2,26 @@
 
 Starting points for scaffolding new apps. `go-react/` is the default: a Go server (chi, pgx + sqlc, goose) embedding a
 Vite + React page, with the Cloudflare Access identity, jobs, Postgres and Redis helpers in `internal/platform/`.
+`go-htmx/` is the same Go server with pages built on the server (templ) and htmx swapping HTML fragments, so there is no
+node build. Pick `go-react` when the page needs rich client state; pick `go-htmx` for forms and lists. Both ship the
+same starter page (notes, a background task, phone notifications) and share the data layer, jobs, Access check and notifs
+helpers byte for byte.
 
 ## Scaffolding an app
 
 ```
-make app-new NAME=<name> PURPOSE="<one line>" [TEMPLATE=go-react] [OWNER=gpropersi]
+make app-new NAME=<name> PURPOSE="<one line>" [TEMPLATE=go-react|go-htmx] [OWNER=gpropersi]
 ```
 
 `platform/scaffold/app-new.sh` is offline (no network, ssh or `platform new-db` call; CI's first deploy creates the
 database). It validates the name with the registry validator (name rule, `reserved-names.txt`, Postgres identifier rule),
 refuses an existing `apps/<name>/` or a name already declared by another `app.yaml`, copies the template into a temp
-directory under `apps/`, replaces the placeholder app name `tmplgoreact`, writes `owner` and `purpose` into `app.yaml`,
+directory under `apps/`, replaces the template's placeholder app name (`tmplgoreact` or `tmplgohtmx`), writes `owner` and `purpose` into `app.yaml`,
 and runs `validate-app-yaml.sh`, `check-apps.sh` and `check-template-copies.sh` against a throwaway scratch git work tree
 (those lints read tracked files only). Only if all pass does it rename the directory into `apps/<name>/`; any failure
 leaves `apps/` exactly as it was. `git add` the new directory before `make lint`, which reads tracked files.
 
-The placeholder is `tmplgoreact`. It appears in `app.yaml`, the Go module path, `package.json`, `web/index.html` (title),
+The go-react placeholder is `tmplgoreact` (go-htmx: `tmplgohtmx`, never in a `.templ` file). It appears in `app.yaml`, the Go module path, `package.json`, `web/index.html` (title),
 `web/src/appName.ts` and the Go import paths. In Go files the package identifier becomes `app_<name>` (hyphens as
 underscores), so a name such as `go` or `map` never collides with a Go keyword. The string must not appear anywhere else
 in a template: `app-new` refuses a scaffold that still carries it, and `internal/platform/` must never name it.
@@ -101,18 +105,76 @@ zoneinfo) to decide "today" for a daily job.
 
 ## Updating the shared helpers
 
-`templates/go-react/internal/platform/` is copied byte-for-byte into every go-react app (an app's Docker build context
-is `apps/<name>/` only, so it cannot import from `templates/`). `platform/lint/check-template-copies.sh` (run by
-`make lint`) fails when any app's copy differs from the template's, listing the differing files. To change a helper:
-edit the template, then in every go-react app run `rm -r apps/<name>/internal/platform && cp -R
-templates/go-react/internal/platform apps/<name>/internal/platform`. `check-go.sh` also requires each template and app
+`templates/go-react/internal/platform/` is the single source. It is copied byte-for-byte into every go-react and go-htmx
+app and into `templates/go-htmx/internal/platform/` (an app's Docker build context is `apps/<name>/` only, so it cannot
+import from `templates/`). `platform/lint/check-template-copies.sh` (run by `make lint`) fails when any such copy
+differs from go-react's, listing the differing files. To change a helper: edit the go-react template, then in every
+go-react and go-htmx app (and `templates/go-htmx`) run `rm -r <dir>/internal/platform && cp -R
+templates/go-react/internal/platform <dir>/internal/platform`. `check-go.sh` also requires each template and app
 Dockerfile's `golang` builder (tag and digest) to equal `platform/jobs/Dockerfile`'s.
 
-The go-react template supports `access` absent or `family` only (it validates one shared Access audience);
-`check-apps.sh` refuses `access: public` and `access: restricted` for a `template: go-react` app.
+The go-react and go-htmx templates support `access` absent or `family` only (they validate one shared Access audience);
+`check-apps.sh` refuses `access: public` and `access: restricted` for a `template: go-react` or `template: go-htmx` app.
 
 `make app-sqlc APP=<name>` (or `TEMPLATE=<name>`) regenerates an app's or template's sqlc Go code with the pinned
 generator image.
+
+## go-htmx template
+
+The Go server renders every page and fragment with [templ](https://templ.guide) and htmx swaps the fragments, so the
+build has no node stage. The data layer, jobs, Access check, notifs helpers and startup files are copies of go-react's.
+
+Layout: `internal/app/` (handlers: `notes.go`, `tasks.go`, `members.go`, `notify*.go`; `guard.go`, the form guard;
+`fragment_error.go`; `server.go`, routes and headers), `internal/app/views/*.templ` (pages and fragments; the generated
+`*_templ.go` next to them is committed) and `internal/app/static/` (`app.css`, `app.js`, the vendored `htmx.min.js`,
+`VERSIONS`). Files a new app rewrites, besides go-react's list above (migrations, queries, `jobs.go`, fakes,
+`test_image.sh`): the handlers and the `views/*.templ` files, `static/app.css`, `static/favicon.svg` and the page title,
+which comes from `display_name` in `app.yaml`. The app name never appears literally in a `.templ` file, and views import
+no module packages: handlers pass view-model structs and pre-formatted strings.
+
+Routes (all behind the Access check except `/healthz`; an unknown path is a 404 `text/plain`, a wrong method a 405 with
+`Allow`; `/notify*` exists only with `notifs: true`):
+
+| Route | Purpose |
+|---|---|
+| `GET /healthz` | liveness, no sign-in |
+| `GET /static/{file}` | embedded files, `no-cache` with a strong `ETag` |
+| `GET /` | full page; `?queued=1` shows the queued task message without JavaScript |
+| `GET /notes[?status=task]`, `POST /notes` | notes list fragment; add a note (htmx: fragment, no JS: 303 to `/`) |
+| `POST /tasks` | queue the background task (htmx: fragment, no JS: 303 to `/?queued=1`) |
+| `GET /members?q=` | member search `<option>` fragment (same limits as go-react) |
+| `GET /notify[?setup=hidden]`, `POST /notify/ntfy`, `/notify/ntfy/reset`, `/notify/ntfy/test`, `GET /notify/ntfy/reset-confirm` | phone setup, one-time password, test send |
+| `POST /notify/destinations`, `/notify/destinations/{id}/check`, `/test`, `/remove`, `GET .../remove-confirm` | destinations |
+
+The form guard (`guard.go`) wraps every form POST (never `/_jobs/*`): the `Origin`, when present, must be this site's own;
+`Sec-Fetch-Site` must be `same-origin` (or absent with a passing `Origin`); the body must be
+`application/x-www-form-urlencoded` (415 otherwise); the body is capped at 4 KiB (413). A refusal is a short
+`text/plain` reply without `X-App-Fragment` and never reaches a handler or the database.
+
+CSP: `default-src 'self'; base-uri 'none'; object-src 'none'; frame-ancestors 'none'; form-action 'self'`, so there is no
+inline script or style and no `hx-on` (htmx `allowEval` is off, its inline indicator style is disabled). htmx is vendored
+at `internal/app/static/htmx.min.js` (no CDN); to bump it, replace the file with the release's minified build and update
+the version and sha256 in `static/VERSIONS` in the same change. The same-origin `static/app.js` covers what htmx does
+not: network errors, an expired session, refused or unexpected replies, copy buttons, focus and the locked-page state.
+
+Error and no-JS contract in short: only fragments the server wrote carry `X-App-Fragment: 1`. 422/409/429/404/500
+fragments are swapped, with `HX-Retarget` into the section's persistent alert region (field errors arrive by
+out-of-band swaps on the input and its message container); 401/403/413/415 and any 502 or above are non-swapping errors
+that `app.js` reports; any other reply without the header has its swap cancelled and gets a generic message. The notes
+and task forms work without JavaScript (303 redirects and full-page errors); the phone section needs JavaScript.
+
+`make app-templ TEMPLATE=go-htmx` (or `APP=<name>`, exactly one) regenerates `*_templ.go` with the generator pinned in
+`go.mod` (`go tool templ` under the forced `GOTOOLCHAIN`; needs no docker). `templates/go-htmx/test_templ.sh` is the drift
+test: it regenerates in a temp copy and fails when a committed `*_templ.go` differs, is orphaned or is missing, and
+rejects `templ.Raw`, the placeholder literal and module imports in `.templ` files. The templ pin is `v0.3.1020`, not the
+newest release: newer templ versions need Go 1.26.0 or later, which would break the repo's `toolchain` line rule (the
+`go` line stays `1.26`). Bump templ together with `GO_VERSION` and the `toolchain` line.
+
+Manual live acceptance (once per template change, with `notifs: true` and a real browser): add a note and see the status
+announced; run the task and refresh notes; set up the phone and see the one-time password panel survive other actions
+until dismissed; add, check, test and remove a destination; submit an empty note and a bad destination and see the field
+errors with the typed text kept; stop the server mid-request and see the network error message; repeat with JavaScript
+off for the notes and task forms.
 
 ## Tests and CI
 

@@ -260,10 +260,10 @@ run_cmd "${ENVU[@]}" env TEST_JOBS=8 make -s -C "$scratch" test-app APP=foo
 expect_rc "make test-app passes with TEST_JOBS=8" 0
 expect_out_lacks "test-app with TEST_JOBS=8 did not run foo-bar's test" "foo-bar"
 
-# No live-host target may be offered in a worktree except the three exempt ones (so branch installers can run before merge): the allowed list in CLAUDE.md is help, lint, test, test-changed, test-app, embed, app-ls, app-new, app-sqlc, host-app-ls, host-deploy-user, host-jobs.
+# No live-host target may be offered in a worktree except the three exempt ones (so branch installers can run before merge): the allowed list in CLAUDE.md is help, lint, test, test-changed, test-app, embed, app-ls, app-new, app-sqlc, app-templ, host-app-ls, host-deploy-user, host-jobs.
 exempt="host-app-ls host-deploy-user host-jobs"
 allowed=$(grep -E '^- \*\*Worktree allowed targets:\*\*' "$root/CLAUDE.md" || true)
-for want in help lint test test-changed test-app embed app-ls app-new app-sqlc $exempt; do
+for want in help lint test test-changed test-app embed app-ls app-new app-sqlc app-templ $exempt; do
   case "$allowed" in
     *"$want"*) _pass ;;
     *) _fail "allowed targets line lists $want" "line missing or renamed" ;;
@@ -304,5 +304,22 @@ case "$(missing_rows "$mutant")" in
   *host-ingress*) _pass ;;
   *) _fail "a prose mention does not count as a Commands row" "host-ingress was accepted" ;;
 esac
+
+# Every `make <target>` that templates/README.md names (in backticks, in a code block line, or as a line start) must
+# exist in `make help`, so the docs never name a target that was renamed or never added.
+help_targets=$(make -s -C "$root" help | awk '{print $1}')
+undocumented_targets() { # markdown-file: prints each named make target missing from `make help`
+  local file="$1" t
+  while IFS= read -r t; do
+    printf '%s\n' "$help_targets" | grep -qxF -- "$t" || printf '%s\n' "$t"
+  done < <(grep -oE '(^|`)make [a-z][a-z0-9_-]*' "$file" | sed -E 's/^`?make //' | sort -u)
+}
+expect_eq "every make target named in templates/README.md is in make help" "$(undocumented_targets "$root/templates/README.md")" ""
+printf 'Run `make no-such-target` now.\n' > "$mutant"
+expect_eq "a fake make target in a README is reported" "$(undocumented_targets "$mutant")" "no-such-target"
+printf 'make no-such-target NAME=x\n' > "$mutant"
+expect_eq "a fake make target at a line start is reported" "$(undocumented_targets "$mutant")" "no-such-target"
+printf 'Run `make app-templ` and `make lint`.\n' > "$mutant"
+expect_eq "real make targets are not reported" "$(undocumented_targets "$mutant")" ""
 
 t_finish

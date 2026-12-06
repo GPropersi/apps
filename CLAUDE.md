@@ -70,10 +70,11 @@ Design and phases live in the stronghold: `~/code/plans/stronghold/open/app-host
   | Regenerate embedded installer payloads | `make embed` |
   | List registered apps with display name and hub `app_id` (registry only, offline) | `make app-ls` |
   | Find the app behind an id, ntfy topic, name, old name, display name, hostname, container or database name, offline (exit 0 one match, 1 none, 2 ambiguous) | `make app-which Q=<text>` |
-  | Scaffold a new app from a template, offline: no network, ssh or `platform new-db`; refusals leave `apps/` unchanged | `make app-new NAME=<name> PURPOSE="<one line>" [TEMPLATE=go-react] [OWNER=gpropersi] [DISPLAY_NAME="<text>"]` (also generates the permanent `notifs_id`) |
+  | Scaffold a new app from a template, offline: no network, ssh or `platform new-db`; refusals leave `apps/` unchanged | `make app-new NAME=<name> PURPOSE="<one line>" [TEMPLATE=go-react\|go-htmx] [OWNER=gpropersi] [DISPLAY_NAME="<text>"]` (also generates the permanent `notifs_id`) |
   | Change only an app's public hostname, offline: no network, ssh or host call; refusals leave `apps/` unchanged; prints the post-merge notes | `make app-rehost APP=<name> HOSTNAME=<label>` |
   | Rename an app in the repo (folder, name, code and web names; old name goes to `previous_names`; `notifs_id` kept) and print the ordered live-server checklist, offline: no network, ssh, docker or host call; refusals leave `apps/` unchanged | `make app-rename OLD=<name> NEW=<name> [HOSTNAME=<label>] [DISPLAY_NAME="<text>"]` |
   | Regenerate sqlc Go code with the pinned generator image (`TEMPLATE=<name>` or `APP=<name>`, exactly one; needs docker) | `make app-sqlc TEMPLATE=go-react` |
+  | Regenerate templ Go code (`*_templ.go`) with the generator pinned in `go.mod` (`TEMPLATE=<name>` or `APP=<name>`, exactly one; runs `go tool templ` under the forced Go toolchain, no docker) | `make app-templ TEMPLATE=go-htmx` |
   | Live host: registered apps plus live state; needs the passwordless sudo the other `host-*` targets use (you run it; `HOST` required) | `make host-app-ls HOST=<alias>` |
   | Live host: deploy identity installer (you run it; also runnable from a worktree to install branch code before merge; `HOST` required) | `make host-deploy-user HOST=<alias> ARGS="install --pubkey-file PATH"` |
   | Live host: claude identity installer (you run it; `HOST` required) | `make host-claude-access HOST=<alias> ARGS="install --pubkey-file PATH"` |
@@ -92,7 +93,7 @@ Design and phases live in the stronghold: `~/code/plans/stronghold/open/app-host
 - **Issue labels:** n/a
 - **PR reviewer:** `GPropersi`
 - **Worktree policy:** `build-only`
-- **Worktree allowed targets:** `help, lint, test, test-changed, test-app, embed, app-ls, app-which, app-new, app-rehost, app-rename, app-sqlc, host-app-ls, host-deploy-user, host-jobs`
+- **Worktree allowed targets:** `help, lint, test, test-changed, test-app, embed, app-ls, app-which, app-new, app-rehost, app-rename, app-sqlc, app-templ, host-app-ls, host-deploy-user, host-jobs`
 - **Worktree link:** `n/a`
 - **Worktree setup:** `n/a`
 - **Worktree teardown:** `n/a`

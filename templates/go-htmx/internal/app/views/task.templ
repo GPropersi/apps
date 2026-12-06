@@ -1,0 +1,75 @@
+package views
+
+// Copy shared by the handlers and the tests.
+const (
+	TaskQueuedText    = "Queued. It will show up in your notes in a few seconds."
+	TaskQueueFullText = "Too many background tasks are waiting. Try again in a few minutes."
+	TaskFailedText    = "Something went wrong on our side. Try again in a minute."
+)
+
+// TaskSection is what the background-task section renders: the no-JS queued state (`GET /?queued=1`) and a no-JS
+// failure message for #task-alert.
+type TaskSection struct {
+	Queued bool   // render the queued status and a Refresh notes link
+	Status string // the queued status text (already carrying its alternating suffix); used only when Queued
+	Alert  string // a non-empty failure message for #task-alert
+}
+
+// Task renders the background-task section: the Run form, its result slot, status and alert regions.
+templ Task(t TaskSection) {
+	<section aria-labelledby="task-h">
+		<h2 id="task-h">Background task</h2>
+		<p class="desc">Adds a note from a background task, to show background work running.</p>
+		<form class="row" method="post" action="/tasks" hx-post="/tasks" hx-target="#task-result" hx-swap="innerHTML" hx-sync="this:drop" hx-indicator="#task-status" data-alert="task-alert">
+			<button class="primary" type="submit">Run background task</button>
+		</form>
+		<div id="task-result">
+			if t.Queued {
+				<a class="secondary" href="/">Refresh notes</a>
+			}
+		</div>
+		<p class="status" id="task-status" role="status" aria-live="polite">
+			if t.Queued {
+				@TaskStatusContent(t.Status)
+			} else {
+				@TaskStatusContent("")
+			}
+		</p>
+		<div id="task-alert" role="alert">
+			if t.Alert != "" {
+				@TaskAlertFragment(t.Alert)
+			}
+		</div>
+	</section>
+}
+
+// TaskAlertFragment is the content of #task-alert: one failure message.
+templ TaskAlertFragment(msg string) {
+	<div class="alert"><p>{ msg }</p></div>
+}
+
+// TaskStatusContent is the content of #task-status: the hidden "Queuing…" indicator (kept on every write) followed by
+// the message.
+templ TaskStatusContent(text string) {
+	<span class="htmx-indicator" id="task-indicator">Queuing…</span>
+	{ text }
+}
+
+// TaskStatusOOB updates #task-status out of band.
+templ TaskStatusOOB(text string) {
+	<p id="task-status" hx-swap-oob="innerHTML">
+		@TaskStatusContent(text)
+	</p>
+}
+
+// RefreshNotesButton is the Refresh notes button shown after a task was queued; it re-reads the list and reports on
+// #task-status beside itself.
+templ RefreshNotesButton() {
+	<button class="secondary" type="button" hx-get="/notes?status=task" hx-target="#notes-region" hx-swap="innerHTML" hx-sync="#notes-region:queue last" data-alert="task-alert">Refresh notes</button>
+}
+
+// TaskQueued is the htmx success response of POST /tasks: the Refresh notes button and the out-of-band status.
+templ TaskQueued(status string) {
+	@RefreshNotesButton()
+	@TaskStatusOOB(status)
+}

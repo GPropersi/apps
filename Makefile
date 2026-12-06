@@ -1,5 +1,5 @@
 .DEFAULT_GOAL := help
-.PHONY: help lint test test-changed test-app embed app-ls app-which app-sqlc app-new app-rehost app-rename host-app-ls host-deploy-user host-claude-access host-verify-egress host-ingress host-access-env host-access-user host-data host-jobs host-status host-backup host-restore host-app-rm host-verify-ingress
+.PHONY: help lint test test-changed test-app embed app-ls app-which app-sqlc app-templ app-new app-rehost app-rename host-app-ls host-deploy-user host-claude-access host-verify-egress host-ingress host-access-env host-access-user host-data host-jobs host-status host-backup host-restore host-app-rm host-verify-ingress
 
 # Live-host targets (host-*) stream a script to the app host over SSH. HOST (an ssh alias) is required, with no
 # default alias; ARGS is passed to the script. They are for you to run, never inside a worktree.
@@ -21,7 +21,7 @@ export BASE
 help: ## Show this help
 	@awk 'BEGIN {FS = ":.*## "} /^[a-zA-Z_-]+:.*## / {printf "  %-18s %s\n", $$1, $$2}' $(MAKEFILE_LIST)
 
-lint: ## Public-repo hygiene, embedded-payload drift check, app.yaml registry validation, per-app contract (tests, pinned Dockerfile, numeric USER, go-react access scope), go-react helper copies identical to the template, Go pin + builder digest + gofmt + vet, shellcheck (pinned version) on tracked *.sh
+lint: ## Public-repo hygiene, embedded-payload drift check, app.yaml registry validation, per-app contract (tests, pinned Dockerfile, numeric USER, go-react and go-htmx access scope), go-react and go-htmx helper copies identical to the go-react template, Go pin + builder digest + gofmt + vet, shellcheck (pinned version) on tracked *.sh
 	@platform/lint/check-public-hygiene.sh
 	@platform/lint/embed-payloads.sh --check
 	@platform/registry/validate-tracked.sh
@@ -110,18 +110,16 @@ app-which: ## Find the app behind an id, topic, name, old name, hostname, contai
 	@platform/registry/app-which.sh -- "$$Q"
 
 app-sqlc: ## Regenerate the sqlc Go code with the pinned generator image (TEMPLATE=<name> for templates/<name>, or APP=<name> for apps/<name>; exactly one)
-	@bad() { echo 'usage: make app-sqlc TEMPLATE=<name> | APP=<name> (lowercase letters, digits, hyphens; 2-31 characters, starting with a letter; exactly one)' >&2; exit 2; }; \
-	if [ -n "$$TEMPLATE" ] && [ -n "$$APP" ]; then bad; fi; \
-	if [ -n "$$TEMPLATE" ]; then name="$$TEMPLATE"; base=templates; else name="$$APP"; base=apps; fi; \
-	case "$$name" in [a-z]*) ;; *) bad ;; esac; \
-	case "$$name" in *[!a-z0-9-]*) bad ;; esac; \
-	[ "$${#name}" -ge 2 ] && [ "$${#name}" -le 31 ] || bad; \
-	[ -f "$$base/$$name/sqlc.yaml" ] || { echo "app-sqlc: no $$base/$$name/sqlc.yaml found" >&2; exit 1; }; \
-	docker run --rm --user "$$(id -u):$$(id -g)" --network none -v "$$PWD/$$base/$$name:/src" -w /src $(SQLC_IMAGE) generate
+	@dir="$$(platform/scaffold/app-target-dir.sh app-sqlc sqlc.yaml)" || exit $$?; \
+	docker run --rm --user "$$(id -u):$$(id -g)" --network none -v "$$PWD/$$dir:/src" -w /src $(SQLC_IMAGE) generate
 
-app-new: ## Scaffold apps/<name>/ from a template, offline (NAME=<name> PURPOSE="<one line>" [TEMPLATE=go-react] [OWNER=gpropersi] [DISPLAY_NAME="<text>"]); refusals leave apps/ unchanged
+app-templ: ## Regenerate the go-htmx templ Go code (*_templ.go) with the pinned generator from go.mod (TEMPLATE=<name> for templates/<name>, or APP=<name> for apps/<name>; exactly one)
+	@dir="$$(platform/scaffold/app-target-dir.sh app-templ go.mod)" || exit $$?; \
+	cd "$$dir" &&GOTOOLCHAIN="go$$(tr -d '[:space:]' < ../../platform/jobs/GO_VERSION)" go tool templ generate
+
+app-new: ## Scaffold apps/<name>/ from a template, offline (NAME=<name> PURPOSE="<one line>" [TEMPLATE=go-react|go-htmx] [OWNER=gpropersi] [DISPLAY_NAME="<text>"]); refusals leave apps/ unchanged
 	@# Only values given on the make command line count: an ambient NAME, OWNER, PURPOSE, TEMPLATE or DISPLAY_NAME in the shell environment is ignored (fail closed).
-	@[ "$(origin NAME)" = "command line" ] && [ "$(origin PURPOSE)" = "command line" ] && [ -n "$$NAME" ] && [ -n "$$PURPOSE" ] || { echo 'usage: make app-new NAME=<name> PURPOSE="<one line>" [TEMPLATE=go-react] [OWNER=gpropersi] [DISPLAY_NAME="<text>"]' >&2; exit 2; }
+	@[ "$(origin NAME)" = "command line" ] && [ "$(origin PURPOSE)" = "command line" ] && [ -n "$$NAME" ] && [ -n "$$PURPOSE" ] || { echo 'usage: make app-new NAME=<name> PURPOSE="<one line>" [TEMPLATE=go-react|go-htmx] [OWNER=gpropersi] [DISPLAY_NAME="<text>"]' >&2; exit 2; }
 	@tpl=go-react; owner=gpropersi; display=""; \
 	if [ "$(origin TEMPLATE)" = "command line" ]; then tpl="$$TEMPLATE"; fi; \
 	if [ "$(origin OWNER)" = "command line" ]; then owner="$$OWNER"; fi; \
