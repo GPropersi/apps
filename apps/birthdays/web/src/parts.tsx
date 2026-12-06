@@ -1,4 +1,4 @@
-import { useEffect, useRef } from "react";
+import { Fragment, useEffect, useRef } from "react";
 import type { KeyboardEvent, MouseEvent } from "react";
 import type { Kind } from "./api";
 import { initials, tintIndex } from "./colors";
@@ -18,6 +18,22 @@ export function Avatar({ name, big }: { name: string; big?: boolean }) {
     <span className={`avatar tint${tintIndex(name)}${big ? " big" : ""}`} aria-hidden="true">
       {initials(name)}
     </span>
+  );
+}
+
+// A " · "-separated line rendered one no-wrap span per phrase (the separator stays on the phrase before it), so a narrow
+// screen wraps only between phrases. The text content is unchanged.
+export function Phrases({ text }: { text: string }) {
+  const parts = text.split(" · ");
+  return (
+    <>
+      {parts.map((p, i) => (
+        <Fragment key={i}>
+          <span className="nw">{i < parts.length - 1 ? `${p} ·` : p}</span>
+          {i < parts.length - 1 ? " " : ""}
+        </Fragment>
+      ))}
+    </>
   );
 }
 
@@ -55,9 +71,47 @@ export function Chevron() {
 // A birthday row: tinted avatar, the name as a real link (its ::after stretches over the whole row), meta line, bell and
 // days-until chip. `origin` records which tab the detail was opened from. A passed one-off shows "passed" and no bell;
 // a yearly date on a past calendar day (days < 0 but not passed) shows no chip; every other row shows the usual chip.
-export function BirthdayRow({ d, origin, open }: { d: Dated; origin: Origin; open: OpenDetail }) {
+export function BirthdayRow({
+  d,
+  origin,
+  open,
+  select,
+}: {
+  d: Dated;
+  origin: Origin;
+  open: OpenDetail;
+  select?: { selected: boolean; onToggle: () => void };
+}) {
   const from = fromText(d.b);
   const passed = isPassed(d);
+  if (select !== undefined) {
+    const id = d.b.id;
+    return (
+      <li className={select.selected ? "selectable on" : "selectable"}>
+        <label className="selrow">
+          <span className="rowcheck">
+            <input
+              type="checkbox"
+              checked={select.selected}
+              onChange={select.onToggle}
+              aria-labelledby={`sel-name-${id}`}
+              aria-describedby={`sel-meta-${id}`}
+            />
+          </span>
+          <span className="pinfo">
+            <span className="name" id={`sel-name-${id}`}>
+              {d.b.name}
+            </span>
+            <span className="meta" id={`sel-meta-${id}`}>
+              <KindBadge kind={d.b.kind} /> <Phrases text={metaText(d)} />
+            </span>
+            {from !== null && <span className="meta">{from}</span>}
+          </span>
+          {passed ? <span className="chip">passed</span> : d.days >= 0 && <Chip days={d.days} />}
+        </label>
+      </li>
+    );
+  }
   return (
     <li>
       <Avatar name={d.b.name} />
@@ -66,7 +120,7 @@ export function BirthdayRow({ d, origin, open }: { d: Dated; origin: Origin; ope
           {d.b.name}
         </a>
         <div className="meta">
-          <KindBadge kind={d.b.kind} /> {metaText(d)}
+          <KindBadge kind={d.b.kind} /> <Phrases text={metaText(d)} />
         </div>
         {from !== null && <div className="meta">{from}</div>}
       </div>

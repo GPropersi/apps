@@ -3,9 +3,9 @@ import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { App } from "./App";
 import type { Birthday, Settings } from "./api";
-import { groupByLetter, groupByMonth, letterOf } from "./BirthdaysTab";
+import { groupByLetter, groupByMonth, letterOf, shownIds } from "./BirthdaysTab";
 import { draftTag } from "./draft";
-import { withDates } from "./format";
+import { sortUpcoming, splitPast, withDates } from "./format";
 
 type Handler = (init?: RequestInit) => Response | Promise<Response>;
 type Routes = Record<string, Handler>;
@@ -504,7 +504,7 @@ describe("Dates tab", () => {
     go("#/birthdays");
     mount();
     expect(await screen.findByText("Sam Rivera's birthday")).toBeInTheDocument();
-    expect(screen.getByText("Today")).toHaveClass("eyebrow");
+    expect((document.querySelector(".hero .eyebrow")?.textContent ?? "").includes("Today")).toBe(true);
     const heroMeta = Array.from(document.querySelectorAll(".hero .meta"), (el) => el.textContent);
     expect(heroMeta.some((t) => t?.includes("turns 36"))).toBe(true);
     const rows = screen.getAllByRole("listitem").filter((li) => li.querySelector("a.link"));
@@ -1017,7 +1017,8 @@ describe("Birthdays hero and view switcher", () => {
   it("the hero says Next up when nothing is today, with the week count", async () => {
     go("#/birthdays");
     mount({ "GET /api/birthdays": BIRTHDAYS([ADA, BOB]) });
-    expect(await screen.findByText("Next up · Tomorrow")).toHaveClass("eyebrow");
+    await screen.findByRole("link", { name: "Ada Lovelace's birthday" });
+    expect(document.querySelector(".hero .eyebrow")?.textContent).toBe("Next up · Tomorrow");
     expect(screen.getByRole("link", { name: "Ada Lovelace's birthday" })).toHaveAttribute("href", "#/b/2");
     expect(screen.getByText("1 date in the next 7 days")).toBeInTheDocument();
   });
@@ -1025,7 +1026,8 @@ describe("Birthdays hero and view switcher", () => {
   it("the hero drops the week line when nothing falls in the next 7 days", async () => {
     go("#/birthdays");
     mount({ "GET /api/birthdays": BIRTHDAYS([BOB]) });
-    expect(await screen.findByText(/^Next up · /)).toHaveClass("eyebrow");
+    await screen.findByRole("link", { name: "Bob Stone's birthday" });
+    expect((document.querySelector(".hero .eyebrow")?.textContent ?? "").startsWith("Next up ·")).toBe(true);
     expect(screen.queryByText(/in the next 7 days/)).not.toBeInTheDocument();
   });
 
@@ -2478,6 +2480,154 @@ describe("kind badge, filter and Past", () => {
     const again = await screen.findByRole("link", { name: "Concert" });
     expect((document.querySelector("details.past") as HTMLElement).hasAttribute("open")).toBe(true);
     await waitFor(() => expect(document.activeElement === again).toBe(true));
+  });
+
+  describe("select mode", () => {
+    const selectBtn = () => screen.getByRole("button", { name: "Select" });
+    const doneBtn = () => screen.getByRole("button", { name: "Done" });
+    const status = () => screen.getByTestId("select-status");
+    const box = (name: string) => screen.getByRole("checkbox", { name });
+    const bar = () => screen.getByRole("region", { name: "Change kind for selected dates" });
+    const countText = () => (bar().querySelector(".count") as HTMLElement).textContent;
+    const hasHero = () => document.querySelector(".hero") !== null;
+
+    async function enter(list: Birthday[], view: Settings["list_view"] = "upcoming") {
+      const m = mountList(list, {}, view);
+      await m.user.click(await screen.findByRole("button", { name: "Select" }));
+      return m;
+    }
+
+    it("toggles Select and Done keeping focus, drops the hero while selecting and restores it", async () => {
+      const { user } = await enter([SAM, ADA, ZED]);
+      expect(hasHero()).toBe(false);
+      expect(document.activeElement === doneBtn()).toBe(true);
+      expect(box("Sam Rivera")).not.toBeChecked();
+      await user.click(doneBtn());
+      expect(hasHero()).toBe(true);
+      expect(document.activeElement === selectBtn()).toBe(true);
+      expect(screen.queryByRole("region", { name: "Change kind for selected dates" })).toBeNull();
+    });
+
+    it("ticks a row from anywhere on it without navigating, shared rows included", async () => {
+      const { user } = await enter([SAM, ADA, ZED]);
+      await user.click(screen.getByText("Zed Young"));
+      expect(box("Zed Young")).toBeChecked();
+      expect(window.location.hash).toBe("#/birthdays");
+      expect(countText()).toBe("1 selected");
+      await user.click(box("Zed Young"));
+      expect(countText()).toBe("None selected");
+      expect(status().textContent).toBe("");
+    });
+
+    it("keeps the meta text unchanged under the no-wrap phrase spans and puts the bar after the last row", async () => {
+      setMedia({ narrow: true, fine: false });
+      const { user } = await enter([SAM, ADA]);
+      const metaOf = () => (screen.getByText("Ada Lovelace").closest("li") as HTMLElement).querySelector(".meta");
+      const selectMeta = metaOf()?.textContent ?? "";
+      expect(selectMeta.length > 0).toBe(true);
+      expect(metaOf()?.querySelector(".nw") !== null).toBe(true);
+      const last = box("Ada Lovelace").closest("li") as HTMLElement;
+      expect((last.compareDocumentPosition(bar()) & Node.DOCUMENT_POSITION_FOLLOWING) !== 0).toBe(true);
+      expect(bar().querySelectorAll(":scope > .selline").length).toBe(2);
+      expect(bar().parentElement?.lastElementChild === bar()).toBe(true);
+      await user.click(doneBtn());
+      expect(metaOf()?.textContent === selectMeta).toBe(true);
+    });
+
+    it("Select all shown selects the upcoming rows only, then becomes Clear selection", async () => {
+      const { user } = await enter([SAM, ADA, CONCERT]);
+      await user.click(screen.getByRole("button", { name: "Select all shown" }));
+      expect(countText()).toBe("2 selected");
+      expect(status().textContent).toBe("Selected 2 dates.");
+      expect(status().className).toBe("status selstatus");
+      expect(box("Concert")).not.toBeChecked();
+      await user.click(screen.getByRole("button", { name: "Clear selection" }));
+      expect(countText()).toBe("None selected");
+      expect(status().textContent).toBe("Selection cleared.");
+    });
+
+    it("announces 1 date in the singular", async () => {
+      const { user } = await enter([SAM]);
+      await user.click(screen.getByRole("button", { name: "Select all shown" }));
+      expect(status().textContent).toBe("Selected 1 date.");
+    });
+
+    it("includes Past rows in Select all shown only while Past is open, and drops them when it collapses", async () => {
+      const { user } = await enter([SAM, ADA, CONCERT]);
+      await user.click(document.querySelector("details.past > summary") as HTMLElement);
+      await waitFor(() => expect((document.querySelector("details.past") as HTMLDetailsElement).open).toBe(true));
+      await user.click(screen.getByRole("button", { name: "Select all shown" }));
+      expect(countText()).toBe("3 selected");
+      expect(box("Concert")).toBeChecked();
+      await user.click(document.querySelector("details.past > summary") as HTMLElement);
+      await waitFor(() => expect(countText()).toBe("2 selected"));
+      expect(status().textContent).toBe("Past dates removed from the selection.");
+    });
+
+    it("selects only the filtered rows, and a filter change clears the selection and announces it", async () => {
+      const { user } = await enter([SAM, ADA, PAT]);
+      await user.click(pill("Anniversary"));
+      await user.click(screen.getByRole("button", { name: "Select all shown" }));
+      expect(countText()).toBe("1 selected");
+      await user.click(pill("Anniversary"));
+      expect(countText()).toBe("None selected");
+      expect(status().textContent).toBe("Selection cleared.");
+      expect(status().className).toBe("status selstatus");
+      // Nothing selected: the change announces nothing and empties the old message.
+      await user.click(pill("Anniversary"));
+      expect(status().textContent).toBe("");
+    });
+
+    it("re-announces an identical message with a fresh span and never calls console.error", async () => {
+      const err = vi.spyOn(console, "error").mockImplementation(() => undefined);
+      const { user } = await enter([SAM, ADA, PAT]);
+      await user.click(screen.getByRole("button", { name: "Select all shown" }));
+      await user.click(pill("Anniversary"));
+      const first = status().firstElementChild;
+      expect(status().textContent).toBe("Selection cleared.");
+      await user.click(screen.getByRole("button", { name: "Select all shown" }));
+      await user.click(await viewRadio("By month"));
+      await waitFor(() => expect(status().textContent).toBe("Selection cleared."));
+      expect(status().firstElementChild !== first).toBe(true);
+      expect(err).toHaveBeenCalledTimes(0);
+      err.mockRestore();
+    });
+
+    it("exits select mode on the Calendar switch, and Calendar's Select is aria-disabled with its hint", async () => {
+      const { user } = await enter([SAM, ADA]);
+      await user.click(screen.getByRole("button", { name: "Select all shown" }));
+      await user.click(await viewRadio("Calendar"));
+      await waitFor(() => expect(screen.queryByRole("region", { name: "Change kind for selected dates" })).toBeNull());
+      expect(status().textContent).toBe("Selection cleared.");
+      const sel = selectBtn();
+      expect(sel.getAttribute("aria-disabled")).toBe("true");
+      expect(sel.getAttribute("aria-describedby")).toBe("sel-hint");
+      expect(screen.getByText("Switch to a list view to select dates.")).toBeInTheDocument();
+      await user.click(sel);
+      expect(screen.queryByRole("button", { name: "Done" })).toBeNull();
+    });
+
+    it("shownIds follows the display order, adds Past only while open, and is empty for Calendar", () => {
+      const { upcoming, past } = splitPast(sortUpcoming(withDates([ELO, ADA, CONCERT, SAM], TODAY)));
+      expect(shownIds("upcoming", upcoming, past, false).join(",")).toBe("1,2,4");
+      expect(shownIds("upcoming", upcoming, past, true).join(",")).toBe("1,2,4,22");
+      expect(shownIds("name", upcoming, past, false).join(",")).toBe("2,4,1");
+      expect(shownIds("month", upcoming, past, true).join(",")).toBe("1,2,4,22");
+      expect(shownIds("calendar", upcoming, past, true).length).toBe(0);
+    });
+
+    it("caps Select all shown at 500 ids and says so", async () => {
+      // Ids run opposite to the A-Z order and days cycle, so only the display order decides the first 500.
+      const big = Array.from({ length: 501 }, (_, i) => bd(2000 - i, `Date ${String(i).padStart(3, "0")}`, 11, 17 + (i % 10)));
+      const { user } = await enter(big, "name");
+      await user.click(screen.getByRole("button", { name: "Select all shown" }));
+      expect(countText()).toBe("500 selected");
+      expect(box("Date 000")).toBeChecked();
+      expect(box("Date 499")).toBeChecked();
+      expect(box("Date 500")).not.toBeChecked();
+      expect(status().textContent).toBe("Selected 500 of 501; select the rest in a second pass.");
+      expect(screen.getByRole("button", { name: "Select all shown" })).toBeInTheDocument();
+    });
   });
 });
 

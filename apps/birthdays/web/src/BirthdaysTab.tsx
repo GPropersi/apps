@@ -16,7 +16,7 @@ import {
 } from "./format";
 import type { Dated } from "./format";
 import { MSG_GENERIC, MSG_UNAVAILABLE } from "./messages";
-import { Avatar, BirthdayRow, Chevron, DestinationNotice } from "./parts";
+import { Avatar, BirthdayRow, Chevron, DestinationNotice, Phrases } from "./parts";
 import type { OpenDetail } from "./parts";
 import type { Calendar } from "./useCalendar";
 
@@ -73,14 +73,20 @@ function Hero({ hero, week, open }: { hero: Dated; week: number; open: OpenDetai
     <div className="hero">
       <Avatar name={hero.b.name} big />
       <div>
-        <div className="eyebrow">{hero.days === 0 ? "Today" : `Next up · ${whenText(hero.days)}`}</div>
+        <div className="eyebrow">
+          <Phrases text={hero.days === 0 ? "Today" : `Next up · ${whenText(hero.days)}`} />
+        </div>
         <div className="big">
           <a className="link" href={`#/b/${hero.b.id}`} data-bid={hero.b.id} onClick={(e) => open(e, hero.b.id, "birthdays")}>
             {line}
           </a>
           {hero.days === 0 && <span aria-hidden="true"> {"\u{1F389}"}</span>}
         </div>
-        {count !== null && <div className="meta">{count}</div>}
+        {count !== null && (
+          <div className="meta">
+            <Phrases text={count} />
+          </div>
+        )}
         {week > 0 && <div className="meta">{plural(week, "date")} in the next 7 days</div>}
       </div>
       <Chevron />
@@ -88,11 +94,41 @@ function Hero({ hero, week, open }: { hero: Dated; week: number; open: OpenDetai
   );
 }
 
-function Rows({ items, open }: { items: Dated[]; open: OpenDetail }) {
+// The server rejects more than this many ids in one bulk call (`maxBulkIDs`).
+const MAX_SELECT = 500;
+
+type SelectCtl = { selected: ReadonlySet<number>; toggle: (id: number) => void };
+
+// The ids of the rows the user can see, in display order, for the non-calendar views. `upcomingRows` is the filtered
+// upcoming list in sortUpcoming order (the would-be hero first); Past ids count only while Past is open.
+export function shownIds(view: ListView, upcomingRows: Dated[], pastRows: Dated[], pastOpen: boolean): number[] {
+  if (view === "calendar") {
+    return [];
+  }
+  const ordered =
+    view === "upcoming"
+      ? upcomingRows
+      : view === "month"
+        ? groupByMonth(upcomingRows).flatMap((g) => g.items)
+        : groupByLetter(upcomingRows).flatMap((g) => g.items);
+  return [...ordered, ...(pastOpen ? pastRows : [])].map((d) => d.b.id);
+}
+
+function Rows({ items, open, select }: { items: Dated[]; open: OpenDetail; select?: SelectCtl }) {
   return (
-    <ul className="items">
+    <ul className={select === undefined ? "items" : "items selecting"}>
       {items.map((d) => (
-        <BirthdayRow key={d.b.id} d={d} origin="birthdays" open={open} />
+        <BirthdayRow
+          key={d.b.id}
+          d={d}
+          origin="birthdays"
+          open={open}
+          select={
+            select === undefined
+              ? undefined
+              : { selected: select.selected.has(d.b.id), onToggle: () => select.toggle(d.b.id) }
+          }
+        />
       ))}
     </ul>
   );
@@ -127,11 +163,13 @@ function Past({
   open,
   pastOpen,
   setPastOpen,
+  select,
 }: {
   items: Dated[];
   open: OpenDetail;
   pastOpen: boolean;
   setPastOpen: (v: boolean) => void;
+  select?: SelectCtl;
 }) {
   if (items.length === 0) {
     return null;
@@ -139,7 +177,7 @@ function Past({
   return (
     <details className="past" open={pastOpen} onToggle={(e) => setPastOpen(e.currentTarget.open)}>
       <summary>Past {"·"} {items.length}</summary>
-      <Rows items={items} open={open} />
+      <Rows items={items} open={open} select={select} />
     </details>
   );
 }
@@ -209,6 +247,156 @@ export function BirthdaysTab({
   const allRef = useRef<HTMLButtonElement>(null);
   const headingRef = useRef<HTMLHeadingElement>(null);
   const [showAllTick, setShowAllTick] = useState(0);
+  const toggleRef = useRef<HTMLButtonElement>(null);
+  const barRef = useRef<HTMLDivElement>(null);
+
+  // Select mode. The message trio is written only through setSelectMsg; the nonce remounts the status span so an identical
+  // message is announced again (no flushSync, so it is safe from effects). exitSelect is the only way out of select mode.
+  const [selecting, setSelecting] = useState(false);
+  const [selected, setSelected] = useState<ReadonlySet<number>>(new Set());
+  const [selectMsg, setSelectMsgText] = useState("");
+  const [selectMsgTone, setSelectMsgTone] = useState<"" | "err" | "added">("");
+  const [selectNonce, setSelectNonce] = useState(0);
+  const focusInSelect = useRef(false);
+
+  function setSelectMsg(text: string, tone: "" | "err" | "added") {
+    setSelectMsgText(text);
+    setSelectMsgTone(tone);
+    setSelectNonce((n) => n + 1);
+  }
+
+  function exitSelect() {
+    setSelecting(false);
+    setSelected(new Set());
+    setSelectMsg("", "");
+  }
+
+  const pastIds = past.map((d) => d.b.id);
+  const shown = shownIds(view, upcoming, past, pastOpen);
+  const listEmpty = list !== null && list.length === 0;
+  if (listEmpty && selecting) {
+    // Render runs before the commit that removes the controls, so the DOM still shows where focus is.
+    const active = document.activeElement;
+    focusInSelect.current =
+      active !== null && (active === toggleRef.current || (barRef.current?.contains(active) ?? false));
+  }
+
+  function tick(id: number) {
+    setSelectMsg("", "");
+    setSelected((prev) => {
+      const next = new Set(prev);
+      if (!next.delete(id)) {
+        next.add(id);
+      }
+      return next;
+    });
+  }
+
+  function selectAll() {
+    if (shown.length === 0) {
+      return;
+    }
+    if (shown.length > MAX_SELECT) {
+      setSelected(new Set(shown.slice(0, MAX_SELECT)));
+      setSelectMsg(`Selected ${MAX_SELECT} of ${shown.length}; select the rest in a second pass.`, "");
+      return;
+    }
+    setSelected(new Set(shown));
+    setSelectMsg(`Selected ${plural(shown.length, "date")}.`, "");
+  }
+
+  function clearAll() {
+    setSelected(new Set());
+    setSelectMsg("Selection cleared.", "");
+  }
+
+  function toggleSelect() {
+    if (view === "calendar") {
+      return;
+    }
+    if (selecting) {
+      exitSelect();
+    } else {
+      setSelectMsg("", "");
+      setSelecting(true);
+    }
+  }
+
+  // Clearing rules: a user-driven change empties the message first, then announces what it removed.
+  const filterKey = Array.from(filter).sort((a, b) => a - b).join(",");
+  const prevFilterKey = useRef(filterKey);
+  useEffect(() => {
+    if (prevFilterKey.current === filterKey) {
+      return;
+    }
+    prevFilterKey.current = filterKey;
+    setSelectMsg("", "");
+    if (selected.size > 0) {
+      setSelected(new Set());
+      setSelectMsg("Selection cleared.", "");
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [filterKey]);
+
+  const prevView = useRef(view);
+  useEffect(() => {
+    if (prevView.current === view) {
+      return;
+    }
+    prevView.current = view;
+    const had = selected.size > 0;
+    if (view === "calendar") {
+      exitSelect();
+    } else {
+      setSelectMsg("", "");
+      setSelected(new Set());
+    }
+    if (had) {
+      setSelectMsg("Selection cleared.", "");
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [view]);
+
+  const prevPastOpen = useRef(pastOpen);
+  useEffect(() => {
+    if (prevPastOpen.current === pastOpen) {
+      return;
+    }
+    prevPastOpen.current = pastOpen;
+    if (pastOpen) {
+      return;
+    }
+    setSelectMsg("", "");
+    const gone = new Set(pastIds);
+    if (Array.from(selected).some((id) => gone.has(id))) {
+      setSelected(new Set(Array.from(selected).filter((id) => !gone.has(id))));
+      setSelectMsg("Past dates removed from the selection.", "");
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [pastOpen]);
+
+  // A refetch that drops selected ids drops them from the selection too, silently.
+  useEffect(() => {
+    if (list === null) {
+      return;
+    }
+    const present = new Set(list.map((b) => b.id));
+    setSelected((prev) => (Array.from(prev).every((id) => present.has(id)) ? prev : new Set(Array.from(prev).filter((id) => present.has(id)))));
+  }, [list]);
+
+  useEffect(() => {
+    if (!listEmpty || !selecting) {
+      return;
+    }
+    exitSelect();
+    if (focusInSelect.current) {
+      focusInSelect.current = false;
+      headingRef.current?.focus();
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [listEmpty, selecting]);
+  const selectCtl: SelectCtl | undefined = selecting ? { selected, toggle: tick } : undefined;
+  const allSelected = shown.length > 0 && shown.every((id) => selected.has(id));
 
   // "Show all dates": the filter is already cleared when this runs; focus must land on a focusable control.
   useEffect(() => {
@@ -282,17 +470,18 @@ export function BirthdaysTab({
     if (zero) {
       return zeroMessage;
     }
-    const pastSection = <Past items={past} open={open} pastOpen={pastOpen} setPastOpen={setPastOpen} />;
+    const pastSection = <Past items={past} open={open} pastOpen={pastOpen} setPastOpen={setPastOpen} select={selectCtl} />;
     const nothing = upcoming.length === 0 && <p className="empty">Nothing coming up.</p>;
     if (view === "upcoming") {
       // The hero and the week count use only upcoming dates, so a negative `days` never reaches them.
-      const hero = upcoming[0];
+      // While selecting there is no hero card: its date is the first ordinary row.
+      const hero = selecting ? undefined : upcoming[0];
       const week = upcoming.filter((d) => d.days <= 7).length;
       return (
         <>
           {hero !== undefined && <Hero hero={hero} week={week} open={open} />}
           {nothing}
-          <Rows items={upcoming.filter((d) => d !== hero)} open={open} />
+          <Rows items={upcoming.filter((d) => d !== hero)} open={open} select={selectCtl} />
           {pastSection}
         </>
       );
@@ -307,7 +496,7 @@ export function BirthdaysTab({
                 {MONTHS[g.month - 1]}
                 {g.month === todayMonth && <span className="meta"> {"·"} this month</span>}
               </h3>
-              <Rows items={g.items} open={open} />
+              <Rows items={g.items} open={open} select={selectCtl} />
             </div>
           ))}
           {pastSection}
@@ -320,7 +509,7 @@ export function BirthdaysTab({
         {groupByLetter(upcoming).map((g) => (
           <div key={g.letter}>
             <h3 className="group">{g.letter}</h3>
-            <Rows items={g.items} open={open} />
+            <Rows items={g.items} open={open} select={selectCtl} />
           </div>
         ))}
         {pastSection}
@@ -353,7 +542,24 @@ export function BirthdaysTab({
             {filter.size > 0 ? `${filtered?.length ?? 0} of ${plural(list.length, "date")}` : plural(list.length, "date")}
           </span>
         )}
+        {list !== null && list.length > 0 && (
+          <button
+            ref={toggleRef}
+            type="button"
+            className="secondary seltoggle"
+            aria-disabled={view === "calendar" ? "true" : undefined}
+            aria-describedby={view === "calendar" ? "sel-hint" : undefined}
+            onClick={toggleSelect}
+          >
+            {selecting ? "Done" : "Select"}
+          </button>
+        )}
       </div>
+      {list !== null && list.length > 0 && view === "calendar" && (
+        <p className="hint" id="sel-hint">
+          Switch to a list view to select dates.
+        </p>
+      )}
       {showBanner && dest !== null && (
         <div className="banner">
           <DestinationNotice kind={dest} />
@@ -416,6 +622,17 @@ export function BirthdaysTab({
       <p className="status" role="status" aria-live="polite" data-testid="view-status">
         {saveStatus}
       </p>
+      {list !== null && list.length > 0 && (
+        <p
+          className={selectMsgTone === "" ? "status selstatus" : `status selstatus ${selectMsgTone}`}
+          role="status"
+          aria-live="polite"
+          tabIndex={-1}
+          data-testid="select-status"
+        >
+          {selectMsg ? <span key={selectNonce}>{selectMsg}</span> : null}
+        </p>
+      )}
       {alert !== null && (
         <div className="alert" role="alert">
           <p>
@@ -429,6 +646,24 @@ export function BirthdaysTab({
       <div className="viewout" aria-busy={loading ? "true" : undefined}>
         {body()}
       </div>
+      {selecting && view !== "calendar" && (
+        <div className="selbar" role="region" aria-label="Change kind for selected dates" ref={barRef}>
+          <div className="selline">
+            <span className="count">
+              {selected.size === 0 ? "None selected" : `${selected.size} selected`}
+            </span>
+            <button
+              type="button"
+              className="secondary"
+              aria-disabled={shown.length === 0 ? "true" : undefined}
+              onClick={allSelected ? clearAll : selectAll}
+            >
+              {allSelected ? "Clear selection" : "Select all shown"}
+            </button>
+          </div>
+          <div className="selline" />
+        </div>
+      )}
     </section>
   );
 }
