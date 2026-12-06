@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import type { MouseEvent } from "react";
-import { COLOR_SCHEMES, getBirthdays, getKinds, getMe } from "./api";
-import type { Birthday, ColorScheme, Failure, KindWithCount, KindsInfo, ListView, Settings } from "./api";
+import { COLOR_SCHEMES, getBirthdays, getKinds, getMe, postBulkKind } from "./api";
+import type { ApiResult, Birthday, ColorScheme, Failure, KindWithCount, KindsInfo, ListView, Settings } from "./api";
 import { AddTab } from "./AddTab";
 import { APP_NAME } from "./appName";
 import { BirthdaysTab } from "./BirthdaysTab";
@@ -512,6 +512,27 @@ export function App() {
     announce(setNotice, message);
   }, [onGone]);
 
+  // The bulk kind change always returns its result; the list and kinds are refetched here because the server write
+  // happened (or the list/kinds were found stale), whether or not the tab is still showing.
+  const onBulkKind = useCallback(
+    async (ids: number[], kindId: number): Promise<ApiResult<undefined>> => {
+      const res = await postBulkKind(ids, kindId);
+      if (res.kind === "ok") {
+        void fetchList(false);
+        void fetchKinds();
+      } else if (res.kind === "not_found") {
+        void fetchList(false);
+      } else if (res.kind === "invalid_kind_target") {
+        void fetchKinds();
+      } else {
+        sessionFailure(res);
+      }
+      return res;
+    },
+    [fetchList, fetchKinds, sessionFailure],
+  );
+  const onNotice = useCallback((message: string) => announce(setNotice, message), []);
+
   const onAdded = useCallback(
     (b: Birthday) => {
       setList((l) => (l === null ? l : [b, ...l]));
@@ -625,6 +646,8 @@ export function App() {
           saveStatus={saver.status}
           goAdd={() => goTab("add")}
           cal={cal}
+          onBulkKind={onBulkKind}
+          onNotice={onNotice}
         />
       );
     }

@@ -1,6 +1,7 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { BIRTHDAY_KIND_ID, KIND_PILL_MAX, OTHER_KINDS_ID } from "./api";
-import type { Birthday, CalendarZoom, KindWithCount, KindsInfo, ListView, Settings } from "./api";
+import type { ApiResult, Birthday, CalendarZoom, KindWithCount, KindsInfo, ListView, Settings } from "./api";
+import { useFailedKindsUi } from "./KindsFailed";
 import { CalendarView } from "./CalendarView";
 import { MONTHS, parseDate } from "./dates";
 import {
@@ -15,7 +16,7 @@ import {
   withDates,
 } from "./format";
 import type { Dated } from "./format";
-import { MSG_GENERIC, MSG_UNAVAILABLE } from "./messages";
+import { failureText, MSG_GENERIC, MSG_UNAVAILABLE } from "./messages";
 import { Avatar, BirthdayRow, Chevron, DestinationNotice, Phrases } from "./parts";
 import type { OpenDetail } from "./parts";
 import type { Calendar } from "./useCalendar";
@@ -216,7 +217,11 @@ export function BirthdaysTab({
   setFilter,
   pastOpen,
   setPastOpen,
+  onBulkKind,
+  onNotice,
 }: {
+  onBulkKind: (ids: number[], kindId: number) => Promise<ApiResult<undefined>>;
+  onNotice: (message: string) => void;
   kinds: KindsInfo;
   filter: ReadonlySet<number>;
   setFilter: (f: Set<number>) => void;
@@ -258,6 +263,45 @@ export function BirthdaysTab({
   const [selectMsgTone, setSelectMsgTone] = useState<"" | "err" | "added">("");
   const [selectNonce, setSelectNonce] = useState(0);
   const focusInSelect = useRef(false);
+  const [selKind, setSelKind] = useState<number | null>(null);
+  const [busy, setBusy] = useState(false);
+  const busyRef = useRef(false);
+  const mountedRef = useRef(false);
+  const selectEpoch = useRef(0);
+  const hasDatesRef = useRef(false);
+  const filterRef = useRef(filter);
+  const statusRef = useRef<HTMLParagraphElement>(null);
+  const retryRef = useRef<HTMLButtonElement>(null);
+  const selKindRef = useRef<HTMLSelectElement>(null);
+  const focusKindSelect = useRef(false);
+  const failedKindsUi = useFailedKindsUi(kinds.status);
+  const prevFailedKindsUi = useRef(failedKindsUi);
+  hasDatesRef.current = list !== null && list.length > 0;
+  filterRef.current = filter;
+  // Render runs before the commit that swaps the kinds-failed row for the select, so the DOM still shows where focus is.
+  if (prevFailedKindsUi.current && !failedKindsUi) {
+    focusKindSelect.current = retryRef.current !== null && document.activeElement === retryRef.current;
+  }
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      selectEpoch.current += 1;
+    };
+  }, []);
+
+  useLayoutEffect(() => {
+    prevFailedKindsUi.current = failedKindsUi;
+    if (!failedKindsUi && focusKindSelect.current) {
+      focusKindSelect.current = false;
+      selKindRef.current?.focus();
+    }
+  }, [failedKindsUi]);
+
+  // The kinds a date can be moved to (never Other kinds); the chosen one falls back to the first when it disappears.
+  const kindOptions = kinds.kinds.filter((k) => k.id !== OTHER_KINDS_ID);
+  const targetKind = kindOptions.find((k) => k.id === selKind) ?? kindOptions[0];
 
   function setSelectMsg(text: string, tone: "" | "err" | "added") {
     setSelectMsgText(text);
@@ -266,6 +310,7 @@ export function BirthdaysTab({
   }
 
   function exitSelect() {
+    selectEpoch.current += 1;
     setSelecting(false);
     setSelected(new Set());
     setSelectMsg("", "");
@@ -281,8 +326,11 @@ export function BirthdaysTab({
       active !== null && (active === toggleRef.current || (barRef.current?.contains(active) ?? false));
   }
 
+  // A request in flight owns the status text ("Changing N dates..."), so a tick leaves it alone.
   function tick(id: number) {
-    setSelectMsg("", "");
+    if (!busyRef.current) {
+      setSelectMsg("", "");
+    }
     setSelected((prev) => {
       const next = new Set(prev);
       if (!next.delete(id)) {
@@ -308,6 +356,60 @@ export function BirthdaysTab({
   function clearAll() {
     setSelected(new Set());
     setSelectMsg("Selection cleared.", "");
+  }
+
+  async function changeKind() {
+    if (busyRef.current || selected.size === 0 || kinds.status !== "ok" || targetKind === undefined) {
+      return;
+    }
+    const ids = shown.filter((id) => selected.has(id));
+    if (ids.length === 0) {
+      return;
+    }
+    const target = targetKind;
+    const epoch = selectEpoch.current;
+    busyRef.current = true;
+    setBusy(true);
+    setSelectMsg(`Changing ${plural(ids.length, "date")}…`, "");
+    const res = await onBulkKind(ids, target.id);
+    busyRef.current = false;
+    const mounted = mountedRef.current;
+    if (mounted) {
+      setBusy(false);
+    }
+    const live = mounted && selectEpoch.current === epoch;
+    if (res.kind === "session_expired" || res.kind === "unauthenticated") {
+      if (live) {
+        setSelectMsg("", "");
+      }
+      return;
+    }
+    const done = `Changed ${plural(ids.length, "date")} to ${target.name}.`;
+    if (res.kind === "ok") {
+      if (!live) {
+        onNotice(done);
+        return;
+      }
+      const f = filterRef.current;
+      const note =
+        f.size > 0 && !f.has(target.id)
+          ? ` ${ids.length} no longer ${ids.length === 1 ? "matches" : "match"} the filter.`
+          : "";
+      const sent = new Set(ids);
+      setSelected((prev) => new Set(Array.from(prev).filter((id) => !sent.has(id))));
+      setSelectMsg(done + note, "added");
+      const active = document.activeElement;
+      if (active === null || active === document.body || (barRef.current?.contains(active) ?? false)) {
+        statusRef.current?.focus();
+      }
+      return;
+    }
+    const text = failureText(res.kind);
+    if (live || (mounted && hasDatesRef.current)) {
+      setSelectMsg(text, "err");
+    } else {
+      onNotice(text);
+    }
   }
 
   function toggleSelect() {
@@ -396,6 +498,9 @@ export function BirthdaysTab({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [listEmpty, selecting]);
   const selectCtl: SelectCtl | undefined = selecting ? { selected, toggle: tick } : undefined;
+  const barErr = selectMsgTone === "err" && selectMsg !== "";
+  // The short codes fit two lines; the long ones show a fixed line, and select-status always carries the full text.
+  const barErrText = selectMsg.length > 40 ? "Couldn't change kind. Try again." : selectMsg;
   const allSelected = shown.length > 0 && shown.every((id) => selected.has(id));
 
   // "Show all dates": the filter is already cleared when this runs; focus must land on a focusable control.
@@ -629,6 +734,7 @@ export function BirthdaysTab({
           aria-live="polite"
           tabIndex={-1}
           data-testid="select-status"
+          ref={statusRef}
         >
           {selectMsg ? <span key={selectNonce}>{selectMsg}</span> : null}
         </p>
@@ -649,8 +755,8 @@ export function BirthdaysTab({
       {selecting && view !== "calendar" && (
         <div className="selbar" role="region" aria-label="Change kind for selected dates" ref={barRef}>
           <div className="selline">
-            <span className="count">
-              {selected.size === 0 ? "None selected" : `${selected.size} selected`}
+            <span className={barErr ? "count err" : "count"} aria-hidden={barErr ? "true" : undefined}>
+              {barErr ? barErrText : selected.size === 0 ? "None selected" : `${selected.size} selected`}
             </span>
             <button
               type="button"
@@ -661,7 +767,39 @@ export function BirthdaysTab({
               {allSelected ? "Clear selection" : "Select all shown"}
             </button>
           </div>
-          <div className="selline" />
+          {failedKindsUi ? (
+            <div className="selline kindsfail" role="alert">
+              <span>Couldn't load kinds.</span>
+              <button ref={retryRef} type="button" className="secondary" onClick={kinds.refetch}>
+                Try again
+              </button>
+            </div>
+          ) : (
+            <div className="selline">
+              <select
+                id="selkind"
+                ref={selKindRef}
+                aria-label="New kind"
+                disabled={kinds.status === "loading"}
+                value={targetKind?.id ?? ""}
+                onChange={(e) => setSelKind(Number(e.target.value))}
+              >
+                {kindOptions.map((k) => (
+                  <option key={k.id} value={k.id}>
+                    {k.name}
+                  </option>
+                ))}
+              </select>
+              <button
+                type="button"
+                className="primary"
+                aria-disabled={selected.size === 0 || busy || kinds.status !== "ok" ? "true" : undefined}
+                onClick={() => void changeKind()}
+              >
+                Change kind
+              </button>
+            </div>
+          )}
         </div>
       )}
     </section>

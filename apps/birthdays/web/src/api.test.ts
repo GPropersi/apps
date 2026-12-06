@@ -12,6 +12,7 @@ import {
   patchGift,
   patchSettings,
   postBirthday,
+  postBulkKind,
   postDestination,
   postDestinationTest,
   postGift,
@@ -424,6 +425,21 @@ describe("api totality", () => {
   });
 });
 
+describe("postBulkKind", () => {
+  it("maps 204 to ok and each error status to its code", async () => {
+    respond(null, 204, {});
+    expect(await postBulkKind([1], 2)).toEqual({ kind: "ok" });
+    respond('{"error":"not_found"}', 404, JSON_CT);
+    expect(await postBulkKind([1], 2)).toEqual({ kind: "not_found" });
+    respond('{"error":"invalid_kind_target"}', 400, JSON_CT);
+    expect(await postBulkKind([1], 3)).toEqual({ kind: "invalid_kind_target" });
+    respond('{"error":"too_many_ids"}', 400, JSON_CT);
+    expect(await postBulkKind([1], 2)).toEqual({ kind: "too_many_ids" });
+    respond('{"error":"too_large"}', 413, JSON_CT);
+    expect(await postBulkKind([1], 2)).toEqual({ kind: "generic" });
+  });
+});
+
 describe("api requests", () => {
   it("sends same-origin credentials and manual redirects", async () => {
     const f = respond('{"birthdays":[]}', 200, JSON_CT);
@@ -487,6 +503,7 @@ describe("api requests", () => {
         { name: "S", month: 2, day: 28, offsets: [1], kind_id: 2, yearly: false },
       ],
       [() => deleteBirthday(5), "DELETE", "/api/birthdays/5", {}],
+      [() => postBulkKind([3, 1, 2], 4), "POST", "/api/birthdays/kind", { ids: [3, 1, 2], kind_id: 4 }],
       [() => putReminders(5, [0]), "PUT", "/api/birthdays/5/reminders", { offsets: [0] }],
       [() => postShare(5, "b@example.com"), "POST", "/api/birthdays/5/shares", { email: "b@example.com" }],
       [() => deleteShare(5, "b@example.com"), "DELETE", "/api/birthdays/5/shares", { email: "b@example.com" }],

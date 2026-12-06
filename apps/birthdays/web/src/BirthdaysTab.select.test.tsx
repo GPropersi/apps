@@ -56,6 +56,8 @@ function Harness({ list, view, filter }: Props) {
         setFilter={() => undefined}
         pastOpen={false}
         setPastOpen={() => undefined}
+        onBulkKind={() => Promise.resolve({ kind: "ok" as const, data: undefined })}
+        onNotice={() => undefined}
       />
     </>
   );

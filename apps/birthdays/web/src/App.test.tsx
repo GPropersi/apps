@@ -2628,6 +2628,397 @@ describe("kind badge, filter and Past", () => {
       expect(status().textContent).toBe("Selected 500 of 501; select the rest in a second pass.");
       expect(screen.getByRole("button", { name: "Select all shown" })).toBeInTheDocument();
     });
+
+    describe("bulk change kind", () => {
+      const POST = "POST /api/birthdays/kind";
+      const ok204 = () => new Response(null, { status: 204 });
+      const OLD = bd(30, "Old Timer", 10, 3, { year: 2026, yearly: false });
+      const changeBtn = () => screen.getByRole("button", { name: "Change kind" });
+      const kindSel = () => screen.getByRole("combobox", { name: "New kind" });
+      const notice = () => screen.getByTestId("app-notice");
+      const selLines = () => bar().querySelectorAll(":scope > .selline").length;
+      const isDisabled = (el: HTMLElement) => el.getAttribute("aria-disabled") === "true";
+
+      async function bulk(list: Birthday[], over: Routes = {}, view: Settings["list_view"] = "upcoming") {
+        const m = mountList(list, over, view);
+        await m.user.click(await screen.findByRole("button", { name: "Select" }));
+        await waitFor(() => expect(kindSel()).toBeEnabled());
+        await m.user.selectOptions(kindSel(), "Anniversary");
+        return m;
+      }
+      const selectAll = (user: ReturnType<typeof userEvent.setup>) =>
+        user.click(screen.getByRole("button", { name: "Select all shown" }));
+
+      it("sends one call with the shown ids in display order, then clears, refetches and focuses the message", async () => {
+        const { user } = await bulk([SAM, ADA, ZED], { [POST]: ok204 });
+        await selectAll(user);
+        await user.click(changeBtn());
+        await waitFor(() => expect(status().textContent).toBe("Changed 3 dates to Anniversary."));
+        expect(count(POST)).toBe(1);
+        expect(bodyOf(POST)).toEqual({ ids: [1, 2, 3], kind_id: 2 });
+        expect(countText()).toBe("None selected");
+        expect(doneBtn()).toBeInTheDocument();
+        expect(status().className).toBe("status selstatus added");
+        expect(document.activeElement === status()).toBe(true);
+        await waitFor(() => expect(count("GET /api/birthdays")).toBe(2));
+        await waitFor(() => expect(count("GET /api/kinds")).toBe(2));
+      });
+
+      it("never offers Other kinds", async () => {
+        await bulk([SAM], { "GET /api/kinds": () => json({ kinds: [...KINDS3, { ...OTHER_KIND, date_count: 0 }] }) });
+        const names = within(kindSel()).getAllByRole("option").map((o) => o.textContent);
+        expect(names.join(",")).toBe("Birthday,Anniversary,Renewal");
+      });
+
+      it("sends only the visible filtered ids and adds the filter note without changing the filter", async () => {
+        const { user } = await bulk([SAM, ADA, PAT, OLD], { [POST]: ok204 });
+        await user.click(pill("Birthday"));
+        await selectAll(user);
+        await user.click(changeBtn());
+        await waitFor(() =>
+          expect(status().textContent).toBe("Changed 2 dates to Anniversary. 2 no longer match the filter."),
+        );
+        expect(bodyOf(POST)).toEqual({ ids: [1, 2], kind_id: 2 });
+        expect(pill("Birthday")).toHaveAttribute("aria-pressed", "true");
+      });
+
+      it("uses singular forms for one date", async () => {
+        const { user } = await bulk([SAM, ADA, PAT], { [POST]: ok204 });
+        await user.click(pill("Birthday"));
+        await user.click(box("Ada Lovelace"));
+        await user.click(changeBtn());
+        await waitFor(() =>
+          expect(status().textContent).toBe("Changed 1 date to Anniversary. 1 no longer matches the filter."),
+        );
+      });
+
+      it("is aria-disabled and sends nothing at 0 selected", async () => {
+        const { user } = await bulk([SAM, ADA], { [POST]: ok204 });
+        expect(isDisabled(changeBtn())).toBe(true);
+        await user.click(changeBtn());
+        expect(count(POST)).toBe(0);
+        expect(status().textContent).toBe("");
+      });
+
+      it("is aria-disabled while kinds load and keeps the select disabled", async () => {
+        const kinds = deferred();
+        const m = mountList([SAM], { "GET /api/kinds": () => kinds.promise });
+        await m.user.click(await screen.findByRole("button", { name: "Select" }));
+        expect(kindSel()).toBeDisabled();
+        expect(isDisabled(changeBtn())).toBe(true);
+        await m.user.click(box("Sam Rivera"));
+        await m.user.click(changeBtn());
+        expect(count(POST)).toBe(0);
+        kinds.resolve(json({ kinds: KINDS3 }));
+        await waitFor(() => expect(kindSel()).toBeEnabled());
+      });
+
+      it("sends exactly 500 ids for 501 shown dates", async () => {
+        const big = Array.from({ length: 501 }, (_, i) => bd(2000 - i, `Date ${String(i).padStart(3, "0")}`, 11, 17 + (i % 10)));
+        const { user } = await bulk(big, { [POST]: ok204 }, "name");
+        await selectAll(user);
+        await user.click(changeBtn());
+        await waitFor(() => expect(count(POST)).toBe(1));
+        const ids = (bodyOf(POST) as { ids: number[] }).ids;
+        expect(ids.length).toBe(500);
+        expect(ids[0]).toBe(2000);
+      });
+
+      it("blocks a second click while in flight, shows Changing N dates, keeps a ticked row, then applies the 204", async () => {
+        const d = deferred();
+        const { user } = await bulk([SAM, ADA, ZED], { [POST]: () => d.promise });
+        await user.click(box("Sam Rivera"));
+        await user.click(box("Ada Lovelace"));
+        await user.click(changeBtn());
+        await user.click(changeBtn());
+        expect(count(POST)).toBe(1);
+        expect(status().textContent).toBe("Changing 2 dates…");
+        expect(isDisabled(changeBtn())).toBe(true);
+        await user.click(box("Zed Young"));
+        expect(status().textContent).toBe("Changing 2 dates…");
+        expect(countText()).toBe("3 selected");
+        d.resolve(ok204());
+        await waitFor(() => expect(status().textContent).toBe("Changed 2 dates to Anniversary."));
+        expect(countText()).toBe("1 selected");
+        expect(box("Zed Young")).toBeChecked();
+        await waitFor(() => expect(isDisabled(changeBtn())).toBe(false));
+      });
+
+      it("says Changing 1 date in the singular", async () => {
+        const d = deferred();
+        const { user } = await bulk([SAM, ADA], { [POST]: () => d.promise });
+        await user.click(box("Sam Rivera"));
+        await user.click(changeBtn());
+        expect(status().textContent).toBe("Changing 1 date…");
+        expect(countText()).toBe("1 selected");
+        d.resolve(ok204());
+        await waitFor(() => expect(status().textContent).toBe("Changed 1 date to Anniversary."));
+      });
+
+      it("on a 404 shows the error in the status and the bar, keeps the selection and focus, refetches and survives the prune", async () => {
+        let lists = 0;
+        const { user } = await bulk([SAM, ADA, ZED], {
+          [POST]: () => json({ error: "not_found" }, 404),
+          "GET /api/birthdays": () => json({ birthdays: lists++ === 0 ? [SAM, ADA, ZED] : [SAM, ADA] }),
+        });
+        await selectAll(user);
+        await user.click(changeBtn());
+        const text = "That date isn't available any more.";
+        await waitFor(() => expect(status().textContent).toBe(text));
+        expect(status().className).toBe("status selstatus err");
+        expect(countText()).toBe(text);
+        expect(bar().querySelector(".count")?.getAttribute("aria-hidden")).toBe("true");
+        expect(selLines()).toBe(2);
+        expect(document.activeElement === changeBtn()).toBe(true);
+        await waitFor(() => expect(count("GET /api/birthdays")).toBe(2));
+        await waitFor(() => expect(screen.queryByRole("checkbox", { name: "Zed Young" })).toBeNull());
+        expect(box("Sam Rivera")).toBeChecked();
+        expect(countText()).toBe(text);
+        await user.click(box("Ada Lovelace"));
+        expect(countText()).toBe("1 selected");
+        expect(status().textContent).toBe("");
+      });
+
+      it("shows the fixed in-bar line for a long failure while the status holds the full text", async () => {
+        const { user } = await bulk([SAM, ADA], { [POST]: () => html(503) });
+        await selectAll(user);
+        await user.click(changeBtn());
+        await waitFor(() => expect(countText()).toBe("Couldn't change kind. Try again."));
+        expect(status().textContent === countText()).toBe(false);
+        expect(status().textContent?.length ?? 0).toBeGreaterThan(40);
+        expect(selLines()).toBe(2);
+      });
+
+      it("clears an earlier failure when Change kind is clicked again", async () => {
+        const d = deferred();
+        let n = 0;
+        const { user } = await bulk([SAM, ADA], {
+          [POST]: () => (n++ === 0 ? json({ error: "not_found" }, 404) : d.promise),
+        });
+        await user.click(box("Sam Rivera"));
+        await user.click(changeBtn());
+        await waitFor(() => expect(status().className).toBe("status selstatus err"));
+        await user.click(changeBtn());
+        expect(status().textContent).toBe("Changing 1 date…");
+        expect(status().className).toBe("status selstatus");
+        expect(countText()).toBe("1 selected");
+        d.resolve(ok204());
+        await waitFor(() => expect(status().textContent).toBe("Changed 1 date to Anniversary."));
+      });
+
+      it("on invalid_kind_target shows its text, keeps the selection, refetches kinds and falls back to the first option", async () => {
+        let kindCalls = 0;
+        const { user } = await bulk([SAM, ADA], {
+          [POST]: () => json({ error: "invalid_kind_target" }, 400),
+          "GET /api/kinds": () => json({ kinds: kindCalls++ === 0 ? KINDS3 : [KINDS3[0], KINDS3[2]] }),
+        });
+        await selectAll(user);
+        await user.click(changeBtn());
+        await waitFor(() => expect(status().textContent).toBe("Pick one of your kinds for this date."));
+        expect(box("Sam Rivera")).toBeChecked();
+        await waitFor(() => expect(count("GET /api/kinds")).toBe(2));
+        await waitFor(() => expect((kindSel() as HTMLSelectElement).value).toBe("1"));
+        expect(selLines()).toBe(2);
+        expect(bar().querySelector(".kindsfail")).toBeNull();
+      });
+
+      it("on too_many_ids shows its text and keeps the selection", async () => {
+        const { user } = await bulk([SAM, ADA], { [POST]: () => json({ error: "too_many_ids" }, 400) });
+        await selectAll(user);
+        await user.click(changeBtn());
+        await waitFor(() => expect(status().textContent).toBe("Too many dates were selected at once."));
+        expect(countText()).toBe("Too many dates were selected at once.");
+        expect(box("Sam Rivera")).toBeChecked();
+      });
+
+      it("on a session failure leaves the inline message empty and shows the page banner", async () => {
+        const { user } = await bulk([SAM, ADA], { [POST]: () => html(200) });
+        await selectAll(user);
+        await user.click(changeBtn());
+        expect(await screen.findByText("Your sign-in has expired.")).toBeInTheDocument();
+        expect(status().textContent).toBe("");
+        expect(box("Sam Rivera")).toBeChecked();
+      });
+
+      it("leaves focus on a filter pill the user moved to while the request was pending", async () => {
+        const d = deferred();
+        const { user } = await bulk([SAM, ADA, PAT], { [POST]: () => d.promise });
+        await user.click(box("Sam Rivera"));
+        await user.click(changeBtn());
+        pill("Birthday").focus();
+        d.resolve(ok204());
+        await waitFor(() => expect(status().textContent).toBe("Changed 1 date to Anniversary."));
+        expect(document.activeElement === pill("Birthday")).toBe(true);
+      });
+
+      it("keeps the success message and shows the list alert when the list refetch fails", async () => {
+        let lists = 0;
+        const { user } = await bulk([SAM, ADA], {
+          [POST]: ok204,
+          "GET /api/birthdays": () => (lists++ === 0 ? json({ birthdays: [SAM, ADA] }) : html(500)),
+        });
+        await selectAll(user);
+        await user.click(changeBtn());
+        await waitFor(() => expect(screen.getByText("Couldn't load your dates.")).toBeInTheDocument());
+        expect(status().textContent).toBe("Changed 2 dates to Anniversary.");
+      });
+
+      it("keeps the select and Change kind when a kinds refetch fails after an earlier success", async () => {
+        let kindCalls = 0;
+        const { user } = await bulk([SAM, ADA], {
+          [POST]: ok204,
+          "GET /api/kinds": () => (kindCalls++ === 0 ? json({ kinds: KINDS3 }) : html(500)),
+        });
+        await selectAll(user);
+        await user.click(changeBtn());
+        await waitFor(() => expect(count("GET /api/kinds")).toBe(2));
+        await waitFor(() => expect(status().textContent).toBe("Changed 2 dates to Anniversary."));
+        expect(bar().querySelector(".kindsfail")).toBeNull();
+        expect(kindSel()).toBeEnabled();
+      });
+
+      it("shows the compact kinds-failed row, keeps Try again focused while loading, then focuses the select", async () => {
+        const retry = deferred();
+        let kindCalls = 0;
+        const m = mountList([SAM, ADA], {
+          "GET /api/kinds": () => (kindCalls++ === 0 ? html(500) : retry.promise),
+        });
+        await m.user.click(await screen.findByRole("button", { name: "Select" }));
+        await waitFor(() => expect(bar().querySelector(".kindsfail")).not.toBeNull());
+        expect(screen.queryByRole("combobox", { name: "New kind" })).toBeNull();
+        expect(screen.queryByRole("button", { name: "Change kind" })).toBeNull();
+        expect(selLines()).toBe(2);
+        expect(bar().querySelector(".kindsfail")?.textContent).toContain("Couldn't load kinds.");
+        const tryAgain = within(bar()).getByRole("button", { name: "Try again" });
+        await m.user.click(tryAgain);
+        expect(within(bar()).getByRole("button", { name: "Try again" }) === tryAgain).toBe(true);
+        expect(document.activeElement === tryAgain).toBe(true);
+        retry.resolve(json({ kinds: KINDS3 }));
+        await waitFor(() => expect(kindSel()).toBeEnabled());
+        expect(document.activeElement === kindSel()).toBe(true);
+        expect(selLines()).toBe(2);
+      });
+
+      it("leaves focus alone when it moved off Try again before kinds loaded", async () => {
+        const retry = deferred();
+        let kindCalls = 0;
+        const m = mountList([SAM, ADA], {
+          "GET /api/kinds": () => (kindCalls++ === 0 ? html(500) : retry.promise),
+        });
+        await m.user.click(await screen.findByRole("button", { name: "Select" }));
+        await waitFor(() => expect(bar().querySelector(".kindsfail")).not.toBeNull());
+        await m.user.click(within(bar()).getByRole("button", { name: "Try again" }));
+        await m.user.click(box("Sam Rivera"));
+        retry.resolve(json({ kinds: KINDS3 }));
+        await waitFor(() => expect(kindSel()).toBeEnabled());
+        expect(document.activeElement === box("Sam Rivera")).toBe(true);
+      });
+
+      it("after Done a late 204 announces in app-notice only and moves nothing", async () => {
+        const d = deferred();
+        const { user } = await bulk([SAM, ADA], { [POST]: () => d.promise });
+        await user.click(box("Sam Rivera"));
+        await user.click(changeBtn());
+        await user.click(doneBtn());
+        d.resolve(ok204());
+        await waitFor(() => expect(notice().textContent).toBe("Changed 1 date to Anniversary."));
+        expect(status().textContent).toBe("");
+        expect(document.activeElement === selectBtn()).toBe(true);
+        await waitFor(() => expect(count("GET /api/birthdays")).toBe(2));
+        await waitFor(() => expect(count("GET /api/kinds")).toBe(2));
+      });
+
+      it("after Done a late failure shows in select-status with the error tone until Select is pressed", async () => {
+        const d = deferred();
+        const { user } = await bulk([SAM, ADA], { [POST]: () => d.promise });
+        await user.click(box("Sam Rivera"));
+        await user.click(changeBtn());
+        await user.click(doneBtn());
+        d.resolve(json({ error: "not_found" }, 404));
+        await waitFor(() => expect(status().textContent).toBe("That date isn't available any more."));
+        expect(status().className).toBe("status selstatus err");
+        expect(notice().textContent).toBe("");
+        await user.click(selectBtn());
+        expect(status().textContent).toBe("");
+      });
+
+      it("a late session failure after Done announces nothing", async () => {
+        const d = deferred();
+        const { user } = await bulk([SAM, ADA], { [POST]: () => d.promise });
+        await user.click(box("Sam Rivera"));
+        await user.click(changeBtn());
+        await user.click(doneBtn());
+        d.resolve(html(200));
+        expect(await screen.findByText("Your sign-in has expired.")).toBeInTheDocument();
+        expect(notice().textContent).toBe("");
+        expect(status().textContent).toBe("");
+      });
+
+      it("busy survives Done and Select, so a second click sends nothing until the 204 clears it", async () => {
+        const d = deferred();
+        const { user } = await bulk([SAM, ADA], { [POST]: () => d.promise });
+        await user.click(box("Sam Rivera"));
+        await user.click(changeBtn());
+        await user.click(doneBtn());
+        await user.click(selectBtn());
+        await user.click(box("Ada Lovelace"));
+        expect(isDisabled(changeBtn())).toBe(true);
+        expect(status().textContent).toBe("");
+        await user.click(changeBtn());
+        expect(count(POST)).toBe(1);
+        d.resolve(ok204());
+        await waitFor(() => expect(isDisabled(changeBtn())).toBe(false));
+      });
+
+      it("after a switch to Calendar a late 204 goes to app-notice, and the change is applied after a list-view change", async () => {
+        const d = deferred();
+        const { user } = await bulk([SAM, ADA], { [POST]: () => d.promise });
+        await user.click(box("Sam Rivera"));
+        await user.click(changeBtn());
+        await user.click(await viewRadio("Calendar"));
+        d.resolve(ok204());
+        await waitFor(() => expect(notice().textContent).toBe("Changed 1 date to Anniversary."));
+        expect(status().textContent).toBe("Selection cleared.");
+      });
+
+      it("applies a late result in the tab after a filter change with select mode still on", async () => {
+        const d = deferred();
+        const { user } = await bulk([SAM, ADA, PAT], { [POST]: () => d.promise });
+        await user.click(box("Sam Rivera"));
+        await user.click(changeBtn());
+        await user.click(await viewRadio("A–Z"));
+        d.resolve(ok204());
+        await waitFor(() => expect(status().textContent).toBe("Changed 1 date to Anniversary."));
+        expect(notice().textContent).toBe("");
+      });
+
+      it("after the tab unmounts a late 204 is announced in app-notice with no console.error, and both refetch", async () => {
+        const err = vi.spyOn(console, "error").mockImplementation(() => undefined);
+        const d = deferred();
+        const { user } = await bulk([SAM, ADA], { [POST]: () => d.promise });
+        await user.click(box("Sam Rivera"));
+        await user.click(changeBtn());
+        await user.click(within(nav()).getByRole("link", { name: /Settings/ }));
+        await screen.findByRole("heading", { level: 2, name: "Settings" });
+        d.resolve(ok204());
+        await waitFor(() => expect(notice().textContent).toBe("Changed 1 date to Anniversary."));
+        await waitFor(() => expect(count("GET /api/birthdays")).toBe(2));
+        await waitFor(() => expect(count("GET /api/kinds")).toBe(2));
+        expect(err).toHaveBeenCalledTimes(0);
+        err.mockRestore();
+      });
+
+      it("after the tab unmounts a late failure goes to app-notice", async () => {
+        const d = deferred();
+        const { user } = await bulk([SAM, ADA], { [POST]: () => d.promise });
+        await user.click(box("Sam Rivera"));
+        await user.click(changeBtn());
+        await user.click(within(nav()).getByRole("link", { name: /Settings/ }));
+        await screen.findByRole("heading", { level: 2, name: "Settings" });
+        d.resolve(json({ error: "not_found" }, 404));
+        await waitFor(() => expect(notice().textContent).toBe("That date isn't available any more."));
+      });
+    });
   });
 });
 
