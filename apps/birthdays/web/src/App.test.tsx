@@ -2970,7 +2970,7 @@ describe("kind badge, filter and Past", () => {
         await waitFor(() => expect(isDisabled(changeBtn())).toBe(false));
       });
 
-      it("after a switch to Calendar a late 204 goes to app-notice, and the change is applied after a list-view change", async () => {
+      it("after a switch to Calendar a late 204 goes to app-notice", async () => {
         const d = deferred();
         const { user } = await bulk([SAM, ADA], { [POST]: () => d.promise });
         await user.click(box("Sam Rivera"));
@@ -2981,7 +2981,7 @@ describe("kind badge, filter and Past", () => {
         expect(status().textContent).toBe("Selection cleared.");
       });
 
-      it("applies a late result in the tab after a filter change with select mode still on", async () => {
+      it("applies a late result in the tab after a list-view change with select mode still on", async () => {
         const d = deferred();
         const { user } = await bulk([SAM, ADA, PAT], { [POST]: () => d.promise });
         await user.click(box("Sam Rivera"));
@@ -3006,6 +3006,40 @@ describe("kind badge, filter and Past", () => {
         await waitFor(() => expect(count("GET /api/kinds")).toBe(2));
         expect(err).toHaveBeenCalledTimes(0);
         err.mockRestore();
+      });
+
+      it("Select all shown is aria-disabled with nothing shown and announces nothing", async () => {
+        const { user } = await bulk([SAM, CONCERT], { "GET /api/kinds": () => json({ kinds: KINDS3 }) });
+        await user.click(pill("Renewal"));
+        const all = screen.getByRole("button", { name: "Select all shown" });
+        expect(isDisabled(all)).toBe(true);
+        await user.click(all);
+        expect(countText()).toBe("None selected");
+        expect(status().textContent).toBe("");
+      });
+
+      it("a failure message resets when the kind filter changes", async () => {
+        const { user } = await bulk([SAM, ADA, PAT], { [POST]: () => json({ error: "not_found" }, 404) });
+        await user.click(pill("Anniversary"));
+        await user.click(box("Pat and Lee"));
+        await user.click(changeBtn());
+        await waitFor(() => expect(status().className).toBe("status selstatus err"));
+        await user.click(pill("Anniversary"));
+        expect(countText()).toBe("None selected");
+        expect(status().className).toBe("status selstatus");
+      });
+
+      it("a failure message resets when Past collapses", async () => {
+        const { user } = await bulk([SAM, ADA, CONCERT], { [POST]: () => json({ error: "not_found" }, 404) });
+        await user.click(document.querySelector("details.past > summary") as HTMLElement);
+        await waitFor(() => expect((document.querySelector("details.past") as HTMLDetailsElement).open).toBe(true));
+        await user.click(box("Sam Rivera"));
+        await user.click(changeBtn());
+        await waitFor(() => expect(status().className).toBe("status selstatus err"));
+        await user.click(document.querySelector("details.past > summary") as HTMLElement);
+        await waitFor(() => expect(status().className).toBe("status selstatus"));
+        expect(countText()).toBe("1 selected");
+        expect(status().textContent).toBe("");
       });
 
       it("after the tab unmounts a late failure goes to app-notice", async () => {

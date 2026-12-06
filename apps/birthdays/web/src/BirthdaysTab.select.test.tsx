@@ -1,7 +1,7 @@
-import { render, screen } from "@testing-library/react";
+import { render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { describe, expect, it } from "vitest";
-import type { Birthday, KindsInfo, ListView } from "./api";
+import { describe, expect, it, vi } from "vitest";
+import type { ApiResult, Birthday, KindsInfo, ListView } from "./api";
 import { BirthdaysTab } from "./BirthdaysTab";
 import { useCalendar } from "./useCalendar";
 
@@ -29,11 +29,37 @@ const ADA = bd(2, "Ada Lovelace", 17);
 const BOB = bd(5, "Bob Stone", 18);
 const CAL = bd(7, "Cal Reed", 19);
 
-type Props = { list: Birthday[]; view: ListView; filter: ReadonlySet<number> };
+type BulkResult = ApiResult<undefined>;
+type Props = {
+  list: Birthday[];
+  view: ListView;
+  filter: ReadonlySet<number>;
+  today?: string;
+  pastOpen?: boolean;
+  onBulkKind?: (ids: number[], kindId: number) => Promise<BulkResult>;
+  onNotice?: (text: string) => void;
+};
+
+const KINDS_OK: KindsInfo = {
+  kinds: [
+    { id: 1, name: "Birthday", built_in: true, tint: 0, gift_ideas: true, notes: true, date_count: 3 },
+    { id: 2, name: "Anniversary", built_in: true, tint: 1, gift_ideas: true, notes: true, date_count: 0 },
+  ],
+  status: "ok",
+  refetch: () => undefined,
+};
+
+function deferred<T>() {
+  let resolve: (v: T) => void = () => undefined;
+  const promise = new Promise<T>((r) => {
+    resolve = r;
+  });
+  return { promise, resolve };
+}
 
 // Drives BirthdaysTab directly so a test can change the list, the resolved view and the filter Set identity by rerender.
-function Harness({ list, view, filter }: Props) {
-  const cal = useCalendar(TODAY, "year", () => undefined);
+function Harness({ list, view, filter, today = TODAY, pastOpen = false, onBulkKind, onNotice }: Props) {
+  const cal = useCalendar(today, "year", () => undefined);
   return (
     <>
       <button type="button">outside</button>
@@ -45,19 +71,19 @@ function Harness({ list, view, filter }: Props) {
         view={view}
         viewDisabled={false}
         onView={() => undefined}
-        today={TODAY}
+        today={today}
         open={() => undefined}
         settings={null}
         saveStatus=""
         goAdd={() => undefined}
         cal={cal}
-        kinds={KINDS}
+        kinds={onBulkKind === undefined ? KINDS : KINDS_OK}
         filter={filter}
         setFilter={() => undefined}
-        pastOpen={false}
+        pastOpen={pastOpen}
         setPastOpen={() => undefined}
-        onBulkKind={() => Promise.resolve({ kind: "ok" as const, data: undefined })}
-        onNotice={() => undefined}
+        onBulkKind={onBulkKind ?? (() => Promise.resolve({ kind: "ok" as const, data: undefined }))}
+        onNotice={onNotice ?? (() => undefined)}
       />
     </>
   );
@@ -136,5 +162,82 @@ describe("select mode driven by props", () => {
     rerender({ list: [], view: "name", filter: new Set() });
     expect(hasBar()).toBe(false);
     expect(document.activeElement === screen.getByRole("heading", { level: 2, name: "Dates" })).toBe(true);
+  });
+});
+
+describe("late bulk results driven by props", () => {
+  const NOT_FOUND = { kind: "not_found" } as const;
+  const NOT_FOUND_TEXT = "That date isn't available any more.";
+  const OK: BulkResult = { kind: "ok", data: undefined };
+  const changeBtn = () => screen.getByRole("button", { name: "Change kind" });
+
+  // Mounts with one pending bulk request, ADA ticked and Change kind pressed.
+  async function pending(first: Partial<Props> = {}, alsoTick: string[] = []) {
+    const d = deferred<BulkResult>();
+    const onBulkKind = vi.fn(() => d.promise);
+    const onNotice = vi.fn();
+    const base: Props = { list: [ADA, BOB, CAL], view: "name", filter: new Set(), onBulkKind, onNotice, ...first };
+    const { user, rerender } = setup(base);
+    await user.click(screen.getByRole("button", { name: "Select" }));
+    await user.click(box("Ada Lovelace"));
+    for (const name of alsoTick) {
+      await user.click(box(name));
+    }
+    await user.click(changeBtn());
+    return { user, rerender: (next: Partial<Props>) => rerender({ ...base, ...next }), d, onBulkKind, onNotice };
+  }
+
+  it("a late failure after the list became empty routes to onNotice", async () => {
+    const { rerender, d, onNotice } = await pending();
+    rerender({ list: [] });
+    expect(hasBar()).toBe(false);
+    d.resolve(NOT_FOUND);
+    await waitFor(() => expect(onNotice).toHaveBeenCalledWith(NOT_FOUND_TEXT));
+    expect(onNotice).toHaveBeenCalledTimes(1);
+  });
+
+  it("a late result after a Past change is applied in the tab and the message survives the change meanwhile", async () => {
+    const { rerender, d, onNotice } = await pending({ pastOpen: true });
+    rerender({ pastOpen: false });
+    expect(status().textContent).toBe("Changing 1 date…");
+    d.resolve(OK);
+    await waitFor(() => expect(status().textContent).toBe("Changed 1 date to Birthday."));
+    expect(onNotice).toHaveBeenCalledTimes(0);
+  });
+
+  it("a late result after a kind-filter change is applied in the tab", async () => {
+    const { rerender, d, onNotice } = await pending();
+    rerender({ filter: new Set([1]) });
+    expect(status().textContent).toBe("Selection cleared.");
+    d.resolve(OK);
+    await waitFor(() => expect(status().textContent).toBe("Changed 1 date to Birthday."));
+    expect(onNotice).toHaveBeenCalledTimes(0);
+  });
+
+  it("a list prune leaves an existing error message untouched", async () => {
+    const { rerender, d } = await pending({}, ["Bob Stone"]);
+    d.resolve(NOT_FOUND);
+    await waitFor(() => expect(status().textContent).toBe(NOT_FOUND_TEXT));
+    rerender({ list: [ADA, CAL] });
+    expect(box("Ada Lovelace")).toBeChecked();
+    expect(status().textContent).toBe(NOT_FOUND_TEXT);
+    expect(status().className).toBe("status selstatus err");
+  });
+});
+
+describe("stale selection guard", () => {
+  it("Change kind with selected ids that are no longer shown sends nothing and announces nothing", async () => {
+    // A one-off passes while Past is closed: it stays selected but leaves the shown ids.
+    const ONE_OFF: Birthday = { ...bd(9, "Dan Once", 17), year: 2026, yearly: false };
+    const onBulkKind = vi.fn(() => Promise.resolve<BulkResult>({ kind: "ok", data: undefined }));
+    const base: Props = { list: [ADA, ONE_OFF], view: "name", filter: new Set(), onBulkKind };
+    const { user, rerender } = setup(base);
+    await user.click(screen.getByRole("button", { name: "Select" }));
+    await user.click(box("Dan Once"));
+    rerender({ ...base, today: "2026-11-18" });
+    expect(screen.getByText("1 selected")).toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: "Change kind" }));
+    expect(onBulkKind).toHaveBeenCalledTimes(0);
+    expect(status().textContent).toBe("");
   });
 });

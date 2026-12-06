@@ -1,7 +1,6 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { BIRTHDAY_KIND_ID, KIND_PILL_MAX, OTHER_KINDS_ID } from "./api";
 import type { ApiResult, Birthday, CalendarZoom, KindWithCount, KindsInfo, ListView, Settings } from "./api";
-import { useFailedKindsUi } from "./KindsFailed";
 import { CalendarView } from "./CalendarView";
 import { MONTHS, parseDate } from "./dates";
 import {
@@ -16,6 +15,7 @@ import {
   withDates,
 } from "./format";
 import type { Dated } from "./format";
+import { useFailedKindsUi } from "./KindsFailed";
 import { failureText, MSG_GENERIC, MSG_UNAVAILABLE } from "./messages";
 import { Avatar, BirthdayRow, Chevron, DestinationNotice, Phrases } from "./parts";
 import type { OpenDetail } from "./parts";
@@ -432,7 +432,9 @@ export function BirthdaysTab({
       return;
     }
     prevFilterKey.current = filterKey;
-    setSelectMsg("", "");
+    if (!busyRef.current) {
+      setSelectMsg("", "");
+    }
     if (selected.size > 0) {
       setSelected(new Set());
       setSelectMsg("Selection cleared.", "");
@@ -450,7 +452,9 @@ export function BirthdaysTab({
     if (view === "calendar") {
       exitSelect();
     } else {
-      setSelectMsg("", "");
+      if (!busyRef.current) {
+        setSelectMsg("", "");
+      }
       setSelected(new Set());
     }
     if (had) {
@@ -468,7 +472,9 @@ export function BirthdaysTab({
     if (pastOpen) {
       return;
     }
-    setSelectMsg("", "");
+    if (!busyRef.current) {
+      setSelectMsg("", "");
+    }
     const gone = new Set(pastIds);
     if (Array.from(selected).some((id) => gone.has(id))) {
       setSelected(new Set(Array.from(selected).filter((id) => !gone.has(id))));
@@ -483,7 +489,10 @@ export function BirthdaysTab({
       return;
     }
     const present = new Set(list.map((b) => b.id));
-    setSelected((prev) => (Array.from(prev).every((id) => present.has(id)) ? prev : new Set(Array.from(prev).filter((id) => present.has(id)))));
+    setSelected((prev) => {
+      const kept = Array.from(prev).filter((id) => present.has(id));
+      return kept.length === prev.size ? prev : new Set(kept);
+    });
   }, [list]);
 
   useEffect(() => {
