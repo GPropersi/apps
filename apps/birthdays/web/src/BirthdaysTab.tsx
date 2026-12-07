@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { BIRTHDAY_KIND_ID, KIND_PILL_MAX, OTHER_KINDS_ID } from "./api";
-import type { Birthday, CalendarZoom, KindWithCount, KindsInfo, ListView, Settings } from "./api";
+import type { ApiResult, Birthday, CalendarZoom, KindWithCount, KindsInfo, ListView, Settings } from "./api";
 import { CalendarView } from "./CalendarView";
 import { MONTHS, parseDate } from "./dates";
 import {
@@ -16,9 +16,11 @@ import {
 } from "./format";
 import type { Dated } from "./format";
 import { MSG_GENERIC, MSG_UNAVAILABLE } from "./messages";
-import { Avatar, BirthdayRow, Chevron, DestinationNotice } from "./parts";
+import { Avatar, BirthdayRow, Chevron, DestinationNotice, Phrases } from "./parts";
 import type { OpenDetail } from "./parts";
+import { SelectBar } from "./SelectBar";
 import type { Calendar } from "./useCalendar";
+import { useSelectMode } from "./useSelectMode";
 
 const ZOOMS: { value: CalendarZoom; label: string }[] = [
   { value: "year", label: "Year" },
@@ -73,14 +75,20 @@ function Hero({ hero, week, open }: { hero: Dated; week: number; open: OpenDetai
     <div className="hero">
       <Avatar name={hero.b.name} big />
       <div>
-        <div className="eyebrow">{hero.days === 0 ? "Today" : `Next up · ${whenText(hero.days)}`}</div>
+        <div className="eyebrow">
+          <Phrases text={hero.days === 0 ? "Today" : `Next up · ${whenText(hero.days)}`} />
+        </div>
         <div className="big">
           <a className="link" href={`#/b/${hero.b.id}`} data-bid={hero.b.id} onClick={(e) => open(e, hero.b.id, "birthdays")}>
             {line}
           </a>
           {hero.days === 0 && <span aria-hidden="true"> {"\u{1F389}"}</span>}
         </div>
-        {count !== null && <div className="meta">{count}</div>}
+        {count !== null && (
+          <div className="meta">
+            <Phrases text={count} />
+          </div>
+        )}
         {week > 0 && <div className="meta">{plural(week, "date")} in the next 7 days</div>}
       </div>
       <Chevron />
@@ -88,11 +96,39 @@ function Hero({ hero, week, open }: { hero: Dated; week: number; open: OpenDetai
   );
 }
 
-function Rows({ items, open }: { items: Dated[]; open: OpenDetail }) {
+
+type SelectCtl = { selected: ReadonlySet<number>; toggle: (id: number) => void };
+
+// The ids of the rows the user can see, in display order, for the non-calendar views. `upcomingRows` is the filtered
+// upcoming list in sortUpcoming order (the would-be hero first); Past ids count only while Past is open.
+export function shownIds(view: ListView, upcomingRows: Dated[], pastRows: Dated[], pastOpen: boolean): number[] {
+  if (view === "calendar") {
+    return [];
+  }
+  const ordered =
+    view === "upcoming"
+      ? upcomingRows
+      : view === "month"
+        ? groupByMonth(upcomingRows).flatMap((g) => g.items)
+        : groupByLetter(upcomingRows).flatMap((g) => g.items);
+  return [...ordered, ...(pastOpen ? pastRows : [])].map((d) => d.b.id);
+}
+
+function Rows({ items, open, select }: { items: Dated[]; open: OpenDetail; select?: SelectCtl }) {
   return (
-    <ul className="items">
+    <ul className={select === undefined ? "items" : "items selecting"}>
       {items.map((d) => (
-        <BirthdayRow key={d.b.id} d={d} origin="birthdays" open={open} />
+        <BirthdayRow
+          key={d.b.id}
+          d={d}
+          origin="birthdays"
+          open={open}
+          select={
+            select === undefined
+              ? undefined
+              : { selected: select.selected.has(d.b.id), onToggle: () => select.toggle(d.b.id) }
+          }
+        />
       ))}
     </ul>
   );
@@ -127,11 +163,13 @@ function Past({
   open,
   pastOpen,
   setPastOpen,
+  select,
 }: {
   items: Dated[];
   open: OpenDetail;
   pastOpen: boolean;
   setPastOpen: (v: boolean) => void;
+  select?: SelectCtl;
 }) {
   if (items.length === 0) {
     return null;
@@ -139,7 +177,7 @@ function Past({
   return (
     <details className="past" open={pastOpen} onToggle={(e) => setPastOpen(e.currentTarget.open)}>
       <summary>Past {"·"} {items.length}</summary>
-      <Rows items={items} open={open} />
+      <Rows items={items} open={open} select={select} />
     </details>
   );
 }
@@ -178,7 +216,11 @@ export function BirthdaysTab({
   setFilter,
   pastOpen,
   setPastOpen,
+  onBulkKind,
+  onNotice,
 }: {
+  onBulkKind: (ids: number[], kindId: number) => Promise<ApiResult<undefined>>;
+  onNotice: (message: string) => void;
   kinds: KindsInfo;
   filter: ReadonlySet<number>;
   setFilter: (f: Set<number>) => void;
@@ -209,6 +251,22 @@ export function BirthdaysTab({
   const allRef = useRef<HTMLButtonElement>(null);
   const headingRef = useRef<HTMLHeadingElement>(null);
   const [showAllTick, setShowAllTick] = useState(0);
+
+  const pastIds = past.map((d) => d.b.id);
+  const shown = shownIds(view, upcoming, past, pastOpen);
+  const {
+    selecting,
+    selected,
+    tick,
+    toggleSelect,
+    toggleRef,
+    statusRef,
+    selectMsg,
+    selectMsgTone,
+    selectNonce,
+    bar,
+  } = useSelectMode({ list, view, pastOpen, pastIds, shown, kinds, filter, headingRef, onBulkKind, onNotice });
+  const selectCtl: SelectCtl | undefined = selecting ? { selected, toggle: tick } : undefined;
 
   // "Show all dates": the filter is already cleared when this runs; focus must land on a focusable control.
   useEffect(() => {
@@ -282,17 +340,18 @@ export function BirthdaysTab({
     if (zero) {
       return zeroMessage;
     }
-    const pastSection = <Past items={past} open={open} pastOpen={pastOpen} setPastOpen={setPastOpen} />;
+    const pastSection = <Past items={past} open={open} pastOpen={pastOpen} setPastOpen={setPastOpen} select={selectCtl} />;
     const nothing = upcoming.length === 0 && <p className="empty">Nothing coming up.</p>;
     if (view === "upcoming") {
       // The hero and the week count use only upcoming dates, so a negative `days` never reaches them.
-      const hero = upcoming[0];
+      // While selecting there is no hero card: its date is the first ordinary row.
+      const hero = selecting ? undefined : upcoming[0];
       const week = upcoming.filter((d) => d.days <= 7).length;
       return (
         <>
           {hero !== undefined && <Hero hero={hero} week={week} open={open} />}
           {nothing}
-          <Rows items={upcoming.filter((d) => d !== hero)} open={open} />
+          <Rows items={upcoming.filter((d) => d !== hero)} open={open} select={selectCtl} />
           {pastSection}
         </>
       );
@@ -307,7 +366,7 @@ export function BirthdaysTab({
                 {MONTHS[g.month - 1]}
                 {g.month === todayMonth && <span className="meta"> {"·"} this month</span>}
               </h3>
-              <Rows items={g.items} open={open} />
+              <Rows items={g.items} open={open} select={selectCtl} />
             </div>
           ))}
           {pastSection}
@@ -320,7 +379,7 @@ export function BirthdaysTab({
         {groupByLetter(upcoming).map((g) => (
           <div key={g.letter}>
             <h3 className="group">{g.letter}</h3>
-            <Rows items={g.items} open={open} />
+            <Rows items={g.items} open={open} select={selectCtl} />
           </div>
         ))}
         {pastSection}
@@ -353,7 +412,24 @@ export function BirthdaysTab({
             {filter.size > 0 ? `${filtered?.length ?? 0} of ${plural(list.length, "date")}` : plural(list.length, "date")}
           </span>
         )}
+        {list !== null && list.length > 0 && (
+          <button
+            ref={toggleRef}
+            type="button"
+            className="secondary seltoggle"
+            aria-disabled={view === "calendar" ? "true" : undefined}
+            aria-describedby={view === "calendar" ? "sel-hint" : undefined}
+            onClick={toggleSelect}
+          >
+            {selecting ? "Done" : "Select"}
+          </button>
+        )}
       </div>
+      {list !== null && list.length > 0 && view === "calendar" && (
+        <p className="hint" id="sel-hint">
+          Switch to a list view to select dates.
+        </p>
+      )}
       {showBanner && dest !== null && (
         <div className="banner">
           <DestinationNotice kind={dest} />
@@ -416,6 +492,18 @@ export function BirthdaysTab({
       <p className="status" role="status" aria-live="polite" data-testid="view-status">
         {saveStatus}
       </p>
+      {list !== null && list.length > 0 && (
+        <p
+          className={selectMsgTone === "" ? "status selstatus" : `status selstatus ${selectMsgTone}`}
+          role="status"
+          aria-live="polite"
+          tabIndex={-1}
+          data-testid="select-status"
+          ref={statusRef}
+        >
+          {selectMsg ? <span key={selectNonce}>{selectMsg}</span> : null}
+        </p>
+      )}
       {alert !== null && (
         <div className="alert" role="alert">
           <p>
@@ -429,6 +517,7 @@ export function BirthdaysTab({
       <div className="viewout" aria-busy={loading ? "true" : undefined}>
         {body()}
       </div>
+      {selecting && view !== "calendar" && <SelectBar {...bar} />}
     </section>
   );
 }

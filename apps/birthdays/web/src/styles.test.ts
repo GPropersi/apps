@@ -90,6 +90,7 @@ const PAIRS: [string, string, number][] = [
   ["--focus", "--bg", 3],
   ["--focus", "--surface", 3],
   ["--accent", "--surface-2", 3], // focus ring on an input
+  ["--muted", "--accent-soft", 4.5], // meta line of a selected row
 ];
 
 describe("styles.css colour tokens", () => {
@@ -192,6 +193,37 @@ describe("kind badge, filter and Past styles", () => {
       ["--muted", "--surface"],
       ["--text", "--t0"],
       ["--text", "--t5"],
+    ]) {
+      expect(PAIRS.some(([fg, bg]) => fg === pair[0] && bg === pair[1]), pair.join(" on ")).toBe(true);
+    }
+  });
+});
+
+describe("select mode styles", () => {
+  it("keeps the bar sticky (never fixed) at one fixed height, above the tab bar and then 1rem from the bottom", () => {
+    expect(decl(bodyOf(".selbar"), "position")).toBe("sticky");
+    expect(strippedCss).not.toMatch(/\.selbar[^{}]*\{[^{}]*position:\s*fixed/);
+    expect(decl(bodyOf(".selbar"), "height")).toBe("var(--selbar-h)");
+    expect(rule(":root")["--selbar-h"]).toBe("calc(7.25rem + 2px)");
+    expect(decl(bodyOf(".selbar"), "bottom")).toBe("calc(4.5rem + env(safe-area-inset-bottom))");
+    expect(/@media\s*\(min-width:\s*40rem\)\s*\{\s*\.selbar\s*\{\s*bottom:\s*1rem;\s*\}\s*\}/.test(strippedCss)).toBe(true);
+    expect(/@media\s*\(max-width:\s*22\.49rem\)\s*\{[^{}]*\.rowcheck\s*\{[^{}]*width:\s*2\.25rem/.test(strippedCss)).toBe(true);
+  });
+
+  it("lays the bar lines out as flex rows and never splits a meta phrase", () => {
+    expect(decl(bodyOf(".selbar .selline"), "display")).toBe("flex");
+    expect(decl(bodyOf(".meta .nw"), "white-space")).toBe("nowrap");
+    expect(decl(bodyOf(".eyebrow .nw"), "white-space")).toBe("nowrap");
+  });
+
+  it("keeps a focused selectable row clear of the bar", () => {
+    expect(decl(bodyOf("ul.items > li.selectable"), "scroll-margin-bottom")).toContain("var(--selbar-h)");
+  });
+
+  it("covers the text pairs a selected row relies on", () => {
+    for (const pair of [
+      ["--text", "--accent-soft"],
+      ["--muted", "--accent-soft"],
     ]) {
       expect(PAIRS.some(([fg, bg]) => fg === pair[0] && bg === pair[1]), pair.join(" on ")).toBe(true);
     }

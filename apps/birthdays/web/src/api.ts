@@ -481,6 +481,11 @@ export function deleteBirthday(id: number): Promise<ApiResult<undefined>> {
   return send("DELETE", `/api/birthdays/${id}`, {}, NO_BODY);
 }
 
+// Moves every id to one kind in a single all-or-nothing call (shared ids get the viewer's own kind override).
+export function postBulkKind(ids: number[], kindId: number): Promise<ApiResult<undefined>> {
+  return send("POST", "/api/birthdays/kind", { ids, kind_id: kindId }, NO_BODY);
+}
+
 export function putReminders(id: number, offsets: number[]): Promise<ApiResult<{ offsets: number[] }>> {
   return send("PUT", `/api/birthdays/${id}/reminders`, { offsets }, validateOffsets);
 }
