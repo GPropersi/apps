@@ -155,8 +155,14 @@ expect_fail "a quoted access value is read too" "access 'public' is not supporte
 new_root; add_app gr "$good"; set_yaml gr "access:"; run_check
 expect_fail "an empty access value fails closed" "access '' is not supported"
 
-new_root; add_app other "$good"; printf 'name: other\ntemplate: go-htmx\naccess: public\n' > "$root/apps/other/app.yaml"; git -C "$root" add -A; run_check
-expect_pass "access is only restricted for template go-react"
+new_root; add_app other "$good"; printf 'name: other\ntemplate: node-spa\naccess: public\n' > "$root/apps/other/app.yaml"; git -C "$root" add -A; run_check
+expect_pass "access is only restricted for the go templates"
+
+new_root; add_app hx "$good"; printf 'name: hx\ntemplate: go-htmx\naccess: public\n' > "$root/apps/hx/app.yaml"; git -C "$root" add -A; run_check
+expect_fail "go-htmx app with access public" "^apps/hx/app\\.yaml: access 'public' is not supported by template go-htmx"
+
+new_root; add_app hx "$good"; printf 'name: hx\ntemplate: go-htmx\naccess: family\n' > "$root/apps/hx/app.yaml"; git -C "$root" add -A; run_check
+expect_pass "go-htmx app with access family passes"
 
 # CLI behaviour.
 rc=0; out="$("$check" --bogus 2>&1)" || rc=$?

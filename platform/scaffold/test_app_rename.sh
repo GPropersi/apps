@@ -364,6 +364,36 @@ expect_rc "make app-rename with HOSTNAME and DISPLAY_NAME" 0
 expect_eq "make: hostname" "$(flat zeta3 hostname)" "zhost"
 expect_eq "make: display name" "$(flat zeta3 display_name)" "Zeta Three"
 
+# ---- a go-htmx app (no web/) renames cleanly ----
+# Seed apps/hxold from the real template with the placeholder replaced the way app-new.sh does it, then rename it.
+mkdir -p "$S/apps/hxold" "$S/platform/jobs"
+cp -- "$root/platform/jobs/go-env.sh" "$root/platform/jobs/GO_VERSION" "$S/platform/jobs/"
+tar -C "$root/templates/go-htmx" --exclude=node_modules -cf - . | tar -C "$S/apps/hxold" -xf -
+hx_ph="tmpl""gohtmx"
+while IFS= read -r -d '' f; do
+  # Like app-new.sh: the module path and app.yaml take the name, the Go package identifier becomes app_<name>.
+  if [ "${f##*/}" = app.yaml ]; then sed -i "s#$hx_ph#hxold#g" "$f"
+  elif grep -Iq . -- "$f"; then sed -i -e "s#apps/$hx_ph#apps/hxold#g" -e "s#$hx_ph#app_hxold#g" "$f"; fi
+done < <(find "$S/apps/hxold" -type f -print0)
+if [ -d "$S/apps/hxold/web" ]; then _fail "a go-htmx app has no web/ directory"; else _pass; fi
+expect_eq "the seeded go-htmx app carries no placeholder" "$(grep -rIl "$hx_ph" "$S/apps/hxold" | wc -l | tr -d ' ')" "0"
+if [ -n "$(find "$S/apps/hxold" -name '*_templ.go' -print -quit)" ]; then _pass; else _fail "the seeded app has generated templ files"; fi
+hx_mod_before="$(grep -rIl 'gpropersi/apps/apps/hxold' "$S/apps/hxold" --include='*.go' | wc -l | tr -d ' ')"
+expect_eq "the seeded app's module path is in some .go files" "$(test "$hx_mod_before" -gt 0 && echo yes)" "yes"
+"$real_git" -C "$S" add -A
+run_cmd "$rename" hxold hxnew
+expect_rc "go-htmx app renames (no web/)" 0
+expect_eq "the old go-htmx app directory is gone" "$(test -d "$S/apps/hxold" && echo present || echo gone)" "gone"
+expect_eq "no old module path or app_ identifier survives in the go-htmx app" "$(grep -rIlE 'apps/hxold|app_hxold' "$S/apps/hxnew" | wc -l | tr -d ' ')" "0"
+expect_eq "the module path is rewritten in the same .go files" "$(grep -rIl 'gpropersi/apps/apps/hxnew' "$S/apps/hxnew" --include='*.go' | wc -l | tr -d ' ')" "$hx_mod_before"
+expect_eq "go.mod names the new module" "$(sed -n 's/^module //p' "$S/apps/hxnew/go.mod")" "github.com/gpropersi/apps/apps/hxnew"
+expect_eq "appmeta.go uses the new package identifier" "$(grep -c 'package app_hxnew' "$S/apps/hxnew/appmeta.go")" "1"
+expect_eq "the *_templ.go files are byte-unchanged" "$(find "$S/apps/hxnew" -name '*_templ.go' -print0 | LC_ALL=C sort -z | xargs -0 md5sum | cut -d' ' -f1 | md5sum)" "$(find "$root/templates/go-htmx" -name '*_templ.go' -print0 | LC_ALL=C sort -z | xargs -0 md5sum | cut -d' ' -f1 | md5sum)"
+expect_eq "the go-htmx app.yaml names the new app" "$(flat hxnew name)" "hxnew"
+expect_eq "the go-htmx app.yaml records the old name" "$(sed -n '/^previous_names:/,/^[a-z]/p' "$S/apps/hxnew/app.yaml" | grep -c '^  - hxold$')" "1"
+run_cmd "$S/apps/hxnew/test_templ.sh"
+expect_rc "test_templ.sh stays green in the renamed go-htmx app" 0
+
 # ---- offline, to the end ----
 for tool in ssh curl wget nc docker platform scp rsync; do
   if grep -Eq "^$tool( |\$)" "$CALL_LOG"; then _fail "offline (final): $tool was called"; else _pass; fi

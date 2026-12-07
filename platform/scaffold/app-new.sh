@@ -19,7 +19,8 @@
 #      owner and purpose into app.yaml, and check that no placeholder is left;
 #   4. build a scratch git work tree (outside the repo) holding only the new app and the template, `git add` it, and run
 #      validate-app-yaml.sh, check-apps.sh and check-template-copies.sh against it (those two read only tracked files,
-#      so an untracked scaffold would pass vacuously);
+#      so an untracked scaffold would pass vacuously). When the template is not go-react, templates/go-react is copied
+#      in too: it is the single source of truth for internal/platform that check-template-copies.sh compares against;
 #   5. rename the temp dir to apps/<name>/.
 set -uo pipefail
 
@@ -35,7 +36,8 @@ here="$(cd "$(dirname "$0")" && pwd)"
 repo="$(cd "$here/../.." && pwd)"
 apps="$repo/apps"
 templates="$repo/templates"
-placeholder="tmpl""goreact"
+placeholder=""   # set from the chosen template once it is validated: "tmpl" + the template name without hyphens
+left_re=""       # the case-insensitive leftover regex for that placeholder
 
 die() { echo "app-new: $*" >&2; exit 1; }
 usage() {
@@ -55,7 +57,7 @@ while [ $# -gt 0 ]; do
     --owner) [ $# -ge 2 ] || usage; owner="$2"; shift 2 ;;
     --purpose) [ $# -ge 2 ] || usage; purpose="$2"; have_purpose=1; shift 2 ;;
     --display-name) [ $# -ge 2 ] || usage; display_name="$2"; shift 2 ;;
-    -h | --help) sed -n '2,26p' "$0"; exit 0 ;;
+    -h | --help) sed -n '2,27p' "$0"; exit 0 ;;
     -*) echo "app-new: unknown argument: $1" >&2; usage ;;
     *) [ -z "$name" ] || usage; name="$1"; shift ;;
   esac
@@ -100,9 +102,16 @@ trap 'exit 129' HUP
 
 # ---- 1. the name ----
 [[ "$name" =~ ^[A-Za-z0-9_-]+$ ]] || die "name '$name' must match ^[a-z][a-z0-9-]{1,30}\$ (lowercase letters, digits, hyphens)"
-if [[ "$name" =~ tmpl-?go-?react ]]; then
-  die "name '$name' must not contain the template placeholder '$placeholder'"
-fi
+# No template's placeholder (nor a hyphenated variant of it) may be a name: built from the directory name of every
+# templates/*/ holding an app.yaml, the same names --template accepts and the placeholders are derived from.
+for d in "$templates"/*/; do
+  [ -f "${d}app.yaml" ] || continue
+  tname="$(basename "$d")"
+  name_re="tmpl-?${tname//-/-?}"
+  if [[ "$name" =~ $name_re ]]; then
+    die "name '$name' must not contain the template placeholder 'tmpl${tname//-/}'"
+  fi
+done
 
 # stub_yaml <dir> <template>: a minimal app.yaml for the registry validator, so the name, owner and purpose rules
 # are the validator's own and not copies of its regexes.
@@ -179,6 +188,9 @@ for d in "$templates"/*/; do
 done
 [[ "$template" =~ ^[a-z][a-z0-9-]*$ ]] && [ -f "$templates/$template/app.yaml" ] \
   || die "refused: template '$template' is not available yet (available: ${available:-none})"
+tpl="${template//-/}"
+placeholder="tmpl""$tpl" # split string: the literal placeholder never appears whole in this script
+left_re="tmpl.?${template//-/.?}"
 
 # ---- 3. copy and substitute ----
 mkdir -p -- "$apps" || die "cannot create $apps"
@@ -224,14 +236,13 @@ OWNER_V="$owner" PURPOSE_V="$purpose" ID_V="$notifs_id" DISPLAY_V="$display_name
 mv -- "$tmpapp/app.yaml.new" "$tmpapp/app.yaml" || die "writing app.yaml failed"
 
 # No placeholder may survive in any file (binary files included) or path, in any case or spacing variant.
-left_re='tmpl.?go.?react'
 grep_rc=0
 left="$(grep -rilE -- "$left_re" "$tmpapp")" || grep_rc=$?
 [ "$grep_rc" -le 1 ] || die "scanning for leftover placeholders failed"
 if [ -n "$left" ]; then
   die "refused: the placeholder '$placeholder' is still present in: ${left//"$tmpapp"\//}"
 fi
-if left="$(find "$tmpapp" -iname "*tmpl*go*react*")" && [ -n "$left" ]; then
+if left="$(find "$tmpapp" -iname "*${left_re//.\?/*}*")" && [ -n "$left" ]; then
   die "refused: a path still carries the placeholder '$placeholder': ${left//"$tmpapp"\//}"
 fi
 
@@ -240,6 +251,11 @@ scratch="$(mktemp -d)" || die "cannot create a scratch directory"
 mkdir -p "$scratch/apps/$name" "$scratch/templates/$template" || die "cannot create the scratch tree"
 copy_tree "$tmpapp" "$scratch/apps/$name" || die "copying into the scratch tree failed"
 copy_tree "$templates/$template" "$scratch/templates/$template" || die "copying the template into the scratch tree failed"
+# go-react stays the single source of truth for internal/platform: check-template-copies.sh compares against it.
+if [ "$template" != "go-react" ] && [ -d "$templates/go-react" ]; then
+  mkdir -p "$scratch/templates/go-react" || die "cannot create the scratch tree"
+  copy_tree "$templates/go-react" "$scratch/templates/go-react" || die "copying templates/go-react into the scratch tree failed"
+fi
 git -C "$scratch" init -q || die "git init in the scratch tree failed"
 git -C "$scratch" add -A || die "git add in the scratch tree failed"
 
