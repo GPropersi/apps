@@ -115,6 +115,7 @@ case_sel "platform/host row" "platform/host/h.txt" platform/host/test_host.sh pl
   platform/backup/test_backup.sh platform/jobs/test_jobs.sh platform/lint/test_lint.sh platform/ci/test_ci.sh "${APPS[@]}"
 case_sel "platform/lint row: lint, ci and scaffold" "platform/lint/l.txt" platform/lint/test_lint.sh platform/ci/test_ci.sh platform/scaffold/test_scaffold.sh
 case_sel "templates row: scaffold, the template tests, lint and registry (the shared notifs fixture test), not the full suite" "templates/go-react/main.txt" platform/scaffold/test_scaffold.sh platform/lint/test_lint.sh platform/registry/test_registry.sh
+case_sel "templates row covers go-htmx too (the row is not go-react specific)" "templates/go-htmx/cmd/server/main.go" platform/scaffold/test_scaffold.sh platform/lint/test_lint.sh platform/registry/test_registry.sh
 expect_eq "a templates-only change selects the template test explicitly" "$sel" "$(want platform/lint/test_lint.sh platform/registry/test_registry.sh platform/scaffold/test_scaffold.sh "$TPL")"
 case " $sel " in *" platform/host/test_host.sh "* | *" apps/foo/test_a.sh "*) _fail "a templates-only change does not select the whole suite" "got: $sel" ;; *) _pass ;; esac
 case_sel "platform/scaffold row: scaffold and lint" "platform/scaffold/s.txt" platform/scaffold/test_scaffold.sh platform/lint/test_lint.sh

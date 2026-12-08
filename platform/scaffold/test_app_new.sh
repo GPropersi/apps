@@ -32,6 +32,8 @@ cp -- "$root/platform/lib/yaml-subset.sh" "$S/platform/lib/"
 cp -- "$root/platform/lint/check-apps.sh" "$root/platform/lint/check-template-copies.sh" "$S/platform/lint/"
 cp -- "$root/Makefile" "$S/Makefile"
 tar -C "$root/templates/go-react" --exclude=node_modules --exclude=./web/dist -cf - . | tar -C "$S/templates/go-react" -xf -
+mkdir -p "$S/templates/go-htmx"
+tar -C "$root/templates/go-htmx" -cf - . | tar -C "$S/templates/go-htmx" -xf -
 echo "apps" > "$S/apps/README.md"
 app_new="$S/platform/scaffold/app-new.sh"
 tpl="$S/templates/go-react"
@@ -139,7 +141,11 @@ refuse "name with a space" 1 "must match" "a b" --purpose "x"
 refuse "reserved name" 1 "is reserved" redis --purpose "x"
 refuse "pg_ prefixed Postgres identifier" 1 "refused Postgres identifier" pg-thing --purpose "x"
 refuse "the placeholder as a name" 1 "placeholder" "${placeholder}-x" --purpose "x"
-refuse "unknown template" 1 "template 'go-htmx' is not available yet (available: go-react)" fresh --template go-htmx --purpose "x"
+refuse "unknown template" 1 "template 'no-such-template' is not available yet (available: " fresh --template no-such-template --purpose "x"
+# The list is sorted and holds go-react (equality would break as soon as another template ships).
+avail="$(sed -n "s/.*(available: \(.*\))\$/\1/p" <<< "$out" | tr -d ' ' | tr ',' '\n')"
+expect_eq "unknown template: available list is sorted" "$avail" "$(LC_ALL=C sort <<< "$avail")"
+expect_out_has "unknown template: available list holds go-react" "go-react"
 refuse "nonsense template" 1 "template '../x' is not available yet" fresh --template ../x --purpose "x"
 refuse "owner that is an email" 1 "short handle" fresh --owner a@b.example --purpose "x"
 refuse "purpose over 120 chars" 1 "maximum is 120" fresh --purpose "$(printf 'x%.0s' $(seq 130))"
@@ -161,7 +167,7 @@ rm -r "$S/apps/dirname"
 
 # A templates/ directory without an app.yaml is not a template (and is not listed as available).
 mkdir -p "$S/templates/empty"
-refuse "template dir without app.yaml" 1 "template 'empty' is not available yet (available: go-react)" fresh --template empty --purpose "x"
+refuse "template dir without app.yaml" 1 "template 'empty' is not available yet (available: " fresh --template empty --purpose "x"
 rmdir "$S/templates/empty"
 
 # owner and purpose are plain text: control characters and leading or inner YAML syntax are refused.
@@ -176,7 +182,7 @@ before="$(snap)"
 run_cmd env NAME=ambient PURPOSE=ambient make -C "$S" app-new
 expect_rc "ambient NAME and PURPOSE are ignored" 2
 expect_eq "ambient NAME and PURPOSE: apps/ unchanged" "$(snap)" "$before"
-run_cmd env OWNER=ambient TEMPLATE=go-htmx make -C "$S" app-new NAME=envtest PURPOSE=x
+run_cmd env OWNER=ambient TEMPLATE=no-such-template make -C "$S" app-new NAME=envtest PURPOSE=x
 expect_rc "ambient OWNER and TEMPLATE are ignored" 0
 expect_eq "ambient OWNER ignored" "$(sed -n 's/^owner: //p' "$S/apps/envtest/app.yaml")" "gpropersi"
 rm -r "$S/apps/envtest"
@@ -247,6 +253,60 @@ cp -- "$T_TMP/jobs.go.orig" "$tpl/internal/platform/jobs.go"
 run_cmd "$app_new" restored --purpose "x"
 expect_rc "template restored: scaffold passes" 0
 
+# ---- go-react invariance: exact renamed identifiers and zero leftover placeholder (content and paths) ----
+run_cmd "$app_new" invar-app --purpose "Invariance"
+expect_rc "invariance: scaffolded" 0
+expect_eq "invariance: module path" "$(sed -n 's/^module //p' "$S/apps/invar-app/go.mod")" "github.com/gpropersi/apps/apps/invar-app"
+expect_eq "invariance: package identifier" "$(sed -n 's/^package //p' "$S/apps/invar-app/appmeta.go")" "app_invar_app"
+expect_eq "invariance: app.yaml name" "$(sed -n 's/^name: //p' "$S/apps/invar-app/app.yaml")" "invar-app"
+expect_eq "invariance: no leftover in content" "$(grep -rilE 'tmpl.?go.?react' "$S/apps/invar-app" | tr '\n' ' ')" ""
+expect_eq "invariance: no leftover in paths" "$(find "$S/apps/invar-app" -iname '*tmpl*go*react*' | tr '\n' ' ')" ""
+rm -r "$S/apps/invar-app"
+
+# ---- go-htmx: scaffolds with the placeholder rewritten; the helper lint (run inside app-new) passes against go-react ----
+htmx_placeholder="tmpl""gohtmx"
+run_cmd "$app_new" htmxdemo --template go-htmx --purpose "Htmx"
+expect_rc "go-htmx: scaffolded (the helper copy lint passed)" 0
+expect_eq "go-htmx: template kept" "$(sed -n 's/^template: //p' "$S/apps/htmxdemo/app.yaml")" "go-htmx"
+expect_eq "go-htmx: module path" "$(sed -n 's/^module //p' "$S/apps/htmxdemo/go.mod")" "github.com/gpropersi/apps/apps/htmxdemo"
+expect_eq "go-htmx: package identifier" "$(sed -n 's/^package //p' "$S/apps/htmxdemo/appmeta.go")" "app_htmxdemo"
+expect_eq "go-htmx: no placeholder in content" "$(grep -rilE 'tmpl.?go.?htmx' "$S/apps/htmxdemo" | tr '\n' ' ')" ""
+expect_eq "go-htmx: no placeholder in paths" "$(find "$S/apps/htmxdemo" -iname "*$htmx_placeholder*" | tr '\n' ' ')" ""
+expect_file "go-htmx: committed htmx asset copied" "$S/apps/htmxdemo/internal/app/static/htmx.min.js"
+rm -r "$S/apps/htmxdemo"
+# The scratch tree must carry templates/go-react (the lint's comparison source): without it in the repo, the same
+# scaffold cannot pass the helper lint.
+mv -- "$S/templates/go-react" "$S/templates-go-react.away"
+run_cmd "$app_new" htmxnoreact --template go-htmx --purpose "Htmx"
+if [ "$rc" -ne 0 ]; then _pass; else _fail "go-htmx without templates/go-react: the lint has no comparison source" "rc=$rc"; fi
+expect_out_has "go-htmx without templates/go-react: the lint names the missing source" "no tracked files to compare against"
+mv -- "$S/templates-go-react.away" "$S/templates/go-react"
+rm -rf "$S/apps/htmxnoreact"
+
+# ---- a synthetic template (go-fixture, scratch copy only) proves the scaffold is template-generic ----
+fx="$S/templates/go-fixture"
+mkdir -p "$fx"
+tar -C "$tpl" --exclude=node_modules --exclude=./web/dist -cf - . | tar -C "$fx" -xf -
+fx_placeholder="tmpl""gofixture"
+while IFS= read -r -d '' f; do sed -i "s#$placeholder#$fx_placeholder#g" "$f"; done < <(grep -rIlZ -- "$placeholder" "$fx")
+while IFS= read -r p; do
+  mv -- "$p" "$(dirname "$p")/$(basename "$p" | sed "s#$placeholder#$fx_placeholder#g")"
+done < <(find "$fx" -depth -name "*$placeholder*")
+printf 'package %s\n\nconst Fixture = "%s"\n' "$fx_placeholder" "$fx_placeholder" > "$fx/fixture.go"
+printf '<p>%s</p>\n' "$fx_placeholder" > "$fx/fixture.html"
+refuse "fixture: the template's placeholder as a name" 1 "placeholder 'tmplgofixture'" tmpl-go-fixture --purpose "x"
+refuse "fixture: the placeholder variant as a name" 1 "placeholder" "x-tmplgofixture" --purpose "x"
+run_cmd "$app_new" fxdemo --template go-fixture --purpose "Fixture"
+expect_rc "fixture: scaffolded" 0
+expect_eq "fixture: .go file rewritten" "$(sed -n 's/^package //p' "$S/apps/fxdemo/fixture.go")" "app_fxdemo"
+expect_eq "fixture: .html file rewritten" "$(sed -n 's#<p>\(.*\)</p>#\1#p' "$S/apps/fxdemo/fixture.html")" "fxdemo"
+expect_eq "fixture: no leftover in content" "$(grep -rilE 'tmpl.?go.?fixture' "$S/apps/fxdemo" | tr '\n' ' ')" ""
+rm -r "$S/apps/fxdemo"
+printf 'x\0TMPL_GO_FIXTURE\0' > "$fx/blob.bin"
+refuse "fixture: leftover in a binary file" 1 "still present" fxbin --template go-fixture --purpose "x"
+rm -f "$fx/blob.bin"
+rm -r "$fx"
+
 # ---- a scaffold with `notifs: true` builds and passes the Go tests (hyphenated and keyword names too) ----
 # The flag only turns on the phone-notification routes; the secret key is host-side, so this proves build and Go tests
 # only. go-env.sh pins the toolchain (GOTOOLCHAIN) exactly as test_go.sh does.
@@ -277,7 +337,7 @@ expect_out_has "make app-new without NAME: usage" "usage: make app-new NAME=<nam
 run_cmd make -C "$S" app-new NAME=viamake PURPOSE="Via make" OWNER=bob
 expect_rc "make app-new" 0
 expect_eq "make app-new: owner passed" "$(sed -n 's/^owner: //p' "$S/apps/viamake/app.yaml")" "bob"
-run_cmd make -C "$S" app-new NAME=viamake2 PURPOSE="Via make" TEMPLATE=go-htmx
+run_cmd make -C "$S" app-new NAME=viamake2 PURPOSE="Via make" TEMPLATE=no-such-template
 expect_rc "make app-new unknown template (make reports a failed recipe as 2)" 2
 expect_out_has "make app-new unknown template: message" "is not available yet"
 expect_eq "no temp leftovers at the end" "$(leftovers)" ""

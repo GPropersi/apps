@@ -13,7 +13,7 @@
 # The USER check is a heuristic and may refuse a legitimate form such as an ARG-expanded USER; the deploy-time image
 # `inspect` check stays the authority (heredoc bodies are scanned as instructions; that also fails closed or is
 # harmless). No apps passes.
-#   5. an app declaring `template: go-react` has no `access` key or `access: family` (the template validates one shared
+#   5. an app declaring `template: go-react` or `template: go-htmx` has no `access` key or `access: family` (the template validates one shared
 #      Access audience, so `public` and `restricted` are refused, naming the key).
 set -uo pipefail
 
@@ -105,10 +105,11 @@ while IFS= read -r yaml; do
   dir="${yaml%/app.yaml}"
   name="${dir#apps/}"
   case "$name" in */*) continue ;; esac
-  if [ "$(top_value "$yaml" template)" = "go-react" ] && grep -q '^access:' "$root/$yaml"; then
+  tpl_name="$(top_value "$yaml" template)"
+  if { [ "$tpl_name" = "go-react" ] || [ "$tpl_name" = "go-htmx" ]; } && grep -q '^access:' "$root/$yaml"; then
     access="$(top_value "$yaml" access)"
     if [ "$access" != "family" ]; then
-      problem "$yaml" "access '$access' is not supported by template go-react: the template validates one shared Access audience, so only an absent access key or access: family passes"
+      problem "$yaml" "access '$access' is not supported by template $tpl_name: the template validates one shared Access audience, so only an absent access key or access: family passes"
     fi
   fi
   if ! grep -qE "^$dir/test_[^/]*\.sh\$" <<< "$tracked"; then
