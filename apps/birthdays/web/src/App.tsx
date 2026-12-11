@@ -249,7 +249,7 @@ export function App() {
     }
   }, [sessionFailure]);
   const kindsInfo: KindsInfo = useMemo(
-    () => ({ ...kindsState, refetch: () => void fetchKinds() }),
+    () => ({ ...kindsState, refetch: fetchKinds }),
     [kindsState, fetchKinds],
   );
 

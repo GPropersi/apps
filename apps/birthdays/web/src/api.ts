@@ -46,7 +46,7 @@ export type Kind = {
 };
 export type KindWithCount = Kind & { date_count: number };
 // The App-owned kinds state: `status` is "loading" only before the first list arrives; a refetch keeps the old list.
-export type KindsInfo = { kinds: KindWithCount[]; status: "loading" | "ok" | "failed"; refetch: () => void };
+export type KindsInfo = { kinds: KindWithCount[]; status: "loading" | "ok" | "failed"; refetch: () => Promise<void> };
 
 export type Birthday = {
   id: number;
@@ -65,7 +65,9 @@ export type Birthday = {
 
 export type Gift = { id: number; text: string; shared: boolean; author_email: string; mine: boolean };
 export type Destination = { id: number; kind: "discord" | "webhook"; label: string; hint: string; stale: boolean };
-export type BirthdayDetail = { birthday: Birthday; shares: string[] | null; gifts: Gift[] };
+export type Note = { text: string; shared: boolean; author_email: string; mine: boolean; updated_at: string };
+// `notes` is undefined when the Notes section is off for the date's kind (the server omits the key), [] when on but empty.
+export type BirthdayDetail = { birthday: Birthday; shares: string[] | null; gifts: Gift[]; notes?: Note[] };
 
 // Error codes the server returns in `{"error": code}`; each becomes a Failure of that kind.
 const SERVER_CODES = [
@@ -76,6 +78,7 @@ const SERVER_CODES = [
   "invalid_setting",
   "invalid_email",
   "invalid_text",
+  "invalid_shared",
   "invalid_url",
   "invalid_label",
   "url_not_public",
@@ -108,6 +111,9 @@ export type Failure =
   | { kind: ServerCode };
 
 export type ApiResult<T> = { kind: "ok"; data: T } | Failure;
+
+// App's session-failure handler: true when the failure ended the session (callers stop), false otherwise.
+export type SessionFail = (f: Failure | { kind: "ok" }) => boolean;
 
 type Validate<T> = (body: unknown) => T | null;
 
@@ -222,6 +228,17 @@ function isGift(v: unknown): v is Gift {
   );
 }
 
+function isNote(v: unknown): v is Note {
+  return (
+    isRecord(v) &&
+    typeof v.text === "string" &&
+    typeof v.shared === "boolean" &&
+    typeof v.author_email === "string" &&
+    typeof v.mine === "boolean" &&
+    typeof v.updated_at === "string"
+  );
+}
+
 function isDestination(v: unknown): v is Destination {
   return (
     isRecord(v) &&
@@ -259,17 +276,26 @@ export const validateBirthdays: Validate<Birthday[]> = (b) => {
   }
   return out;
 };
+function toKindWithCount(v: unknown): KindWithCount | null {
+  const k = toKind(v);
+  if (k === null || !isRecord(v) || typeof v.date_count !== "number") {
+    return null;
+  }
+  return { ...k, date_count: v.date_count };
+}
+export const validateKind: Validate<KindWithCount> = (b) => toKindWithCount(b);
+export const validateNote: Validate<Note> = (b) => (isNote(b) ? b : null);
 export const validateKinds: Validate<KindWithCount[]> = (b) => {
   if (!isRecord(b) || !Array.isArray(b.kinds)) {
     return null;
   }
   const out: KindWithCount[] = [];
   for (const item of b.kinds) {
-    const k = toKind(item);
-    if (k === null || !isRecord(item) || typeof item.date_count !== "number") {
+    const k = toKindWithCount(item);
+    if (k === null) {
       return null;
     }
-    out.push({ ...k, date_count: item.date_count });
+    out.push(k);
   }
   return out;
 };
@@ -289,7 +315,14 @@ export const validateDetail: Validate<BirthdayDetail> = (b) => {
   ) {
     return null;
   }
-  return { birthday, shares: (b.shares as string[] | undefined) ?? null, gifts: b.gifts as Gift[] };
+  if (b.notes !== undefined && !(Array.isArray(b.notes) && b.notes.every(isNote))) {
+    return null;
+  }
+  const detail: BirthdayDetail = { birthday, shares: (b.shares as string[] | undefined) ?? null, gifts: b.gifts as Gift[] };
+  if (b.notes !== undefined) {
+    detail.notes = b.notes as Note[];
+  }
+  return detail;
 };
 export const validateOffsets: Validate<{ offsets: number[] }> = (b) =>
   isRecord(b) && isIntArray(b.offsets) ? { offsets: b.offsets } : null;
@@ -449,6 +482,46 @@ export function getBirthdays(): Promise<ApiResult<Birthday[]>> {
 
 export function getKinds(): Promise<ApiResult<KindWithCount[]>> {
   return get("/api/kinds", validateKinds);
+}
+
+export function postKind(b: { name: string; tint: number }): Promise<ApiResult<KindWithCount>> {
+  return send("POST", "/api/kinds", b, validateKind);
+}
+
+// Creates a kind and hands it to the caller's `upsertKind` on success, so app state is updated even if the calling view unmounts mid-request.
+export async function createKind(
+  upsertKind: (kind: KindWithCount) => void,
+  name: string,
+  tint: number,
+): Promise<ApiResult<KindWithCount>> {
+  const res = await postKind({ name, tint });
+  if (res.kind === "ok") {
+    upsertKind(res.data);
+  }
+  return res;
+}
+
+// Exactly one of three shapes: the `?: never` keys stop a body that mixes them from typechecking.
+export type KindPatch =
+  | { gift_ideas: boolean; notes?: never; name?: never; tint?: never }
+  | { notes: boolean; gift_ideas?: never; name?: never; tint?: never }
+  | { name: string; tint: number; gift_ideas?: never; notes?: never };
+
+export function patchKind(id: number, body: KindPatch): Promise<ApiResult<KindWithCount>> {
+  return send("PATCH", `/api/kinds/${id}`, body, validateKind);
+}
+
+// target_kind_id is required while the kind owns dates; omitted, the body is {}.
+export function deleteKind(id: number, targetKindId?: number): Promise<ApiResult<undefined>> {
+  return send("DELETE", `/api/kinds/${id}`, targetKindId === undefined ? {} : { target_kind_id: targetKindId }, NO_BODY);
+}
+
+export function putNote(birthdayId: number, b: { text: string; shared: boolean }): Promise<ApiResult<Note>> {
+  return send("PUT", `/api/birthdays/${birthdayId}/note`, b, validateNote);
+}
+
+export function deleteNote(birthdayId: number): Promise<ApiResult<undefined>> {
+  return send("DELETE", `/api/birthdays/${birthdayId}/note`, {}, NO_BODY);
 }
 
 export type NewBirthday = {

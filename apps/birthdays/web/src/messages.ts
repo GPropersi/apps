@@ -3,6 +3,11 @@ import type { Failure } from "./api";
 export const MSG_UNAVAILABLE = "Can't reach the app right now. Try again in a minute.";
 export const MSG_GENERIC = "Something went wrong on our side. Try again in a minute.";
 
+// The most custom kinds a person may have; Settings, the Add form's "+ New kind" and the server's too_many_kinds
+// message share the limit and its text.
+export const MAX_KINDS = 50;
+export const KIND_LIMIT_TEXT = `You have ${MAX_KINDS} kinds, the most allowed. Delete one to add another.`;
+
 // One user-facing message per server code (later steps reuse this table). Codes a screen handles inline (a field
 // error next to its input) still have copy here for the places that show them as a general message.
 const BY_KIND: Record<Failure["kind"], string> = {
@@ -17,6 +22,7 @@ const BY_KIND: Record<Failure["kind"], string> = {
   invalid_setting: "That setting isn't valid.",
   invalid_email: "Enter a valid email address.",
   invalid_text: "Write something first (up to 200 characters).",
+  invalid_shared: "That sharing choice isn't valid. Reload and try again.",
   invalid_url: "That address doesn't look right. Check it and try again.",
   invalid_label: "Enter a label of up to 50 characters.",
   url_not_public: "That address isn't reachable from the internet.",
@@ -33,15 +39,27 @@ const BY_KIND: Record<Failure["kind"], string> = {
   notify_unavailable: "Reminders are unavailable right now. Try again in a minute.",
   destination_stale: "That destination didn't accept the test, so it's marked stale. Check the address, then tap Check again.",
   duplicate_kind: "You already have a kind with that name.",
-  too_many_kinds: "You have reached the limit of kinds. Remove one to add another.",
+  too_many_kinds: KIND_LIMIT_TEXT,
   kind_not_found: "That kind isn't available any more.",
   builtin_kind_immutable: "Built-in kinds can't be changed.",
   invalid_kind_target: "Pick one of your kinds for this date.",
   too_many_ids: "Too many dates were selected at once.",
 };
 
-export function failureText(kind: Failure["kind"]): string {
-  return BY_KIND[kind];
+// Where a failure is shown, for codes whose wording depends on it.
+export type FailureContext = "gift" | "note" | "kind-name" | "delete-kind";
+
+const BY_CONTEXT: Partial<Record<Failure["kind"], Partial<Record<FailureContext, string>>>> = {
+  invalid_text: {
+    gift: "Write a gift idea of up to 200 characters.",
+    note: "Write a note of up to 1,000 characters.",
+  },
+  invalid_kind_target: { "delete-kind": "Pick another kind to move its dates to." },
+  invalid_name: { "kind-name": "Enter a kind name of up to 50 characters." },
+};
+
+export function failureText(kind: Failure["kind"], context?: FailureContext): string {
+  return (context === undefined ? undefined : BY_CONTEXT[kind]?.[context]) ?? BY_KIND[kind];
 }
 
 // Shown when a reminder destination no longer exists (a destination-specific string, not a server code).

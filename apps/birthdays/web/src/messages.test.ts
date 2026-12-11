@@ -24,7 +24,9 @@ describe("failureText", () => {
     ],
     ["invalid_offsets", "Pick at least one reminder time."],
     ["duplicate_kind", "You already have a kind with that name."],
-    ["too_many_kinds", "You have reached the limit of kinds. Remove one to add another."],
+    ["too_many_kinds", "You have 50 kinds, the most allowed. Delete one to add another."],
+    ["invalid_shared", "That sharing choice isn't valid. Reload and try again."],
+    ["invalid_name", "Enter a title of up to 100 characters."],
     ["kind_not_found", "That kind isn't available any more."],
     ["builtin_kind_immutable", "Built-in kinds can't be changed."],
     ["invalid_kind_target", "Pick one of your kinds for this date."],
@@ -32,5 +34,24 @@ describe("failureText", () => {
     ["invalid_year", "Enter a year from 1900 to 2200, or leave it empty. A one-off date needs its year."],
   ] as const)("has the copy for %s", (kind, text) => {
     expect(failureText(kind)).toBe(text);
+  });
+
+  it.each([
+    ["invalid_text", "gift", "Write a gift idea of up to 200 characters."],
+    ["invalid_text", "note", "Write a note of up to 1,000 characters."],
+    ["invalid_kind_target", "delete-kind", "Pick another kind to move its dates to."],
+    ["invalid_name", "kind-name", "Enter a kind name of up to 50 characters."],
+  ] as const)("has the %s copy for the %s context", (kind, context, text) => {
+    expect(failureText(kind, context)).toBe(text);
+  });
+
+  it.each([
+    ["duplicate_kind", "kind-name"],
+    ["invalid_text", "kind-name"],
+    ["invalid_name", "gift"],
+    ["invalid_kind_target", "gift"],
+    ["too_many_kinds", "delete-kind"],
+  ] as const)("falls back to the default for %s in the %s context", (kind, context) => {
+    expect(failureText(kind, context)).toBe(failureText(kind));
   });
 });

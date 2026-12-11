@@ -91,6 +91,9 @@ const PAIRS: [string, string, number][] = [
   ["--focus", "--surface", 3],
   ["--accent", "--surface-2", 3], // focus ring on an input
   ["--muted", "--accent-soft", 4.5], // meta line of a selected row
+  ["--accent", "--surface", 3], // the dashed border of the "+ New kind" pill (its text pair is the 4.5 entry above)
+  ["--muted", "--surface", 4.5], // .counter on the Notes section
+  ["--text", "--accent-soft", 4.5], // .offnote
 ];
 
 describe("styles.css colour tokens", () => {
@@ -299,7 +302,115 @@ describe("Add kind pills", () => {
     expect(decl(bodyOf(".kinds input:disabled + span"), "opacity")).toBe("0.7");
   });
 
+  it("draws the + New kind pill dashed in the accent colour, a pair that passes in every scheme and mode", () => {
+    const body = bodyOf(".kinds label.newkind");
+    expect(decl(body, "border-style")).toBe("dashed");
+    expect(decl(body, "color")).toBe("var(--accent)");
+    expect(PAIRS.some(([fg, bg, min]) => fg === "--accent" && bg === "--surface" && min >= 4.5)).toBe(true);
+    // The selected state still wins: it is declared after the dashed rule.
+    expect(css.indexOf(".kinds label.newkind")).toBeLessThan(css.indexOf(".kinds label.on"));
+  });
+
   it("extends the focus ring to the pill radios", () => {
     expect(decl(bodyOf(".kinds input:focus-visible + span"), "outline")).toBe("3px solid var(--focus)");
+  });
+});
+
+describe("Settings kind cards", () => {
+  it("keeps a minmax(0, 1fr) middle column so a long name cannot push the control off the card", () => {
+    const body = bodyOf(".khead");
+    expect(decl(body, "display")).toBe("grid");
+    expect(decl(body, "grid-template-columns")).toBe("auto minmax(0, 1fr) auto");
+    expect(decl(bodyOf(".kname"), "min-width")).toBe("0");
+    expect(decl(bodyOf(".kname strong"), "overflow-wrap")).toBe("anywhere");
+  });
+
+  it("lays the toggles out in two equal columns under a divider, with 2.75rem targets", () => {
+    const body = bodyOf(".opts");
+    expect(decl(body, "display")).toBe("grid");
+    expect(decl(body, "grid-template-columns")).toBe("1fr 1fr");
+    expect(decl(body, "border-top")).toBe("1px solid var(--border)");
+    expect(decl(bodyOf(".opts .check"), "min-height")).toBe("2.75rem");
+    expect(decl(bodyOf(".khead button.secondary"), "min-height")).toBe("2.75rem");
+  });
+
+  it("draws the Built in chip and the count line in token pairs that pass in every scheme", () => {
+    expect(decl(bodyOf(".chip.builtin"), "color")).toBe("var(--muted)");
+    expect(decl(bodyOf(".chip.builtin"), "background")).toBe("var(--surface)");
+    expect(PAIRS.some(([fg, bg]) => fg === "--muted" && bg === "--surface")).toBe(true);
+    expect(decl(bodyOf(".kindcard"), "background")).toBe("var(--surface-2)");
+    expect(PAIRS.some(([fg, bg]) => fg === "--muted" && bg === "--surface-2")).toBe(true);
+    expect(PAIRS.some(([fg, bg]) => fg === "--text" && bg === "--surface-2")).toBe(true);
+  });
+
+  it("keeps the kind form's buttons and the add button at least 2.75rem, with no inline-style or :has() reliance", () => {
+    expect(decl(bodyOf(".kindform .kfbtns button"), "min-height")).toBe("2.75rem");
+    expect(decl(bodyOf("button.kadd"), "min-height")).toBe("2.75rem");
+    expect(decl(bodyOf(".khead button.secondary"), "min-height")).toBe("2.75rem");
+    expect(decl(bodyOf(".kindform .kfbtns"), "flex-wrap")).toBe("wrap");
+  });
+
+  it("draws the field error in --error, a pair that passes on --surface and on --surface-2 (inside .kindform)", () => {
+    expect(decl(bodyOf(".fielderr"), "color")).toBe("var(--error)");
+    expect(PAIRS.some(([fg, bg]) => fg === "--error" && bg === "--surface")).toBe(true);
+    expect(PAIRS.some(([fg, bg]) => fg === "--error" && bg === "--surface-2")).toBe(true);
+  });
+
+  it("keeps the delete block's button and the dialog's buttons at least 2.75rem, in token pairs that pass", () => {
+    expect(decl(bodyOf(".kdanger button.danger"), "min-height")).toBe("2.75rem");
+    expect(decl(bodyOf(".dialog button"), "min-height")).toBe("2.75rem");
+    expect(decl(bodyOf("button.danger"), "color")).toBe("var(--error)");
+    expect(decl(bodyOf("button.danger"), "background")).toBe("var(--surface-2)");
+    expect(decl(bodyOf(".kdanger .hint"), "color")).toBe("var(--muted)");
+    expect(PAIRS.some(([fg, bg]) => fg === "--error" && bg === "--surface-2")).toBe(true);
+    expect(PAIRS.some(([fg, bg]) => fg === "--muted" && bg === "--surface-2")).toBe(true);
+  });
+});
+
+describe("notes styles", () => {
+  it("shares the input rule's font size with the textarea and gives it a focus-visible rule and vertical resize", () => {
+    expect(decl(bodyOf("textarea"), "font-size")).toBe(decl(bodyOf("input[type=text]"), "font-size"));
+    expect(decl(bodyOf("textarea"), "font-size")).toBe("1.0625rem");
+    expect(decl(bodyOf("textarea:focus-visible"), "outline")).toBe("3px solid var(--accent)");
+    expect(decl(bodyOf("textarea"), "resize")).toBe("vertical");
+  });
+
+  it("wraps the note controls and keeps their buttons at least 2.75rem", () => {
+    expect(decl(bodyOf(".notebar"), "display")).toBe("flex");
+    expect(decl(bodyOf(".notebar"), "flex-wrap")).toBe("wrap");
+    expect(decl(bodyOf(".notebar button"), "min-height")).toBe("2.75rem");
+    expect(decl(bodyOf(".notetext"), "white-space")).toBe("pre-wrap");
+  });
+
+  it("colours the counter and the off-note in token pairs that pass in every scheme", () => {
+    expect(decl(bodyOf(".counter"), "color")).toBe("var(--muted)");
+    expect(decl(bodyOf(".offnote"), "color")).toBe("var(--text)");
+    expect(decl(bodyOf(".offnote"), "background")).toBe("var(--accent-soft)");
+    expect(PAIRS.some(([fg, bg]) => fg === "--muted" && bg === "--surface")).toBe(true);
+    expect(PAIRS.some(([fg, bg]) => fg === "--text" && bg === "--accent-soft")).toBe(true);
+  });
+});
+
+describe("dialog and tint picker styles", () => {
+  it("puts the backdrop above the tab bar and lets the dialog scroll", () => {
+    const backdrop = Number(decl(bodyOf(".backdrop"), "z-index"));
+    const tabs = Number(decl(bodyOf("nav.tabs"), "z-index"));
+    expect(backdrop > tabs).toBe(true);
+    expect(decl(bodyOf(".backdrop"), "position")).toBe("fixed");
+    expect(decl(bodyOf(".dialog"), "max-height")).toBe("calc(100dvh - 2rem)");
+    expect(decl(bodyOf(".dialog"), "overflow-y")).toBe("auto");
+  });
+
+  it("keeps swatch targets at least 2.75rem tall", () => {
+    expect(decl(bodyOf(".swatches label"), "min-height")).toBe("2.75rem");
+    expect(decl(bodyOf(".swatches label > span"), "min-height")).toBe("2.75rem");
+    expect(decl(bodyOf(".swatches input:focus-visible + span"), "outline")).toBe("3px solid var(--focus)");
+  });
+
+  it("draws the selected swatch check in --text on the tint, a pair that passes in every scheme", () => {
+    expect(decl(bodyOf(".swatches .sw"), "color")).toBe("var(--text)");
+    for (const t of ["--t0", "--t1", "--t2", "--t3", "--t4", "--t5"]) {
+      expect(PAIRS.some(([fg, bg]) => fg === "--text" && bg === t), t).toBe(true);
+    }
   });
 });
