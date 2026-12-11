@@ -67,9 +67,27 @@ if timeout 900 docker run --rm --name "test-pytest-$$" --network none --memory 5
   -e PYTHONDONTWRITEBYTECODE=1 -e HOME=/tmp "$tag" \
   /venv/bin/python -m pytest -p no:cacheprovider -m "not live" "${targets[@]}" > "$log" 2>&1; then
   tail -n 3 "$log"
-  echo "test_pytest: passed"
 else
   echo "FAIL: test_pytest: pytest failed (tail of the log follows)"
   tail -n 80 "$log"
   exit 1
 fi
+
+# The live tests only execute in the image test (they need a real Redis), so assert here that exactly 4 are collected:
+# a lost marker, a deleted test or a syntax error cannot silently drop them. The image test (Step 13) must run them
+# with `pytest -rs -m live` and fail on any skip.
+if ! timeout 300 docker run --rm --name "test-pytest-live-$$" --network none --memory 512m --memory-swap 512m --pids-limit 256 \
+  --read-only --tmpfs /tmp:mode=1777 --user "$(id -u):$(id -g)" -v "$here:/src:ro" -w /src \
+  -e PYTHONDONTWRITEBYTECODE=1 -e HOME=/tmp "$tag" \
+  /venv/bin/python -m pytest -p no:cacheprovider --collect-only -q -m live appplatform/tests > "$log" 2>&1; then
+  echo "FAIL: test_pytest: collecting the live tests failed (tail of the log follows)"
+  tail -n 40 "$log"
+  exit 1
+fi
+live_count="$(grep -c '^appplatform/tests/.*::test_' "$log")"
+if [ "$live_count" != 4 ]; then
+  echo "FAIL: test_pytest: expected exactly 4 live tests, collected $live_count"
+  cat "$log"
+  exit 1
+fi
+echo "test_pytest: passed (4 live tests collected)"
