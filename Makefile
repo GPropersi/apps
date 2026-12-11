@@ -1,5 +1,5 @@
 .DEFAULT_GOAL := help
-.PHONY: help lint test test-changed test-app embed app-ls app-which app-sqlc app-templ app-new app-rehost app-rename host-app-ls host-deploy-user host-claude-access host-verify-egress host-ingress host-access-env host-access-user host-data host-jobs host-status host-backup host-restore host-app-rm host-verify-ingress
+.PHONY: help lint test test-changed test-app embed app-ls app-which app-sqlc app-lock app-templ app-new app-rehost app-rename host-app-ls host-deploy-user host-claude-access host-verify-egress host-ingress host-access-env host-access-user host-data host-jobs host-status host-backup host-restore host-app-rm host-verify-ingress
 
 # Live-host targets (host-*) stream a script to the app host over SSH. HOST (an ssh alias) is required, with no
 # default alias; ARGS is passed to the script. They are for you to run, never inside a worktree.
@@ -21,7 +21,7 @@ export BASE
 help: ## Show this help
 	@awk 'BEGIN {FS = ":.*## "} /^[a-zA-Z_-]+:.*## / {printf "  %-18s %s\n", $$1, $$2}' $(MAKEFILE_LIST)
 
-lint: ## Public-repo hygiene, embedded-payload drift check, app.yaml registry validation, per-app contract (tests, pinned Dockerfile, numeric USER, go-react and go-htmx access scope), go-react and go-htmx helper copies identical to the go-react template, Go pin + builder digest + gofmt + vet, shellcheck (pinned version) on tracked *.sh
+lint: ## Public-repo hygiene, embedded-payload drift check, app.yaml registry validation, per-app contract (tests, pinned Dockerfile, numeric USER, go-react and go-htmx access scope), go-react and go-htmx helper copies identical to the go-react template, Python exact pins + pinned uv/python images, Go pin + builder digest + gofmt + vet, shellcheck (pinned version) on tracked *.sh
 	@platform/lint/check-public-hygiene.sh
 	@platform/lint/embed-payloads.sh --check
 	@platform/registry/validate-tracked.sh
@@ -30,6 +30,7 @@ lint: ## Public-repo hygiene, embedded-payload drift check, app.yaml registry va
 	@platform/lint/check-test-classes.sh
 	@platform/lint/check-workflows.sh
 	@platform/lint/check-template-copies.sh
+	@platform/lint/check-python.sh
 	@platform/lint/check-go.sh
 	@want=$$(cat platform/lint/SHELLCHECK_VERSION); have=$$(shellcheck --version 2>/dev/null | sed -n 's/^version: //p'); \
 	[ "$$have" = "$$want" ] || { echo "lint: shellcheck $$want required (platform/lint/SHELLCHECK_VERSION), found $${have:-none}" >&2; exit 1; }
@@ -112,6 +113,10 @@ app-which: ## Find the app behind an id, topic, name, old name, hostname, contai
 app-sqlc: ## Regenerate the sqlc Go code with the pinned generator image (TEMPLATE=<name> for templates/<name>, or APP=<name> for apps/<name>; exactly one)
 	@dir="$$(platform/scaffold/app-target-dir.sh app-sqlc sqlc.yaml)" || exit $$?; \
 	docker run --rm --user "$$(id -u):$$(id -g)" --network none -v "$$PWD/$$dir:/src" -w /src $(SQLC_IMAGE) generate
+
+app-lock: ## Regenerate uv.lock with the pinned uv and Python images (TEMPLATE=<name> for templates/<name>, or APP=<name> for apps/<name>; exactly one; needs docker and network)
+	@dir="$$(platform/scaffold/app-target-dir.sh app-lock pyproject.toml)" || exit $$?; \
+	platform/scaffold/app-lock.sh "$$dir"
 
 app-templ: ## Regenerate the go-htmx templ Go code (*_templ.go) with the pinned generator from go.mod (TEMPLATE=<name> for templates/<name>, or APP=<name> for apps/<name>; exactly one)
 	@dir="$$(platform/scaffold/app-target-dir.sh app-templ go.mod)" || exit $$?; \
