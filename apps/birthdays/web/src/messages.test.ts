@@ -25,6 +25,7 @@ describe("failureText", () => {
     ["invalid_offsets", "Pick at least one reminder time."],
     ["duplicate_kind", "You already have a kind with that name."],
     ["too_many_kinds", "You have 50 kinds, the most allowed. Delete one to add another."],
+    ["invalid_text", "Write something first."],
     ["invalid_shared", "That sharing choice isn't valid. Reload and try again."],
     ["invalid_name", "Enter a title of up to 100 characters."],
     ["kind_not_found", "That kind isn't available any more."],

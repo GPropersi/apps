@@ -6,6 +6,7 @@ import type { Birthday, Settings } from "./api";
 import { groupByLetter, groupByMonth, letterOf, shownIds } from "./BirthdaysTab";
 import { draftTag } from "./draft";
 import { sortUpcoming, splitPast, withDates } from "./format";
+import { withNotes } from "./test-helpers";
 
 type Handler = (init?: RequestInit) => Response | Promise<Response>;
 type Routes = Record<string, Handler>;
@@ -16,7 +17,7 @@ const EMAIL = "alex@example.com";
 const TODAY = "2026-11-16";
 
 function json(body: unknown, status = 200): Response {
-  return new Response(JSON.stringify(body), { status, headers: JSON_CT });
+  return new Response(JSON.stringify(withNotes(body)), { status, headers: JSON_CT });
 }
 function html(status: number): Response {
   return new Response("<html>edge</html>", { status, headers: HTML_CT });
@@ -1659,7 +1660,7 @@ describe("Calendar view", () => {
   });
 
   // jsdom applies no media rules: the 40rem name/dot switch and the 44px touch targets are CSS-only and are checked
-  // by hand in Step 13, not by these tests.
+  // by hand in the browser, not by these tests.
 
   it("Year view: a Feb 29 birthday counts in February and marks Feb 28 in a common year, then opens that month", async () => {
     const { user } = mountCalendar([...LIST, LEAP], "year");
@@ -2253,8 +2254,10 @@ describe("kind badge, filter and Past", () => {
   const kindSelectEl = () => screen.getByRole("combobox", { name: "Kind" }) as HTMLSelectElement;
 
   it("editing the last date of the filtered kind keeps the id and its pressed chip and shows the zero state", async () => {
+    let gets = 0;
     const { user } = mountList([SAM, PAT, PASSPORT], {
-      "GET /api/birthdays/21": () => json({ birthday: PAT, shares: [], gifts: [] }),
+      // The kind change toggles Gift ideas, so Detail re-reads the date once; that read carries the new kind.
+      "GET /api/birthdays/21": () => json({ birthday: ++gets === 1 ? PAT : { ...PAT, kind: RENEWAL }, shares: [], gifts: [] }),
       "PUT /api/birthdays/21": () => json({ ...PAT, kind: RENEWAL }),
     });
     await screen.findByRole("group", { name: "Show kinds" });
@@ -2274,8 +2277,9 @@ describe("kind badge, filter and Past", () => {
   });
 
   it("a save that changes the kind updates the list row and the filter chips from the PUT response", async () => {
+    let gets = 0;
     const { user } = mountList([SAM, PAT, PASSPORT], {
-      "GET /api/birthdays/21": () => json({ birthday: PAT, shares: [], gifts: [] }),
+      "GET /api/birthdays/21": () => json({ birthday: ++gets === 1 ? PAT : { ...PAT, kind: RENEWAL }, shares: [], gifts: [] }),
       "PUT /api/birthdays/21": () => json({ ...PAT, kind: RENEWAL }),
     });
     await screen.findByRole("group", { name: "Show kinds" });
@@ -2291,7 +2295,7 @@ describe("kind badge, filter and Past", () => {
     expect(within(group()).getByRole("button", { name: "Renewal" })).toBeInTheDocument();
     const patRow = screen.getByRole("link", { name: /Pat and Lee/ }).closest("li") as HTMLElement;
     expect(patRow.querySelector(".chip.kind")?.textContent).toBe("Renewal");
-    expect(count("GET /api/birthdays/21")).toBe(1);
+    await waitFor(() => expect(count("GET /api/birthdays/21")).toBe(2));
   });
 
   it("a slow first kinds fetch resolving after the refetch from a stale-kind rejection does not overwrite it", async () => {

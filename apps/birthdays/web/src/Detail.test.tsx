@@ -1,9 +1,11 @@
-import { render, screen, waitFor, within } from "@testing-library/react";
+import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { App } from "./App";
-import type { Birthday, Gift, Settings } from "./api";
+import type { Birthday, Gift, Note, Settings } from "./api";
 import { draftTag } from "./draft";
+import { MSG_GENERIC } from "./messages";
+import { withNotes } from "./test-helpers";
 
 type Handler = (init?: RequestInit) => Response | Promise<Response>;
 type Routes = Record<string, Handler>;
@@ -11,8 +13,17 @@ type Routes = Record<string, Handler>;
 const JSON_CT = { "Content-Type": "application/json" };
 const EMAIL = "alex@example.com";
 
+// Drains pending promise jobs and I/O callbacks (fetch body reads, state updates) inside act, with no wall-clock
+// wait, so an "is not shown" assertion runs only after the in-flight work has been processed.
+const flush = () =>
+  act(async () => {
+    for (let i = 0; i < 5; i += 1) {
+      await new Promise<void>((r) => setTimeout(r, 0));
+    }
+  });
+
 function json(body: unknown, status = 200): Response {
-  return new Response(JSON.stringify(body), { status, headers: JSON_CT });
+  return new Response(JSON.stringify(withNotes(body)), { status, headers: JSON_CT });
 }
 function html(status: number): Response {
   return new Response("<html>edge</html>", { status, headers: { "Content-Type": "text/html" } });
@@ -250,7 +261,7 @@ describe("owner and recipient controls", () => {
     expect(screen.queryByRole("button", { name: "Save" })).not.toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "Delete" })).not.toBeInTheDocument();
     expect(screen.queryByRole("heading", { name: "Shared with" })).not.toBeInTheDocument();
-    expect(screen.queryByLabelText(/^Share with/)).not.toBeInTheDocument();
+    expect(screen.queryByLabelText(/^Share with \(email/)).not.toBeInTheDocument();
     expect(screen.getByRole("heading", { name: "My reminders" })).toBeInTheDocument();
     expect(screen.getByRole("heading", { name: "My gift ideas" })).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Remove from my list" })).toBeInTheDocument();
@@ -332,11 +343,25 @@ describe("gift ideas", () => {
     await waitFor(() => expect(input).toBeEnabled());
     await user.click(screen.getByRole("button", { name: "Add idea" }));
     expect(input).toHaveAttribute("aria-invalid", "true");
-    expect(input).toHaveAccessibleDescription("Write something first (up to 200 characters).");
+    expect(input).toHaveAccessibleDescription("Write a gift idea of up to 200 characters.");
     expect(count("POST /api/birthdays/1/gifts")).toBe(0);
     await user.type(input, "One more");
     await user.click(screen.getByRole("button", { name: "Add idea" }));
     await waitFor(() => expect(input).toHaveAccessibleDescription(/limit of 50 gift ideas/));
+  });
+
+  it("the server's invalid_text on a gift shows the gift-context wording", async () => {
+    go("#/b/1");
+    const { user } = mount({
+      ...OWNER_DETAIL,
+      "POST /api/birthdays/1/gifts": () => json({ error: "invalid_text" }, 400),
+    });
+    const input = await screen.findByLabelText("New gift idea");
+    await waitFor(() => expect(input).toBeEnabled());
+    await user.type(input, "Scarf");
+    await user.click(screen.getByRole("button", { name: "Add idea" }));
+    await waitFor(() => expect(input).toHaveAccessibleDescription("Write a gift idea of up to 200 characters."));
+    expect(input).toHaveAttribute("aria-invalid", "true");
   });
 });
 
@@ -393,7 +418,7 @@ describe("sharing and confirms", () => {
     await user.click(within(last).getByRole("button", { name: "Cancel" }));
     expect(confirms()).toHaveLength(0);
     expect(second).toHaveFocus();
-    // Settings (Step 11) has its own single-confirm state (Remove destination, Generate a new password); Detail and
+    // Settings has its own single-confirm state (Remove destination, Generate a new password); Detail and
     // Settings are never mounted together, so Settings.test.tsx carries that test.
   });
 
@@ -439,7 +464,7 @@ describe("sharing and confirms", () => {
         return email === EMAIL ? json({ error: "self_share" }, 400) : json({ email }, 201);
       },
     });
-    const input = await screen.findByLabelText(/^Share with/);
+    const input = await screen.findByLabelText(/^Share with \(email/);
     await waitFor(() => expect(input).toBeEnabled());
     await user.type(input, EMAIL);
     await user.click(screen.getByRole("button", { name: "Share" }));
@@ -467,7 +492,7 @@ describe("share box member suggestions", () => {
   const MEMBERS = () => json({ members: ["maya@example.com", "max@example.com"] });
 
   async function shareBox() {
-    const input = await screen.findByLabelText(/^Share with/);
+    const input = await screen.findByLabelText(/^Share with \(email/);
     await waitFor(() => expect(input).toBeEnabled());
     return input;
   }
@@ -509,7 +534,7 @@ describe("share box member suggestions", () => {
     const input = await shareBox();
     await user.type(input, "ma");
     await waitFor(() => expect(count(MA)).toBe(1));
-    await new Promise((r) => setTimeout(r, 30));
+    await flush();
     expect(screen.queryByRole("listbox")).not.toBeInTheDocument();
     expect(document.querySelector(".status.err, .fielderr:not(:empty)")).toBeNull();
     expect(input).toBeEnabled();
@@ -541,7 +566,7 @@ describe("share box member suggestions", () => {
     expect(input).toHaveValue("");
     await waitFor(() => expect(input).toHaveFocus());
     d.resolve(json({ members: ["sam@example.com", "samuel@example.com"] }));
-    await new Promise((r) => setTimeout(r, 50));
+    await flush();
     expect(screen.queryByRole("listbox")).not.toBeInTheDocument();
     expect(live()).toHaveTextContent("Shared with sam@example.com.");
     expect(live()).not.toHaveTextContent("suggestions available");
@@ -561,7 +586,7 @@ describe("share box member suggestions", () => {
     expect(screen.queryByRole("listbox")).not.toBeInTheDocument();
     await user.click(screen.getByRole("button", { name: "Yes, stop sharing" }));
     await waitFor(() => expect(count("DELETE /api/birthdays/1/shares")).toBe(1));
-    await new Promise((r) => setTimeout(r, 30));
+    await flush();
     expect(screen.queryByRole("listbox")).not.toBeInTheDocument();
   });
 
@@ -823,8 +848,11 @@ describe("owner edit form: kind and repeats", () => {
   it("shows the current kind selected; changing it sends kind_id, leaving it omits kind_id but sends yearly", async () => {
     go("#/b/1");
     let puts = 0;
+    let gets = 0;
     const { user } = mount({
-      ...OWNER_DETAIL,
+      // The kind change toggles Gift ideas, so Detail re-reads the date once: that read carries the new kind too.
+      "GET /api/birthdays/1": () =>
+        json({ birthday: ++gets === 1 ? SAM : { ...SAM, kind: RENEWAL }, shares: [], gifts: [] }),
       // The first save changes nothing; the second returns the new kind.
       "PUT /api/birthdays/1": () => json(++puts === 1 ? SAM : { ...SAM, kind: RENEWAL }),
     });
@@ -853,7 +881,8 @@ describe("owner edit form: kind and repeats", () => {
     });
     // The header badge follows the PUT response without a reload.
     await waitFor(() => expect(document.querySelector(".dhead .chip.kind")?.textContent).toBe("Renewal"));
-    expect(count("GET /api/birthdays/1")).toBe(1);
+    await waitFor(() => expect(count("GET /api/birthdays/1")).toBe(2));
+    expect(document.querySelector(".dhead .chip.kind")?.textContent).toBe("Renewal");
   });
 
   it("saving with Repeats off on a date with a year sends yearly:false", async () => {
@@ -1311,5 +1340,1124 @@ describe("failures", () => {
     await user.click(screen.getByRole("button", { name: "Add idea" }));
     expect(await screen.findByText(/Reload to sign in again\./)).toBeInTheDocument();
     expect(screen.queryByText(/still here/)).not.toBeInTheDocument();
+  });
+});
+
+describe("kind-gated gift sections, the stale kind and silent refreshes", () => {
+  const BIRTHDAY_KIND = { id: 1, name: "Birthday", built_in: true, tint: 0, gift_ideas: true, notes: true };
+  const RENEWAL = { id: 10, name: "Renewal", built_in: false, tint: 3, gift_ideas: false, notes: false };
+  const PLAIN = { id: 11, name: "Plain", built_in: false, tint: 2, gift_ideas: true, notes: false };
+  const GONE = { id: 50, name: "Gone", built_in: false, tint: 4, gift_ideas: true, notes: true };
+  const OTHER = { id: 3, name: "Other kinds", built_in: true, tint: 2, gift_ideas: false, notes: true };
+  const KINDS_PLAIN = [...KINDS, { ...PLAIN, date_count: 0 }];
+  const NO_RENEWAL = KINDS.filter((k) => k.id !== 10);
+  const OFF = bd(40, "Gift Off", 11, 20, { kind: RENEWAL });
+  const CUSTOM = bd(60, "Custom Day", 11, 21, { kind: GONE });
+  const NOTICE = "Couldn't reload. Try again.";
+  const STALE_TEXT = "This date's kind, Gone, was deleted. It now has another kind.";
+
+  const det = (b: Birthday, gifts: Gift[] = []) => json({ birthday: b, shares: [], gifts });
+  // The nth call answers with the nth responder; later calls repeat the last one.
+  function seqOf(...fns: Handler[]): Handler {
+    let n = 0;
+    return (init) => fns[Math.min(n++, fns.length - 1)](init);
+  }
+  const withList = (...extra: Birthday[]): Routes => ({ "GET /api/birthdays": () => json({ birthdays: [...LIST, ...extra] }) });
+  const reload = () => screen.getByRole("button", { name: /^(Reload this date|Reloading…)$/ });
+  const kindSelect = () => screen.getByRole("combobox", { name: "Kind" });
+  const noReload = () => expect(screen.queryByRole("button", { name: /^(Reload this date|Reloading…)$/ })).not.toBeInTheDocument();
+
+  async function saveAs(user: ReturnType<typeof userEvent.setup>, name: string) {
+    await nameField();
+    await waitFor(() =>
+      expect(within(kindSelect()).getAllByRole("option").map((o) => o.textContent)).toContain(name),
+    );
+    await user.selectOptions(kindSelect(), name);
+    await user.click(screen.getByRole("button", { name: "Save" }));
+  }
+
+  it("a gift-off kind shows no gift sections and one kept line with a working Settings link", async () => {
+    go("#/b/40");
+    mount({ ...withList(OFF), "GET /api/birthdays/40": () => det(OFF, [G_SHARED, G_OTHER]) });
+    const kept = await screen.findByText(/Gift ideas are off for Renewal\./);
+    expect(kept.textContent?.includes("Turning them off keeps your ideas; turn them back on in Settings to see them.")).toBe(true);
+    expect(within(kept).getByRole("link", { name: "Settings" }).getAttribute("href")).toBe("#/settings");
+    expect(screen.queryByRole("heading", { name: "My gift ideas" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("heading", { name: "Gift ideas shared by others" })).not.toBeInTheDocument();
+    expect(screen.queryByText("Ceramics class voucher")).not.toBeInTheDocument();
+    expect(screen.queryByText("Board game: Wingspan")).not.toBeInTheDocument();
+    noReload();
+  });
+
+  it("a stale custom kind shows the alert; Reload sends one kinds GET and one detail GET, silently, then clears it", async () => {
+    go("#/b/40");
+    const detail2 = deferred();
+    const kinds2 = deferred();
+    const BACK = { ...OFF, kind: BIRTHDAY_KIND };
+    const { user } = mount({
+      ...withList(OFF),
+      "GET /api/birthdays/40": seqOf(() => det(OFF), () => detail2.promise),
+      "GET /api/kinds": seqOf(() => json({ kinds: NO_RENEWAL }), () => kinds2.promise),
+    });
+    expect(
+      await screen.findByText("This date's kind, Renewal, was deleted. It now has another kind."),
+    ).toBeInTheDocument();
+    expect(screen.getByText(/Gift ideas are off for Renewal\./)).toBeInTheDocument();
+    expect(count("GET /api/kinds")).toBe(1);
+    await user.click(reload());
+    expect(count("GET /api/kinds")).toBe(2);
+    expect(count("GET /api/birthdays/40")).toBe(2);
+    expect(reload().textContent).toBe("Reloading…");
+    expect(reload().getAttribute("aria-disabled")).toBe("true");
+    expect(screen.queryByText(/Loading date/)).not.toBeInTheDocument();
+    // The sections stay mounted while reloading, and a second click sends nothing.
+    expect(screen.getByRole("form", { name: "Edit date" })).toBeInTheDocument();
+    await user.click(reload());
+    expect(count("GET /api/kinds")).toBe(2);
+    expect(count("GET /api/birthdays/40")).toBe(2);
+    // The detail GET resolves first: the gifts come back (the kind is on again), but the kinds GET is still pending.
+    detail2.resolve(det(BACK, [G_SHARED]));
+    expect(await screen.findByText("Ceramics class voucher")).toBeInTheDocument();
+    expect(screen.queryByText(/Gift ideas are off/)).not.toBeInTheDocument();
+    expect(screen.queryByText(/Loading date/)).not.toBeInTheDocument();
+    kinds2.resolve(json({ kinds: NO_RENEWAL }));
+    await waitFor(() => expect(live()).toHaveTextContent("Date reloaded."));
+    noReload();
+    expect(screen.getByRole("heading", { level: 2, name: "Gift Off" })).toHaveFocus();
+    expect(live()).toHaveTextContent("Date reloaded.");
+    // The list row follows the refreshed kind (onChanged).
+    await user.click(within(nav()).getByRole("link", { name: /Dates/ }));
+    const row = (await screen.findByRole("link", { name: "Gift Off" })).closest("li");
+    expect(row?.textContent?.includes("Birthday")).toBe(true);
+    expect(row?.textContent?.includes("Renewal")).toBe(false);
+  });
+
+  it("a kind created elsewhere: Reload brings it into the list, clears the alert, and keeps typed gift text", async () => {
+    go("#/b/60");
+    const detail2 = deferred();
+    const kinds2 = deferred();
+    const { user } = mount({
+      ...withList(CUSTOM),
+      "GET /api/birthdays/60": seqOf(() => det(CUSTOM), () => detail2.promise),
+      "GET /api/kinds": seqOf(() => json({ kinds: KINDS }), () => kinds2.promise),
+    });
+    expect(await screen.findByText(STALE_TEXT)).toBeInTheDocument();
+    const input = screen.getByLabelText("New gift idea");
+    await waitFor(() => expect(input).toBeEnabled());
+    await user.type(input, "Sca");
+    await user.click(reload());
+    detail2.resolve(det(CUSTOM));
+    // The detail GET has resolved but the kinds GET is pending: still reloading, and another click sends nothing.
+    await waitFor(() => expect(count("GET /api/birthdays/60")).toBe(2));
+    await waitFor(() => expect(reload().getAttribute("aria-disabled")).toBe("true"));
+    expect(reload().textContent).toBe("Reloading…");
+    await user.click(reload());
+    expect(count("GET /api/kinds")).toBe(2);
+    expect(count("GET /api/birthdays/60")).toBe(2);
+    kinds2.resolve(json({ kinds: [...KINDS, { ...GONE, date_count: 1 }] }));
+    await waitFor(() => noReload());
+    expect(screen.queryByText(STALE_TEXT)).not.toBeInTheDocument();
+    expect(screen.getByLabelText("New gift idea")).toHaveValue("Sca");
+    expect(screen.queryByText("Loading…")).not.toBeInTheDocument();
+    expect(screen.getByRole("heading", { level: 2, name: "Custom Day" })).toHaveFocus();
+    expect(live()).toHaveTextContent("Date reloaded.");
+  });
+
+  it("built-in and Other kinds never trigger the stale alert, even with an empty kinds list", async () => {
+    go("#/b/1");
+    mount({ ...OWNER_DETAIL, "GET /api/kinds": () => json({ kinds: NO_RENEWAL.filter((k) => k.id !== 1) }) });
+    await screen.findByRole("heading", { level: 2, name: "Sam Rivera" });
+    await screen.findByRole("heading", { name: "My gift ideas" });
+    await flush();
+    expect(count("GET /api/kinds")).toBe(1);
+    noReload();
+  });
+
+  it("an Other-kinds date (never in the kinds list) shows no stale alert", async () => {
+    const DENTIST = bd(12, "Dentist", 11, 20, { kind: OTHER });
+    go("#/b/12");
+    mount({ ...withList(DENTIST), "GET /api/birthdays/12": () => det(DENTIST) });
+    expect(await screen.findByText(/Gift ideas are off for Other kinds\./)).toBeInTheDocument();
+    await flush();
+    expect(count("GET /api/kinds")).toBe(1);
+    noReload();
+  });
+
+  it("the stale alert waits for the kinds list: not while loading or failed, shown once it is ok", async () => {
+    go("#/b/60");
+    const kinds1 = deferred();
+    mount({ ...withList(CUSTOM), "GET /api/birthdays/60": () => det(CUSTOM), "GET /api/kinds": () => kinds1.promise });
+    await screen.findByRole("heading", { level: 2, name: "Custom Day" });
+    await screen.findByRole("heading", { name: "My gift ideas" });
+    noReload();
+    expect(screen.queryByText(STALE_TEXT)).not.toBeInTheDocument();
+    kinds1.resolve(json({ kinds: KINDS }));
+    expect(await screen.findByText(STALE_TEXT)).toBeInTheDocument();
+  });
+
+  it("a failed kinds list shows no stale alert", async () => {
+    go("#/b/60");
+    mount({
+      ...withList(CUSTOM),
+      "GET /api/birthdays/60": () => det(CUSTOM),
+      "GET /api/kinds": () => json({ error: "server" }, 500),
+    });
+    await screen.findByRole("heading", { level: 2, name: "Custom Day" });
+    await screen.findByRole("heading", { name: "My gift ideas" });
+    await flush();
+    expect(count("GET /api/kinds")).toBe(1);
+    expect(screen.queryByText(STALE_TEXT)).not.toBeInTheDocument();
+    noReload();
+  });
+
+  it("saving a kind change to a gift-off kind hides the gift sections and shows the kept line, no reload", async () => {
+    go("#/b/1");
+    const { user } = mount({
+      "GET /api/birthdays/1": seqOf(
+        () => det(SAM, [G_SHARED, G_OTHER]),
+        () => det({ ...SAM, kind: RENEWAL }),
+      ),
+      "PUT /api/birthdays/1": () => json({ ...SAM, kind: RENEWAL }),
+    });
+    expect(await screen.findByText("Ceramics class voucher")).toBeInTheDocument();
+    await saveAs(user, "Renewal");
+    expect(await screen.findByText(/Gift ideas are off for Renewal\./)).toBeInTheDocument();
+    expect(screen.queryByRole("heading", { name: "My gift ideas" })).not.toBeInTheDocument();
+    expect(screen.queryByText("Board game: Wingspan")).not.toBeInTheDocument();
+    await waitFor(() => expect(count("GET /api/birthdays/1")).toBe(2));
+    expect(screen.queryByText(/Loading date/)).not.toBeInTheDocument();
+  });
+
+  it("saving gift-off to gift-on sends one silent GET, shows Loading… and no field meanwhile, then the saved gifts", async () => {
+    go("#/b/40");
+    const refresh = deferred();
+    const { user } = mount({
+      ...withList(OFF),
+      "GET /api/birthdays/40": seqOf(() => det(OFF), () => refresh.promise),
+      "PUT /api/birthdays/40": () => json({ ...OFF, kind: BIRTHDAY_KIND }),
+    });
+    await screen.findByText(/Gift ideas are off for Renewal\./);
+    await saveAs(user, "Birthday");
+    await waitFor(() => expect(count("GET /api/birthdays/40")).toBe(2));
+    // Notes turns on too, so both always-mounted status elements read "Loading…".
+    expect((await screen.findAllByText("Loading…")).every((n) => n.getAttribute("role") === "status")).toBe(true);
+    expect(screen.queryByLabelText("New gift idea")).not.toBeInTheDocument();
+    expect(screen.queryByText(/Loading date/)).not.toBeInTheDocument();
+    refresh.resolve(det({ ...OFF, kind: BIRTHDAY_KIND }, [G_SHARED]));
+    expect(await screen.findByText("Ceramics class voucher")).toBeInTheDocument();
+    expect(screen.queryByText("Loading…")).not.toBeInTheDocument();
+    expect(screen.getByLabelText("New gift idea")).toBeInTheDocument();
+    expect(count("GET /api/birthdays/40")).toBe(2);
+  });
+
+  it("focus inside a section that a refresh hides moves to the kept line, which is announced", async () => {
+    go("#/b/1");
+    const refresh = deferred();
+    const { user } = mount({
+      "GET /api/birthdays/1": seqOf(() => det(SAM, [G_SHARED]), () => refresh.promise),
+      "GET /api/kinds": () => json({ kinds: KINDS_PLAIN }),
+      "PUT /api/birthdays/1": () => json({ ...SAM, kind: PLAIN }),
+    });
+    await screen.findByText("Ceramics class voucher");
+    await saveAs(user, "Plain");
+    await waitFor(() => expect(count("GET /api/birthdays/1")).toBe(2));
+    await user.click(screen.getByLabelText("New gift idea"));
+    expect(screen.getByLabelText("New gift idea")).toHaveFocus();
+    refresh.resolve(det({ ...SAM, kind: RENEWAL }));
+    const hint = await screen.findByText(/Gift ideas are off for Renewal\./);
+    await waitFor(() => expect(hint).toHaveFocus());
+    expect(live().textContent?.startsWith("Gift ideas are off for Renewal.")).toBe(true);
+  });
+
+  it("a failed refresh keeps the sections, announces, shows the visible line and a later Reload sends a new request", async () => {
+    go("#/b/1");
+    const failing = deferred();
+    const { user } = mount({
+      "GET /api/birthdays/1": seqOf(
+        () => det(SAM, [G_SHARED]),
+        () => failing.promise,
+        () => det({ ...SAM, kind: PLAIN }, [G_SHARED]),
+      ),
+      "GET /api/kinds": () => json({ kinds: KINDS_PLAIN }),
+      "PUT /api/birthdays/1": () => json({ ...SAM, kind: PLAIN }),
+    });
+    await screen.findByText("Ceramics class voucher");
+    await saveAs(user, "Plain");
+    await waitFor(() => expect(count("GET /api/birthdays/1")).toBe(2));
+    const before = live().textContent;
+    failing.resolve(json({ error: "server" }, 500));
+    expect(await screen.findByText(NOTICE)).toBeInTheDocument();
+    expect(screen.getByText("Ceramics class voucher")).toBeInTheDocument();
+    expect(live().textContent !== before && (live().textContent ?? "") !== "").toBe(true);
+    await user.click(reload());
+    await waitFor(() => expect(screen.queryByText(NOTICE)).not.toBeInTheDocument());
+    expect(count("GET /api/birthdays/1")).toBe(3);
+  });
+
+  it.each([["newest first"], ["oldest first"]])(
+    "with a Reload and an Edit-save refresh in flight (%s) only the newest applies",
+    async (order) => {
+      go("#/b/60");
+      const reloadGet = deferred();
+      const saveGet = deferred();
+      const { user } = mount({
+        ...withList(CUSTOM),
+        "GET /api/kinds": () => json({ kinds: KINDS_PLAIN }),
+        "GET /api/birthdays/60": seqOf(() => det(CUSTOM), () => reloadGet.promise, () => saveGet.promise),
+        "PUT /api/birthdays/60": () => json({ ...CUSTOM, kind: PLAIN }),
+      });
+      await screen.findByText(STALE_TEXT);
+      await user.click(reload());
+      expect(count("GET /api/birthdays/60")).toBe(2);
+      await saveAs(user, "Plain");
+      await waitFor(() => expect(count("GET /api/birthdays/60")).toBe(3));
+      const old = det({ ...CUSTOM, kind: GONE }, [G_PRIVATE]);
+      const fresh = det({ ...CUSTOM, kind: PLAIN }, [G_SHARED]);
+      if (order === "newest first") {
+        saveGet.resolve(fresh);
+        expect(await screen.findByText("Ceramics class voucher")).toBeInTheDocument();
+        reloadGet.resolve(old);
+      } else {
+        reloadGet.resolve(old);
+        saveGet.resolve(fresh);
+      }
+      expect(await screen.findByText("Ceramics class voucher")).toBeInTheDocument();
+      await waitFor(() => noReload());
+      await flush(); // the older response has now been processed (and dropped)
+      expect(screen.queryByText("Hiking socks")).not.toBeInTheDocument();
+      expect(document.querySelector(".dhead .chip.kind")?.textContent).toBe("Plain");
+    },
+  );
+
+  it("a refresh that started before a gift add finished is discarded and re-issued once: the idea shows exactly once", async () => {
+    go("#/b/1");
+    const first = deferred();
+    const created: Gift = { id: 14, text: "Scarf", shared: false, author_email: EMAIL, mine: true };
+    const { user } = mount({
+      "GET /api/birthdays/1": seqOf(
+        () => det(SAM, [G_SHARED]),
+        () => first.promise,
+        () => det({ ...SAM, kind: PLAIN }, [G_SHARED, created]),
+      ),
+      "GET /api/kinds": () => json({ kinds: KINDS_PLAIN }),
+      "PUT /api/birthdays/1": () => json({ ...SAM, kind: PLAIN }),
+      "POST /api/birthdays/1/gifts": () => json(created, 201),
+    });
+    await screen.findByText("Ceramics class voucher");
+    await saveAs(user, "Plain");
+    await waitFor(() => expect(count("GET /api/birthdays/1")).toBe(2));
+    await user.type(screen.getByLabelText("New gift idea"), "Scarf");
+    await user.click(screen.getByRole("button", { name: "Add idea" }));
+    expect(await screen.findByText("Scarf")).toBeInTheDocument();
+    // An older snapshot (without Scarf) resolves now: it is discarded, and one re-issue is sent.
+    first.resolve(det({ ...SAM, kind: PLAIN }, [G_SHARED]));
+    await waitFor(() => expect(count("GET /api/birthdays/1")).toBe(3));
+    await waitFor(() => expect(screen.queryByText(NOTICE)).not.toBeInTheDocument());
+    await flush();
+    expect(screen.getAllByText("Scarf").length).toBe(1);
+    expect(count("GET /api/birthdays/1")).toBe(3);
+  });
+
+  it("a refresh that resolves while a gift add is in flight is discarded; its re-issue also discarded sets the failed line", async () => {
+    go("#/b/1");
+    const post = deferred();
+    const created: Gift = { id: 14, text: "Scarf", shared: false, author_email: EMAIL, mine: true };
+    const { user } = mount({
+      "GET /api/birthdays/1": seqOf(() => det(SAM, [G_SHARED]), () => det({ ...SAM, kind: PLAIN }, [G_SHARED, created])),
+      "GET /api/kinds": () => json({ kinds: KINDS_PLAIN }),
+      "PUT /api/birthdays/1": () => json({ ...SAM, kind: PLAIN }),
+      "POST /api/birthdays/1/gifts": () => post.promise,
+    });
+    await screen.findByText("Ceramics class voucher");
+    await user.type(screen.getByLabelText("New gift idea"), "Scarf");
+    await user.click(screen.getByRole("button", { name: "Add idea" }));
+    await waitFor(() => expect(count("POST /api/birthdays/1/gifts")).toBe(1));
+    await saveAs(user, "Plain");
+    // The refresh and its single re-issue both resolve before the add's success handler: 3 GETs in all, then failed.
+    await waitFor(() => expect(count("GET /api/birthdays/1")).toBe(3));
+    expect(await screen.findByText(NOTICE)).toBeInTheDocument();
+    post.resolve(json(created, 201));
+    await waitFor(() => expect(screen.getAllByText("Scarf").length).toBe(1));
+    expect(count("GET /api/birthdays/1")).toBe(3);
+  });
+
+  it("a Reload whose re-send also overlaps a gift add sets the failed line", async () => {
+    go("#/b/60");
+    const post = deferred();
+    const created: Gift = { id: 14, text: "Scarf", shared: false, author_email: EMAIL, mine: true };
+    const { user } = mount({
+      ...withList(CUSTOM),
+      "GET /api/birthdays/60": () => det(CUSTOM, [G_SHARED]),
+      "GET /api/kinds": () => json({ kinds: KINDS }),
+      "POST /api/birthdays/60/gifts": () => post.promise,
+    });
+    await screen.findByText(STALE_TEXT);
+    const input = screen.getByLabelText("New gift idea");
+    await waitFor(() => expect(input).toBeEnabled());
+    await user.type(input, "Scarf");
+    await user.click(screen.getByRole("button", { name: "Add idea" }));
+    await waitFor(() => expect(count("POST /api/birthdays/60/gifts")).toBe(1));
+    await user.click(reload());
+    await waitFor(() => expect(screen.queryByText(/Reloading/)).not.toBeInTheDocument());
+    await flush();
+    expect(count("GET /api/birthdays/60")).toBe(3);
+    expect(screen.getByText(NOTICE)).toBeInTheDocument();
+    post.resolve(json(created, 201));
+    await waitFor(() => expect(screen.getAllByText("Scarf").length).toBe(1));
+  });
+
+  it("a refresh that fails with session_expired shows the App banner and no reload line", async () => {
+    go("#/b/1");
+    const { user } = mount({
+      "GET /api/birthdays/1": seqOf(() => det(SAM, [G_SHARED]), () => html(200)),
+      "GET /api/kinds": () => json({ kinds: KINDS_PLAIN }),
+      "PUT /api/birthdays/1": () => json({ ...SAM, kind: PLAIN }),
+    });
+    await screen.findByText("Ceramics class voucher");
+    await saveAs(user, "Plain");
+    expect(await screen.findByText(/Your sign-in has expired/)).toBeInTheDocument();
+    expect(screen.queryByText(NOTICE)).not.toBeInTheDocument();
+  });
+
+  it("a refresh that fails with not_found shows the not-found panel and drops the row", async () => {
+    go("#/b/1");
+    const { user } = mount({
+      "GET /api/birthdays/1": seqOf(() => det(SAM, [G_SHARED]), () => json({ error: "not_found" }, 404)),
+      "GET /api/kinds": () => json({ kinds: KINDS_PLAIN }),
+      "PUT /api/birthdays/1": () => json({ ...SAM, kind: PLAIN }),
+    });
+    await screen.findByText("Ceramics class voucher");
+    await saveAs(user, "Plain");
+    await screen.findByRole("heading", { level: 2, name: "Date not found" });
+    expect(screen.queryByText(NOTICE)).not.toBeInTheDocument();
+    await user.click(within(nav()).getByRole("link", { name: /Dates/ }));
+    await screen.findByRole("link", { name: /Ada Lovelace/ });
+    expect(screen.queryByRole("link", { name: /Sam Rivera/ })).not.toBeInTheDocument();
+  });
+
+  it("a seq-dropped refresh whose response is an error sets no failure and announces nothing", async () => {
+    go("#/b/60");
+    const reloadGet = deferred();
+    const saveGet = deferred();
+    const { user } = mount({
+      ...withList(CUSTOM),
+      "GET /api/kinds": () => json({ kinds: KINDS_PLAIN }),
+      "GET /api/birthdays/60": seqOf(() => det(CUSTOM), () => reloadGet.promise, () => saveGet.promise),
+      "PUT /api/birthdays/60": () => json({ ...CUSTOM, kind: PLAIN }),
+    });
+    await screen.findByText(STALE_TEXT);
+    await user.click(reload());
+    await saveAs(user, "Plain");
+    await waitFor(() => expect(count("GET /api/birthdays/60")).toBe(3));
+    saveGet.resolve(det({ ...CUSTOM, kind: PLAIN }, [G_SHARED]));
+    expect(await screen.findByText("Ceramics class voucher")).toBeInTheDocument();
+    const before = live().textContent;
+    reloadGet.resolve(json({ error: "server" }, 500));
+    await flush();
+    expect(screen.queryByText(/Reloading/)).not.toBeInTheDocument();
+    expect(screen.queryByText(NOTICE)).not.toBeInTheDocument();
+    expect(live().textContent).toBe(before);
+  });
+
+  describe("Notes", () => {
+    const MINE: Note = { text: "Bring the cake", shared: false, author_email: EMAIL, mine: true, updated_at: "2026-11-01T00:00:00Z" };
+    const THEIRS: Note = {
+      text: "Likes lemon\nno nuts",
+      shared: true,
+      author_email: "partner@example.com",
+      mine: false,
+      updated_at: "2026-11-02T00:00:00Z",
+    };
+    const NOTE_PUT = "PUT /api/birthdays/1/note";
+    const NOTE_DEL = "DELETE /api/birthdays/1/note";
+    const NOTE_LIMIT = "Note is at the 1,000 character limit.";
+    const OFF_WARNING =
+      "Notes are now off for Renewal. Your unsaved note is kept below until you save or discard it.";
+    const ndet = (b: Birthday, notes: Note[] | undefined) => json({ birthday: b, shares: [], gifts: [], notes });
+    const area = () => screen.getByRole("textbox", { name: "My notes" }) as HTMLTextAreaElement;
+    const saveBtn = () => screen.getByRole("button", { name: "Save note" });
+    const shareBox = () => screen.getByLabelText("Share with people who can see this date");
+    const isDisabled = (el: HTMLElement) => el.getAttribute("aria-disabled") === "true";
+    const noteStatus = () => document.querySelector("section[data-notes] .status")?.textContent ?? "";
+    // The kept line itself (the detail-live region repeats its text once it is announced).
+    const keptHint = () =>
+      screen.getAllByText(/Notes are off for Renewal\./).find((n) => n.getAttribute("tabindex") === "-1") as HTMLElement;
+    const echo: Handler = (init) => json({ ...MINE, ...JSON.parse(String(init?.body)) });
+    const confirmBtn = () => within(confirms()[0]).getByRole("button", { name: "Delete note" });
+    const cancelBtn = () => within(confirms()[0]).getByRole("button", { name: "Cancel" });
+
+    async function openSam(notes: Note[] | undefined, extra: Routes = {}) {
+      go("#/b/1");
+      const mounted = mount({ "GET /api/birthdays/1": () => ndet(SAM, notes), ...extra });
+      await screen.findByRole("textbox", { name: "My notes" });
+      return mounted;
+    }
+
+    // Sam (Birthday, Notes on) turned into Renewal (Notes off) by an Edit save; the refresh omits `notes`.
+    function samToRenewal(extra: Routes = {}): Routes {
+      return {
+        "GET /api/birthdays/1": seqOf(
+          () => ndet(SAM, [MINE]),
+          () => ndet({ ...SAM, kind: RENEWAL }, undefined),
+        ),
+        "PUT /api/birthdays/1": () => json({ ...SAM, kind: RENEWAL }),
+        [NOTE_PUT]: echo,
+        ...extra,
+      };
+    }
+
+    it("pre-fills the own note; Save sends PUT {text, shared} and announces the shared wording", async () => {
+      const { user } = await openSam([MINE], { [NOTE_PUT]: echo });
+      expect(area().value).toBe("Bring the cake");
+      expect(shareBox()).not.toBeChecked();
+      await user.click(shareBox());
+      await user.click(saveBtn());
+      await waitFor(() => expect(count(NOTE_PUT)).toBe(1));
+      expect(bodyOf(NOTE_PUT)).toEqual({ text: "Bring the cake", shared: true });
+      expect(await screen.findByText("Note saved and shared.")).toBeInTheDocument();
+    });
+
+    it("a private save says Note saved.; an empty draft cannot be saved and the line goes away once it can", async () => {
+      const { user } = await openSam([], { [NOTE_PUT]: echo });
+      expect(area().value).toBe("");
+      expect(isDisabled(saveBtn())).toBe(true);
+      expect(saveBtn()).toHaveAccessibleDescription("Nothing to save yet.");
+      expect(screen.queryByRole("button", { name: "Delete note" })).not.toBeInTheDocument();
+      await user.click(saveBtn());
+      expect(count(NOTE_PUT)).toBe(0);
+      await user.type(area(), "Bring the cake");
+      expect(isDisabled(saveBtn())).toBe(false);
+      expect(saveBtn().getAttribute("aria-describedby")).toBeNull();
+      expect(screen.queryByText("Nothing to save yet.")).not.toBeInTheDocument();
+      await user.click(saveBtn());
+      expect(await screen.findByText("Note saved.")).toBeInTheDocument();
+      expect(bodyOf(NOTE_PUT)).toEqual({ text: "Bring the cake", shared: false });
+    });
+
+    it("an unchanged note, and a draft equal to the just-saved note, keep Save disabled with the unchanged line", async () => {
+      const { user } = await openSam([MINE], { [NOTE_PUT]: echo });
+      expect(isDisabled(saveBtn())).toBe(true);
+      expect(saveBtn()).toHaveAccessibleDescription("No changes to save.");
+      await user.type(area(), "!");
+      expect(isDisabled(saveBtn())).toBe(false);
+      await user.click(saveBtn());
+      expect(await screen.findByText("Note saved.")).toBeInTheDocument();
+      await waitFor(() => expect(isDisabled(saveBtn())).toBe(true));
+      expect(saveBtn()).toHaveAccessibleDescription("No changes to save.");
+      expect(area().value).toBe("Bring the cake!");
+    });
+
+    it("lists only other people's notes under the shared heading, read-only, with their author", async () => {
+      await openSam([MINE, THEIRS]);
+      const heading = screen.getByRole("heading", { level: 3, name: "Notes shared by others" });
+      const items = heading.nextElementSibling?.querySelectorAll("li");
+      expect(items?.length).toBe(1);
+      expect(items?.[0]?.textContent?.includes("partner@example.com")).toBe(true);
+      expect(items?.[0]?.textContent?.includes("Bring the cake")).toBe(false);
+      expect(screen.getByText(/Likes lemon/).classList.contains("notetext")).toBe(true);
+      expect(screen.getByText("partner@example.com").classList.contains("meta")).toBe(true);
+      expect(area().value).toBe("Bring the cake");
+    });
+
+    it("shows no shared-by-others heading when nobody shared", async () => {
+      await openSam([MINE]);
+      expect(screen.queryByRole("heading", { name: "Notes shared by others" })).not.toBeInTheDocument();
+    });
+
+    it("the counter tracks the length and the textarea caps at 1,000", async () => {
+      const { user } = await openSam([]);
+      expect(screen.getByText("0 / 1,000")).toBeInTheDocument();
+      expect(area().getAttribute("maxlength")).toBe("1000");
+      await user.click(area());
+      await user.paste("x".repeat(52));
+      expect(screen.getByText("52 / 1,000")).toBeInTheDocument();
+      expect(area()).toHaveAccessibleDescription("52 / 1,000");
+      expect(screen.getByText("52 / 1,000").getAttribute("role")).toBeNull();
+    });
+
+    it("typing up to exactly 1,000 announces the limit once through the status region", async () => {
+      const { user } = await openSam([]);
+      await user.click(area());
+      await user.paste("x".repeat(999));
+      expect(screen.queryByText(NOTE_LIMIT)).not.toBeInTheDocument();
+      await user.keyboard("y");
+      expect((await screen.findByText(NOTE_LIMIT)).getAttribute("role")).toBe("status");
+      expect(screen.getAllByText(NOTE_LIMIT).length).toBe(1);
+      expect(area().value.length).toBe(1000);
+    });
+
+    it("a paste longer than 1,000 is cut to 1,000 and announces the limit too", async () => {
+      const { user } = await openSam([]);
+      await user.click(area());
+      await user.paste("x".repeat(1200));
+      expect(area().value.length).toBe(1000);
+      expect(await screen.findByText(NOTE_LIMIT)).toBeInTheDocument();
+      expect(screen.getByText("1,000 / 1,000")).toBeInTheDocument();
+    });
+
+    it("a failed PUT shows the err status and keeps the draft", async () => {
+      const { user } = await openSam([MINE], { [NOTE_PUT]: () => json({ error: "server" }, 500) });
+      await user.type(area(), "!");
+      await user.click(saveBtn());
+      await waitFor(() => expect(document.querySelector("section[data-notes] .status.err") === null).toBe(false));
+      expect(noteStatus()).toBe(MSG_GENERIC);
+      expect(area().value).toBe("Bring the cake!");
+    });
+
+    it.each([
+      ["invalid_text", "Write a note of up to 1,000 characters."],
+      ["invalid_shared", "That sharing choice isn't valid. Reload and try again."],
+    ])("%s shows its exact message in the status and keeps the draft", async (code, text) => {
+      const { user } = await openSam([MINE], { [NOTE_PUT]: () => json({ error: code }, 400) });
+      await user.type(area(), "!");
+      await user.click(saveBtn());
+      expect(await screen.findByText(text)).toBeInTheDocument();
+      expect(noteStatus()).toBe(text);
+      expect(document.querySelector("section[data-notes] .status.err") === null).toBe(false);
+      expect(area().value).toBe("Bring the cake!");
+    });
+
+    it("a session_expired on Save shows the App banner and nothing in the Notes status", async () => {
+      const { user } = await openSam([MINE], { [NOTE_PUT]: () => html(200) });
+      await user.type(area(), "!");
+      await user.click(saveBtn());
+      expect(await screen.findByText(/Your sign-in has expired/)).toBeInTheDocument();
+      expect(noteStatus()).toBe("");
+      expect(area().value).toBe("Bring the cake!");
+    });
+
+    it("a not_found on Save shows the not-found panel, not a Notes message", async () => {
+      const { user } = await openSam([MINE], { [NOTE_PUT]: () => json({ error: "not_found" }, 404) });
+      await user.type(area(), "!");
+      await user.click(saveBtn());
+      await screen.findByRole("heading", { level: 2, name: "Date not found" });
+      expect(screen.queryByRole("textbox", { name: "My notes" })).not.toBeInTheDocument();
+      expect(screen.queryByText("Note saved.")).not.toBeInTheDocument();
+    });
+
+    it("toggling only Share on a saved note enables Save and sends the unchanged text; it counts as a dirty draft when Notes turns off", async () => {
+      go("#/b/1");
+      const { user } = mount(samToRenewal());
+      await screen.findByRole("textbox", { name: "My notes" });
+      expect(isDisabled(saveBtn())).toBe(true);
+      await user.click(shareBox());
+      expect(isDisabled(saveBtn())).toBe(false);
+      await saveAs(user, "Renewal");
+      expect(await screen.findByText(OFF_WARNING)).toBeInTheDocument();
+      expect(area().value).toBe("Bring the cake");
+      expect(shareBox()).toBeChecked();
+      await user.click(saveBtn());
+      await waitFor(() => expect(count(NOTE_PUT)).toBe(1));
+      expect(bodyOf(NOTE_PUT)).toEqual({ text: "Bring the cake", shared: true });
+    });
+
+    it("a Notes-off kind with a clean draft shows only the kept line with a Settings link", async () => {
+      go("#/b/40");
+      mount({ ...withList(OFF), "GET /api/birthdays/40": () => ndet(OFF, undefined) });
+      const kept = await screen.findByText(/Notes are off for Renewal\./);
+      expect(kept.textContent?.includes("Turning them off keeps your notes; turn them back on in Settings to see them.")).toBe(true);
+      expect(within(kept).getByRole("link", { name: "Settings" }).getAttribute("href")).toBe("#/settings");
+      expect(screen.queryByRole("heading", { name: "My notes" })).not.toBeInTheDocument();
+      expect(screen.queryByRole("textbox", { name: "My notes" })).not.toBeInTheDocument();
+      expect(screen.queryByText(/Couldn't load your notes/)).not.toBeInTheDocument();
+      noReload();
+    });
+
+    it("a refresh that turns Notes off with a clean textarea shows only the kept line and moves focus there", async () => {
+      go("#/b/1");
+      const { user } = mount(samToRenewal());
+      await screen.findByRole("textbox", { name: "My notes" });
+      await user.click(area());
+      await saveAs(user, "Renewal");
+      const kept = await screen.findByText(/Notes are off for Renewal\./);
+      expect(screen.queryByRole("textbox", { name: "My notes" })).not.toBeInTheDocument();
+      expect(screen.queryByText(OFF_WARNING)).not.toBeInTheDocument();
+      expect(kept.getAttribute("tabindex")).toBe("-1");
+    });
+
+    it("a refresh that turns Notes off while focus is in the textarea moves focus to the kept line and announces it", async () => {
+      go("#/b/60");
+      const refresh = deferred();
+      const { user } = mount({
+        ...withList(CUSTOM),
+        "GET /api/birthdays/60": seqOf(() => ndet(CUSTOM, [MINE]), () => refresh.promise),
+      });
+      await screen.findByText(STALE_TEXT);
+      await user.click(reload());
+      await waitFor(() => expect(count("GET /api/birthdays/60")).toBe(2));
+      await user.click(area());
+      expect(area()).toHaveFocus();
+      refresh.resolve(ndet({ ...CUSTOM, kind: RENEWAL }, undefined));
+      await waitFor(() => expect(keptHint()).toHaveFocus());
+      expect(live().textContent?.startsWith("Notes are off for Renewal.")).toBe(true);
+    });
+
+    it("the Delete confirm closes when Notes turns off under a dirty draft", async () => {
+      go("#/b/1");
+      const { user } = mount(samToRenewal());
+      await screen.findByRole("textbox", { name: "My notes" });
+      await user.type(area(), " more");
+      await user.click(screen.getByRole("button", { name: "Delete note" }));
+      expect(confirms().length).toBe(1);
+      await saveAs(user, "Renewal");
+      await screen.findByText(OFF_WARNING);
+      await flush();
+      expect(confirms().length).toBe(0);
+    });
+
+    it("a refresh resolving while the PUT is still in flight is discarded and cannot overwrite the saved note", async () => {
+      go("#/b/60");
+      const old = deferred();
+      const put = deferred();
+      const { user } = mount({
+        ...withList(CUSTOM),
+        "GET /api/birthdays/60": seqOf(() => ndet(CUSTOM, [MINE]), () => old.promise),
+        "PUT /api/birthdays/60/note": () => put.promise,
+      });
+      await screen.findByText(STALE_TEXT);
+      await user.click(reload());
+      await waitFor(() => expect(count("GET /api/birthdays/60")).toBe(2));
+      await user.type(area(), "!");
+      await user.click(saveBtn());
+      await waitFor(() => expect(count("PUT /api/birthdays/60/note")).toBe(1));
+      old.resolve(ndet({ ...CUSTOM, kind: BIRTHDAY_KIND }, []));
+      await flush();
+      put.resolve(json({ ...MINE, text: "Bring the cake!" }));
+      expect(await screen.findByText("Note saved.")).toBeInTheDocument();
+      expect(area().value).toBe("Bring the cake!");
+      expect(screen.getByRole("button", { name: "Delete note" })).toBeInTheDocument();
+    });
+
+    it("a draft typed back to the saved text is not dirty: turning Notes off collapses to the kept line", async () => {
+      go("#/b/1");
+      const { user } = mount(samToRenewal());
+      await screen.findByRole("textbox", { name: "My notes" });
+      await user.type(area(), "x{Backspace}");
+      await saveAs(user, "Renewal");
+      await screen.findByText(/Notes are off for Renewal\./);
+      await flush();
+      expect(screen.queryByText(OFF_WARNING)).not.toBeInTheDocument();
+      expect(screen.queryByRole("textbox", { name: "My notes" })).not.toBeInTheDocument();
+    });
+
+    it("turning Notes off with a dirty draft keeps it with the warning; Discard collapses to the kept line, focused and announced", async () => {
+      go("#/b/1");
+      const { user } = mount(samToRenewal());
+      await screen.findByRole("textbox", { name: "My notes" });
+      await user.type(area(), " more");
+      await saveAs(user, "Renewal");
+      const warning = await screen.findByText(OFF_WARNING);
+      expect(warning.getAttribute("role")).toBe("status");
+      expect(area().value).toBe("Bring the cake more");
+      expect(screen.getByRole("button", { name: "Save note" })).toBeInTheDocument();
+      expect(screen.queryByRole("button", { name: "Delete note" })).not.toBeInTheDocument();
+      await flush();
+      expect(area().value).toBe("Bring the cake more");
+      await user.click(screen.getByRole("button", { name: "Discard" }));
+      await waitFor(() => expect(keptHint()).toHaveFocus());
+      expect(live().textContent?.startsWith("Notes are off for Renewal.")).toBe(true);
+      expect(screen.queryByRole("textbox", { name: "My notes" })).not.toBeInTheDocument();
+      expect(count(NOTE_PUT)).toBe(0);
+    });
+
+    it("Save from the dirty-draft state sends the PUT, then collapses to the kept line with focus and announcement", async () => {
+      go("#/b/1");
+      const { user } = mount(samToRenewal());
+      await screen.findByRole("textbox", { name: "My notes" });
+      await user.type(area(), " more");
+      await saveAs(user, "Renewal");
+      await screen.findByText(OFF_WARNING);
+      await user.click(saveBtn());
+      await waitFor(() => expect(keptHint()).toHaveFocus());
+      expect(bodyOf(NOTE_PUT)).toEqual({ text: "Bring the cake more", shared: false });
+      expect(live().textContent?.startsWith("Notes are off for Renewal.")).toBe(true);
+      expect(screen.queryByText(OFF_WARNING)).not.toBeInTheDocument();
+    });
+
+    it("a dirty draft stays mounted and unchanged through a Reload", async () => {
+      go("#/b/60");
+      const { user } = mount({
+        ...withList(CUSTOM),
+        "GET /api/birthdays/60": seqOf(
+          () => ndet(CUSTOM, [MINE]),
+          () => ndet({ ...CUSTOM, kind: BIRTHDAY_KIND }, [MINE]),
+        ),
+      });
+      await screen.findByText(STALE_TEXT);
+      await user.type(area(), "!");
+      await user.click(reload());
+      await waitFor(() => noReload());
+      expect(count("GET /api/birthdays/60")).toBe(2);
+      expect(area().value).toBe("Bring the cake!");
+    });
+
+    it("Notes-off to Notes-on sends one silent GET, shows Loading… and no textarea, then the saved note", async () => {
+      go("#/b/40");
+      const refresh = deferred();
+      const { user } = mount({
+        ...withList(OFF),
+        "GET /api/birthdays/40": seqOf(() => ndet(OFF, undefined), () => refresh.promise),
+        "PUT /api/birthdays/40": () => json({ ...OFF, kind: BIRTHDAY_KIND }),
+      });
+      await screen.findByText(/Notes are off for Renewal\./);
+      await saveAs(user, "Birthday");
+      await waitFor(() => expect(count("GET /api/birthdays/40")).toBe(2));
+      expect((await screen.findAllByText("Loading…")).every((n) => n.getAttribute("role") === "status")).toBe(true);
+      expect(screen.queryByRole("textbox", { name: "My notes" })).not.toBeInTheDocument();
+      expect(screen.queryByText(/Loading date/)).not.toBeInTheDocument();
+      expect(screen.queryByText(/Couldn't load your notes/)).not.toBeInTheDocument();
+      refresh.resolve(ndet({ ...OFF, kind: BIRTHDAY_KIND }, [MINE]));
+      await screen.findByRole("textbox", { name: "My notes" });
+      expect(area().value).toBe("Bring the cake");
+      expect(screen.queryByText("Loading…")).not.toBeInTheDocument();
+      expect(count("GET /api/birthdays/40")).toBe(2);
+    });
+
+    it("a failed refresh on Notes-on shows the load line, no textarea and exactly one Reload that sends one refresh", async () => {
+      go("#/b/40");
+      const failing = deferred();
+      const third = deferred();
+      const { user } = mount({
+        ...withList(OFF),
+        "GET /api/birthdays/40": seqOf(() => ndet(OFF, undefined), () => failing.promise, () => third.promise),
+        "PUT /api/birthdays/40": () => json({ ...OFF, kind: BIRTHDAY_KIND }),
+      });
+      await screen.findByText(/Notes are off for Renewal\./);
+      await saveAs(user, "Birthday");
+      await waitFor(() => expect(count("GET /api/birthdays/40")).toBe(2));
+      failing.resolve(json({ error: "server" }, 500));
+      expect(await screen.findByText("Couldn't load your notes.")).toBeInTheDocument();
+      expect(screen.queryByRole("textbox", { name: "My notes" })).not.toBeInTheDocument();
+      expect(screen.getAllByRole("button", { name: /^Reload this date$/ }).length).toBe(1);
+      expect(screen.getAllByText(NOTICE).length).toBe(1);
+      await user.click(reload());
+      await waitFor(() => expect(count("GET /api/birthdays/40")).toBe(3));
+      expect(isDisabled(reload())).toBe(true);
+      await user.click(reload());
+      expect(count("GET /api/birthdays/40")).toBe(3);
+      third.resolve(ndet({ ...OFF, kind: BIRTHDAY_KIND }, [MINE]));
+      await screen.findByRole("textbox", { name: "My notes" });
+      expect(screen.queryByText("Couldn't load your notes.")).not.toBeInTheDocument();
+      noReload();
+    });
+
+    it("Notes on with the key missing after the refresh settles shows the load line and the single Reload", async () => {
+      go("#/b/1");
+      mount({ "GET /api/birthdays/1": () => ndet(SAM, undefined) });
+      expect(await screen.findByText("Couldn't load your notes.")).toBeInTheDocument();
+      expect(screen.queryByRole("textbox", { name: "My notes" })).not.toBeInTheDocument();
+      expect(screen.getAllByRole("button", { name: "Reload this date" }).length).toBe(1);
+    });
+
+    it("renders an empty textarea with no Delete note for notes: []", async () => {
+      await openSam([]);
+      expect(area().value).toBe("");
+      expect(screen.queryByRole("button", { name: "Delete note" })).not.toBeInTheDocument();
+    });
+
+    it("Save in flight: a second click and Delete note send nothing, both are aria-disabled; typing more keeps a dirty draft", async () => {
+      const put = deferred();
+      const { user } = await openSam([MINE], { [NOTE_PUT]: () => put.promise, [NOTE_DEL]: () => noContent() });
+      await user.type(area(), " v2");
+      await user.click(saveBtn());
+      await waitFor(() => expect(count(NOTE_PUT)).toBe(1));
+      expect(isDisabled(saveBtn())).toBe(true);
+      expect(isDisabled(screen.getByRole("button", { name: "Delete note" }))).toBe(true);
+      await user.click(saveBtn());
+      await user.click(screen.getByRole("button", { name: "Delete note" }));
+      expect(count(NOTE_PUT)).toBe(1);
+      expect(confirms().length).toBe(0);
+      await user.type(area(), " v3");
+      put.resolve(json({ ...MINE, text: "Bring the cake v2" }));
+      expect(await screen.findByText("Note saved.")).toBeInTheDocument();
+      expect(area().value).toBe("Bring the cake v2 v3");
+      expect(isDisabled(saveBtn())).toBe(false);
+      expect(count(NOTE_DEL)).toBe(0);
+    });
+
+    it("Save in flight without further typing clears the draft to the saved note", async () => {
+      const put = deferred();
+      const { user } = await openSam([MINE], { [NOTE_PUT]: () => put.promise });
+      await user.type(area(), " v2");
+      await user.click(saveBtn());
+      await waitFor(() => expect(count(NOTE_PUT)).toBe(1));
+      put.resolve(json({ ...MINE, text: "Bring the cake v2" }));
+      expect(await screen.findByText("Note saved.")).toBeInTheDocument();
+      expect(area().value).toBe("Bring the cake v2");
+      await waitFor(() => expect(isDisabled(saveBtn())).toBe(true));
+      expect(saveBtn()).toHaveAccessibleDescription("No changes to save.");
+    });
+
+    it.each(["save", "delete"])(
+      "a Reload that started before a %s success is discarded and cannot put the older note back",
+      async (op) => {
+        go("#/b/60");
+        const old = deferred();
+        const note60 = (init?: RequestInit) => json({ ...MINE, ...JSON.parse(String(init?.body ?? "{}")) });
+        const { user } = mount({
+          ...withList(CUSTOM),
+          "GET /api/birthdays/60": seqOf(
+            () => ndet(CUSTOM, [MINE]),
+            () => old.promise,
+            // The single re-send after the discard reads the post-write state.
+            () => ndet({ ...CUSTOM, kind: BIRTHDAY_KIND }, op === "save" ? [{ ...MINE, text: "Bring the cake!" }] : []),
+          ),
+          "PUT /api/birthdays/60/note": note60,
+          "DELETE /api/birthdays/60/note": () => noContent(),
+        });
+        await screen.findByText(STALE_TEXT);
+        await user.click(reload());
+        await waitFor(() => expect(count("GET /api/birthdays/60")).toBe(2));
+        if (op === "save") {
+          await user.type(area(), "!");
+          await user.click(saveBtn());
+          expect(await screen.findByText("Note saved.")).toBeInTheDocument();
+        } else {
+          await user.click(screen.getByRole("button", { name: "Delete note" }));
+          await user.click(confirmBtn());
+          expect(await screen.findByText("Note deleted.")).toBeInTheDocument();
+        }
+        old.resolve(ndet({ ...CUSTOM, kind: BIRTHDAY_KIND }, op === "save" ? [] : [MINE]));
+        await flush();
+        expect(count("GET /api/birthdays/60")).toBe(3);
+        if (op === "save") {
+          expect(area().value).toBe("Bring the cake!");
+          expect(screen.getByRole("button", { name: "Delete note" })).toBeInTheDocument();
+        } else {
+          expect(area().value).toBe("");
+          expect(screen.queryByRole("button", { name: "Delete note" })).not.toBeInTheDocument();
+        }
+        expect(screen.queryByText(NOTICE)).not.toBeInTheDocument();
+      },
+    );
+
+    it("a Reload that overlaps a note save is re-sent once after the save finishes and clears the stale-kind alert", async () => {
+      go("#/b/60");
+      const put = deferred();
+      const detail2 = deferred();
+      const { user } = mount({
+        ...withList(CUSTOM),
+        "GET /api/birthdays/60": seqOf(
+          () => ndet(CUSTOM, [MINE]),
+          () => detail2.promise,
+          () => ndet({ ...CUSTOM, kind: BIRTHDAY_KIND }, [{ ...MINE, text: "Bring the cake!" }]),
+        ),
+        "GET /api/kinds": seqOf(() => json({ kinds: KINDS }), () => json({ kinds: [...KINDS, { ...GONE, date_count: 1 }] })),
+        "PUT /api/birthdays/60/note": () => put.promise,
+      });
+      await screen.findByText(STALE_TEXT);
+      await user.type(area(), "!");
+      await user.click(saveBtn());
+      await waitFor(() => expect(count("PUT /api/birthdays/60/note")).toBe(1));
+      await user.click(reload());
+      await waitFor(() => expect(count("GET /api/birthdays/60")).toBe(2));
+      put.resolve(json({ ...MINE, text: "Bring the cake!" }));
+      expect(await screen.findByText("Note saved.")).toBeInTheDocument();
+      // The reload's snapshot overlapped the save: it is discarded and the reload is sent again once.
+      detail2.resolve(ndet(CUSTOM, [MINE]));
+      await waitFor(() => expect(count("GET /api/birthdays/60")).toBe(3));
+      await waitFor(() => expect(screen.queryByText(STALE_TEXT)).not.toBeInTheDocument());
+      await waitFor(() => noReload());
+      await flush();
+      expect(screen.queryByText(NOTICE)).not.toBeInTheDocument();
+      expect(area().value).toBe("Bring the cake!");
+      expect(count("GET /api/birthdays/60")).toBe(3);
+    });
+
+    it("Delete note asks first on Cancel; Escape and Cancel close it with no request and return focus to Delete note", async () => {
+      const { user } = await openSam([MINE], { [NOTE_DEL]: () => noContent() });
+      const del = screen.getByRole("button", { name: "Delete note" });
+      await user.click(del);
+      expect(confirms().length).toBe(1);
+      expect(cancelBtn()).toHaveFocus();
+      expect(live().textContent).toBe("Delete your note? Confirm or cancel.");
+      expect(count(NOTE_DEL)).toBe(0);
+      await user.keyboard("{Escape}");
+      expect(confirms().length).toBe(0);
+      expect(del).toHaveFocus();
+      await user.click(del);
+      await user.click(cancelBtn());
+      expect(confirms().length).toBe(0);
+      expect(del).toHaveFocus();
+      expect(count(NOTE_DEL)).toBe(0);
+    });
+
+    it("confirming sends one DELETE, clears the textarea and share, says Note deleted. and focuses the textarea", async () => {
+      const { user } = await openSam([{ ...MINE, shared: true }], { [NOTE_DEL]: () => noContent() });
+      expect(shareBox()).toBeChecked();
+      await user.click(screen.getByRole("button", { name: "Delete note" }));
+      await user.click(confirmBtn());
+      expect(await screen.findByText("Note deleted.")).toBeInTheDocument();
+      expect(count(NOTE_DEL)).toBe(1);
+      expect(area().value).toBe("");
+      expect(shareBox()).not.toBeChecked();
+      expect(area()).toHaveFocus();
+      expect(confirms().length).toBe(0);
+      expect(screen.queryByRole("button", { name: "Delete note" })).not.toBeInTheDocument();
+    });
+
+    it("while the DELETE is in flight Escape and Cancel do nothing and the confirm keeps focus and sends nothing twice", async () => {
+      const del = deferred();
+      const { user } = await openSam([MINE], { [NOTE_DEL]: () => del.promise });
+      await user.click(screen.getByRole("button", { name: "Delete note" }));
+      await user.click(confirmBtn());
+      await waitFor(() => expect(count(NOTE_DEL)).toBe(1));
+      expect(isDisabled(confirmBtn())).toBe(true);
+      expect(confirmBtn()).toHaveFocus();
+      await user.keyboard("{Escape}");
+      expect(confirms().length).toBe(1);
+      await user.click(cancelBtn());
+      expect(confirms().length).toBe(1);
+      await user.click(confirmBtn());
+      expect(count(NOTE_DEL)).toBe(1);
+      del.resolve(noContent());
+      await waitFor(() => expect(confirms().length).toBe(0));
+    });
+
+    it("typing during a deferred DELETE, then resolving it, leaves the textarea empty and share unchecked", async () => {
+      const del = deferred();
+      const { user } = await openSam([MINE], { [NOTE_DEL]: () => del.promise });
+      await user.click(screen.getByRole("button", { name: "Delete note" }));
+      await user.click(confirmBtn());
+      await waitFor(() => expect(count(NOTE_DEL)).toBe(1));
+      await user.type(area(), "zzz");
+      await user.click(shareBox());
+      expect(area().value).toBe("Bring the cakezzz");
+      del.resolve(noContent());
+      expect(await screen.findByText("Note deleted.")).toBeInTheDocument();
+      expect(area().value).toBe("");
+      expect(shareBox()).not.toBeChecked();
+    });
+
+    it("the DELETE success effects apply even when another confirm replaced the note prompt", async () => {
+      const del = deferred();
+      const { user } = await openSam([MINE], { [NOTE_DEL]: () => del.promise });
+      await user.click(screen.getByRole("button", { name: "Delete note" }));
+      await user.click(confirmBtn());
+      await waitFor(() => expect(count(NOTE_DEL)).toBe(1));
+      await user.click(screen.getByRole("button", { name: "Delete" }));
+      expect(screen.getByRole("group", { name: "Delete Sam Rivera for everyone?" })).toBeInTheDocument();
+      del.resolve(noContent());
+      expect(await screen.findByText("Note deleted.")).toBeInTheDocument();
+      expect(area().value).toBe("");
+      expect(area()).toHaveFocus();
+      expect(confirms().length).toBe(1);
+    });
+
+    it("clicking Save note while the Delete confirm is open closes it and sends one PUT", async () => {
+      const { user } = await openSam([MINE], { [NOTE_PUT]: echo, [NOTE_DEL]: () => noContent() });
+      await user.type(area(), "!");
+      await user.click(screen.getByRole("button", { name: "Delete note" }));
+      expect(confirms().length).toBe(1);
+      await user.click(saveBtn());
+      expect(confirms().length).toBe(0);
+      await waitFor(() => expect(count(NOTE_PUT)).toBe(1));
+      expect(count(NOTE_DEL)).toBe(0);
+      expect(await screen.findByText("Note saved.")).toBeInTheDocument();
+    });
+
+    it("the note confirm does not reappear after Notes is turned off and on again", async () => {
+      go("#/b/1");
+      const { user } = mount({
+        "GET /api/birthdays/1": seqOf(
+          () => ndet(SAM, [MINE]),
+          () => ndet({ ...SAM, kind: RENEWAL }, undefined),
+          () => ndet(SAM, [MINE]),
+        ),
+        "PUT /api/birthdays/1": seqOf(
+          () => json({ ...SAM, kind: RENEWAL }),
+          () => json(SAM),
+        ),
+      });
+      await screen.findByRole("textbox", { name: "My notes" });
+      await user.click(screen.getByRole("button", { name: "Delete note" }));
+      expect(confirms().length).toBe(1);
+      await saveAs(user, "Renewal");
+      await screen.findByText(/Notes are off for Renewal\./);
+      expect(confirms().length).toBe(0);
+      await saveAs(user, "Birthday");
+      await screen.findByRole("textbox", { name: "My notes" });
+      await flush();
+      expect(confirms().length).toBe(0);
+      expect(area().value).toBe("Bring the cake");
+    });
+
+    it("with Detail disabled (session expired) Save, Delete, the share toggle and the open confirm send nothing", async () => {
+      const { user } = await openSam([MINE], { [NOTE_PUT]: () => html(200), [NOTE_DEL]: () => noContent() });
+      await user.click(screen.getByRole("button", { name: "Delete note" }));
+      expect(confirms().length).toBe(1);
+      await user.type(area(), "!");
+      await user.click(saveBtn());
+      expect(await screen.findByText(/Your sign-in has expired/)).toBeInTheDocument();
+      expect(count(NOTE_PUT)).toBe(1);
+      expect(area()).toBeDisabled();
+      expect(shareBox()).toBeDisabled();
+      expect(isDisabled(saveBtn())).toBe(true);
+      await user.click(saveBtn());
+      if (confirms().length > 0) {
+        await user.click(confirmBtn());
+      }
+      await flush();
+      expect(count(NOTE_PUT)).toBe(1);
+      expect(count(NOTE_DEL)).toBe(0);
+    });
+
+    it("a locked session cannot open the Delete confirm", async () => {
+      const { user } = await openSam([MINE], { [NOTE_PUT]: () => html(200) });
+      await user.type(area(), "!");
+      await user.click(saveBtn());
+      await screen.findByText(/Your sign-in has expired/);
+      const del = screen.getByRole("button", { name: "Delete note" });
+      expect(isDisabled(del)).toBe(true);
+      await user.click(del);
+      expect(confirms().length).toBe(0);
+    });
+
+    it("a confirm closed because the saved note vanished moves focus to the Notes heading", async () => {
+      go("#/b/60");
+      const refresh = deferred();
+      const { user } = mount({
+        ...withList(CUSTOM),
+        "GET /api/birthdays/60": seqOf(() => ndet(CUSTOM, [MINE]), () => refresh.promise),
+      });
+      await screen.findByText(STALE_TEXT);
+      await user.click(reload());
+      await waitFor(() => expect(count("GET /api/birthdays/60")).toBe(2));
+      await user.click(screen.getByRole("button", { name: "Delete note" }));
+      expect(cancelBtn()).toHaveFocus();
+      refresh.resolve(ndet({ ...CUSTOM, kind: BIRTHDAY_KIND }, []));
+      await waitFor(() => expect(confirms().length).toBe(0));
+      await waitFor(() => expect(screen.getByRole("heading", { name: "My notes" })).toHaveFocus());
+      expect(screen.queryByRole("button", { name: "Delete note" })).not.toBeInTheDocument();
+    });
+
+    it("the delete-date confirm still cancels while its request is in flight (the busy gate is opt-in)", async () => {
+      const del = deferred();
+      const { user } = await openSam([MINE], { "DELETE /api/birthdays/1": () => del.promise });
+      await user.click(screen.getByRole("button", { name: "Delete" }));
+      const yes = within(confirms()[0] as HTMLElement).getByRole("button", { name: "Yes, delete" });
+      await user.click(yes);
+      await waitFor(() => expect(count("DELETE /api/birthdays/1")).toBe(1));
+      expect(yes).toBeDisabled();
+      expect(yes.getAttribute("aria-disabled")).toBeNull();
+      await user.click(cancelBtn());
+      expect(confirms().length).toBe(0);
+      del.resolve(json({ error: "server" }, 500));
+    });
+
+    it("the stop-sharing confirm still cancels on Escape while its request is in flight", async () => {
+      const del = deferred();
+      go("#/b/1");
+      const { user } = mount({ ...OWNER_DETAIL, "DELETE /api/birthdays/1/shares": () => del.promise });
+      await user.click(await trigger("Stop sharing with pat@example.com"));
+      const yes = within(confirms()[0] as HTMLElement).getByRole("button", { name: "Yes, stop sharing" });
+      await user.click(yes);
+      await waitFor(() => expect(count("DELETE /api/birthdays/1/shares")).toBe(1));
+      expect(yes).toBeDisabled();
+      within(confirms()[0] as HTMLElement).getByRole("button", { name: "Cancel" }).focus();
+      await user.keyboard("{Escape}");
+      expect(confirms().length).toBe(0);
+      del.resolve(noContent());
+    });
   });
 });
