@@ -1,7 +1,7 @@
 """Ports the go-react server_test.go names that apply at this stage (platform routes, the /api gate, headers, log).
 
-The demo routes (items, tasks, members) and the SPA arrive in later steps; a probe route stands in where a route is
-needed to see a 405 or a handler failure behind the gate."""
+The demo routes are covered by test_items, test_tasks and test_members and the SPA arrives in a later step; a probe
+route stands in where a route is needed to see a 405 or a handler failure behind the gate."""
 
 import asyncio
 import json
@@ -62,7 +62,6 @@ class Harness:
         def create(body: Body) -> dict:
             return {"text": body.text}
 
-        self.app.add_api_route("/api/items", create, methods=["POST"])
         self.app.add_api_route("/api/other", create, methods=["POST"])
         self.client = TestClient(self.app, raise_server_exceptions=False)
 

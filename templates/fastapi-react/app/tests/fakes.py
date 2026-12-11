@@ -5,6 +5,7 @@ import copy
 import time
 from contextlib import contextmanager
 from datetime import datetime, timezone
+from typing import Any
 
 from appplatform.access import AccessRejected, Reason
 
@@ -19,6 +20,20 @@ class FakeVerifier:
         if token == GOOD_TOKEN:
             return EMAIL
         raise AccessRejected(Reason.INVALID)
+
+
+class FakeEnqueuer:
+    """Records enqueue calls; `error` makes the next calls raise it."""
+
+    def __init__(self):
+        self.calls: list[tuple[str, Any]] = []
+        self.error: Exception | None = None
+
+    def enqueue(self, job: str, payload: Any = None) -> str:
+        if self.error is not None:
+            raise self.error
+        self.calls.append((job, payload))
+        return "01TESTULID0000000000000000"
 
 
 class Cursor:
@@ -47,6 +62,9 @@ class FakeDb:
         self.checkout_error: Exception | None = None
         self.member_delay_s = 0.0
         self.checkouts = 0
+        self.fail_list: Exception | None = None
+        self.fail_search: Exception | None = None
+        self.searches = 0
 
     def snapshot(self):
         return copy.deepcopy((self.items, self.job_runs, self.members, self.next_id))
@@ -98,7 +116,17 @@ class FakeConn:
             db.items.append(row)
             return Cursor([row], rowcount=1)
         if sql.startswith("SELECT id, text"):
+            if db.fail_list is not None:
+                raise db.fail_list
             return Cursor(sorted(db.items, key=lambda r: -r[0])[:50])
+        if sql.startswith("SELECT email FROM members"):
+            # The range query: prefix <= email < upper, byte order (COLLATE "C"), the viewer excluded, capped.
+            db.searches += 1
+            if db.fail_search is not None:
+                raise db.fail_search
+            low, high, viewer, cap = params
+            rows = sorted((m for m in db.members if low <= m < high and m != viewer), key=lambda m: m.encode())
+            return Cursor([(m,) for m in rows[:cap]])
         raise AssertionError("the fake pool does not know this SQL: " + sql[:40])
 
 

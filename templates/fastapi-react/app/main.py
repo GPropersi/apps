@@ -4,7 +4,8 @@ Edge note: Cloudflare's Traefik errors middleware replaces 502-504 bodies with t
 answers its own failures with 4xx or 500 and never with 502, 503 or 504.
 
 Middleware order, outermost first: security headers, request log (also turns an unhandled exception into a 500), the
-`/api` gate (no-store, Access, record-member), then routing. No FastAPI endpoint pre-buffers a request body.
+`/api` gate (no-store, Access, record-member), then routing. No FastAPI endpoint pre-buffers a request body. The demo
+routes (me, items, tasks, members) live in `app.api`.
 """
 
 import logging
@@ -24,7 +25,7 @@ from fastapi.exceptions import RequestValidationError
 from starlette.concurrency import run_in_threadpool
 from starlette.datastructures import Headers
 from starlette.exceptions import HTTPException as StarletteHTTPException
-from starlette.responses import JSONResponse, PlainTextResponse, Response
+from starlette.responses import PlainTextResponse, Response
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
 from appplatform.access import HEADER as ACCESS_HEADER
@@ -32,6 +33,8 @@ from appplatform.access import UNAUTHENTICATED_BODY, UNAUTHENTICATED_CONTENT_TYP
 from appplatform.declared import DeclaredApp
 from appplatform.headers import SECURITY_HEADERS_JSON_APP
 from appplatform.jobs import JobsHandler
+from app.api import register_api
+from app.replies import is_api_path, json_error
 from app.store import Store
 
 log = logging.getLogger("app.main")
@@ -57,14 +60,6 @@ class Deps:
     declared_app: DeclaredApp
     static_dir: Path | None
     clock: Callable[[], float] = time.time
-
-
-def json_error(status: int, code: str, headers: dict[str, str] | None = None) -> JSONResponse:
-    return JSONResponse({"error": code}, status_code=status, headers=headers)
-
-
-def is_api_path(path: str) -> bool:
-    return path == "/api" or path.startswith("/api/")
 
 
 class SecurityHeadersMiddleware:
@@ -238,6 +233,7 @@ def create_app(deps: Deps, *, closers: Sequence[Callable[[], None]] = ()) -> Fas
         return Response(reply.body, status_code=reply.status, headers=reply.headers)
 
     app.add_api_route("/_jobs/{rest:path}", jobs_endpoint, methods=JOBS_METHODS, include_in_schema=False)
+    register_api(app, deps, app.state.store)
 
     # add_middleware puts the last-added outermost.
     app.add_middleware(ApiGateMiddleware, verifier=deps.verifier, store=app.state.store)
