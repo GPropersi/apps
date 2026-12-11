@@ -21,7 +21,7 @@ export BASE
 help: ## Show this help
 	@awk 'BEGIN {FS = ":.*## "} /^[a-zA-Z_-]+:.*## / {printf "  %-18s %s\n", $$1, $$2}' $(MAKEFILE_LIST)
 
-lint: ## Public-repo hygiene, embedded-payload drift check, app.yaml registry validation, per-app contract (tests, pinned Dockerfile, numeric USER, go-react and go-htmx access scope), go-react and go-htmx helper copies identical to the go-react template, Python exact pins + pinned uv/python images, Go pin + builder digest + gofmt + vet, shellcheck (pinned version) on tracked *.sh
+lint: ## Public-repo hygiene, embedded-payload drift check, app.yaml registry validation, per-app contract (tests, pinned Dockerfile, numeric USER, access scope for all four templates), go-react and go-htmx helper copies identical to the go-react template, Python exact pins + pinned uv/python images, Go pin + builder digest + gofmt + vet, shellcheck (pinned version) on tracked *.sh
 	@platform/lint/check-public-hygiene.sh
 	@platform/lint/embed-payloads.sh --check
 	@platform/registry/validate-tracked.sh

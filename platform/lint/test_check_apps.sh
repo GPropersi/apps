@@ -184,5 +184,13 @@ if [ "$rc" -eq 2 ]; then passed=$((passed + 1)); else failed=$((failed + 1)); ec
 rc=0; out="$("$check" --root 2>&1)" || rc=$?
 if [ "$rc" -eq 2 ]; then passed=$((passed + 1)); else failed=$((failed + 1)); echo "FAIL: missing --root value exits 2 (rc=$rc)"; fi
 
+# Docs drift: the real repo's docs, Makefile and CLAUDE.md must not still list only the two Go templates
+# (`go-react|go-htmx]`, or the `\|` form in markdown tables). STALE_TEMPLATE_ROOT is an optional override; it defaults to the real repo.
+repo_root="${STALE_TEMPLATE_ROOT:-$(cd "$here/../.." && pwd)}"
+stale_files=("$repo_root/README.md" "$repo_root/CLAUDE.md" "$repo_root/Makefile" "$repo_root/templates/README.md")
+while IFS= read -r f; do stale_files+=("$f"); done < <(find "$repo_root/platform" -type f \( -name '*.md' -o -name '*.sh' \) -not -name 'test_check_apps.sh')
+rc=0; out="$(grep -nE 'go-react(\\)?\|go-htmx\]' "${stale_files[@]}" 2>&1)" || rc=$?
+if [ "$rc" -eq 1 ]; then passed=$((passed + 1)); else failed=$((failed + 1)); echo "FAIL: stale two-name template list 'go-react|go-htmx]' remains (grep rc=$rc)"; echo "$out"; fi
+
 echo "check-apps tests: $passed passed, $failed failed"
 [ "$failed" -eq 0 ]
