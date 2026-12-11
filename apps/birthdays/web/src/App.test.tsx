@@ -2341,6 +2341,9 @@ describe("kind badge, filter and Past", () => {
     window.localStorage.setItem(FILTER_KEY, "[20]");
     const list = many(8);
     const view = mountList(list, {
+      // The stored filter's kind (20) is live, so the kinds list holds it (a kinds-list prune drops absent ids).
+      "GET /api/kinds": () =>
+        json({ kinds: [...KINDS3, { id: 20, name: "Kind 0", built_in: false, tint: 0, gift_ideas: false, notes: false, date_count: 1 }] }),
       "GET /api/birthdays/100": () => json({ birthday: list[0], shares: [], gifts: [] }),
       "DELETE /api/birthdays/100": () => new Response(null, { status: 204 }),
     });
@@ -2998,12 +3001,14 @@ describe("kind badge, filter and Past", () => {
         const { user } = await bulk([SAM, ADA], { [POST]: () => d.promise });
         await user.click(box("Sam Rivera"));
         await user.click(changeBtn());
+        const kindsBefore = count("GET /api/kinds");
         await user.click(within(nav()).getByRole("link", { name: /Settings/ }));
         await screen.findByRole("heading", { level: 2, name: "Settings" });
         d.resolve(ok204());
         await waitFor(() => expect(notice().textContent).toBe("Changed 1 date to Anniversary."));
         await waitFor(() => expect(count("GET /api/birthdays")).toBe(2));
-        await waitFor(() => expect(count("GET /api/kinds")).toBe(2));
+        // Opening Settings adds one silent kinds refresh (the counts go stale otherwise), and the late bulk result adds the refetch.
+        await waitFor(() => expect(count("GET /api/kinds")).toBe(kindsBefore + 2));
         expect(err).toHaveBeenCalledTimes(0);
         err.mockRestore();
       });

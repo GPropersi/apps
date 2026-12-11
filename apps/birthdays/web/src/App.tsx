@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import type { MouseEvent } from "react";
-import { COLOR_SCHEMES, getBirthdays, getKinds, getMe, postBulkKind } from "./api";
+import { COLOR_SCHEMES, OTHER_KINDS_ID, getBirthdays, getKinds, getMe, postBulkKind } from "./api";
 import type { ApiResult, Birthday, ColorScheme, Failure, KindWithCount, KindsInfo, ListView, Settings } from "./api";
 import { AddTab } from "./AddTab";
 import { APP_NAME } from "./appName";
@@ -9,6 +9,8 @@ import { todayISO } from "./dates";
 import { Detail } from "./Detail";
 import { EMPTY_DRAFT, clearEditDraft, draftTag, loadDraft, saveDraft, saveEditDraft } from "./draft";
 import type { Draft, EditDraft } from "./draft";
+import { useKindBusy } from "./kindBusy";
+import { insertKind } from "./kindOrder";
 import { RELOAD_PLAIN, RELOAD_WITH_DRAFT } from "./messages";
 import { DatesMark, TabIcon } from "./parts";
 import type { OpenDetail } from "./parts";
@@ -124,6 +126,10 @@ export function App() {
     status: "loading",
   });
   const kindsSeq = useRef(0);
+  const inFlightKinds = useRef<number | null>(null); // request id of the GET /api/kinds in flight, null when none
+  const laterUpserts = useRef(new Map<number, KindWithCount>()); // kinds upserted while the re-issued GET was pending
+  const reissueId = useRef<number | null>(null); // request id of the GET that upsertKind re-issued
+  const kindsStatus = useRef<KindsInfo["status"]>("loading");
   const pruneNext = useRef(false);
 
   const mainRef = useRef<HTMLElement>(null);
@@ -236,18 +242,59 @@ export function App() {
   // is never unmounted), and a response that a newer request has overtaken is ignored.
   const fetchKinds = useCallback(async (): Promise<void> => {
     const id = ++kindsSeq.current;
+    inFlightKinds.current = id;
+    laterUpserts.current = new Map(); // only writes made after this request was sent can postdate its response
     setKindsState((s) => (s.kinds.length === 0 ? { ...s, status: "loading" } : s));
     const res = await getKinds();
     if (id !== kindsSeq.current) {
       return;
     }
+    inFlightKinds.current = null;
     if (res.kind === "ok") {
-      setKindsState({ kinds: res.data, status: "ok" });
+      // A write coalesced into this request (sent after it) may be missing from its response: re-apply it.
+      const merged = [...laterUpserts.current.values()].reduce(insertKind, res.data);
+      laterUpserts.current = new Map();
+      setKindsState({ kinds: merged, status: "ok" });
     } else if (!sessionFailure(res)) {
       // A failed refetch keeps a list we already have (and its "ok"), so the Kind control is never pulled away.
       setKindsState((s) => (s.kinds.length > 0 ? s : { ...s, status: "failed" }));
     }
   }, [sessionFailure]);
+  // Applies one kind that a PATCH or POST returned, without a refetch. The write makes any in-flight GET stale, so that
+  // response is dropped (seq bump) and, when a GET was in flight, one silent GET is re-issued so a refetch somebody
+  // launched is not lost. A second upsert while that re-issue is pending sends nothing more. Before the first list has
+  // arrived (or after it failed) nothing is appended: the list must never hold a custom kind without the built-ins.
+  const upsertKind = useCallback(
+    (kind: KindWithCount): void => {
+      const reissuePending = inFlightKinds.current !== null && inFlightKinds.current === reissueId.current;
+      if (kindsStatus.current !== "ok") {
+        if (reissuePending) {
+          // The pending GET may predate this write: re-apply the kind when it lands.
+          laterUpserts.current.set(kind.id, kind);
+        } else {
+          void fetchKinds();
+          reissueId.current = kindsSeq.current;
+        }
+        return;
+      }
+      setKindsState((s) => (s.status === "ok" ? { ...s, kinds: insertKind(s.kinds, kind) } : s));
+      if (reissuePending) {
+        laterUpserts.current.set(kind.id, kind);
+        return;
+      }
+      const wasInFlight = inFlightKinds.current !== null;
+      kindsSeq.current += 1;
+      inFlightKinds.current = null;
+      if (wasInFlight) {
+        void fetchKinds();
+        reissueId.current = kindsSeq.current;
+      }
+    },
+    [fetchKinds],
+  );
+  useEffect(() => {
+    kindsStatus.current = kindsState.status;
+  }, [kindsState.status]);
   const kindsInfo: KindsInfo = useMemo(
     () => ({ ...kindsState, refetch: fetchKinds }),
     [kindsState, fetchKinds],
@@ -262,6 +309,9 @@ export function App() {
   }, []);
 
   const scheme = settings?.color_scheme;
+  // Scheme for colour names: the server value, else the stored palette (null /api/me), else Confetti.
+  const tintScheme: ColorScheme = scheme ?? readStoredPalette() ?? "confetti";
+  const kindBusy = useKindBusy();
   useEffect(() => {
     if (scheme !== undefined) {
       applyPalette(scheme);
@@ -533,6 +583,40 @@ export function App() {
   );
   const onNotice = useCallback((message: string) => announce(setNotice, message), []);
 
+  // A kind was renamed or recoloured: refresh the dates list so rows show the new name and tint (no filter prune).
+  const onKindChanged = useCallback(() => {
+    void fetchList(false);
+  }, [fetchList]);
+
+  // A kind was deleted (its dates moved): drop it from the kinds list, the re-apply map and the filter right away, then
+  // refetch the dates and kinds. It runs on every 204, whether or not Settings is still mounted.
+  const onKindDeleted = useCallback(
+    (id: number) => {
+      laterUpserts.current.delete(id);
+      setKindsState((s) => (s.kinds.some((k) => k.id === id) ? { ...s, kinds: s.kinds.filter((k) => k.id !== id) } : s));
+      setFilter((f) => {
+        if (!f.has(id)) {
+          return f;
+        }
+        const next = new Set(f);
+        next.delete(id);
+        return next;
+      });
+      void fetchList(false);
+      void fetchKinds();
+    },
+    [fetchList, fetchKinds, setFilter],
+  );
+
+  // Once a kinds list has arrived, drop stored filter ids it no longer holds. Other kinds (3) is never listed but a date
+  // can carry it, so it is always kept. Never runs while loading or failed, and never against an empty list.
+  useEffect(() => {
+    if (kindsState.status !== "ok" || kindsState.kinds.length === 0) {
+      return;
+    }
+    prune(new Set([...kindsState.kinds.map((k) => k.id), OTHER_KINDS_ID]));
+  }, [kindsState, prune]);
+
   const onAdded = useCallback(
     (b: Birthday) => {
       setList((l) => (l === null ? l : [b, ...l]));
@@ -659,6 +743,12 @@ export function App() {
           disabled={pageDown}
           saver={saver}
           onSessionFailure={sessionFailure}
+          kindsInfo={kindsInfo}
+          upsertKind={upsertKind}
+          kindBusy={kindBusy}
+          tintScheme={tintScheme}
+          onKindChanged={onKindChanged}
+          onKindDeleted={onKindDeleted}
           addSecret={addSecret}
           hasNtfySecret={secrets.some((s) => s.key === "ntfy")}
         />

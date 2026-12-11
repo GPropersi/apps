@@ -11,8 +11,21 @@ import {
   postNtfyReset,
   postNtfyTest,
 } from "./api";
-import type { Birthday, CalendarZoom, ColorScheme, Destination, Failure, ListView, Settings, StartTab } from "./api";
+import type {
+  Birthday,
+  CalendarZoom,
+  ColorScheme,
+  Destination,
+  KindsInfo,
+  KindWithCount,
+  ListView,
+  SessionFail,
+  Settings,
+  StartTab,
+} from "./api";
 import { noDestination } from "./format";
+import type { KindBusy } from "./kindBusy";
+import { KindsSettings } from "./KindsSettings";
 import { failureText, goneText } from "./messages";
 import { ConfirmPrompt } from "./parts";
 import type { NewSecret } from "./Secrets";
@@ -57,7 +70,6 @@ type ConfirmRequest = { k: "remove"; id: number; label: string } | { k: "reset" 
 type Confirm = ConfirmRequest & { n: number };
 // Which row a test message is about: "ntfy", a destination id, or "list" when no row is left to sit under.
 type TestTarget = "ntfy" | number | "list";
-type Fail = (f: Failure | { kind: "ok" }) => boolean;
 
 const NTFY_TRIGGER = '[data-trigger="ntfy-setup"]';
 const ADD_TRIGGER = '[data-trigger="add-destination"]';
@@ -82,14 +94,26 @@ export function SettingsTab({
   onSessionFailure,
   addSecret,
   hasNtfySecret,
+  kindsInfo,
+  upsertKind,
+  kindBusy,
+  tintScheme,
+  onKindChanged,
+  onKindDeleted,
 }: {
   settings: Settings | null;
   list: Birthday[] | null;
   disabled: boolean;
   saver: SettingsSaver;
-  onSessionFailure: Fail;
+  onSessionFailure: SessionFail;
   addSecret: (secret: NewSecret, back: () => HTMLElement | null) => void;
   hasNtfySecret: boolean;
+  kindsInfo: KindsInfo;
+  upsertKind: (kind: KindWithCount) => void;
+  kindBusy: KindBusy;
+  tintScheme: ColorScheme;
+  onKindChanged: () => void;
+  onKindDeleted: (id: number) => void;
 }) {
   const { applyCounters } = saver;
   const locked = disabled || settings === null;
@@ -573,6 +597,16 @@ export function SettingsTab({
 
   return (
     <>
+      <KindsSettings
+        kindsInfo={kindsInfo}
+        upsertKind={upsertKind}
+        kindBusy={kindBusy}
+        scheme={tintScheme}
+        onKindChanged={onKindChanged}
+        onKindDeleted={onKindDeleted}
+        onSessionFailure={onSessionFailure}
+        disabled={disabled}
+      />
       <section aria-labelledby="settings-h">
         <h2 id="settings-h" data-screen-h tabIndex={-1}>
           Settings

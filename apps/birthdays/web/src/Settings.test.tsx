@@ -62,6 +62,10 @@ function bd(id: number, name: string, over: Partial<Birthday> = {}): Birthday {
     ...over,
   };
 }
+function kd(id: number, name: string, over: Record<string, unknown> = {}) {
+  return { id, name, built_in: id <= 2, tint: id % 6, gift_ideas: true, notes: true, date_count: 0, ...over };
+}
+const KINDS = [kd(1, "Birthday", { date_count: 12 }), kd(2, "Anniversary", { date_count: 1 }), kd(10, "Renewal", { date_count: 3, gift_ideas: false })];
 const SAM = bd(1, "Sam Rivera", { reminder_offsets: [7, 1] });
 const ADA = bd(2, "Ada Lovelace");
 
@@ -76,6 +80,7 @@ function mount(routes: Routes = {}, s: Settings = BASE, list: Birthday[] = [SAM,
     "GET /api/me": () => json({ email: EMAIL, settings: s }),
     "GET /api/birthdays": () => json({ birthdays: list }),
     "GET /api/notify/destinations": () => json({ destinations: [] }),
+    "GET /api/kinds": () => json({ kinds: KINDS }),
     ...routes,
   };
   vi.stubGlobal(
@@ -1255,6 +1260,12 @@ describe("send test buttons", () => {
         onSessionFailure={() => false}
         addSecret={() => undefined}
         hasNtfySecret={false}
+        kindsInfo={{ kinds: [], status: "ok", refetch: () => Promise.resolve() }}
+        upsertKind={() => undefined}
+        kindBusy={{ ids: new Set(), has: () => false, begin: () => undefined, end: () => undefined }}
+        tintScheme="confetti"
+        onKindChanged={() => undefined}
+        onKindDeleted={() => undefined}
       />,
     );
     await user.click(await screen.findByRole("button", { name: "Send test to family-server" }));
