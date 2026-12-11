@@ -34,6 +34,7 @@ from appplatform.declared import DeclaredApp
 from appplatform.headers import SECURITY_HEADERS_JSON_APP
 from appplatform.jobs import JobsHandler
 from app.api import register_api
+from app.notify import register_notify
 from app.replies import is_api_path, json_error
 from app.spa import SpaApp
 from app.store import Store
@@ -235,6 +236,7 @@ def create_app(deps: Deps, *, closers: Sequence[Callable[[], None]] = ()) -> Fas
 
     app.add_api_route("/_jobs/{rest:path}", jobs_endpoint, methods=JOBS_METHODS, include_in_schema=False)
     register_api(app, deps, app.state.store)
+    register_notify(app, deps, app.state.store)  # registers nothing unless app.yaml says `notifs: true`
     if deps.static_dir is not None:
         # The SPA is the router's fallback, so a registered route (healthz, jobs, api) always wins over it.
         app.router.default = SpaApp(deps.static_dir, app.router.default)

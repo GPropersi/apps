@@ -12,7 +12,7 @@ from appplatform.declared import DeclaredApp
 from appplatform.jobs import JobsHandler
 from app.api import register_api
 from app.main import Deps, create_app
-from fakes import EMAIL, FakeDb, FakeEnqueuer, FakePool
+from fakes import EMAIL, FakeDb, FakeEnqueuer, FakeNotifs, FakePool
 
 HOST = "testserver"
 TOKEN_PREFIX = "email:"
@@ -32,18 +32,22 @@ def as_viewer(email: str = EMAIL) -> dict[str, str]:
 
 
 class ApiHarness:
-    def __init__(self):
+    """`notifs` turns the app.yaml flag on; `notifier=False` then leaves the client unconfigured (None), the state of an
+    app whose secrets have not been delivered. `name` and `stem` are app.yaml's `name` and `notifs_id`."""
+
+    def __init__(self, *, notifs: bool = False, notifier: bool = True, name: str = "example", stem: str = ""):
         self.db = FakeDb()
         self.pool = FakePool(self.db)
         self.enqueuer = FakeEnqueuer()
+        self.notifier = FakeNotifs() if notifs and notifier else None
         self.now = [1000.0]
         deps = Deps(
             verifier=EmailVerifier(),
             jobs=JobsHandler(b"s3cret", {"add-note": lambda _r: None}),
             pool=self.pool,
             enqueuer=self.enqueuer,
-            notifs=None,
-            declared_app=DeclaredApp(name="example", notifs=False, notifs_id=""),
+            notifs=self.notifier,
+            declared_app=DeclaredApp(name=name, notifs=notifs, notifs_id=stem),
             static_dir=None,
             clock=lambda: self.now[0],
         )

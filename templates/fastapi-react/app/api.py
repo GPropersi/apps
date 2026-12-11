@@ -35,7 +35,7 @@ MEMBER_SEARCH_WINDOW_S = 60.0
 
 # Go's `strings.TrimSpace` set (`unicode.IsSpace`); Python's `str.strip()` differs (it also trims U+001C-U+001F).
 GO_SPACE = "\t\n\v\f\r \x85\xa0                　"
-_SURROGATE = re.compile("[\ud800-\udfff]")
+SURROGATE = re.compile("[\ud800-\udfff]")
 
 
 def item_json(item: Item) -> dict[str, Any]:
@@ -47,8 +47,23 @@ def viewer_email(request: Request) -> str:
     return str(request.scope.get("state", {}).get("email", ""))
 
 
+def normalize_notify_email(email: str) -> str:
+    """The identity in the form 4irl-notifs and the notify tables use: trimmed (Go's set) and lower-cased."""
+    return email.strip(GO_SPACE).lower()
+
+
+def add_phone(out: dict[str, Any], store: Store, email: str, step: str) -> None:
+    """Add the phone state to `out`. A failed read (a pool timeout included) never fails the response: it is logged
+    (step and class only, never the email) and `phone` is omitted. Blocking: run it in the threadpool."""
+    try:
+        out["phone"] = store.phone_state(email)
+    except Exception as exc:
+        log.error("phone state read failed step=%s class=%s", step, type(exc).__name__)
+
+
 def refuse_state_change(request: Request) -> Response | None:
-    """The json guard: 403 cross_site, 415, a declared Content-Length over the cap 413, a garbled one 400."""
+    """The json guard (POST, PATCH and DELETE alike): 403 cross_site, 415, a declared Content-Length over the cap 413,
+    a garbled one 400 `bad_request`."""
     refusal = state_change_refusal(
         request.method, request.headers.items(), request.headers.get("host", ""), mode="json"
     )
@@ -80,7 +95,7 @@ def parse_text(body: bytes) -> str | None:
     raw = doc.get("text") if isinstance(doc, dict) else None
     if not isinstance(raw, str):
         return None
-    text = _SURROGATE.sub("�", raw).strip(GO_SPACE)  # Go decodes a lone surrogate escape to U+FFFD
+    text = SURROGATE.sub("�", raw).strip(GO_SPACE)  # Go decodes a lone surrogate escape to U+FFFD
     if not 1 <= len(text) <= MAX_TEXT_CODE_POINTS or "\x00" in text:
         return None
     return text
@@ -110,7 +125,12 @@ def register_api(app: FastAPI, deps: Any, store: Store) -> None:
         email = viewer_email(request)
         if not email:
             return json_error(401, "unauthenticated")  # unreachable behind the gate; fail closed anyway
-        return JSONResponse({"email": email, "notifs": notifs_enabled})
+        out: dict[str, Any] = {"email": email, "notifs": notifs_enabled}
+        if notifs_enabled:
+            # The phone section is optional: a failed read never fails the app load; the web reads a missing phone as
+            # "status unavailable".
+            await run_in_threadpool(add_phone, out, store, normalize_notify_email(email), "me")
+        return JSONResponse(out)
 
     async def list_items() -> Response:
         try:
