@@ -1,0 +1,163 @@
+#!/usr/bin/env bash
+# test-class: docker
+# test_template_flask_live.sh: the flask twin of test_template_go_htmx_live.sh, run by CI. Scaffolds a
+# fresh app (tmpl<random>) from the real flask template into a scratch copy of the repo with the real
+# `app-new.sh`, then runs that app's own test_*.sh files (pytest, the uv lock check, the app.js tests, and the
+# final image against real Postgres and Redis) through the scratch copy's platform/test/run.sh, proving a fresh app
+# passes its own tests unchanged. Also asserts no placeholder literal survives the rename, that the repo lints pass on
+# the scaffold, that editing one byte of the scaffolded appplatform/ copy makes check-template-copies fail naming both
+# paths (mutation phase, run last), and that test_lock.sh fails on a copy whose pyproject.toml changed without a relock
+# (stale-lock case, never run against the staged scaffold).
+#
+# Cost: the nested files run serially (inside a runner `run.sh` forces one job and skips prewarm), so the outer class
+# prewarms the images (uv, python, node, Postgres, Redis; see
+# platform/test/prewarm.sh) before this file starts. TEST_FILE_TIMEOUT is one global run.sh knob (default 1800 s, not
+# settable per file), so this file keeps the default and wraps its nested run.sh in its own inner `timeout`
+# (TEST_FILE_TIMEOUT minus 300 s, at most 1500 s): a hang is killed here, naming its step, before the outer limit fires.
+# The nested run never selects this file: it is given the scaffold's apps/<name>/test_*.sh files explicitly, and the
+# scaffold carries no platform/scaffold smoke script. A killed nested test_image.sh can leave containers named
+# tmpl-<pid>-<random> (see its header for the cleanup command). Measured nested wall time, warm image cache (2026-12-11): about 87 s (fastapi-react) and 57 s (flask), whole file a little more.
+# Stay well under about 900 s on a warm cache or investigate.
+#
+# Needs docker; without a usable docker daemon it skips with a loud notice and exits 0. REQUIRE_DOCKER=1 turns a skip
+# into a failure (a skip is not a pass).
+# SC1091: sourced by relative path. SC2154: rc and out are set by run_cmd from lib.sh.
+# shellcheck disable=SC1091,SC2154
+set -uo pipefail
+
+here="$(cd "$(dirname "$0")" && pwd)"
+# shellcheck source=../test/lib.sh
+. "$here/../test/lib.sh"
+root="$(cd "$here/../.." && pwd)"
+
+# The inner timeout must fire before the outer per-file limit (TEST_FILE_TIMEOUT, default 1800 s): 300 s earlier, at most 1500 s.
+file_timeout="${TEST_FILE_TIMEOUT:-1800}"
+inner_timeout=$((file_timeout - 300))
+[ "$inner_timeout" -le 1500 ] || inner_timeout=1500
+if [ "$inner_timeout" -lt 120 ]; then
+  echo "FAIL: TEST_FILE_TIMEOUT=$file_timeout leaves no room for an inner timeout (need at least 420)"
+  exit 1
+fi
+
+skip() {
+  if [ "${REQUIRE_DOCKER:-0}" = 1 ]; then
+    echo "FAIL: $(basename "$0"): $1 (REQUIRE_DOCKER=1 turns a skip into a failure)"
+    exit 1
+  fi
+  echo "################################################################"
+  echo "## $(basename "$0") SKIPPED: $1"
+  echo "## A freshly scaffolded app was NOT run through its own tests. Run it on a docker host before merge (REQUIRE_DOCKER=1)."
+  echo "################################################################"
+  exit 0
+}
+
+command -v docker > /dev/null 2>&1 || skip "docker is not installed"
+docker info > /dev/null 2>&1 || skip "the docker daemon is not reachable by this user"
+
+t_init
+
+S="$T_TMP/repo"
+mkdir -p "$S/apps"
+step() { echo "test_template_flask_live: $*"; }
+
+step "copying the repo's platform/, templates/ and Makefile into a scratch tree"
+for item in platform templates; do
+  mkdir -p "$S/$item"
+  tar -C "$root/$item" --exclude=node_modules --exclude=./go-react/web/dist --exclude=./fastapi-react/web/dist \
+    --exclude=.venv --exclude=__pycache__ --exclude=.pytest_cache -cf - . | tar -C "$S/$item" -xf - \
+    || { echo "FAIL: copying $item into the scratch tree"; exit 1; }
+done
+cp -- "$root/Makefile" "$S/Makefile" || { echo "FAIL: copying the Makefile"; exit 1; }
+
+name="tmpl$RANDOM"
+step "app-new $name (TEMPLATE=flask)"
+run_cmd "$S/platform/scaffold/app-new.sh" "$name" --template flask --purpose "Template smoke test app"
+expect_rc "app-new scaffolds $name from flask" 0
+if [ "$rc" -ne 0 ]; then
+  t_finish
+  exit 1
+fi
+for f in test_pytest.sh test_lock.sh test_image.sh test_app_js.sh; do
+  expect_file "the scaffold carries $f" "$S/apps/$name/$f"
+done
+
+# No placeholder literal survives (split string: this file never holds the placeholder whole). Test files are
+# excluded: they build the literal from split strings themselves and never carry it whole, so a hit is a real leak.
+placeholder="tmpl""flask"
+if grep -rIl -- "$placeholder" "$S/apps/$name" > "$T_TMP/placeholder-hits.txt" 2> /dev/null; then
+  _fail "no $placeholder survives in the scaffold" "found in: $(tr '\n' ' ' < "$T_TMP/placeholder-hits.txt")"
+else
+  _pass
+fi
+
+# "Must be true": the scaffold passes the repo lints once git add-ed. The lints that read tracked files, on a scratch
+# git work tree of the scratch repo.
+git -C "$S" init -q || { echo "FAIL: git init in the scratch repo"; exit 1; }
+git -C "$S" add -A || { echo "FAIL: git add in the scratch repo"; exit 1; }
+for lint in check-apps check-template-copies check-python; do
+  run_cmd "$S/platform/lint/$lint.sh" --root "$S"
+  expect_rc "the scaffold passes $lint" 0
+done
+
+mapfile -t files < <(cd "$S" && find "apps/$name" -maxdepth 1 -name 'test_*.sh' | LC_ALL=C sort)
+if [ "${#files[@]}" -eq 0 ]; then
+  echo "FAIL: the scaffolded app has no test_*.sh"
+  exit 1
+fi
+step "running ${#files[@]} nested file(s) under timeout $inner_timeout s: ${files[*]}"
+
+log="$T_TMP/nested.txt"
+start=$SECONDS
+nested_rc=0
+timeout -k 20 "$inner_timeout" "$S/platform/test/run.sh" "${files[@]}" > "$log" 2>&1 || nested_rc=$?
+elapsed=$((SECONDS - start))
+step "nested run.sh rc=$nested_rc in ${elapsed}s"
+cat -- "$log"
+
+if [ "$nested_rc" -eq 124 ] || [ "$nested_rc" -eq 137 ]; then
+  _fail "nested run of the scaffolded app's tests" "hit the inner ${inner_timeout}s timeout (see the last '== apps/$name/...' line above for the step that hung)"
+else
+  expect_eq "the scaffolded app passes its own tests unchanged" "$nested_rc" "0"
+fi
+# Recorded in the header: far below the global limit. A regression past about 900 s on a warm cache should be visible.
+if [ "$elapsed" -lt 900 ]; then _pass; else _fail "nested wall time ${elapsed}s" "is not well under the 1800 s global limit (about 900 s allowed on a warm cache)"; fi
+
+# Stale-lock case: test_lock.sh on a SEPARATE copy (never the staged scaffold) whose pyproject.toml gained one more exact
+# pin (idna, already in the lock at that version, so the pin lint is satisfied) without a relock. It must fail because the
+# lock is stale: both the script's own line and uv's message are required, so a pin-lint error or a pull failure cannot pass.
+step "stale-lock case: test_lock.sh on a copy whose pyproject.toml changed without a relock"
+stale="$T_TMP/stale"
+mkdir -p "$stale/apps/$name" "$stale/templates/fastapi-react"
+for f in test_lock.sh Dockerfile pyproject.toml uv.lock; do
+  cp -- "$S/apps/$name/$f" "$stale/apps/$name/$f" || { echo "FAIL: copying $f for the stale-lock case"; exit 1; }
+done
+cp -- "$S/templates/fastapi-react/Dockerfile" "$stale/templates/fastapi-react/Dockerfile" || { echo "FAIL: copying the reference Dockerfile"; exit 1; }
+idna_ver="$(awk '$0 == "name = \"idna\"" { getline; gsub(/[^0-9.]/, "", $3); print $3; exit }' "$stale/apps/$name/uv.lock")"
+[ -n "$idna_ver" ] || { echo "FAIL: no idna version found in the scaffold uv.lock"; exit 1; }
+sed -i "s/^  \"tzdata==\(.*\)\",\$/  \"tzdata==\1\",\n  \"idna==$idna_ver\",/" "$stale/apps/$name/pyproject.toml"
+if grep -q "\"idna==$idna_ver\"" "$stale/apps/$name/pyproject.toml" && [ -n "$idna_ver" ]; then _pass; else _fail "the stale copy gained the idna pin" "idna version '$idna_ver' not inserted"; fi
+run_cmd "$S/platform/lint/check-python.sh" --root "$stale"
+expect_rc "the stale copy still passes the pin lint (it is stale, not mis-pinned)" 0
+run_cmd bash "$stale/apps/$name/test_lock.sh"
+if [ "$rc" -ne 0 ]; then _pass; else _fail "test_lock.sh fails on a stale lock" "it exited 0"; fi
+expect_out_has "the stale-lock failure is the lock check's own message" "uv.lock is out of date with pyproject.toml"
+expect_out_has "uv itself reports the lock needs updating" "needs to be updated"
+
+# Mutation phase (last, so every earlier phase saw the clean scaffold): edit one byte of the scaffolded appplatform/ copy,
+# git add it (the lint reads only tracked index entries, so an unstaged edit is not seen), and expect check-template-copies
+# to fail naming the copy and its source. Then revert and stage again.
+step "mutation phase: one byte of apps/$name/appplatform/zone.py"
+victim="apps/$name/appplatform/zone.py"
+cp -- "$S/$victim" "$T_TMP/zone.py.orig" || { echo "FAIL: saving $victim"; exit 1; }
+printf ' ' >> "$S/$victim"
+git -C "$S" add -- "$victim" || { echo "FAIL: git add of $victim"; exit 1; }
+run_cmd "$S/platform/lint/check-template-copies.sh" --root "$S"
+if [ "$rc" -ne 0 ]; then _pass; else _fail "check-template-copies fails after a one-byte edit of the scaffolded helper" "it exited 0"; fi
+expect_out_has "the failure names the scaffolded copy" "apps/$name/appplatform: differs from"
+expect_out_has "the failure names the source of truth and the differing file" "templates/fastapi-react/appplatform: zone.py(differs)"
+cp -- "$T_TMP/zone.py.orig" "$S/$victim"
+git -C "$S" add -- "$victim" || { echo "FAIL: git add of $victim"; exit 1; }
+run_cmd "$S/platform/lint/check-template-copies.sh" --root "$S"
+expect_rc "check-template-copies passes again after the revert" 0
+
+t_finish

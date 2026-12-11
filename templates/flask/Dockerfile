@@ -34,7 +34,9 @@ WORKDIR /app
 COPY app/ ./app/
 COPY appplatform/ ./appplatform/
 COPY app.yaml ./
-RUN python -m compileall -q /app /venv
+# Normalise modes: COPY keeps the build context's modes, and a context made under a restrictive umask (077) would leave
+# /app unreadable to the unprivileged runtime user.
+RUN chmod -R u=rwX,go=rX /app && python -m compileall -q /app /venv
 ENV PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1 MALLOC_ARENA_MAX=2 PATH=/venv/bin:$PATH
 USER 65532:65532
 EXPOSE 8080
