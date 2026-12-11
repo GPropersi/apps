@@ -15,3 +15,8 @@ templates/flask/appplatform/notifs_destination.py ipv4
 # fastapi-react notify tests: fake Discord-shaped webhook URLs (placeholder ids and tokens) used as request bodies and as the prefix the validator must accept.
 templates/fastapi-react/app/tests/test_notify.py webhook-url
 templates/fastapi-react/app/tests/test_notify_ntfy.py webhook-url
+# flask notify routes and tests: the fake Discord-shaped webhook URL probe for the label check (placeholder id and token), fake webhook URLs used as request bodies, and private/loopback IP literals (RFC 1918 and 127.0.0.1) the validator must refuse.
+templates/flask/app/notify.py webhook-url
+templates/flask/app/tests/test_notify_destinations.py webhook-url
+templates/flask/app/tests/test_notify_destinations.py ipv4
+templates/flask/app/tests/test_notify_routes.py webhook-url

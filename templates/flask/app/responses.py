@@ -7,7 +7,8 @@ from typing import Any
 from flask import Response, g, render_template, request
 
 from app.helpers import deps, is_hx, store
-from app.views import TASK_QUEUED_TEXT, NotesSection, NoteView, TaskSection, note_view
+from app.phone import phone_section
+from app.views import TASK_QUEUED_TEXT, NotesSection, NoteView, PhoneSection, TaskSection, note_view
 
 log = logging.getLogger("app.responses")
 
@@ -48,20 +49,22 @@ def load_notes() -> tuple[list[NoteView], bool]:
     return [note_view(row) for row in rows], False
 
 
-def build_page() -> tuple[NotesSection, TaskSection]:
-    """The full page's sections. `?queued=1` shows the queued state on a GET only; any other value is ignored."""
+def build_page() -> tuple[NotesSection, TaskSection, PhoneSection]:
+    """The full page's sections. `?queued=1` shows the queued state on a GET only; any other value is ignored. The phone
+    section is empty (not rendered) unless the app declares `notifs: true`."""
     notes, list_error = load_notes()
     section = NotesSection(notes=notes, list_error=list_error)
     task = TaskSection()
     if request.method == "GET" and request.args.get("queued") == "1":
         task = TaskSection(queued=True, status=deps().status_counter.next(TASK_QUEUED_TEXT))
-    return section, task
+    return section, task, phone_section()
 
 
-def write_page(status: int, notes: NotesSection, task: TaskSection) -> Response:
+def write_page(status: int, notes: NotesSection, task: TaskSection, phone: PhoneSection | None = None) -> Response:
     """The full page with the given status."""
     body = render_template(
-        "layout.html", title=deps().display_name, email=g.email, notes_section=notes, task_section=task
+        "layout.html", title=deps().display_name, email=g.email, notes_section=notes, task_section=task,
+        phone_section=phone or PhoneSection(),
     )
     out = Response(body, status=status, content_type=_HTML)
     out.headers.add("Vary", "HX-Request")
@@ -71,6 +74,6 @@ def write_page(status: int, notes: NotesSection, task: TaskSection) -> Response:
 def full_page_error(status: int, *, notes: dict[str, Any] | None = None, task: dict[str, Any] | None = None) -> Response:
     """A no-JS failure: the whole page with the same status, the message in the section's alert region (or, for a field
     error, the field's message with the value kept). `notes` and `task` are field overrides for the two sections."""
-    section, task_section = build_page()
-    return write_page(status, replace(section, **(notes or {})), replace(task_section, **(task or {})))
+    section, task_section, phone = build_page()
+    return write_page(status, replace(section, **(notes or {})), replace(task_section, **(task or {})), phone)
 

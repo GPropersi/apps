@@ -5,15 +5,20 @@ Imported by the test files in this directory (no `__init__.py`, so the directory
 
 import io
 import json
+import re
 from pathlib import Path
 from typing import Any
+from urllib.parse import urlencode
 
+from markupsafe import escape
+
+from appplatform.access import AccessRejected, Reason
 from appplatform.declared import DeclaredApp
 from appplatform.jobs import JobsHandler
 from app import run
 from app.main import Deps, create_app
 from app.store import Store
-from fakes import GOOD_TOKEN, FakeDb, FakeEnqueuer, FakeNotifs, FakePool, FakeVerifier
+from fakes import EMAIL, GOOD_TOKEN, FakeDb, FakeEnqueuer, FakeNotifs, FakePool, FakeVerifier
 
 HOST = "app.example.test"
 JOBS_SECRET = b"s3cret"
@@ -87,3 +92,63 @@ class Harness:
 
     def touched_database(self) -> bool:
         return bool(self.db.checkouts or self.db.items or self.db.members)
+
+    def hx_post(self, path: str, form: dict[str, str] | None = None, *, token: str = GOOD_TOKEN) -> Any:
+        """A same-origin htmx form POST (the phone routes' only accepted shape)."""
+        headers = form_headers(**{"HX-Request": "true", "Cf-Access-Jwt-Assertion": token})
+        return self.post_form(urlencode(form or {}), headers, path=path)
+
+    def hx_get(self, path: str, *, token: str = GOOD_TOKEN) -> Any:
+        return self.get(path, headers={"HX-Request": "true", "Cf-Access-Jwt-Assertion": token})
+
+
+OTHER_EMAIL = "other@example.test"
+OTHER_TOKEN = "other-token"
+
+
+class TwoPeopleVerifier:
+    """GOOD_TOKEN is the viewer, OTHER_TOKEN a second person."""
+
+    def verify(self, token: str) -> str:
+        if token == GOOD_TOKEN:
+            return EMAIL
+        if token == OTHER_TOKEN:
+            return OTHER_EMAIL
+        raise AccessRejected(Reason.INVALID)
+
+
+def esc(text: str) -> str:
+    """The text as Jinja writes it into HTML (an apostrophe becomes an entity)."""
+    return str(escape(text))
+
+
+def text_of(r: Any) -> str:
+    return r.get_data(as_text=True)
+
+
+def set_up(hn: Harness) -> None:
+    """The viewer already has a phone (ntfy) setup."""
+    hn.db.ntfy_users[EMAIL] = "u-9"
+
+
+def error_fragment(r: Any, status: int, target: str, text: str) -> str:
+    """The shape every server-side phone error shares: status, retarget, innerHTML swap, fragment marker, no-store."""
+    body = text_of(r)
+    assert r.status_code == status, body
+    assert r.headers["HX-Retarget"] == target
+    assert r.headers["HX-Reswap"] == "innerHTML"
+    assert r.headers["X-App-Fragment"] == "1"
+    assert r.headers["Cache-Control"] == "no-store"
+    assert esc(text) in body
+    return body
+
+
+def focus_targets(body: str) -> int:
+    """How many elements the response asks the page to focus (autofocus, data-focus, a heading marker)."""
+    return len(re.findall(r"\bautofocus\b|\bdata-focus\b|data-focus-id=", body))
+
+
+def notify_harness(**deps_over: Any) -> Harness:
+    """A harness whose app declares `notifs: true`, so the phone routes exist."""
+    declared = DeclaredApp(name="demo", notifs=True, notifs_id="a0b0c0d0e0")
+    return Harness(declared_app=declared, **deps_over)

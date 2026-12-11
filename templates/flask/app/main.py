@@ -4,9 +4,10 @@ Edge note: Cloudflare's Traefik errors middleware replaces 502-504 bodies with t
 answers its own failures with 4xx or 500 and never with 502, 503 or 504.
 
 One `before_request` chain (`_chain`) drives everything, in go-htmx's order: Access, no-store, the method table, the
-form guard (POST), record-member, then the view. Only an explicit allowlist (endpoint and method) skips it. An unknown
-path or a method outside the table gets Access, no-store and the fixed 404 or 405, and nothing else (no guard, no
-member row). The demo pages register from their own modules (notes, tasks, members; the phone section is a later step).
+form guard (POST), `require_hx` (a notify POST without `HX-Request: true`), record-member, then the view. Only an
+explicit allowlist (endpoint and method) skips it. An unknown path or a method outside the table gets Access, no-store
+and the fixed 404 or 405, and nothing else (no guard, no member row). The demo pages register from their own modules
+(notes, tasks, members, and notify when the declared app has `notifs: true`).
 """
 
 import hashlib
@@ -33,12 +34,13 @@ from appplatform.declared import DeclaredApp
 from appplatform.guard import BODY_CAP, state_change_refusal
 from appplatform.headers import SECURITY_HEADERS_HTMX_APP
 from appplatform.jobs import JobsHandler
-from app import members, notes, tasks
+from app import members, notes, notify, tasks
 from app.helpers import member_viewer, plain
+from app.notify import HX_REQUIRED_ENDPOINTS, require_hx
 from app.responses import build_page, write_page
 from app.status import StatusCounter
 from app.store import Store
-from app.views import HTMX_CONFIG
+from app.views import HTMX_CONFIG, PHONE_COPY
 
 log = logging.getLogger("app.main")
 
@@ -194,6 +196,7 @@ def create_app(deps: Deps, *, closers: Sequence[Callable[[], None]] = ()) -> Fla
     app.extensions["method_table"] = method_table
     app.extensions["closers"] = list(closers)
     app.jinja_env.globals["htmx_config"] = HTMX_CONFIG
+    app.jinja_env.globals["copy"] = PHONE_COPY
 
     def record_member(email: str) -> None:
         """Record the viewer (idempotent). A failure, a pool checkout timeout included, is logged by class only and
@@ -256,6 +259,10 @@ def create_app(deps: Deps, *, closers: Sequence[Callable[[], None]] = ()) -> Fla
             refused = form_guard()
             if refused is not None:
                 return refused
+            if endpoint in HX_REQUIRED_ENDPOINTS:  # a notify POST without JavaScript: refused before any side effect
+                refused = require_hx()
+                if refused is not None:
+                    return refused
         if endpoint not in ACCESS_ONLY_ENDPOINTS:
             record_member(email)
         return None
@@ -338,12 +345,13 @@ def create_app(deps: Deps, *, closers: Sequence[Callable[[], None]] = ()) -> Fla
 
     @app.route("/", methods=["GET", "HEAD"], provide_automatic_options=False, endpoint="index")
     def index() -> Response:
-        notes_section, task_section = build_page()
-        return write_page(200, notes_section, task_section)
+        notes_section, task_section, phone = build_page()
+        return write_page(200, notes_section, task_section, phone)
 
     notes.register(app)
     tasks.register(app)
     members.register(app)
+    notify.register(app)  # only when the declared app has `notifs: true`; it adds its endpoints to the method table
     return app
 
 

@@ -176,6 +176,7 @@ class FakeDb:
         self.next_dest_id = 1  # a bigserial does not roll back, so neither does this
         self.fail_get_ntfy: Exception | None = None
         self.fail_counts: Exception | None = None
+        self.fail_list_dests: Exception | None = None  # the phone-state read (the list of one person's destinations)
         self.fail_set_ntfy: Exception | None = None
         self.fail_insert_dest: Exception | None = None
         self.fail_delete_dest: Exception | None = None
@@ -297,6 +298,8 @@ class FakeConn:
                 self._undo.append(lambda: db.ntfy_users.pop(email, None))
             return Cursor()
         if sql.startswith("SELECT id, notifs_id") and "ORDER BY id" in sql:
+            if db.fail_list_dests is not None:
+                raise db.fail_list_dests
             return Cursor([_dest_row(d) for d in sorted(db.dests, key=lambda d: d["id"]) if d["email"] == params[0]])
         if sql.startswith("SELECT id, notifs_id"):
             dest_id, email = params
