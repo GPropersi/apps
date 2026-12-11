@@ -41,7 +41,7 @@ except Exception as _exc:  # tzdata missing: reported by the `zone` startup step
 APP_ROOT = Path(__file__).resolve().parent.parent
 APP_YAML = APP_ROOT / "app.yaml"
 MIGRATIONS_DIR = Path(__file__).resolve().parent / "migrations"
-STATIC_DIR = APP_ROOT / "static"
+STATIC_DIR = Path(__file__).resolve().parent / "static"  # the Vite build output (web/vite.config.ts: ../app/static)
 LISTEN_PORT = 8080
 
 

@@ -42,8 +42,9 @@ def _client(user, password):
     pool = redis.ConnectionPool(
         host=host, port=int(port), username=user, password=password, max_connections=2, protocol=2, retry=None,
         socket_connect_timeout=2, socket_timeout=5, lib_name=None, lib_version=None,
+        decode_responses=True,  # on the pool: redis.Redis ignores decode_responses when it is handed a connection_pool
     )
-    return redis.Redis(connection_pool=pool, decode_responses=True)
+    return redis.Redis(connection_pool=pool)
 
 
 @pytest.fixture
@@ -110,22 +111,23 @@ def test_live_enqueue_unique_queues_once_and_keeps_keys_in_the_prefix(app, admin
     # An enqueuer on another prefix is refused by the ACL (already at the LLEN room check, before any SET), and a
     # refused call must leave nothing behind.
     other, _ = make_enqueuer("zz" + app + ":", "add-note")
-    with pytest.raises(redis.exceptions.NoPermissionError, match="NOPERM"):
+    with pytest.raises(redis.exceptions.NoPermissionError, match="No permissions"):
         other.enqueue_unique("add-note", "k", 3600)
     assert admin.keys("zz*") == []
     # The app's ACL must permit both commands enqueue_unique issues on the dedupe key, and refuse them outside the prefix.
     _, client = make_enqueuer(app + ":", "add-note")
     assert client.set(app + ":jobs:dedupe:x", "id", nx=True, ex=60)
     client.delete(app + ":jobs:dedupe:x")
-    with pytest.raises(redis.exceptions.NoPermissionError, match="NOPERM"):
+    with pytest.raises(redis.exceptions.NoPermissionError, match="No permissions"):
         client.delete("zz" + app + ":jobs:dedupe:x")
-    with pytest.raises(redis.exceptions.NoPermissionError, match="NOPERM"):
+    with pytest.raises(redis.exceptions.NoPermissionError, match="No permissions"):
         client.set("zz" + app + ":jobs:dedupe:x", "id", nx=True, ex=60)
 
 
 def test_live_noperm_outside_the_prefix(app, admin, make_enqueuer):
-    # An enqueuer pointed at another app's prefix: the ACL must refuse and the error text must say NOPERM.
+    # An enqueuer pointed at another app's prefix: the ACL must refuse. redis-py parses the NOPERM code away into
+    # NoPermissionError, whose text is "No permissions to ...".
     e, _ = make_enqueuer("zz" + app + ":", "add-note")
-    with pytest.raises(redis.exceptions.NoPermissionError, match="NOPERM"):
+    with pytest.raises(redis.exceptions.NoPermissionError, match="No permissions"):
         e.enqueue("add-note")
     assert admin.keys("*") == []

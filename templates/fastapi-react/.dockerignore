@@ -6,3 +6,4 @@ devserver.py
 **/node_modules
 web/dist
 app/static
+test/
