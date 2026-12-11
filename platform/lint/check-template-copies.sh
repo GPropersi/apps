@@ -13,6 +13,9 @@
 #   2. the template's helper directory must not contain the placeholder app name.
 # Also, for go-react apps only, the member picker web/src/Combobox.tsx and Combobox.test.tsx, when both the template and
 # the app track them, must be byte-identical.
+# Template to template: every file under templates/fastapi-react/web/src/ must match go-react's (same file set, same
+# index entries), except appName.ts (it carries the template name) and App.test.tsx, which names the template once and
+# must match after that name is swapped back. Skipped silently when either side has no tracked files there.
 # Compares git index entries (mode and blob hash), so a symlink or an executable-bit difference is drift too. Reads only
 # git-tracked files, so a file that is not `git add`ed is not seen. With no go-react app the lint passes trivially.
 set -uo pipefail
@@ -21,7 +24,7 @@ root=""
 while [ $# -gt 0 ]; do
   case "$1" in
     --root) [ $# -ge 2 ] || { echo "missing value for --root" >&2; exit 2; }; root="$2"; shift 2 ;;
-    -h | --help) sed -n '2,17p' "$0"; exit 0 ;;
+    -h | --help) sed -n '2,20p' "$0"; exit 0 ;;
     *) echo "unknown argument: $1" >&2; exit 2 ;;
   esac
 done
@@ -134,6 +137,39 @@ if grep -q '^platform/status/' <<< "$tracked"; then
     problem "$status_copy" "missing: the status page carries a copy of $helper/access.go"
   elif [ "$(entry "$helper" access.go)" != "$(entry platform/status/internal/platform access.go)" ]; then
     problem "$status_copy" "differs from $helper/access.go (copy the template's file over it: cp $helper/access.go $status_copy)"
+  fi
+fi
+
+# 5. templates/fastapi-react/web/src/ equals go-react's, file for file. appName.ts is the template's own name file;
+# App.test.tsx names the template once, so it is compared after swapping the fastapi-react name back to go-react's.
+web_src_tpl="templates/go-react/web/src"
+web_src_copy="templates/fastapi-react/web/src"
+web_own_name="tmpl""fastapireact"
+web_src_files="$(files_under "$web_src_tpl")"
+web_copy_files="$(files_under "$web_src_copy")"
+if [ -n "$web_src_files" ] && [ -n "$web_copy_files" ]; then
+  web_differ=""
+  while IFS= read -r f; do
+    [ "$f" = appName.ts ] && continue
+    if ! grep -qxF -- "$f" <<< "$web_copy_files"; then
+      web_differ="$web_differ $f(missing)"
+    elif [ "$f" = App.test.tsx ]; then
+      want="$(git -C "$root" show ":$web_src_tpl/$f" | git hash-object --stdin)"
+      got="$(git -C "$root" show ":$web_src_copy/$f" | sed "s/$web_own_name/$placeholder/g" | git hash-object --stdin)"
+      want_mode="$(entry "$web_src_tpl" "$f" | cut -d' ' -f1)"
+      got_mode="$(entry "$web_src_copy" "$f" | cut -d' ' -f1)"
+      if [ "$want" != "$got" ] || [ "$want_mode" != "$got_mode" ]; then web_differ="$web_differ $f(differs)"; fi
+    elif [ "$(entry "$web_src_tpl" "$f")" != "$(entry "$web_src_copy" "$f")" ]; then
+      web_differ="$web_differ $f(differs)"
+    fi
+  done <<< "$web_src_files"
+  while IFS= read -r f; do
+    [ "$f" = appName.ts ] && continue
+    grep -qxF -- "$f" <<< "$web_src_files" || web_differ="$web_differ $f(extra)"
+  done <<< "$web_copy_files"
+  grep -qxF -- appName.ts <<< "$web_copy_files" || web_differ="$web_differ appName.ts(missing)"
+  if [ -n "$web_differ" ]; then
+    problem "$web_src_copy" "differs from $web_src_tpl:$web_differ (copy the go-react file over it: cp $web_src_tpl/<file> $web_src_copy/<file>)"
   fi
 fi
 

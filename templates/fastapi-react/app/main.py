@@ -5,7 +5,7 @@ answers its own failures with 4xx or 500 and never with 502, 503 or 504.
 
 Middleware order, outermost first: security headers, request log (also turns an unhandled exception into a 500), the
 `/api` gate (no-store, Access, record-member), then routing. No FastAPI endpoint pre-buffers a request body. The demo
-routes (me, items, tasks, members) live in `app.api`.
+routes (me, items, tasks, members) live in `app.api` and the SPA fallback in `app.spa`.
 """
 
 import logging
@@ -35,6 +35,7 @@ from appplatform.headers import SECURITY_HEADERS_JSON_APP
 from appplatform.jobs import JobsHandler
 from app.api import register_api
 from app.replies import is_api_path, json_error
+from app.spa import SpaApp
 from app.store import Store
 
 log = logging.getLogger("app.main")
@@ -234,6 +235,9 @@ def create_app(deps: Deps, *, closers: Sequence[Callable[[], None]] = ()) -> Fas
 
     app.add_api_route("/_jobs/{rest:path}", jobs_endpoint, methods=JOBS_METHODS, include_in_schema=False)
     register_api(app, deps, app.state.store)
+    if deps.static_dir is not None:
+        # The SPA is the router's fallback, so a registered route (healthz, jobs, api) always wins over it.
+        app.router.default = SpaApp(deps.static_dir, app.router.default)
 
     # add_middleware puts the last-added outermost.
     app.add_middleware(ApiGateMiddleware, verifier=deps.verifier, store=app.state.store)

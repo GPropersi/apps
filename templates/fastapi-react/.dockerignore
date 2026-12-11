@@ -3,4 +3,6 @@ devserver.py
 **/__pycache__/
 **/*.pyc
 .venv/
-node_modules/
+**/node_modules
+web/dist
+app/static

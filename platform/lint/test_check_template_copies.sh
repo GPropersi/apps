@@ -135,6 +135,58 @@ expect_fail "a drifted Combobox copy" "^apps/one/web/src/Combobox\\.tsx: differs
 new_root; add_app one; add_web one; rm "$root/apps/one/web/src/Combobox.tsx"; track; run_check
 expect_pass "an app without the Combobox is not flagged"
 
+# The fastapi-react web pair (template to template): templates/fastapi-react/web/src/ equals go-react's except appName.ts
+# (the template's own name) and App.test.tsx (equal after the name is swapped back). Skipped when either side is untracked.
+web_tpl="templates/go-react/web/src"
+web_copy="templates/fastapi-react/web/src"
+add_web_pair() {
+  mkdir -p "$root/$web_tpl" "$root/$web_copy"
+  printf 'export const A = 1;\n' > "$root/$web_tpl/Combobox.tsx"
+  printf 'expect(h1).toHaveTextContent("tmpl''goreact");\n' > "$root/$web_tpl/App.test.tsx"
+  printf 'export const APP_NAME = "tmpl''goreact";\n' > "$root/$web_tpl/appName.ts"
+  cp "$root/$web_tpl/Combobox.tsx" "$root/$web_copy/Combobox.tsx"
+  printf 'expect(h1).toHaveTextContent("tmpl''fastapireact");\n' > "$root/$web_copy/App.test.tsx"
+  printf 'export const APP_NAME = "tmpl''fastapireact";\n' > "$root/$web_copy/appName.ts"
+}
+new_root; add_web_pair; track; run_check
+expect_pass "an identical web pair passes (appName.ts and the swapped App.test.tsx differ by design)"
+
+new_root; add_web_pair; printf 'x' >> "$root/$web_copy/Combobox.tsx"; track; run_check
+expect_fail "a one-byte edit to a copied web/src file" "^$web_copy: differs from $web_tpl: Combobox\\.tsx\\(differs\\)"
+
+new_root; add_web_pair; printf 'x' >> "$root/$web_copy/App.test.tsx"; track; run_check
+expect_fail "a one-byte edit to the swapped App.test.tsx" "App\\.test\\.tsx\\(differs\\)"
+
+new_root; add_web_pair; printf 'expect(h1).toHaveTextContent("tmpl''goreact");\n' > "$root/$web_copy/App.test.tsx"; track; run_check
+expect_pass "an App.test.tsx that still names go-react is equal after the swap"
+
+new_root; add_web_pair; printf 'export const APP_NAME = "something else";\n' > "$root/$web_copy/appName.ts"; track; run_check
+expect_pass "appName.ts content is not compared"
+
+new_root; add_web_pair; rm "$root/$web_copy/appName.ts"; track; run_check
+expect_fail "a missing appName.ts" "appName\\.ts\\(missing\\)"
+
+new_root; add_web_pair; rm "$root/$web_copy/Combobox.tsx"; track; run_check
+expect_fail "a missing copied web file" "Combobox\\.tsx\\(missing\\)"
+
+new_root; add_web_pair; printf 'x' > "$root/$web_copy/extra.ts"; track; run_check
+expect_fail "an extra file in the copy" "extra\\.ts\\(extra\\)"
+
+new_root; add_web_pair; chmod +x "$root/$web_copy/Combobox.tsx"; track; run_check
+expect_fail "an executable-bit difference in the web copy" "Combobox\\.tsx\\(differs\\)"
+
+new_root; add_web_pair; chmod +x "$root/$web_copy/App.test.tsx"; track; run_check
+expect_fail "an executable-bit difference in the swapped App.test.tsx" "App\\.test\\.tsx\\(differs\\)"
+
+new_root; add_web_pair; track; git -C "$root" rm -r -q -f --cached "$web_copy"; run_check
+expect_pass "only the source side tracked (a Go scaffold's scratch tree) passes"
+
+new_root; add_web_pair; track; git -C "$root" rm -r -q -f --cached "$web_tpl"; run_check
+expect_pass "only the copy side tracked passes"
+
+new_root; add_web_pair; run_check
+expect_pass "an untracked web pair is not read (skips, never fails)"
+
 # The status page's Access check copy (platform/status/internal/platform/access.go): identical passes, drift or a missing
 # copy fails, and a tree without the status module passes.
 status_dir="platform/status/internal/platform"
