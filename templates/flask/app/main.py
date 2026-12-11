@@ -369,7 +369,13 @@ def shutdown(app: Flask) -> None:
 def __getattr__(name: str) -> Any:
     """`gunicorn app.main:wsgi` reads `wsgi` here; the first read runs the startup order (`app.run.build`)."""
     if name == "wsgi":
-        built = run.build()
+        try:
+            built = run.build()
+        except SystemExit as exc:
+            # build() already logged the failing step. gunicorn respawns a worker that exits with any code but its own
+            # boot-error one, forever; an exception while the worker boots makes the master halt (exit 3), so the
+            # container exits and the deploy health check fails.
+            raise RuntimeError("startup failed, see the log above") from exc
         globals()["wsgi"] = built
         return built
     raise AttributeError(f"module {__name__!r} has no attribute {name!r}")

@@ -44,7 +44,7 @@ APP_ROOT = Path(__file__).resolve().parent.parent
 APP_YAML = APP_ROOT / "app.yaml"
 MIGRATIONS_DIR = Path(__file__).resolve().parent / "migrations"
 STATIC_DIR = Path(__file__).resolve().parent / "static"  # the committed assets, relative to the package
-LISTEN_PORT = 8080  # gunicorn binds it (the Dockerfile CMD)
+LISTEN_PORT = 8080  # gunicorn binds it (the Dockerfile ENTRYPOINT)
 DEFAULT_DISPLAY_NAME = "App"
 
 

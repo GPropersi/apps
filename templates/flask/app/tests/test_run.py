@@ -234,6 +234,19 @@ def test_wsgi_is_built_on_first_read_and_cached(monkeypatch):
         vars(main).pop("wsgi", None)
 
 
+def test_a_failed_startup_reaches_gunicorn_as_an_exception_not_a_system_exit(monkeypatch):
+    def failing():
+        raise SystemExit(1)
+
+    monkeypatch.setattr(run, "build", failing)
+    try:
+        with pytest.raises(RuntimeError, match="startup failed"):
+            main.wsgi  # noqa: B018
+        assert "wsgi" not in vars(main)
+    finally:
+        vars(main).pop("wsgi", None)
+
+
 def test_the_static_dir_is_relative_to_the_package():
     assert run.STATIC_DIR == Path(run.__file__).resolve().parent / "static"
     assert (run.STATIC_DIR / "app.css").is_file()

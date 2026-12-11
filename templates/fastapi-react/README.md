@@ -11,7 +11,7 @@ phone-notifications add-on.
 - `appplatform/`: the shared helper package (config, Access JWT, `/_jobs`, `enqueue()`, the window limiter, request
   guards, the notifs client). **Never edit it inside an app**: it is byte-identical in every Python template and app, and
   `templates/fastapi-react/appplatform/` owns the canonical copy. Change it here first, then copy it to the other
-  template (the lint that compares the copies arrives with the scaffolder steps).
+  template (`make lint` compares the copies and names any that differ).
 - `web/`: the React page. `vite.config.ts` writes the build to `app/static`, which the image copies in.
 - `devserver.py`: the dev identity entrypoint. It is never copied into the image.
 - `Dockerfile`, `app.yaml`, `pyproject.toml`, `uv.lock`, and the `test_*.sh` scripts (Python tests, web tests, lock

@@ -1,6 +1,5 @@
 # flask image, stages: uv, py-base, appjs-test, deps, py-test, final. The `final` stage MUST stay the LAST stage in this
-# file: the deploy build uses no --target, so whatever stage is last is what ships. (Step 14 is the skeleton: the real
-# final stage, with gunicorn, lands with the app in a later step.)
+# file: the deploy build uses no --target, so whatever stage is last is what ships.
 # The uv and py-base references are read from these stage aliases by make app-lock, test_lock.sh, prewarm.sh and
 # platform/lint/check-python.sh, so there is one pin each. Bump them together with requires-python in pyproject.toml.
 FROM ghcr.io/astral-sh/uv:0.13.14@sha256:c27ad011934a5ce853963fef628d402706dac38f6621bf9ccdae416e8fb225e8 AS uv
@@ -39,3 +38,7 @@ RUN python -m compileall -q /app /venv
 ENV PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1 MALLOC_ARENA_MAX=2 PATH=/venv/bin:$PATH
 USER 65532:65532
 EXPOSE 8080
+# One worker with four threads (the 128m cap leaves no room for a second process). No --access-logfile: gunicorn's access
+# log would print the query string, which must never reach the logs (app.main logs method, path, status and duration
+# itself). --worker-tmp-dir /tmp keeps gunicorn's heartbeat files off the read-only rootfs (the deploy mounts a tmpfs).
+ENTRYPOINT ["gunicorn", "--workers", "1", "--worker-class", "gthread", "--threads", "4", "--worker-tmp-dir", "/tmp", "--bind", "0.0.0.0:8080", "--timeout", "120", "--graceful-timeout", "10", "app.main:wsgi"]
