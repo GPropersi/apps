@@ -6,7 +6,7 @@ import { BirthdaysTab } from "./BirthdaysTab";
 import { useCalendar } from "./useCalendar";
 
 const TODAY = "2026-11-16";
-const KINDS: KindsInfo = { kinds: [], status: "ok", refetch: () => undefined };
+const KINDS: KindsInfo = { kinds: [], status: "ok", refetch: () => Promise.resolve() };
 
 function bd(id: number, name: string, day: number): Birthday {
   return {
@@ -46,7 +46,7 @@ const KINDS_OK: KindsInfo = {
     { id: 2, name: "Anniversary", built_in: true, tint: 1, gift_ideas: true, notes: true, date_count: 0 },
   ],
   status: "ok",
-  refetch: () => undefined,
+  refetch: () => Promise.resolve(),
 };
 
 function deferred<T>() {

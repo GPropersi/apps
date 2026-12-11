@@ -3,6 +3,8 @@ import {
   checkDestination,
   deleteBirthday,
   deleteGift,
+  deleteKind,
+  deleteNote,
   deleteShare,
   getBirthday,
   getBirthdays,
@@ -10,17 +12,20 @@ import {
   getKinds,
   getMe,
   patchGift,
+  patchKind,
   patchSettings,
   postBirthday,
   postBulkKind,
   postDestination,
   postDestinationTest,
   postGift,
+  postKind,
   postNtfy,
   postNtfyReset,
   postNtfyTest,
   postShare,
   putBirthday,
+  putNote,
   putReminders,
   searchMembers,
   validateDestinationChecked,
@@ -36,6 +41,7 @@ function respond(body: string | null, status: number, headers: Record<string, st
   return fetchMock;
 }
 
+const NOTE = { text: "hi", shared: true, author_email: "a@example.com", mine: true, updated_at: "2026-12-01T10:00:00Z" };
 const SETTINGS = {
   auto_remind: false,
   default_offsets: [7, 1],
@@ -339,10 +345,30 @@ describe("date and kind guards", () => {
     }
   });
 
-  it("accepts an extra notes key on a detail response", async () => {
+  it("rejects a non-array notes key on a detail response", async () => {
     respond(JSON.stringify({ birthday: BIRTHDAY, gifts: [], notes: "x" }), 200, JSON_CT);
-    const res = await getBirthday(1);
-    expect(res.kind).toBe("ok");
+    expect(await getBirthday(1)).toEqual({ kind: "generic" });
+  });
+
+  it("keeps notes undefined when absent, [] when empty, and rejects an element missing mine", async () => {
+    respond(JSON.stringify({ birthday: BIRTHDAY, gifts: [] }), 200, JSON_CT);
+    const absent = await getBirthday(1);
+    expect(absent.kind).toBe("ok");
+    if (absent.kind === "ok") {
+      expect("notes" in absent.data).toBe(false);
+    }
+    respond(JSON.stringify({ birthday: BIRTHDAY, gifts: [], notes: [] }), 200, JSON_CT);
+    const empty = await getBirthday(1);
+    expect(empty.kind).toBe("ok");
+    if (empty.kind === "ok") {
+      expect(empty.data.notes?.length).toBe(0);
+    }
+    const { mine: _mine, ...noMine } = NOTE;
+    respond(JSON.stringify({ birthday: BIRTHDAY, gifts: [], notes: [noMine] }), 200, JSON_CT);
+    expect(await getBirthday(1)).toEqual({ kind: "generic" });
+    respond(JSON.stringify({ birthday: BIRTHDAY, gifts: [], notes: [NOTE] }), 200, JSON_CT);
+    const one = await getBirthday(1);
+    expect(one.kind === "ok" && one.data.notes?.length === 1).toBe(true);
   });
 
   it("getKinds parses a kinds list and rejects malformed shapes", async () => {
@@ -356,6 +382,91 @@ describe("date and kind guards", () => {
     expect(await getKinds()).toEqual({ kind: "generic" });
     respond(JSON.stringify({ kinds: [{ ...k, tint: 9 }] }), 200, JSON_CT);
     expect(await getKinds()).toEqual({ kind: "generic" });
+  });
+});
+
+describe("kind and note calls", () => {
+  const KIND = { id: 10, name: "Renewal", built_in: false, tint: 3, gift_ideas: true, notes: true, date_count: 0 };
+
+  function sent(f: ReturnType<typeof respond>) {
+    const call = f.mock.calls[0] as [string, RequestInit];
+    const headers = call[1].headers as Record<string, string>;
+    return { path: call[0], method: call[1].method, ct: headers["Content-Type"], body: call[1].body };
+  }
+
+  it("postKind POSTs name and tint and returns the kind with its count", async () => {
+    const f = respond(JSON.stringify(KIND), 201, JSON_CT);
+    expect(await postKind({ name: "Renewal", tint: 3 })).toEqual({ kind: "ok", data: KIND });
+    expect(sent(f)).toEqual({
+      path: "/api/kinds",
+      method: "POST",
+      ct: "application/json",
+      body: '{"name":"Renewal","tint":3}',
+    });
+  });
+
+  it("postKind and patchKind reject a body with no date_count", async () => {
+    const { date_count: _c, ...bare } = KIND;
+    respond(JSON.stringify(bare), 201, JSON_CT);
+    expect(await postKind({ name: "Renewal", tint: 3 })).toEqual({ kind: "generic" });
+    respond(JSON.stringify(bare), 200, JSON_CT);
+    expect(await patchKind(10, { notes: false })).toEqual({ kind: "generic" });
+  });
+
+  it.each([
+    [{ gift_ideas: false }, '{"gift_ideas":false}'],
+    [{ notes: false }, '{"notes":false}'],
+    [{ name: "Trips", tint: 2 }, '{"name":"Trips","tint":2}'],
+  ] as const)("patchKind sends %j", async (patch, json) => {
+    const f = respond(JSON.stringify(KIND), 200, JSON_CT);
+    expect(await patchKind(10, patch)).toEqual({ kind: "ok", data: KIND });
+    expect(sent(f)).toEqual({ path: "/api/kinds/10", method: "PATCH", ct: "application/json", body: json });
+  });
+
+  it("deleteKind sends {} or the target, resolves on 204 and surfaces a code", async () => {
+    let f = respond(null, 204, {});
+    expect(await deleteKind(10)).toEqual({ kind: "ok" });
+    expect(sent(f)).toEqual({ path: "/api/kinds/10", method: "DELETE", ct: "application/json", body: "{}" });
+    f = respond(null, 204, {});
+    await deleteKind(10, 1);
+    expect(sent(f).body).toBe('{"target_kind_id":1}');
+    respond(JSON.stringify({ error: "invalid_kind_target" }), 400, JSON_CT);
+    expect(await deleteKind(10)).toEqual({ kind: "invalid_kind_target" });
+  });
+
+  it("putNote PUTs text and shared and returns the note; surfaces invalid_shared", async () => {
+    const f = respond(JSON.stringify(NOTE), 200, JSON_CT);
+    expect(await putNote(4, { text: "hi", shared: true })).toEqual({ kind: "ok", data: NOTE });
+    expect(sent(f)).toEqual({
+      path: "/api/birthdays/4/note",
+      method: "PUT",
+      ct: "application/json",
+      body: '{"text":"hi","shared":true}',
+    });
+    respond(JSON.stringify({ error: "invalid_shared" }), 400, JSON_CT);
+    expect(await putNote(4, { text: "hi", shared: true })).toEqual({ kind: "invalid_shared" });
+  });
+
+  it("surfaces server codes from postKind, patchKind and deleteNote, and rejects a malformed note", async () => {
+    respond(JSON.stringify({ error: "duplicate_kind" }), 409, JSON_CT);
+    expect(await postKind({ name: "x", tint: 0 })).toEqual({ kind: "duplicate_kind" });
+    respond(JSON.stringify({ error: "too_many_kinds" }), 409, JSON_CT);
+    expect(await postKind({ name: "x", tint: 0 })).toEqual({ kind: "too_many_kinds" });
+    respond(JSON.stringify({ error: "builtin_kind_immutable" }), 400, JSON_CT);
+    expect(await patchKind(1, { name: "x", tint: 0 })).toEqual({ kind: "builtin_kind_immutable" });
+    respond(JSON.stringify({ error: "not_found" }), 404, JSON_CT);
+    expect(await deleteNote(4)).toEqual({ kind: "not_found" });
+    const { updated_at: _u, ...bare } = NOTE;
+    respond(JSON.stringify(bare), 200, JSON_CT);
+    expect(await putNote(4, { text: "hi", shared: true })).toEqual({ kind: "generic" });
+    respond(JSON.stringify({ ...NOTE, shared: "yes" }), 200, JSON_CT);
+    expect(await putNote(4, { text: "hi", shared: true })).toEqual({ kind: "generic" });
+  });
+
+  it("deleteNote DELETEs with {} and resolves on 204", async () => {
+    const f = respond(null, 204, {});
+    expect(await deleteNote(4)).toEqual({ kind: "ok" });
+    expect(sent(f)).toEqual({ path: "/api/birthdays/4/note", method: "DELETE", ct: "application/json", body: "{}" });
   });
 });
 

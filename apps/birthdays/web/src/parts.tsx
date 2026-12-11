@@ -189,7 +189,7 @@ export function TabIcon({ tab }: { tab: "add" | "birthdays" | "settings" }) {
   );
 }
 
-// The in-page confirm for a destructive action (Delete, Remove from my list, Stop sharing; Step 11 reuses it). It
+// The in-page confirm for a destructive action (Delete, Remove from my list, Stop sharing; Settings reuses it). It
 // focuses Cancel when it mounts (so a stray Enter cancels) and Escape cancels. The owner keeps one confirm state, so
 // mounting a new prompt replaces the old one; give each prompt a distinct `key` so focus follows the new Cancel.
 export function ConfirmPrompt({
@@ -199,11 +199,14 @@ export function ConfirmPrompt({
   busy,
   onConfirm,
   onCancel,
+  gateBusy = false,
 }: {
   question: string;
   note?: string;
   confirmLabel: string;
   busy: boolean;
+  // Opt-in: while busy the confirm is aria-disabled (still focusable) instead of disabled, and Cancel and Escape do nothing.
+  gateBusy?: boolean;
   onConfirm: () => void;
   onCancel: () => void;
 }) {
@@ -219,17 +222,38 @@ export function ConfirmPrompt({
       onKeyDown={(e: KeyboardEvent<HTMLDivElement>) => {
         if (e.key === "Escape") {
           e.stopPropagation();
-          onCancel();
+          if (!(gateBusy && busy)) {
+            onCancel();
+          }
         }
       }}
     >
       <strong>{question}</strong>
       {note !== undefined && <span>{note}</span>}
       <div className="row">
-        <button className="secondary" type="button" ref={cancelRef} onClick={onCancel}>
+        <button
+          className="secondary"
+          type="button"
+          ref={cancelRef}
+          onClick={() => {
+            if (!(gateBusy && busy)) {
+              onCancel();
+            }
+          }}
+        >
           Cancel
         </button>
-        <button className="danger" type="button" disabled={busy} onClick={onConfirm}>
+        <button
+          className="danger"
+          type="button"
+          disabled={gateBusy ? undefined : busy}
+          aria-disabled={gateBusy && busy ? "true" : undefined}
+          onClick={() => {
+            if (!(gateBusy && busy)) {
+              onConfirm();
+            }
+          }}
+        >
           {confirmLabel}
         </button>
       </div>
