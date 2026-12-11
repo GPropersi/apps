@@ -394,6 +394,81 @@ expect_eq "the go-htmx app.yaml records the old name" "$(sed -n '/^previous_name
 run_cmd "$S/apps/hxnew/test_templ.sh"
 expect_rc "test_templ.sh stays green in the renamed go-htmx app" 0
 
+# ---- the Python templates: fastapi-react and flask ----
+# Seed apps from the real templates the way app-new.sh does (the project name and the lock's root package take the PEP 503
+# normalised name, everything else the plain name), with a display name that is not the old name, then rename them.
+seed_py() { # <template> <name> <placeholder>
+  local pt="$1" n="$2" ph="$3" pn f
+  pn="$(printf '%s' "$n" | tr '[:upper:]' '[:lower:]' | sed -E 's/[-_.]+/-/g')"
+  mkdir -p "$S/apps/$n"
+  tar -C "$root/templates/$pt" --exclude=node_modules --exclude=./web/dist --exclude=.venv --exclude=__pycache__ -cf - . | tar -C "$S/apps/$n" -xf -
+  for f in pyproject.toml uv.lock; do sed -i "s#$ph#$pn#g" "$S/apps/$n/$f"; done
+  while IFS= read -r -d '' f; do sed -i "s#$ph#$n#g" "$f"; done < <(grep -rIlZ -- "$ph" "$S/apps/$n")
+  sed -i 's/^display_name: .*/display_name: Seeded Display/' "$S/apps/$n/app.yaml"
+}
+py_left() { # <dir> <old name> <old normalised name>: lines naming the old name anywhere but previous_names
+  grep -rIn -e "$2" -e "$3" "$1" | grep -v -e 'app.yaml:[0-9]*:  - ' || true
+}
+seed_py flask 'py--old' "tmpl""flask"
+seed_py fastapi-react pyreact "tmpl""fastapireact"
+seed_py flask pyjwt "tmpl""flask"
+"$real_git" -C "$S" add -A
+lock_before="$(grep -c 'name = "pyjwt"' "$S/apps/pyjwt/uv.lock")"
+fl_id_before="$(flat py--old notifs_id)"
+run_cmd "$rename" py--old pynew
+expect_rc "flask app with a double-hyphen name renames" 0
+expect_eq "flask: the directory moved" "$(test -d "$S/apps/py--old" && echo present || echo gone)" "gone"
+expect_eq "flask: pyproject name is the new name" "$(sed -n 's/^name = //p' "$S/apps/pynew/pyproject.toml" | head -n 1)" '"pynew"'
+expect_eq "flask: lock root package is the new name" "$(grep -B1 -A2 '^name = "pynew"$' "$S/apps/pynew/uv.lock" | grep -c 'virtual = "\."')" "1"
+expect_eq "flask: no old-name literal outside previous_names" "$(py_left "$S/apps/pynew" 'py--old' 'py-old')" ""
+expect_eq "flask: the old name is in previous_names" "$(sed -n '/^previous_names:/,/^[a-z]/p' "$S/apps/pynew/app.yaml" | grep -c '^  - py--old$')" "1"
+expect_eq "flask: notifs_id kept" "$(flat pynew notifs_id)" "$fl_id_before"
+expect_eq "flask: display name untouched" "$(flat pynew display_name)" "Seeded Display"
+
+run_cmd "$rename" pyreact py--new
+expect_rc "fastapi-react app renames to a double-hyphen name" 0
+expect_eq "fastapi-react: pyproject name is the normalised new name" "$(sed -n 's/^name = //p' "$S/apps/py--new/pyproject.toml" | head -n 1)" '"py-new"'
+expect_eq "fastapi-react: lock root package is the normalised new name" "$(grep -B1 -A2 '^name = "py-new"$' "$S/apps/py--new/uv.lock" | grep -c 'virtual = "\."')" "1"
+expect_eq "fastapi-react: no old-name literal outside previous_names" "$(py_left "$S/apps/py--new" 'pyreact' 'pyreact')" ""
+expect_eq "fastapi-react: APP_NAME" "$(sed -n 's/^export const APP_NAME = //p' "$S/apps/py--new/web/src/appName.ts")" '"py--new";'
+expect_eq "fastapi-react: page title" "$(sed -n 's#.*<title>\(.*\)</title>.*#\1#p' "$S/apps/py--new/web/index.html")" "py--new"
+expect_eq "fastapi-react: web package name" "$(sed -n 's/^  "name": //p' "$S/apps/py--new/web/package.json")" '"py--new-web",'
+expect_eq "fastapi-react: the test's heading literal follows the name" "$(grep -c 'toHaveTextContent("py--new")' "$S/apps/py--new/web/src/App.test.tsx")" "1"
+expect_eq "fastapi-react: the lock's web package name" "$(grep -c '"name": "py--new-web"' "$S/apps/py--new/web/package-lock.json")" "2"
+
+# A dependency that shares the old name is not the project: only the virtual root package is renamed.
+run_cmd "$rename" pyjwt pykept
+expect_rc "an app named like one of its dependencies renames" 0
+expect_eq "dependency named like the old app: lock lines naming it, minus the root" "$(grep -c 'name = "pyjwt"' "$S/apps/pykept/uv.lock")" "$((lock_before - 1))"
+expect_eq "dependency named like the old app: the root is the new name" "$(grep -B1 -A2 '^name = "pykept"$' "$S/apps/pykept/uv.lock" | grep -c 'virtual = "\."')" "1"
+
+# A local virtualenv (its python is a symlink) and bytecode caches are neither staged nor lost by the move; a name that
+# normalises to the same string (py--aa to py-aa) renames cleanly.
+seed_py flask py--aa "tmpl""flask"
+mkdir -p "$S/apps/py--aa/.venv/bin" "$S/apps/py--aa/app/__pycache__"
+ln -s /usr/bin/env "$S/apps/py--aa/.venv/bin/python"
+printf 'x' > "$S/apps/py--aa/app/__pycache__/x.pyc"
+run_cmd "$rename" py--aa py-aa
+expect_rc "a flask app with a .venv and __pycache__ renames" 0
+expect_eq "the .venv and the bytecode cache moved with the directory" "$(test -L "$S/apps/py-aa/.venv/bin/python" && test -f "$S/apps/py-aa/app/__pycache__/x.pyc" && echo yes)" "yes"
+expect_eq "same normalised name: pyproject name" "$(sed -n 's/^name = //p' "$S/apps/py-aa/pyproject.toml" | head -n 1)" '"py-aa"'
+rm -r "$S/apps/py-aa"
+
+# An unknown template is refused before anything is staged; so is a Python app that lost its lock.
+mkapp zz
+sed -i 's/^template: .*/template: node-hono/' "$S/apps/zz/app.yaml"
+refuse "a registered template app-rename has no rules for" 1 "declares template 'node-hono'" zz zz2
+mkapp nolock
+sed -i 's/^template: .*/template: flask/' "$S/apps/nolock/app.yaml"
+printf '[project]\nname = "nolock"\n' > "$S/apps/nolock/pyproject.toml"
+refuse "a flask app without a uv.lock" 1 "has no uv.lock" nolock nolock2
+mkapp badname
+sed -i 's/^template: .*/template: flask/' "$S/apps/badname/app.yaml"
+printf '[project]\nname = "something-else"\n' > "$S/apps/badname/pyproject.toml"
+printf 'version = 1\n' > "$S/apps/badname/uv.lock"
+refuse "a flask app whose project name is not the app's" 1 "does not hold exactly one project/root name" badname badname2
+rm -r "$S/apps/zz" "$S/apps/nolock" "$S/apps/badname"
+
 # ---- offline, to the end ----
 for tool in ssh curl wget nc docker platform scp rsync; do
   if grep -Eq "^$tool( |\$)" "$CALL_LOG"; then _fail "offline (final): $tool was called"; else _pass; fi

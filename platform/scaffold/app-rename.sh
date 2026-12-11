@@ -9,6 +9,8 @@
 # kept exactly); the Go module path and every import of it, the `app_<name>` package identifier of appmeta.go and its
 # import alias, web/src/appName.ts, the web package name (package.json and lock), the page title, the README title,
 # `apps/OLD` and `APP=OLD` references in test scripts and docs, and the `apps/OLD/...` keys of platform/lint/hygiene-allow.txt.
+# The template is read from the old app.yaml (an unknown one is refused before anything is staged); for fastapi-react and
+# flask the pyproject.toml project name and the uv.lock root package are rewritten in their PEP 503 normalised form.
 # Only these name shapes are rewritten: the same word used as a domain term (a table, a UI label, prose) is left alone.
 #
 # Hostname, in two stages: the deploy gate refuses NEW while OLD is still registered and claims OLD's address, so NEW never
@@ -47,7 +49,7 @@ while [ $# -gt 0 ]; do
   case "$1" in
     --hostname) [ $# -ge 2 ] || usage; label="$2"; have_label=1; shift 2 ;;
     --display-name) [ $# -ge 2 ] || usage; display="$2"; have_display=1; shift 2 ;;
-    -h | --help) sed -n '2,22p' "$0"; exit 0 ;;
+    -h | --help) sed -n '2,24p' "$0"; exit 0 ;;
     -*) echo "app-rename: unknown argument: $1" >&2; usage ;;
     *)
       if [ -z "$old" ]; then old="$1"; elif [ -z "$new" ]; then new="$1"; else usage; fi
@@ -150,12 +152,20 @@ if [ "$temp" = "$h_old" ]; then
   fi
   die "refused: the default address for '$new' is '$new', which is the address apps/$old serves at, so both would claim it during the cut-over; pass HOSTNAME=<other label> (the final address, no follow-up) or choose another NEW"
 fi
+old_template="$(ys_get "$old_flat" template)"
+old_template="${old_template#[\"\']}"
+old_template="${old_template%[\"\']}"
+# Fail closed: only templates whose name shapes are known are renamed (an unknown one could leave the old name behind).
+case "$old_template" in
+  go-react | go-htmx | fastapi-react | flask) ;;
+  *) die "refused: apps/$old/app.yaml declares template '$old_template', which app-rename does not know how to rename (nothing was changed)" ;;
+esac
 old_notifs_id="$(ys_get "$old_flat" notifs_id)"
 [ -n "$old_notifs_id" ] || die "refused: apps/$old/app.yaml has no notifs_id (make lint requires one)"
 
 # ---- stage a copy of the app (never node_modules or build output) ----
 copy_tree() {
-  tar -C "$1" --exclude=node_modules --exclude=./web/dist --exclude=.git -cf - . | tar -C "$2" -xf -
+  tar -C "$1" --exclude=node_modules --exclude=./web/dist --exclude=.git --exclude=.venv --exclude=__pycache__ -cf - . | tar -C "$2" -xf -
 }
 mkdir -p -- "$work/stage/$new" "$work/orig" || die "cannot create the staging directory"
 copy_tree "$apps/$old" "$work/stage/$new" || die "copying apps/$old to the staging directory failed"
@@ -183,6 +193,11 @@ exprs=(
   -e "s#(^|$w)app_$old_id($w|\$)#\\1app_$new_id\\2#g"
   -e "s#(^|$w)APP=$old($b|\$)#\\1APP=$new\\2#g"
 )
+# fastapi-react's App.test.tsx asserts the page heading (APP_NAME) as a literal; it follows the name.
+case "$old_template" in
+  fastapi-react) exprs+=(-e "s#(toHaveTextContent\\(\")$old(\"\\))#\\1$new\\2#g") ;;
+  *) ;;
+esac
 
 # rewrite_file <file> [extra sed args...]: rewrite in place when the content changes; prints "changed" for a change.
 rewrite_file() {
@@ -209,6 +224,46 @@ for f in "${files[@]}"; do
   res="$(rewrite_file "$f" ${extra[@]+"${extra[@]}"})" || die "rewriting $rel failed"
   [ -z "$res" ] || changed+=("$rel")
 done
+
+# ---- Python templates: the project name (pyproject.toml) and the root package of uv.lock, in PEP 503 normalised form ----
+# Only the [project] name and the lock's virtual root package are touched: a dependency that happens to share the old
+# name (a package called `click`) must stay as it is.
+case "$old_template" in
+  fastapi-react | flask)
+    pyn() { printf '%s' "$1" | tr '[:upper:]' '[:lower:]' | sed -E 's/[-_.]+/-/g'; }
+    old_py="$(pyn "$old")"
+    new_py="$(pyn "$new")"
+    for rel in pyproject.toml uv.lock; do
+      f="$work/stage/$new/$rel"
+      [ -f "$f" ] || die "refused: apps/$old has no $rel (a $old_template app carries one)"
+      OLD_PY="$old_py" NEW_PY="$new_py" KIND="$rel" awk '
+        function flush(   i) {
+          for (i = 1; i <= n; i++) {
+            if (root && buf[i] == "name = \"" ENVIRON["OLD_PY"] "\"") { print "name = \"" ENVIRON["NEW_PY"] "\""; hit++ }
+            else print buf[i]
+          }
+          n = 0; root = 0
+        }
+        ENVIRON["KIND"] == "pyproject.toml" {
+          if ($0 ~ /^\[/) sect = $0
+          if (sect == "[project]" && $0 == "name = \"" ENVIRON["OLD_PY"] "\"") { print "name = \"" ENVIRON["NEW_PY"] "\""; hit++ } else print
+          next
+        }
+        /^\[\[package\]\]$/ { flush() }
+        { buf[++n] = $0; if ($0 == "source = { virtual = \".\" }") root = 1 }
+        END { if (ENVIRON["KIND"] == "uv.lock") flush(); exit (hit == 1) ? 0 : 1 }' "$f" > "$f.rn" \
+        || die "refused: $rel of apps/$old does not hold exactly one project/root name \"$old_py\" (nothing was changed)"
+      if cmp -s -- "$f" "$f.rn"; then
+        rm -f -- "$f.rn"
+      else
+        chmod "$(stat -c %a -- "$f")" -- "$f.rn" || die "chmod of the staged $rel failed"
+        mv -f -- "$f.rn" "$f" || die "staging $rel failed"
+        case " ${changed[*]-} " in *" $rel "*) ;; *) changed+=("$rel") ;; esac
+      fi
+    done
+    ;;
+  *) ;;
+esac
 
 # ---- app.yaml: name, previous_names, hostname, display_name (the key order of the file is kept) ----
 yaml_stage="$work/stage/$new/app.yaml"

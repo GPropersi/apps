@@ -122,9 +122,9 @@ app-templ: ## Regenerate the go-htmx templ Go code (*_templ.go) with the pinned 
 	@dir="$$(platform/scaffold/app-target-dir.sh app-templ go.mod)" || exit $$?; \
 	cd "$$dir" &&GOTOOLCHAIN="go$$(tr -d '[:space:]' < ../../platform/jobs/GO_VERSION)" go tool templ generate
 
-app-new: ## Scaffold apps/<name>/ from a template, offline (NAME=<name> PURPOSE="<one line>" [TEMPLATE=go-react|go-htmx] [OWNER=gpropersi] [DISPLAY_NAME="<text>"]); refusals leave apps/ unchanged
+app-new: ## Scaffold apps/<name>/ from a template, offline (NAME=<name> PURPOSE="<one line>" [TEMPLATE=go-react|go-htmx|fastapi-react|flask] [OWNER=gpropersi] [DISPLAY_NAME="<text>"]); refusals leave apps/ unchanged
 	@# Only values given on the make command line count: an ambient NAME, OWNER, PURPOSE, TEMPLATE or DISPLAY_NAME in the shell environment is ignored (fail closed).
-	@[ "$(origin NAME)" = "command line" ] && [ "$(origin PURPOSE)" = "command line" ] && [ -n "$$NAME" ] && [ -n "$$PURPOSE" ] || { echo 'usage: make app-new NAME=<name> PURPOSE="<one line>" [TEMPLATE=go-react|go-htmx] [OWNER=gpropersi] [DISPLAY_NAME="<text>"]' >&2; exit 2; }
+	@[ "$(origin NAME)" = "command line" ] && [ "$(origin PURPOSE)" = "command line" ] && [ -n "$$NAME" ] && [ -n "$$PURPOSE" ] || { echo 'usage: make app-new NAME=<name> PURPOSE="<one line>" [TEMPLATE=go-react|go-htmx|fastapi-react|flask] [OWNER=gpropersi] [DISPLAY_NAME="<text>"]' >&2; exit 2; }
 	@tpl=go-react; owner=gpropersi; display=""; \
 	if [ "$(origin TEMPLATE)" = "command line" ]; then tpl="$$TEMPLATE"; fi; \
 	if [ "$(origin OWNER)" = "command line" ]; then owner="$$OWNER"; fi; \

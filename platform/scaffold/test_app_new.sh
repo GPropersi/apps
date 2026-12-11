@@ -29,7 +29,7 @@ mkdir -p "$S/platform/scaffold" "$S/platform/registry" "$S/platform/lib" "$S/pla
 cp -- "$root/platform/scaffold/app-new.sh" "$S/platform/scaffold/"
 cp -- "$root/platform/registry/validate-app-yaml.sh" "$root/platform/registry/reserved-names.txt" "$S/platform/registry/"
 cp -- "$root/platform/lib/yaml-subset.sh" "$S/platform/lib/"
-cp -- "$root/platform/lint/check-apps.sh" "$root/platform/lint/check-template-copies.sh" "$S/platform/lint/"
+cp -- "$root/platform/lint/check-apps.sh" "$root/platform/lint/check-template-copies.sh" "$root/platform/lint/check-python.sh" "$S/platform/lint/"
 cp -- "$root/Makefile" "$S/Makefile"
 tar -C "$root/templates/go-react" --exclude=node_modules --exclude=./web/dist -cf - . | tar -C "$S/templates/go-react" -xf -
 mkdir -p "$S/templates/go-htmx"
@@ -301,6 +301,62 @@ mkdir -p "$S/templates/zz-stub"
 printf 'schema_version: 1\nname: tmplzzstub\nowner: o\npurpose: p\nnotifs_id: aaaaaaaaaa\ntemplate: zz-stub\nmemory_cap: 64m\nport: 8080\ndisplay_name: tmplzzstub\n' > "$S/templates/zz-stub/app.yaml"
 refuse "stub template in no known family" 1 "template 'zz-stub' belongs to no known helper family" stubapp --template zz-stub --purpose "x"
 rm -r "$S/templates/zz-stub"
+
+# ---- the Python templates: fastapi-react and flask ----
+# Both scaffold with the placeholder rewritten everywhere, the project name and the lock's root package renamed in the
+# PEP 503 normalised form, and the helper package copied from templates/fastapi-react (the family source of truth).
+for pt in fastapi-react flask; do
+  case "$pt" in fastapi-react) pn=pyreact; pph="tmpl""fastapireact" ;; *) pn=pyflask; pph="tmpl""flask" ;; esac
+  run_cmd "$app_new" "$pn" --template "$pt" --purpose "Python $pt" --display-name "Display $pn"
+  expect_rc "$pt: scaffolded (all four checks passed)" 0
+  d="$S/apps/$pn"
+  expect_eq "$pt: template kept" "$(sed -n 's/^template: //p' "$d/app.yaml")" "$pt"
+  expect_eq "$pt: no placeholder in content" "$(grep -rIl -- "$pph" "$d" | tr '\n' ' ')" ""
+  expect_eq "$pt: no placeholder in paths" "$(find "$d" -name "*$pph*" | tr '\n' ' ')" ""
+  expect_eq "$pt: no .venv or __pycache__ copied" "$(find "$d" \( -name .venv -o -name __pycache__ \) | tr '\n' ' ')" ""
+  expect_eq "$pt: pyproject name" "$(sed -n 's/^name = //p' "$d/pyproject.toml" | head -n 1)" "\"$pn\""
+  expect_eq "$pt: lock root package" "$(grep -B1 -A2 '^name = "'"$pn"'"$' "$d/uv.lock" | grep -c 'virtual = "\."')" "1"
+  if cmp -s -- "$d/Dockerfile" "$S/templates/$pt/Dockerfile"; then _pass; else _fail "$pt: Dockerfile copied unchanged"; fi
+  expect_eq "$pt: helper package byte-identical to fastapi-react's" "$(diff -r "$S/templates/fastapi-react/appplatform" "$d/appplatform" | wc -l | tr -d ' ')" "0"
+  expect_eq "$pt: notifs_id generated" "$(grep -c '^notifs_id: [a-z][a-z0-9]\{9\}$' "$d/app.yaml")" "1"
+done
+expect_eq "fastapi-react: APP_NAME" "$(sed -n 's/^export const APP_NAME = //p' "$S/apps/pyreact/web/src/appName.ts")" '"pyreact";'
+expect_eq "fastapi-react: page title" "$(sed -n 's#.*<title>\(.*\)</title>.*#\1#p' "$S/apps/pyreact/web/index.html")" "pyreact"
+expect_eq "fastapi-react: web package name" "$(sed -n 's/^  "name": //p' "$S/apps/pyreact/web/package.json")" '"pyreact-web",'
+rm -r "$S/apps/pyreact" "$S/apps/pyflask"
+
+# A double hyphen is the one name whose normalised form differs (py--demo is py-demo to uv); the other files keep the name.
+run_cmd "$app_new" py--demo --template flask --purpose "Normalised"
+expect_rc "py--demo: scaffolded" 0
+expect_eq "py--demo: pyproject name is the normalised form" "$(sed -n 's/^name = //p' "$S/apps/py--demo/pyproject.toml" | head -n 1)" '"py-demo"'
+expect_eq "py--demo: lock root package is the normalised form" "$(grep -c '^name = "py-demo"$' "$S/apps/py--demo/uv.lock")" "1"
+expect_eq "py--demo: app.yaml keeps the plain name" "$(sed -n 's/^name: //p' "$S/apps/py--demo/app.yaml")" "py--demo"
+rm -r "$S/apps/py--demo"
+refuse "an underscore name cannot be scaffolded" 1 "must match" py_demo --template flask --purpose "x"
+
+# The helper lint needs templates/fastapi-react as the comparison source: without it flask cannot scaffold.
+mv -- "$S/templates/fastapi-react" "$S/templates-fastapi-react.away"
+run_cmd "$app_new" pynosrc --template flask --purpose "x"
+if [ "$rc" -ne 0 ]; then _pass; else _fail "flask without templates/fastapi-react: the lint has no comparison source" "rc=$rc"; fi
+expect_out_has "flask without templates/fastapi-react: the lint names the missing source" "no tracked files to compare against"
+mv -- "$S/templates-fastapi-react.away" "$S/templates/fastapi-react"
+rm -rf "$S/apps/pynosrc"
+
+# A loose pin in the template is refused by check-python, naming it, with apps/ unchanged.
+cp -- "$S/templates/flask/pyproject.toml" "$T_TMP/pyproject.orig"
+sed -i 's/"flask==3\.1\.3"/"flask>=3.1.3"/' "$S/templates/flask/pyproject.toml"
+refuse "a loose pin in the template" 1 "check-python" pyloose --template flask --purpose "x"
+expect_out_has "a loose pin in the template: the finding names the line" "flask>=3.1.3"
+cp -- "$T_TMP/pyproject.orig" "$S/templates/flask/pyproject.toml"
+
+# notifs: true keeps the flag in the scaffold (the Python image tests cover the routes themselves).
+cp -- "$S/templates/flask/app.yaml" "$T_TMP/flask-app.yaml.orig"
+printf '\nnotifs: true\n' >> "$S/templates/flask/app.yaml"
+run_cmd "$app_new" pynotifs --template flask --purpose "Notifs on"
+expect_rc "flask notifs: true scaffold" 0
+expect_eq "flask notifs: true keeps the flag" "$(sed -n 's/^notifs: //p' "$S/apps/pynotifs/app.yaml")" "true"
+rm -r "$S/apps/pynotifs"
+cp -- "$T_TMP/flask-app.yaml.orig" "$S/templates/flask/app.yaml"
 
 # ---- a synthetic template (go-fixture, scratch copy only) proves the scaffold is template-generic ----
 fx="$S/templates/go-fixture"

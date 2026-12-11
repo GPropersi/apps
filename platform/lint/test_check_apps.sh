@@ -164,6 +164,20 @@ expect_fail "go-htmx app with access public" "^apps/hx/app\\.yaml: access 'publi
 new_root; add_app hx "$good"; printf 'name: hx\ntemplate: go-htmx\naccess: family\n' > "$root/apps/hx/app.yaml"; git -C "$root" add -A; run_check
 expect_pass "go-htmx app with access family passes"
 
+for pytpl in fastapi-react flask; do
+  new_root; add_app py "$good"; printf 'name: py\ntemplate: %s\naccess: public\n' "$pytpl" > "$root/apps/py/app.yaml"; git -C "$root" add -A; run_check
+  expect_fail "$pytpl app with access public" "^apps/py/app\\.yaml: access 'public' is not supported by template $pytpl"
+
+  new_root; add_app py "$good"; printf 'name: py\ntemplate: %s\naccess: restricted\n' "$pytpl" > "$root/apps/py/app.yaml"; git -C "$root" add -A; run_check
+  expect_fail "$pytpl app with access restricted" "^apps/py/app\\.yaml: access 'restricted' is not supported by template $pytpl"
+
+  new_root; add_app py "$good"; printf 'name: py\ntemplate: %s\naccess: family\n' "$pytpl" > "$root/apps/py/app.yaml"; git -C "$root" add -A; run_check
+  expect_pass "$pytpl app with access family passes"
+
+  new_root; add_app py "$good"; printf 'name: py\ntemplate: %s\n' "$pytpl" > "$root/apps/py/app.yaml"; git -C "$root" add -A; run_check
+  expect_pass "$pytpl app with no access key passes"
+done
+
 # CLI behaviour.
 rc=0; out="$("$check" --bogus 2>&1)" || rc=$?
 if [ "$rc" -eq 2 ]; then passed=$((passed + 1)); else failed=$((failed + 1)); echo "FAIL: unknown argument exits 2 (rc=$rc)"; fi
