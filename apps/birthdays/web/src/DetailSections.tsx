@@ -10,6 +10,7 @@ import { announce } from "./util";
 
 type Fail = (f: Failure) => string | null;
 type Say = (message: string) => void;
+export type Track = <T extends { kind: string }>(send: () => Promise<T>) => Promise<T>;
 
 // "My reminders": the timing picker for the person's own offsets. Saves are serialized: the latest desired value is kept and
 // one PUT runs at a time; a failure reverts to the last value the server confirmed and announces an error. Unticking
@@ -131,6 +132,8 @@ export function MyGifts({
   disabled,
   fail,
   say,
+  track,
+  loading,
 }: {
   id: number;
   gifts: Gift[];
@@ -138,6 +141,10 @@ export function MyGifts({
   disabled: boolean;
   fail: Fail;
   say: Say;
+  // Wraps each write request so Detail can discard a refresh that overlaps it, so an older snapshot never replaces a fresh write.
+  track: Track;
+  // The kind just turned this section on and its gifts are still being fetched: no list, no field.
+  loading: boolean;
 }) {
   const [text, setText] = useState("");
   const [fieldErr, setFieldErr] = useState("");
@@ -174,12 +181,12 @@ export function MyGifts({
     setAlert("");
     const trimmed = text.trim();
     if (trimmed === "") {
-      setFieldErr(failureText("invalid_text"));
+      setFieldErr(failureText("invalid_text", "gift"));
       inputRef.current?.focus();
       return;
     }
     addingRef.current = true;
-    const res = await postGift(id, trimmed);
+    const res = await track(() => postGift(id, trimmed));
     addingRef.current = false;
     if (res.kind === "ok") {
       setGifts((g) => [...g, res.data]);
@@ -190,7 +197,7 @@ export function MyGifts({
       return;
     }
     if (res.kind === "invalid_text" || res.kind === "too_many_gifts") {
-      setFieldErr(failureText(res.kind));
+      setFieldErr(failureText(res.kind, "gift"));
       inputRef.current?.focus();
       return;
     }
@@ -206,7 +213,7 @@ export function MyGifts({
     }
     setAlert("");
     setBusy((b) => [...b, g.id]);
-    const res = await patchGift(g.id, shared);
+    const res = await track(() => patchGift(g.id, shared));
     setBusy((b) => b.filter((x) => x !== g.id));
     if (res.kind === "ok") {
       setGifts((list) => list.map((x) => (x.id === g.id ? res.data : x)));
@@ -228,7 +235,7 @@ export function MyGifts({
     }
     setAlert("");
     setBusy((b) => [...b, g.id]);
-    const res = await deleteGift(g.id);
+    const res = await track(() => deleteGift(g.id));
     setBusy((b) => b.filter((x) => x !== g.id));
     if (res.kind === "ok" || res.kind === "not_found") {
       const list = latest.current;
@@ -245,73 +252,77 @@ export function MyGifts({
   }
 
   return (
-    <section aria-labelledby="gi-h" ref={sectionRef}>
+    <section aria-labelledby="gi-h" ref={sectionRef} data-gifts="">
       <h2 id="gi-h">My gift ideas</h2>
-      <p className="hint">
-        Private unless you share one. A shared idea is seen only by people this date is shared with.
-      </p>
-      {gifts.length === 0 ? (
-        <p className="empty">No gift ideas yet.</p>
-      ) : (
-        <ul className="items gifts" aria-label="My gift ideas">
-          {gifts.map((g) => (
-            <li key={g.id}>
-              <div className="pinfo">
-                <span>{g.text}</span>
-                <div className="meta">{g.shared ? "Shared" : "Only you"}</div>
-              </div>
-              <label className="check">
-                <input
-                  type="checkbox"
-                  checked={g.shared}
+      {loading ? null : (
+        <>
+        <p className="hint">
+          Private unless you share one. A shared idea is seen only by people this date is shared with.
+        </p>
+        {gifts.length === 0 ? (
+          <p className="empty">No gift ideas yet.</p>
+        ) : (
+          <ul className="items gifts" aria-label="My gift ideas">
+            {gifts.map((g) => (
+              <li key={g.id}>
+                <div className="pinfo">
+                  <span>{g.text}</span>
+                  <div className="meta">{g.shared ? "Shared" : "Only you"}</div>
+                </div>
+                <label className="check">
+                  <input
+                    type="checkbox"
+                    checked={g.shared}
+                    disabled={disabled}
+                    aria-disabled={busy.includes(g.id) ? "true" : undefined}
+                    aria-label={`Share gift idea: ${g.text}`}
+                    onChange={(e) => void onShare(g, e.target.checked)}
+                  />
+                  Share
+                </label>
+                <button
+                  className="secondary"
+                  type="button"
+                  data-gift-remove={g.id}
                   disabled={disabled}
                   aria-disabled={busy.includes(g.id) ? "true" : undefined}
-                  aria-label={`Share gift idea: ${g.text}`}
-                  onChange={(e) => void onShare(g, e.target.checked)}
-                />
-                Share
-              </label>
-              <button
-                className="secondary"
-                type="button"
-                data-gift-remove={g.id}
-                disabled={disabled}
-                aria-disabled={busy.includes(g.id) ? "true" : undefined}
-                aria-label={`Remove gift idea: ${g.text}`}
-                onClick={() => void onRemove(g)}
-              >
-                Remove
-              </button>
-            </li>
-          ))}
-        </ul>
+                  aria-label={`Remove gift idea: ${g.text}`}
+                  onClick={() => void onRemove(g)}
+                >
+                  Remove
+                </button>
+              </li>
+            ))}
+          </ul>
+        )}
+        <form className="detailform" onSubmit={(e) => void onAdd(e)} noValidate aria-label="Add a gift idea">
+          <div className="field name">
+            <label htmlFor="gift-new">New gift idea</label>
+            <input
+              id="gift-new"
+              type="text"
+              maxLength={200}
+              autoComplete="off"
+              ref={inputRef}
+              value={text}
+              disabled={disabled}
+              aria-invalid={fieldErr !== "" ? "true" : undefined}
+              aria-describedby="gift-new-err"
+              onChange={(e) => {
+                setText(e.target.value);
+                setFieldErr("");
+              }}
+            />
+            <p className="fielderr" id="gift-new-err">
+              {fieldErr}
+            </p>
+          </div>
+          <button className="secondary" type="submit" disabled={disabled}>
+            Add idea
+          </button>
+        </form>
+        </>
       )}
-      <form className="detailform" onSubmit={(e) => void onAdd(e)} noValidate aria-label="Add a gift idea">
-        <div className="field name">
-          <label htmlFor="gift-new">New gift idea</label>
-          <input
-            id="gift-new"
-            type="text"
-            maxLength={200}
-            autoComplete="off"
-            ref={inputRef}
-            value={text}
-            disabled={disabled}
-            aria-invalid={fieldErr !== "" ? "true" : undefined}
-            aria-describedby="gift-new-err"
-            onChange={(e) => {
-              setText(e.target.value);
-              setFieldErr("");
-            }}
-          />
-          <p className="fielderr" id="gift-new-err">
-            {fieldErr}
-          </p>
-        </div>
-        <button className="secondary" type="submit" disabled={disabled}>
-          Add idea
-        </button>
-      </form>
       <div role="alert">{alert !== "" && <p className="status err">{alert}</p>}</div>
     </section>
   );
@@ -323,7 +334,7 @@ export function OthersGifts({ gifts }: { gifts: Gift[] }) {
     return null;
   }
   return (
-    <section aria-labelledby="ogi-h">
+    <section aria-labelledby="ogi-h" data-gifts="">
       <h2 id="ogi-h">Gift ideas shared by others</h2>
       <ul className="items">
         {gifts.map((g) => (

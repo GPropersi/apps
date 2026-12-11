@@ -1,7 +1,16 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { FormEvent, MouseEvent } from "react";
-import { deleteBirthday, deleteShare, getBirthday, postShare, searchMembers } from "./api";
-import type { Birthday, BirthdayDetail, Failure, Gift, KindsInfo, Settings } from "./api";
+import {
+  OTHER_KINDS_ID,
+  deleteBirthday,
+  deleteNote,
+  deleteShare,
+  getBirthday,
+  postShare,
+  putNote,
+  searchMembers,
+} from "./api";
+import type { ApiResult, Birthday, BirthdayDetail, Failure, Gift, KindsInfo, Note, Settings } from "./api";
 import { Combobox } from "./Combobox";
 import { longDate, parseDate } from "./dates";
 import type { EditDraft } from "./draft";
@@ -10,6 +19,9 @@ import { countLabel, feb29Text, isPassed, withDates } from "./format";
 import { MSG_GENERIC, MSG_UNAVAILABLE, failureText } from "./messages";
 import { Avatar, Chip, ConfirmPrompt, KindBadge } from "./parts";
 import { MyGifts, OthersGifts, Reminders } from "./DetailSections";
+import type { Track } from "./DetailSections";
+import { NotesSection, noteState } from "./NotesSection";
+import type { NoteDraft, NoteResult } from "./NotesSection";
 import type { Origin } from "./route";
 import { announce } from "./util";
 
@@ -22,7 +34,7 @@ type Load =
 
 // Only one confirm is open at a time: opening another replaces the first.
 // `n` is a nonce so re-opening the same confirm remounts the prompt and refocuses Cancel.
-type Confirm = { k: "delete"; n: number } | { k: "stop"; email: string; n: number };
+type Confirm = { k: "delete"; n: number } | { k: "stop"; email: string; n: number } | { k: "note"; n: number };
 
 export function Detail({
   id,
@@ -63,7 +75,30 @@ export function Detail({
   const [shareEmail, setShareEmail] = useState("");
   const [shareErr, setShareErr] = useState("");
   const [shareAlert, setShareAlert] = useState("");
+  const [pending, setPending] = useState(0); // refreshes in flight; only the newest applies
+  const [refreshFailed, setRefreshFailed] = useState(false);
+  const [giftsAwaited, setGiftsAwaited] = useState(false);
+  const [reloading, setReloading] = useState(false);
+  // null follows the saved note; the draft lives here so no refresh, kind change or Reload can drop it.
+  const [notesDraft, setNotesDraft] = useState<NoteDraft | null>(null);
+  const [noteBusy, setNoteBusy] = useState<"save" | "delete" | null>(null);
+  const noteBusyRef = useRef<"save" | "delete" | null>(null);
+  const knownNotes = useRef<Note[] | undefined>(undefined);
+  const focusNoteHint = useRef(false);
+  const noteHintRef = useRef<HTMLParagraphElement>(null);
   const seq = useRef(0);
+  const pendingRef = useRef(0);
+  const writeSeq = useRef(0);
+  const writesInFlight = useRef(0);
+  const owed = useRef(false); // a refresh was started and nothing has applied since
+  const reloadingRef = useRef(false);
+  const focusHint = useRef(false);
+  const focusHeading = useRef(false);
+  const failRef = useRef<(f: Failure) => string | null>(() => null);
+  const onChangedRef = useRef(onChanged);
+  const kindsRef = useRef(kinds);
+  const alertBox = useRef<HTMLDivElement>(null);
+  const headingRef = useRef<HTMLHeadingElement>(null);
   const alive = useRef(true);
   const confirmRef = useRef<Confirm | null>(null);
   const nonce = useRef(0);
@@ -81,6 +116,8 @@ export function Detail({
       setLoad({ k: "notfound" });
       return;
     }
+    owed.current = false;
+    setRefreshFailed(false);
     setLoad({ k: "loading" });
     const res = await getBirthday(id);
     if (mine !== seq.current) {
@@ -113,7 +150,10 @@ export function Detail({
     };
   }, []);
 
+  // Every local write applied through here also moves `writeSeq`, so a refresh that started earlier (and may carry an
+  // older snapshot of what was just written) is discarded.
   const patch = useCallback((fn: (d: BirthdayDetail) => BirthdayDetail) => {
+    writeSeq.current++;
     setLoad((l) => (l.k === "ok" ? { k: "ok", data: fn(l.data) } : l));
   }, []);
 
@@ -134,15 +174,294 @@ export function Detail({
     return failureText(f.kind);
   };
 
+  failRef.current = fail;
+  onChangedRef.current = onChanged;
+
+  // Wraps a gift write: `writeSeq` moves when the request is sent and again when it succeeds, and `writesInFlight`
+  // spans the two, so a refresh that overlapped the write in any way is discarded, so a stale snapshot never overwrites the write.
+  const track: Track = useCallback(async <T extends { kind: string }>(send: () => Promise<T>): Promise<T> => {
+    writeSeq.current++;
+    writesInFlight.current++;
+    let res: T;
+    try {
+      res = await send();
+    } finally {
+      writesInFlight.current--;
+    }
+    if (res.kind === "ok" || res.kind === "not_found") {
+      writeSeq.current++;
+    }
+    return res;
+  }, []);
+
+  // A silent re-read of the detail (no loading state, so every section and its drafts stay mounted). Latest wins via
+  // `seq`; a response that overlapped a local write is discarded, and a discarded refresh (either scope) re-issues once.
+  const refreshDetail = useCallback(
+    async function run(scope: "all" | "sections", again = false): Promise<void> {
+      if (id === null) {
+        return;
+      }
+      const mine = ++seq.current;
+      const wrote = writeSeq.current;
+      pendingRef.current++;
+      setPending(pendingRef.current);
+      owed.current = true;
+      try {
+        const res = await getBirthday(id);
+        if (!alive.current || mine !== seq.current) {
+          return;
+        }
+        if (writeSeq.current !== wrote || writesInFlight.current > 0) {
+          if (!again) {
+            await run(scope, true);
+          }
+          return;
+        }
+        if (res.kind === "ok") {
+          owed.current = false;
+          setRefreshFailed(false);
+          const fresh = res.data;
+          if (!fresh.birthday.kind.gift_ideas) {
+            noteFocusLeaving();
+          }
+          if (!fresh.birthday.kind.notes) {
+            noteFocusLeaving("[data-notes]");
+          }
+          if (scope === "all") {
+            setLoad({ k: "ok", data: fresh });
+            onChangedRef.current(fresh.birthday);
+          } else {
+            setLoad((l) =>
+              l.k === "ok"
+                ? {
+                    k: "ok",
+                    data: {
+                      ...l.data,
+                      gifts: fresh.gifts,
+                      notes: fresh.notes,
+                      birthday: { ...l.data.birthday, kind: fresh.birthday.kind },
+                    },
+                  }
+                : l,
+            );
+          }
+          return;
+        }
+        owed.current = false;
+        const msg = failRef.current(res);
+        if (msg === null) {
+          return; // the App banner or the not-found panel already says it
+        }
+        setRefreshFailed(true);
+        sayOnce(msg);
+      } finally {
+        pendingRef.current--;
+        if (alive.current) {
+          setPending(pendingRef.current);
+          if (pendingRef.current === 0 && owed.current) {
+            // The sections never arrived (every attempt discarded or superseded): show the failure, never a blank area.
+            owed.current = false;
+            setRefreshFailed(true);
+          }
+        }
+      }
+    },
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [id, say],
+  );
+
+  function noteFocusLeaving(section = "[data-gifts]") {
+    const el = document.activeElement;
+    if (el !== null && el.closest(section) !== null) {
+      if (section === "[data-gifts]") {
+        focusHint.current = true;
+      } else {
+        focusNoteHint.current = true;
+      }
+    }
+  }
+
+  // Sends one note write: `noteBusy` spans the request, and the write counter moves (via `track`) on send and success.
+  async function runNote<T>(kind: "save" | "delete", send: () => Promise<ApiResult<T>>): Promise<ApiResult<T> | null> {
+    if (noteBusyRef.current !== null) {
+      return null;
+    }
+    noteBusyRef.current = kind;
+    setNoteBusy(kind);
+    const res = await track(send);
+    noteBusyRef.current = null;
+    if (!alive.current) {
+      return null;
+    }
+    setNoteBusy(null);
+    return res;
+  }
+
+  function closeNoteConfirm() {
+    if (confirmRef.current !== null && confirmRef.current.k === "note") {
+      confirmRef.current = null;
+      setConfirm(null);
+    }
+  }
+
+  async function saveNote(): Promise<NoteResult | null> {
+    if (b === null || disabled || noteBusyRef.current !== null) {
+      return null;
+    }
+    const sent = noteState(effNotes, notesDraft).value;
+    closeNoteConfirm(); // only one affordance is live
+    const res = await runNote("save", () => putNote(b.id, sent));
+    if (res === null || res.kind !== "ok") {
+      return res;
+    }
+    const mine = res.data;
+    patch((d) => ({ ...d, notes: [mine, ...(d.notes ?? knownNotes.current ?? []).filter((n) => !n.mine)] }));
+    // Clears only if the person did not keep typing while the request was in flight.
+    setNotesDraft((cur) => (cur !== null && cur.text === sent.text && cur.shared === sent.shared ? null : cur));
+    if (latest.current !== null && !latest.current.kind.notes) {
+      focusNoteHint.current = true;
+    }
+    return { ok: true };
+  }
+
+  async function removeNote(): Promise<NoteResult | null> {
+    if (b === null || disabled || noteBusyRef.current !== null) {
+      return null;
+    }
+    const res = await runNote("delete", () => deleteNote(b.id));
+    if (res === null || res.kind !== "ok") {
+      return res;
+    }
+    patch((d) => ({ ...d, notes: (d.notes ?? knownNotes.current ?? []).filter((n) => !n.mine) }));
+    setNotesDraft(null);
+    closeNoteConfirm();
+    if (latest.current !== null && !latest.current.kind.notes) {
+      focusNoteHint.current = true;
+    }
+    return { ok: true };
+  }
+
+  function discardNote() {
+    setNotesDraft(null);
+    focusNoteHint.current = true;
+  }
+
+  // Announces a refresh failure unless a role=alert already carries the same text.
+  function sayOnce(msg: string) {
+    const shown = Array.from(document.querySelectorAll('[role="alert"]')).some((n) => n.textContent === msg);
+    if (!shown) {
+      say(msg);
+    }
+  }
+
+  async function reloadDate() {
+    if (reloadingRef.current || pendingRef.current > 0) {
+      return;
+    }
+    reloadingRef.current = true;
+    setReloading(true);
+    const inAlert = alertBox.current !== null && alertBox.current.contains(document.activeElement);
+    try {
+      await Promise.all([kindsRef.current.refetch(), refreshDetail("all")]);
+    } finally {
+      reloadingRef.current = false;
+      if (alive.current) {
+        focusHeading.current = inAlert;
+        setReloading(false);
+      }
+    }
+  }
+
   const data = load.k === "ok" ? load.data : null;
   const b = data === null ? null : data.birthday;
+  kindsRef.current = kinds;
+  const giftsOn = b === null || b.kind.gift_ideas;
+  const staleKind =
+    b !== null &&
+    kinds.status === "ok" &&
+    b.kind.id > OTHER_KINDS_ID &&
+    !kinds.kinds.some((k) => k.id === b.kind.id);
+  // With Notes off the server omits `notes`; the last list seen stands in so a draft that equals the saved note stays clean.
+  if (data !== null && data.notes !== undefined) {
+    knownNotes.current = data.notes;
+  }
+  const effNotes = data === null ? undefined : (data.notes ?? (b !== null && b.kind.notes ? undefined : knownNotes.current));
+  const { saved: savedNote, dirty: noteDirty } = noteState(effNotes, notesDraft);
+  // Notes on but never arrived (and nothing pending): the same failure surface as a failed refresh.
+  const notesMissing = b !== null && b.kind.notes && data !== null && data.notes === undefined && pending === 0;
+  const notesShown = b !== null && (b.kind.notes || noteDirty);
+  const alertShown = staleKind || refreshFailed || notesMissing;
+  const notesLoading = b !== null && b.kind.notes && data?.notes === undefined && notesDraft === null && pending > 0;
+  // Edit-save scoped (never from `pending` alone): the gift section that just turned on waits for its gifts.
+  const giftsLoading = giftsAwaited && pending > 0;
+  const hintRef = useRef<HTMLParagraphElement>(null);
+
+  // After a refresh or save turned Gift ideas off while focus sat inside its sections: move to the kept line.
+  useEffect(() => {
+    if (focusHint.current) {
+      focusHint.current = false; // consumed (or moot) in the commit that followed the apply
+      if (!giftsOn) {
+        hintRef.current?.focus();
+        say(hintRef.current?.textContent ?? "");
+      }
+    }
+  });
+
+  // The same for Notes: a Save, Discard or Delete (or a refresh) removed the section focus sat in.
+  useEffect(() => {
+    if (focusNoteHint.current) {
+      focusNoteHint.current = false;
+      if (noteHintRef.current !== null) {
+        noteHintRef.current.focus();
+        say(noteHintRef.current.textContent ?? "");
+      }
+    }
+  });
+
+  // The delete-note confirm never outlives its section or its note, so it cannot reappear later.
+  const noteConfirmStale = confirm !== null && confirm.k === "note" && (!notesShown || savedNote === undefined || !(b !== null && b.kind.notes));
+  useEffect(() => {
+    if (noteConfirmStale) {
+      confirmRef.current = null;
+      setConfirm(null);
+      // The prompt (and the focus inside it) went away without a user action: land on the nearest sensible target,
+      // but never steal focus from wherever the person already is.
+      const at = document.activeElement;
+      if (at === null || at === document.body) {
+        const target =
+          document.querySelector<HTMLElement>("[data-note-delete]") ??
+          noteHintRef.current ??
+          document.getElementById("nt-h");
+        target?.focus();
+      }
+    }
+  }, [noteConfirmStale]);
+
+  useEffect(() => {
+    if (pending === 0 && giftsAwaited) {
+      setGiftsAwaited(false);
+    }
+  }, [pending, giftsAwaited]);
+
+  // After a Reload that removed the alert the focused button was in: focus the heading and say so.
+  useEffect(() => {
+    if (focusHeading.current && !reloading) {
+      focusHeading.current = false;
+      // Only when focus was dropped by the removed alert; never steal it from wherever the person moved meanwhile.
+      const at = document.activeElement;
+      if (!alertShown && b !== null && (at === null || at === document.body)) {
+        headingRef.current?.focus();
+        say("Date reloaded.");
+      }
+    }
+  }, [reloading, alertShown, say, b]);
   // A reminder save can finish after the name was edited: it reports the newest birthday to the list.
   const latest = useRef<Birthday | null>(null);
   useEffect(() => {
     latest.current = b;
   }, [b]);
 
-  function open(c: { k: "delete" } | { k: "stop"; email: string }, question: string, el: HTMLElement) {
+  function open(c: { k: "delete" } | { k: "stop"; email: string } | { k: "note" }, question: string, el: HTMLElement) {
     if (busyRef.current) {
       return;
     }
@@ -282,7 +601,7 @@ export function Detail({
       <section aria-labelledby="detail-h">
         <div className="dhead">
           {b !== null && <Avatar name={b.name} big />}
-          <h2 id="detail-h" data-screen-h tabIndex={-1}>
+          <h2 id="detail-h" data-screen-h tabIndex={-1} ref={headingRef}>
             {heading}
           </h2>
           {dated !== undefined && dated !== null && (
@@ -325,6 +644,24 @@ export function Detail({
             </button>
           </div>
         )}
+        {b !== null && alertShown && (
+          <div className="alert" role="alert" ref={alertBox}>
+            {staleKind && (
+              <p>
+                This date's kind, {b.kind.name}, was deleted. It now has another kind.
+              </p>
+            )}
+            {(refreshFailed || notesMissing) && <p>Couldn't reload. Try again.</p>}
+            <button
+              className="secondary"
+              type="button"
+              aria-disabled={reloading || pending > 0 ? "true" : undefined}
+              onClick={() => void reloadDate()}
+            >
+              {reloading ? "Reloading…" : "Reload this date"}
+            </button>
+          </div>
+        )}
         {b !== null && b.is_mine && (
           <EditForm
             b={b}
@@ -336,8 +673,19 @@ export function Detail({
             kindsStatus={kinds.status}
             refetchKinds={kinds.refetch}
             onSaved={(saved) => {
+              const was = (latest.current ?? b).kind;
+              const toggled = was.gift_ideas !== saved.kind.gift_ideas || was.notes !== saved.kind.notes;
+              if (!saved.kind.gift_ideas) {
+                noteFocusLeaving();
+              }
+              if (!was.gift_ideas && saved.kind.gift_ideas) {
+                setGiftsAwaited(true);
+              }
               patch((d) => ({ ...d, birthday: saved }));
               onChanged(saved);
+              if (toggled) {
+                void refreshDetail("sections");
+              }
             }}
             fail={fail}
           />
@@ -367,6 +715,46 @@ export function Detail({
         />
       )}
       {b !== null && (
+        <p className={notesLoading ? "loading" : "sr-only"} role="status">
+          {notesLoading ? "Loading…" : ""}
+        </p>
+      )}
+      {b !== null && notesShown && (
+        <NotesSection
+          notes={effNotes}
+          draft={notesDraft}
+          kindName={b.kind.name}
+          kindOn={b.kind.notes}
+          onDraftChange={setNotesDraft}
+          onSave={saveNote}
+          onDelete={removeNote}
+          onDiscard={discardNote}
+          onAskDelete={(el) => {
+            if (!disabled) {
+              open({ k: "note" }, "Delete your note?", el);
+            }
+          }}
+          onCancelDelete={cancel}
+          confirm={confirm !== null && confirm.k === "note" ? `note:${confirm.n}` : null}
+          noteBusy={noteBusy}
+          disabled={disabled}
+          pendingRefresh={pending}
+          refreshFailed={refreshFailed}
+          fail={fail}
+        />
+      )}
+      {b !== null && !notesShown && (
+        <p className="hint" tabIndex={-1} ref={noteHintRef}>
+          Notes are off for {b.kind.name}. Turning them off keeps your notes; turn them back on in{" "}
+          <a href="#/settings">Settings</a> to see them.
+        </p>
+      )}
+      {b !== null && (
+        <p className={giftsLoading ? "loading" : "sr-only"} role="status">
+          {giftsLoading ? "Loading…" : ""}
+        </p>
+      )}
+      {b !== null && b.kind.gift_ideas && (
         <MyGifts
           id={b.id}
           gifts={myGifts}
@@ -374,9 +762,17 @@ export function Detail({
           disabled={disabled}
           fail={fail}
           say={say}
+          track={track}
+          loading={giftsLoading}
         />
       )}
-      {b !== null && <OthersGifts gifts={othersGifts} />}
+      {b !== null && b.kind.gift_ideas && !giftsLoading && <OthersGifts gifts={othersGifts} />}
+      {b !== null && !b.kind.gift_ideas && (
+        <p className="hint" tabIndex={-1} ref={hintRef}>
+          Gift ideas are off for {b.kind.name}. Turning them off keeps your ideas; turn them back on in{" "}
+          <a href="#/settings">Settings</a> to see them.
+        </p>
+      )}
 
       {b !== null && b.is_mine && (
         <section aria-labelledby="sh-h">

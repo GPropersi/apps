@@ -21,7 +21,7 @@ const BY_KIND: Record<Failure["kind"], string> = {
   invalid_offsets: "Pick at least one reminder time.",
   invalid_setting: "That setting isn't valid.",
   invalid_email: "Enter a valid email address.",
-  invalid_text: "Write something first (up to 200 characters).",
+  invalid_text: "Write something first.",
   invalid_shared: "That sharing choice isn't valid. Reload and try again.",
   invalid_url: "That address doesn't look right. Check it and try again.",
   invalid_label: "Enter a label of up to 50 characters.",
