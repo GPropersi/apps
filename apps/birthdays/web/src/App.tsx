@@ -697,6 +697,8 @@ export function App() {
           kinds={kindsInfo.kinds}
           kindsStatus={kindsInfo.status}
           refetchKinds={kindsInfo.refetch}
+          upsertKind={upsertKind}
+          tintScheme={tintScheme}
           onAdded={onAdded}
           onDefaultOffsets={(o) => saver.adopt({ default_offsets: o })}
           onSessionFailure={sessionFailure}

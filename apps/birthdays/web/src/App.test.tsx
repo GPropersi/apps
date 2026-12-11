@@ -357,6 +357,17 @@ describe("Add tab", () => {
     expect(nameInput()).toHaveValue("Mia");
   });
 
+  it("shows the server's invalid_name on the Add form with the unchanged title wording (no kind-name context)", async () => {
+    go("#/add");
+    const { user } = mount({ "POST /api/birthdays": () => json({ error: "invalid_name" }, 400) });
+    await user.type(await nameField(), "Mia");
+    await user.click(month("March"));
+    await user.type(dayInput(), "5");
+    await user.click(addButton());
+    expect(await screen.findByText("Enter a title of up to 100 characters.")).toBeInTheDocument();
+    expect(nameInput()).toHaveFocus();
+  });
+
   it("shows other server failures as a general alert", async () => {
     go("#/add");
     const { user } = mount({ "POST /api/birthdays": () => json({ error: "too_many_birthdays" }, 409) });
@@ -3108,7 +3119,8 @@ describe("Add tab kind picker and repeats", () => {
     await nameField();
     await ready();
     await ready();
-    expect(within(kindGroup()).getAllByRole("radio").length).toBe(2);
+    // The two kinds plus the "+ New kind" pill.
+    expect(within(kindGroup()).getAllByRole("radio").length).toBe(3);
     expect(checkedKind()).toBe("Birthday");
     await user.click(kindRadio("Anniversary"));
     expect(checkedKind()).toBe("Anniversary");
@@ -3135,7 +3147,7 @@ describe("Add tab kind picker and repeats", () => {
     mount(kindsOf([...SIX.slice(0, 2), OTHER, ...SIX.slice(2)]));
     await nameField();
     await ready();
-    expect(within(kindGroup()).getAllByRole("radio").length).toBe(6);
+    expect(within(kindGroup()).getAllByRole("radio").length).toBe(7); // six kinds plus "+ New kind"
     expect(screen.queryByRole("radio", { name: "Other kinds" })).not.toBeInTheDocument();
     expect(screen.queryByRole("combobox", { name: "Kind" })).not.toBeInTheDocument();
   });
@@ -3147,7 +3159,7 @@ describe("Add tab kind picker and repeats", () => {
     });
     await nameField();
     const select = await screen.findByRole("combobox", { name: "Kind" });
-    expect(within(select).getAllByRole("option").length).toBe(7);
+    expect(within(select).getAllByRole("option").length).toBe(8); // seven kinds plus "+ New kind…"
     expect(within(select).queryByRole("option", { name: "Other kinds" })).not.toBeInTheDocument();
     expect(screen.queryByRole("group", { name: "Kind" })).not.toBeInTheDocument();
     await user.selectOptions(select, "Car service");
@@ -3291,7 +3303,7 @@ describe("Add tab kind picker and repeats", () => {
     const { user } = mount({ ...kindsOf(SEVEN), "POST /api/birthdays": () => json({ error: "invalid_kind_target" }, 400) });
     const select = await screen.findByRole("combobox", { name: "Kind" });
     // The loading select exists before the list arrives; wait for all seven kinds before picking one.
-    await waitFor(() => expect(within(select).getAllByRole("option").length).toBe(SEVEN.length));
+    await waitFor(() => expect(within(select).getAllByRole("option").length).toBe(SEVEN.length + 1));
     await user.selectOptions(select, "Car service");
     await fillAdd(user);
     await user.click(addButton());

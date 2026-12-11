@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import type { FormEvent, KeyboardEvent, RefObject } from "react";
-import { ANNIVERSARY_KIND_ID, BIRTHDAY_KIND_ID, KIND_PILL_MAX, OTHER_KINDS_ID, postBirthday } from "./api";
-import type { Birthday, Failure, KindWithCount, KindsInfo, Settings } from "./api";
+import { ANNIVERSARY_KIND_ID, BIRTHDAY_KIND_ID, KIND_PILL_MAX, OTHER_KINDS_ID, createKind, postBirthday } from "./api";
+import type { Birthday, ColorScheme, KindWithCount, KindsInfo, SessionFail, Settings } from "./api";
 import { EMPTY_DRAFT } from "./draft";
 import type { Draft } from "./draft";
 import { MONTHS, MON, daysInMonth } from "./dates";
@@ -9,6 +9,8 @@ import { addedText, noDestination, withDates } from "./format";
 import { failureText } from "./messages";
 import { BirthdayRow, DestinationNotice } from "./parts";
 import type { OpenDetail } from "./parts";
+import { KindForm } from "./KindForm";
+import { KIND_LIMIT_TEXT, MAX_KINDS } from "./messages";
 import { KindsFailedAlert, useFailedKindsUi } from "./KindsFailed";
 import { pointerIsFine } from "./route";
 import { TimingPicker } from "./TimingPicker";
@@ -16,6 +18,9 @@ import { announce } from "./util";
 
 const NO_OFFSETS_TEXT = failureText("invalid_offsets");
 export const ONE_OFF_YEAR_TEXT = "A one-off date needs its year.";
+// The picker's "+ New kind" choice. It is never stored as the draft's kind: the draft keeps the kind picked before.
+const NEW_KIND_VALUE = "new";
+const NEW_KIND_OPENED_TEXT = "New kind form opened below.";
 const STALE_KIND_TEXT = "That kind is no longer available. The kind is now Birthday; pick the one you want and add again.";
 
 // The hint under the year field; shared with the Detail edit form so the two never drift.
@@ -84,16 +89,14 @@ export function AddTab({
   kinds,
   kindsStatus,
   refetchKinds,
+  upsertKind,
+  tintScheme,
   onAdded,
   onDefaultOffsets,
   onSessionFailure,
   nameRef,
   autofocusPending,
 }: {
-  kindFilter: ReadonlySet<number>;
-  kinds: KindWithCount[];
-  kindsStatus: KindsInfo["status"];
-  refetchKinds: () => void;
   disabled: boolean;
   draft: Draft;
   setDraft: (u: (d: Draft) => Draft) => void;
@@ -101,9 +104,15 @@ export function AddTab({
   today: string;
   recent: Birthday[];
   open: OpenDetail;
+  kindFilter: ReadonlySet<number>;
+  kinds: KindWithCount[];
+  kindsStatus: KindsInfo["status"];
+  refetchKinds: KindsInfo["refetch"];
+  upsertKind: (kind: KindWithCount) => void;
+  tintScheme: ColorScheme;
   onAdded: (b: Birthday) => void;
   onDefaultOffsets: (offsets: number[]) => void;
-  onSessionFailure: (f: Failure) => boolean;
+  onSessionFailure: SessionFail;
   nameRef: RefObject<HTMLInputElement | null>;
   autofocusPending: RefObject<boolean>;
 }) {
@@ -149,6 +158,106 @@ export function AddTab({
     }
     kindSelectRef.current?.focus();
   }
+
+  // "+ New kind": `draft.kindId` keeps the kind picked before (the "remembered" one), so Cancel only has to close the form
+  // and Add date never sees the sentinel. The picker shows the sentinel while the form is open.
+  const [newKindOpen, setNewKindOpen] = useState(false);
+  const [openWithFocus, setOpenWithFocus] = useState(false);
+  const focusNameOnOpen = useRef(false); // set by a click/tap/Space/Enter, cleared by an Arrow key; read when the form opens
+  const newKindNameRef = useRef<HTMLInputElement | null>(null);
+  const pendingFocus = useRef<{ type: "kind"; id: number } | { type: "picker" } | null>(null);
+  const customCount = choices.filter((k) => !k.built_in).length;
+  const formAllowed = kindsStatus === "ok";
+
+  function openNewKind() {
+    const focus = focusNameOnOpen.current;
+    focusNameOnOpen.current = false;
+    setOpenWithFocus(focus);
+    setNewKindOpen(true);
+    if (!focus) {
+      announce(setStatus, NEW_KIND_OPENED_TEXT);
+    }
+  }
+
+  // The "opened below" announcement must not linger once the form is gone.
+  function clearOpenedNote() {
+    setStatus((s) => (s === NEW_KIND_OPENED_TEXT ? "" : s));
+  }
+
+  function pickKind(id: number) {
+    focusNameOnOpen.current = false;
+    clearOpenedNote();
+    setNewKindOpen(false);
+    setKind(id);
+  }
+
+  function cancelNewKind() {
+    pendingFocus.current = { type: "picker" };
+    clearOpenedNote();
+    setNewKindOpen(false);
+  }
+
+  // A kinds list that stops being "ok" takes the picker away: drop the form rather than reviving it blank later.
+  useEffect(() => {
+    if (!formAllowed && newKindOpen) {
+      setNewKindOpen(false);
+      setOpenWithFocus(false);
+    }
+  }, [formAllowed, newKindOpen]);
+
+  // The request applies the new kind to app state itself, so it still lands if the tab is left mid-request.
+  function createKindRequest(name: string, tint: number) {
+    return createKind(upsertKind, name, tint);
+  }
+
+  function onKindCreated(created: KindWithCount) {
+    pendingFocus.current = { type: "kind", id: created.id };
+    setDraft((d) => ({ ...d, kindId: created.id }));
+    clearOpenedNote();
+    setNewKindOpen(false);
+  }
+
+  function onPickerPointerDown() {
+    focusNameOnOpen.current = true;
+  }
+
+  function onPickerKeyDown(e: KeyboardEvent<HTMLElement>) {
+    // Only Space and Enter mean "go into the form"; any other key (Arrows, Home/End, type-ahead) leaves focus alone.
+    focusNameOnOpen.current = e.key === " " || e.key === "Enter";
+    if (e.key === "Escape" && newKindOpen) {
+      e.preventDefault();
+      cancelNewKind();
+      return;
+    }
+    // Enter on a radio would submit the Add form: on the "+ New kind" pill it opens the form instead.
+    if (e.key === "Enter" && e.target instanceof HTMLInputElement && e.target.value === NEW_KIND_VALUE) {
+      e.preventDefault();
+      if (!newKindOpen) {
+        openNewKind();
+      }
+    }
+  }
+
+  // Focus applied after the commit that closes the form: the picker control after Cancel/Escape, the new kind's control
+  // (its radio, or the select once the list flipped to select mode) after Create.
+  useEffect(() => {
+    const want = pendingFocus.current;
+    if (want === null || newKindOpen) {
+      return;
+    }
+    if (want.type === "picker") {
+      pendingFocus.current = null;
+      const sentinel = kindGroupRef.current?.querySelector<HTMLInputElement>(`input[value="${NEW_KIND_VALUE}"]`);
+      (sentinel ?? kindSelectRef.current)?.focus();
+      return;
+    }
+    if (!formAllowed || draft.kindId !== want.id) {
+      pendingFocus.current = null;
+    } else if (choices.some((k) => k.id === want.id)) {
+      pendingFocus.current = null;
+      focusKind(want.id);
+    }
+  });
 
   // First load only: autofocus the name field on a fine pointer (mouse) device; on a phone the person taps it.
   useEffect(() => {
@@ -291,6 +400,28 @@ export function AddTab({
   const kindMode = kindsStatus !== "ok" ? "single" : choices.length <= KIND_PILL_MAX ? "pills" : "select";
   const currentKindName = kinds.find((k) => k.id === draft.kindId)?.name ?? "Current kind";
   const setKind = (id: number) => setDraft((d) => ({ ...d, kindId: id }));
+  const formOpen = newKindOpen && formAllowed;
+  const newKindForm = formOpen && (
+    <div className="newkind-wrap">
+      <KindForm
+        label="New kind"
+        submitLabel="Create"
+        initial={null}
+        scheme={tintScheme}
+        disabled={disabled}
+        onSessionFailure={onSessionFailure}
+        request={createKindRequest}
+        onSaved={onKindCreated}
+        onCancel={cancelNewKind}
+        nameRef={newKindNameRef}
+        autoFocusName={openWithFocus}
+        limitText={customCount >= MAX_KINDS ? KIND_LIMIT_TEXT : undefined}
+      />
+      <p className="hint" id="add-newkind-note">
+        Your new kind isn't created yet. Create it or cancel.
+      </p>
+    </div>
+  );
 
   return (
     <>
@@ -302,16 +433,16 @@ export function AddTab({
           {kindMode === "pills" ? (
             <fieldset>
               <legend>Kind</legend>
-              <div className="kinds" ref={kindGroupRef}>
+              <div className="kinds" ref={kindGroupRef} onPointerDown={onPickerPointerDown} onKeyDown={onPickerKeyDown}>
                 {choices.map((k) => (
-                  <label key={k.id} className={draft.kindId === k.id ? "on" : undefined}>
+                  <label key={k.id} className={!formOpen && draft.kindId === k.id ? "on" : undefined}>
                     <input
                       type="radio"
                       name="kind"
                       value={k.id}
-                      checked={draft.kindId === k.id}
+                      checked={!formOpen && draft.kindId === k.id}
                       disabled={disabled}
-                      onChange={() => setKind(k.id)}
+                      onChange={() => pickKind(k.id)}
                     />
                     <span>
                       <i className={`kdot tint${k.tint}`} aria-hidden="true" />
@@ -319,24 +450,38 @@ export function AddTab({
                     </span>
                   </label>
                 ))}
+                <label className={formOpen ? "newkind on" : "newkind"}>
+                  <input
+                    type="radio"
+                    name="kind"
+                    value={NEW_KIND_VALUE}
+                    checked={formOpen}
+                    disabled={disabled}
+                    onChange={openNewKind}
+                  />
+                  <span>+ New kind</span>
+                </label>
               </div>
             </fieldset>
           ) : (
-            <div className="field">
+            <div className="field" onPointerDown={onPickerPointerDown} onKeyDown={onPickerKeyDown}>
               <label htmlFor="add-kind">Kind</label>
               <select
                 id="add-kind"
                 ref={kindSelectRef}
-                value={draft.kindId}
+                value={formOpen ? NEW_KIND_VALUE : draft.kindId}
                 disabled={disabled || (kindsStatus === "loading" && !failedUi)}
-                onChange={(e) => setKind(Number(e.target.value))}
+                onChange={(e) => (e.target.value === NEW_KIND_VALUE ? openNewKind() : pickKind(Number(e.target.value)))}
               >
                 {kindMode === "select" ? (
-                  choices.map((k) => (
-                    <option key={k.id} value={k.id}>
-                      {k.name}
-                    </option>
-                  ))
+                  <>
+                    {choices.map((k) => (
+                      <option key={k.id} value={k.id}>
+                        {k.name}
+                      </option>
+                    ))}
+                    <option value={NEW_KIND_VALUE}>+ New kind…</option>
+                  </>
                 ) : (
                   <option value={draft.kindId}>{currentKindName}</option>
                 )}
@@ -344,6 +489,7 @@ export function AddTab({
               {failedUi && <KindsFailedAlert onRetry={refetchKinds} />}
             </div>
           )}
+          {newKindForm}
 
           <div className="field">
             <label htmlFor="add-name">Title</label>
