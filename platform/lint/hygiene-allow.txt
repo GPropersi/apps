@@ -8,3 +8,5 @@ apps/birthdays/internal/app/notify_test.go ipv4
 templates/go-htmx/internal/app/notify_destinations.go webhook-url
 templates/go-htmx/internal/app/notify_destinations_test.go webhook-url
 templates/go-htmx/internal/app/notify_destinations_test.go ipv4
+# fastapi-react appplatform destination validator: the RFC 1918 / link-local network constants (public ranges, not hosts) it must refuse.
+templates/fastapi-react/appplatform/notifs_destination.py ipv4
