@@ -19,8 +19,9 @@
 #      owner and purpose into app.yaml, and check that no placeholder is left;
 #   4. build a scratch git work tree (outside the repo) holding only the new app and the template, `git add` it, and run
 #      validate-app-yaml.sh, check-apps.sh and check-template-copies.sh against it (those two read only tracked files,
-#      so an untracked scaffold would pass vacuously). When the template is not go-react, templates/go-react is copied
-#      in too: it is the single source of truth for internal/platform that check-template-copies.sh compares against;
+#      so an untracked scaffold would pass vacuously). The source-of-truth template of the scaffolded template's family
+#      is copied in too (go-react for go-*, fastapi-react for fastapi-react and flask; any other template is refused):
+#      it holds the helper package that check-template-copies.sh compares against;
 #   5. rename the temp dir to apps/<name>/.
 set -uo pipefail
 
@@ -57,7 +58,7 @@ while [ $# -gt 0 ]; do
     --owner) [ $# -ge 2 ] || usage; owner="$2"; shift 2 ;;
     --purpose) [ $# -ge 2 ] || usage; purpose="$2"; have_purpose=1; shift 2 ;;
     --display-name) [ $# -ge 2 ] || usage; display_name="$2"; shift 2 ;;
-    -h | --help) sed -n '2,27p' "$0"; exit 0 ;;
+    -h | --help) sed -n '2,28p' "$0"; exit 0 ;;
     -*) echo "app-new: unknown argument: $1" >&2; usage ;;
     *) [ -z "$name" ] || usage; name="$1"; shift ;;
   esac
@@ -251,10 +252,17 @@ scratch="$(mktemp -d)" || die "cannot create a scratch directory"
 mkdir -p "$scratch/apps/$name" "$scratch/templates/$template" || die "cannot create the scratch tree"
 copy_tree "$tmpapp" "$scratch/apps/$name" || die "copying into the scratch tree failed"
 copy_tree "$templates/$template" "$scratch/templates/$template" || die "copying the template into the scratch tree failed"
-# go-react stays the single source of truth for internal/platform: check-template-copies.sh compares against it.
-if [ "$template" != "go-react" ] && [ -d "$templates/go-react" ]; then
-  mkdir -p "$scratch/templates/go-react" || die "cannot create the scratch tree"
-  copy_tree "$templates/go-react" "$scratch/templates/go-react" || die "copying templates/go-react into the scratch tree failed"
+# Each family has one source-of-truth template for its helper package, and check-template-copies.sh compares against it:
+# go-react for the Go templates, fastapi-react for fastapi-react and flask. A template in no known family is refused
+# (fail closed) rather than compared against nothing.
+case "$template" in
+  go-*) family_src="go-react" ;;
+  fastapi-react | flask) family_src="fastapi-react" ;;
+  *) die "refused: template '$template' belongs to no known helper family (go-*, fastapi-react, flask), so its helper copy cannot be checked" ;;
+esac
+if [ "$template" != "$family_src" ] && [ -d "$templates/$family_src" ]; then
+  mkdir -p "$scratch/templates/$family_src" || die "cannot create the scratch tree"
+  copy_tree "$templates/$family_src" "$scratch/templates/$family_src" || die "copying templates/$family_src into the scratch tree failed"
 fi
 git -C "$scratch" init -q || die "git init in the scratch tree failed"
 git -C "$scratch" add -A || die "git add in the scratch tree failed"

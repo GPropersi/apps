@@ -16,6 +16,11 @@
 # Template to template: every file under templates/fastapi-react/web/src/ must match go-react's (same file set, same
 # index entries), except appName.ts (it carries the template name) and App.test.tsx, which names the template once and
 # must match after that name is swapped back. Skipped silently when either side has no tracked files there.
+# Python family: templates/fastapi-react/appplatform is the source of truth for templates/flask/appplatform and every
+# apps/*/appplatform whose app.yaml declares `template: fastapi-react` or `template: flask` (same rules, a missing source
+# fails only when such an app or a tracked flask copy needs it). Template to template, skipped silently when either side
+# has no tracked files: the flask static files and test/app_js.test.mjs equal go-htmx's, and the notifs-app-ids.txt
+# fixture of both Python templates equals go-react's.
 # Compares git index entries (mode and blob hash), so a symlink or an executable-bit difference is drift too. Reads only
 # git-tracked files, so a file that is not `git add`ed is not seen. With no go-react app the lint passes trivially.
 set -uo pipefail
@@ -24,7 +29,7 @@ root=""
 while [ $# -gt 0 ]; do
   case "$1" in
     --root) [ $# -ge 2 ] || { echo "missing value for --root" >&2; exit 2; }; root="$2"; shift 2 ;;
-    -h | --help) sed -n '2,20p' "$0"; exit 0 ;;
+    -h | --help) sed -n '2,25p' "$0"; exit 0 ;;
     *) echo "unknown argument: $1" >&2; exit 2 ;;
   esac
 done
@@ -72,31 +77,34 @@ if [ -n "$template_files" ]; then
   done <<< "$template_files"
 fi
 
-# compare_helpers <dir> <what>: dir's tracked file set and index entries must equal the go-react helper's. Returns 1
-# after reporting a problem, 0 when identical.
-compare_helpers() {
-  local d="$1" what="$2" files differ="" f
+# compare_to <source dir> <source files> <fix text> <dir> <what>: dir's tracked file set and index entries must equal the
+# source's. Returns 1 after reporting a problem, 0 when identical.
+compare_to() {
+  local src="$1" src_files="$2" fixtext="$3" d="$4" what="$5" files differ="" f
   files="$(files_under "$d")"
   if [ -z "$files" ]; then
-    problem "$d" "missing: a $what carries a copy of $helper ($fix)"
+    problem "$d" "missing: a $what carries a copy of $src ($fixtext)"
     return 1
   fi
   while IFS= read -r f; do
     if ! grep -qxF -- "$f" <<< "$files"; then
       differ="$differ $f(missing)"
-    elif [ "$(entry "$helper" "$f")" != "$(entry "$d" "$f")" ]; then
+    elif [ "$(entry "$src" "$f")" != "$(entry "$d" "$f")" ]; then
       differ="$differ $f(differs)"
     fi
-  done <<< "$template_files"
+  done <<< "$src_files"
   while IFS= read -r f; do
-    grep -qxF -- "$f" <<< "$template_files" || differ="$differ $f(extra)"
+    grep -qxF -- "$f" <<< "$src_files" || differ="$differ $f(extra)"
   done <<< "$files"
   if [ -n "$differ" ]; then
-    problem "$d" "differs from $helper:$differ ($fix)"
+    problem "$d" "differs from $src:$differ ($fixtext)"
     return 1
   fi
   return 0
 }
+
+# compare_helpers <dir> <what>: the same against the go-react helper.
+compare_helpers() { compare_to "$helper" "$template_files" "$fix" "$1" "$2"; }
 
 # 1b. templates/go-htmx's own helper copy, when tracked (skipped silently while absent), equals go-react's.
 if [ -n "$template_files" ] && [ -n "$(files_under templates/go-htmx/internal/platform)" ]; then
@@ -172,6 +180,79 @@ if [ -n "$web_src_files" ] && [ -n "$web_copy_files" ]; then
     problem "$web_src_copy" "differs from $web_src_tpl:$web_differ (copy the go-react file over it: cp $web_src_tpl/<file> $web_src_copy/<file>)"
   fi
 fi
+
+# 6. the Python helper family. templates/fastapi-react/appplatform is the source of truth; templates/flask/appplatform
+# (when tracked) and every apps/*/appplatform whose app.yaml says `template: fastapi-react` or `template: flask` must
+# equal it by index entry (mode and blob). A missing source is reported only when something needs it (such an app, or a
+# tracked flask copy): a Go scaffold's scratch tree holds no fastapi-react and passes trivially.
+py_helper="templates/fastapi-react/appplatform"
+py_copy="templates/flask/appplatform"
+py_files="$(files_under "$py_helper")"
+py_fix="copy the fastapi-react directory over the stale one: rm -r <apps/<name>|templates/flask>/appplatform && cp -R $py_helper <apps/<name>|templates/flask>/appplatform"
+py_apps=""
+while IFS= read -r yaml; do
+  [ -n "$yaml" ] || continue
+  case "$yaml" in apps/*/app.yaml) ;; *) continue ;; esac
+  dir="${yaml%/app.yaml}"
+  case "${dir#apps/}" in */*) continue ;; *) ;; esac
+  tpl_name="$(top_value "$yaml" template)"
+  case "$tpl_name" in fastapi-react | flask) py_apps="$py_apps$dir:$tpl_name"$'\n' ;; *) ;; esac
+done <<< "$tracked"
+py_flask_tracked=""
+[ -z "$(files_under "$py_copy")" ] || py_flask_tracked=1
+if [ -n "$py_files" ]; then
+  # the helper package is copied unchanged into every app, so it never names a template's own placeholder
+  while IFS= read -r f; do
+    for ph in "tmpl""fastapireact" "tmpl""flask"; do
+      if [[ "$f" == *"$ph"* ]] || grep -qa -- "$ph" "$root/$py_helper/$f"; then
+        problem "$py_helper/$f" "names the placeholder app '$ph' (the helper package is copied into every app unchanged)"
+      fi
+    done
+  done <<< "$py_files"
+  [ -z "$py_flask_tracked" ] || compare_to "$py_helper" "$py_files" "$py_fix" "$py_copy" "templates/flask template" || true
+  while IFS=: read -r dir tpl_name; do
+    [ -n "$dir" ] || continue
+    compare_to "$py_helper" "$py_files" "$py_fix" "$dir/appplatform" "$tpl_name app" || true
+  done <<< "$py_apps"
+else
+  [ -z "$py_flask_tracked" ] || problem "$py_copy" "is tracked but $py_helper has no tracked files to compare against"
+  while IFS=: read -r dir tpl_name; do
+    [ -n "$dir" ] || continue
+    problem "$dir" "declares template $tpl_name but $py_helper has no tracked files to compare against"
+  done <<< "$py_apps"
+fi
+
+# template_pair <source dir> <copy dir> <fix> <file>...: template-to-template comparison of the listed files by index
+# entry. Skipped silently when either side has none of them tracked (the app-new scratch tree holds only one family's
+# templates); when both sides are present every listed file must exist on both and match.
+template_pair() {
+  local sdir="$1" cdir="$2" fixtext="$3" f s_any="" c_any="" differ=""
+  shift 3
+  for f in "$@"; do
+    [ -z "$(entry "$sdir" "$f")" ] || s_any=1
+    [ -z "$(entry "$cdir" "$f")" ] || c_any=1
+  done
+  [ -n "$s_any" ] && [ -n "$c_any" ] || return 0
+  for f in "$@"; do
+    if [ -z "$(entry "$sdir" "$f")" ]; then
+      differ="$differ $f(source missing)"
+    elif [ -z "$(entry "$cdir" "$f")" ]; then
+      differ="$differ $f(missing)"
+    elif [ "$(entry "$sdir" "$f")" != "$(entry "$cdir" "$f")" ]; then
+      differ="$differ $f(differs)"
+    fi
+  done
+  [ -z "$differ" ] || problem "$cdir" "differs from $sdir:$differ ($fixtext)"
+}
+
+# 7. the flask static pair: the htmx assets and the app.js node test are go-htmx's, byte for byte (templates only).
+template_pair templates/go-htmx/internal/app/static templates/flask/app/static "copy the go-htmx file over it: cp templates/go-htmx/internal/app/static/<file> templates/flask/app/static/<file>" htmx.min.js app.js app.css
+template_pair templates/go-htmx/test templates/flask/test "copy the go-htmx file over it: cp templates/go-htmx/test/app_js.test.mjs templates/flask/test/app_js.test.mjs" app_js.test.mjs
+
+# 8. the notifs app-id fixture of both Python templates is go-react's (templates only).
+notifs_fix="copy the go-react file over it: cp templates/go-react/internal/platform/testdata/notifs-app-ids.txt <template>/appplatform/testdata/"
+template_pair templates/go-react/internal/platform/testdata templates/fastapi-react/appplatform/testdata "$notifs_fix" notifs-app-ids.txt
+template_pair templates/go-react/internal/platform/testdata templates/flask/appplatform/testdata "$notifs_fix" notifs-app-ids.txt
 
 if [ "$problems" -ne 0 ]; then
   exit 1

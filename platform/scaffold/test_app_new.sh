@@ -34,6 +34,9 @@ cp -- "$root/Makefile" "$S/Makefile"
 tar -C "$root/templates/go-react" --exclude=node_modules --exclude=./web/dist -cf - . | tar -C "$S/templates/go-react" -xf -
 mkdir -p "$S/templates/go-htmx"
 tar -C "$root/templates/go-htmx" -cf - . | tar -C "$S/templates/go-htmx" -xf -
+mkdir -p "$S/templates/fastapi-react" "$S/templates/flask"
+tar -C "$root/templates/fastapi-react" --exclude=node_modules --exclude=./web/dist -cf - . | tar -C "$S/templates/fastapi-react" -xf -
+tar -C "$root/templates/flask" -cf - . | tar -C "$S/templates/flask" -xf -
 echo "apps" > "$S/apps/README.md"
 app_new="$S/platform/scaffold/app-new.sh"
 tpl="$S/templates/go-react"
@@ -282,6 +285,22 @@ if [ "$rc" -ne 0 ]; then _pass; else _fail "go-htmx without templates/go-react: 
 expect_out_has "go-htmx without templates/go-react: the lint names the missing source" "no tracked files to compare against"
 mv -- "$S/templates-go-react.away" "$S/templates/go-react"
 rm -rf "$S/apps/htmxnoreact"
+
+# ---- step 4's family mapping: the comparison source is the scaffolded template's family source of truth ----
+# fastapi-react is its own source: the scaffold compares against its scratch copy and passes (no go-react needed).
+mv -- "$S/templates/go-react" "$S/templates-go-react.away"
+run_cmd "$app_new" pydemo --template fastapi-react --purpose "Python"
+expect_rc "fastapi-react: scaffolded (the Python helper copy lint passed, with no go-react in the scratch tree)" 0
+expect_eq "fastapi-react: template kept" "$(sed -n 's/^template: //p' "$S/apps/pydemo/app.yaml")" "fastapi-react"
+expect_eq "fastapi-react: no placeholder in content" "$(grep -rilE 'tmpl.?fastapi.?react' "$S/apps/pydemo" | tr '\n' ' ')" ""
+expect_eq "fastapi-react: helper copied unchanged" "$(diff -r "$S/templates/fastapi-react/appplatform" "$S/apps/pydemo/appplatform" | wc -l | tr -d ' ')" "0"
+rm -r "$S/apps/pydemo"
+mv -- "$S/templates-go-react.away" "$S/templates/go-react"
+# A stub template (an app.yaml only, accepted by step 2) in no known family is refused, fail closed, apps/ unchanged.
+mkdir -p "$S/templates/zz-stub"
+printf 'schema_version: 1\nname: tmplzzstub\nowner: o\npurpose: p\nnotifs_id: aaaaaaaaaa\ntemplate: zz-stub\nmemory_cap: 64m\nport: 8080\ndisplay_name: tmplzzstub\n' > "$S/templates/zz-stub/app.yaml"
+refuse "stub template in no known family" 1 "template 'zz-stub' belongs to no known helper family" stubapp --template zz-stub --purpose "x"
+rm -r "$S/templates/zz-stub"
 
 # ---- a synthetic template (go-fixture, scratch copy only) proves the scaffold is template-generic ----
 fx="$S/templates/go-fixture"

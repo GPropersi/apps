@@ -25,6 +25,7 @@
 # Isolation: every container, network, volume and image carries the unique prefix tmpl-<pid>-<random>; everything is
 # removed on every exit path. Passwords are throwaway and never leave this run.
 #   leftover resources after a killed run -> docker ps -a --filter name=tmpl-   (remove by prefix)
+# shellcheck disable=SC1091
 set -uo pipefail
 
 here="$(cd "$(dirname "$0")" && pwd)"

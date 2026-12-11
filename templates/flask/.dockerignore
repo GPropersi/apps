@@ -1,0 +1,7 @@
+# app/static is deliberately NOT ignored: unlike fastapi-react (built web page), flask's static files are committed.
+devserver.py
+**/tests/
+**/__pycache__/
+**/*.pyc
+.venv/
+test/

@@ -1,4 +1,5 @@
-// Behaviour tests for internal/app/static/app.js against a hand-rolled fake document and htmx event bus.
+// Behaviour tests for app.js (the path in APP_JS, relative to the template root; default internal/app/static/app.js)
+// against a hand-rolled fake document and htmx event bus.
 // Assertions are on strings, numbers and booleans only: never assert.equal/deepEqual on a node (a failing deepEqual
 // prints the whole cyclic parent/document graph and can OOM the host); node identity is assert.ok(a === b).
 import test from 'node:test';
@@ -9,7 +10,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
-const source = fs.readFileSync(path.join(here, '..', 'internal', 'app', 'static', 'app.js'), 'utf8');
+const source = fs.readFileSync(path.resolve(here, '..', process.env.APP_JS ?? 'internal/app/static/app.js'), 'utf8');
 
 const MSG = {
   unreachable: "Can't reach the app right now. Reload the page, or try again in a minute.",
