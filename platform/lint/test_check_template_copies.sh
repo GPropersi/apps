@@ -358,6 +358,41 @@ expect_pass "notifs ids: only the copy side tracked passes"
 add_notifs_pair; track; git -C "$root" rm -r -q -f --cached templates/fastapi-react templates/flask; run_check
 expect_pass "notifs ids: only the source side tracked passes"
 
+# The golden fragment fixtures: flask's app/tests/golden equals go-htmx's internal/app/testdata/golden, in templates only.
+gg="templates/go-htmx/internal/app/testdata/golden"
+fg="templates/flask/app/tests/golden"
+add_golden_pair() {
+  new_root
+  mkdir -p "$root/$gg" "$root/$fg"
+  printf '{"fixtures":[]}\n' > "$root/$gg/inputs.json"
+  printf '<p>one</p>' > "$root/$gg/one.html"
+  printf '<p>two</p>' > "$root/$gg/two.html"
+  cp "$root/$gg/"* "$root/$fg/"
+}
+add_golden_pair; track; run_check
+expect_pass "identical golden fixtures pass"
+
+add_golden_pair; printf 'x' >> "$root/$fg/one.html"; track; run_check
+expect_fail "a one-byte edit to a flask golden names both paths" "^$fg: differs from $gg: one\\.html\\(differs\\)"
+
+add_golden_pair; printf 'x' >> "$root/$gg/inputs.json"; track; run_check
+expect_fail "a one-byte edit to go-htmx's inputs.json" "^$fg: differs from $gg: inputs\\.json\\(differs\\)"
+
+add_golden_pair; rm "$root/$fg/two.html"; track; run_check
+expect_fail "a missing flask golden" "two\\.html\\(missing\\)"
+
+add_golden_pair; rm "$root/$gg/two.html"; track; run_check
+expect_fail "a golden only flask tracks (source missing)" "two\\.html\\(source missing\\)"
+
+add_golden_pair; chmod +x "$root/$fg/one.html"; track; run_check
+expect_fail "an exec-bit change in a flask golden" "one\\.html\\(differs\\)"
+
+add_golden_pair; track; git -C "$root" rm -r -q -f --cached templates/flask; run_check
+expect_pass "goldens: only the source side tracked (a Go scaffold's scratch tree) passes"
+
+add_golden_pair; track; git -C "$root" rm -r -q -f --cached templates/go-htmx; run_check
+expect_pass "goldens: only the copy side tracked passes"
+
 # The real repo: every template source the skip rules rely on is tracked, so a silent skip can never hide a deleted source.
 repo_root="$(git -C "$here" rev-parse --show-toplevel)"
 for src in templates/fastapi-react/appplatform/__init__.py templates/flask/appplatform/__init__.py \
@@ -365,7 +400,8 @@ for src in templates/fastapi-react/appplatform/__init__.py templates/flask/apppl
   templates/go-htmx/internal/app/static/htmx.min.js templates/go-htmx/internal/app/static/app.js templates/go-htmx/internal/app/static/app.css \
   templates/go-htmx/test/app_js.test.mjs templates/flask/test/app_js.test.mjs templates/flask/app/static/app.js templates/flask/app/static/htmx.min.js templates/flask/app/static/app.css \
   templates/flask/appplatform/testdata/notifs-app-ids.txt \
-  templates/go-react/web/src/App.test.tsx templates/fastapi-react/web/src/App.test.tsx; do
+  templates/go-react/web/src/App.test.tsx templates/fastapi-react/web/src/App.test.tsx \
+  templates/go-htmx/internal/app/testdata/golden/inputs.json templates/flask/app/tests/golden/inputs.json; do
   if [ -n "$(git -C "$repo_root" ls-files -- "$src")" ]; then passed=$((passed + 1)); else failed=$((failed + 1)); echo "FAIL: real repo: $src is not tracked"; fi
 done
 

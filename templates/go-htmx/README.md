@@ -23,6 +23,23 @@ editing a `.templ` file run `make app-templ APP=<name>`; the app's `test_templ.s
 Never use `templ.Raw`, put the app name literally in a `.templ` file, or import a module package from one: handlers pass
 view-model structs and pre-formatted strings.
 
+### Golden fragments
+
+`internal/app/golden_test.go` renders every notes, task and member fragment from the input table
+`internal/app/testdata/golden/inputs.json` and compares the bytes with the committed `testdata/golden/<name>.html`.
+It guards the notes, task and members views: a `.templ` edit whose goldens were not regenerated fails the test, and
+so does a golden with no row in the table or a row with no golden. The flask template carries byte-identical copies
+of the goldens under `app/tests/golden/` (`check-template-copies.sh` fails on any drift) and renders its Jinja macros
+against them, so the two templates cannot drift apart silently. The test never writes unless it is told to.
+
+An owner who changes a `.templ` view must regenerate the goldens, review the diff and commit them:
+
+    go test ./internal/app -run TestGoldenFragments -update-golden
+
+`test_go.sh` never passes the flag. An app scaffolded from this template keeps the test and the goldens; delete a
+fixture row and its `.html` together if you remove a fragment. In a flask app, copy the regenerated goldens over
+`app/tests/golden/` as well.
+
 ## Starting an app from this template
 
 `make app-new NAME=<name> PURPOSE="<one line>" TEMPLATE=go-htmx` copies this directory to `apps/<name>/` and replaces the

@@ -20,7 +20,8 @@
 # apps/*/appplatform whose app.yaml declares `template: fastapi-react` or `template: flask` (same rules, a missing source
 # fails only when such an app or a tracked flask copy needs it). Template to template, skipped silently when either side
 # has no tracked files: the flask static files and test/app_js.test.mjs equal go-htmx's, and the notifs-app-ids.txt
-# fixture of both Python templates equals go-react's.
+# fixture of both Python templates equals go-react's, and flask's app/tests/golden (the fragment goldens and inputs.json)
+# equals go-htmx's internal/app/testdata/golden.
 # Compares git index entries (mode and blob hash), so a symlink or an executable-bit difference is drift too. Reads only
 # git-tracked files, so a file that is not `git add`ed is not seen. With no go-react app the lint passes trivially.
 set -uo pipefail
@@ -29,7 +30,7 @@ root=""
 while [ $# -gt 0 ]; do
   case "$1" in
     --root) [ $# -ge 2 ] || { echo "missing value for --root" >&2; exit 2; }; root="$2"; shift 2 ;;
-    -h | --help) sed -n '2,25p' "$0"; exit 0 ;;
+    -h | --help) sed -n '2,26p' "$0"; exit 0 ;;
     *) echo "unknown argument: $1" >&2; exit 2 ;;
   esac
 done
@@ -253,6 +254,16 @@ template_pair templates/go-htmx/test templates/flask/test "copy the go-htmx file
 notifs_fix="copy the go-react file over it: cp templates/go-react/internal/platform/testdata/notifs-app-ids.txt <template>/appplatform/testdata/"
 template_pair templates/go-react/internal/platform/testdata templates/fastapi-react/appplatform/testdata "$notifs_fix" notifs-app-ids.txt
 template_pair templates/go-react/internal/platform/testdata templates/flask/appplatform/testdata "$notifs_fix" notifs-app-ids.txt
+
+# 9. the golden fragment fixtures (the HTML renders of go-htmx's templ views and their input table) are flask's, byte for
+# byte (templates only). The file list is the union of both sides' tracked files, so an extra file on either side is drift.
+golden_src="templates/go-htmx/internal/app/testdata/golden"
+golden_copy="templates/flask/app/tests/golden"
+golden_files="$({ files_under "$golden_src"; files_under "$golden_copy"; } | LC_ALL=C sort -u)"
+if [ -n "$golden_files" ]; then
+  mapfile -t golden_list <<< "$golden_files"
+  template_pair "$golden_src" "$golden_copy" "copy the go-htmx file over it: cp $golden_src/<file> $golden_copy/<file>" "${golden_list[@]}"
+fi
 
 if [ "$problems" -ne 0 ]; then
   exit 1

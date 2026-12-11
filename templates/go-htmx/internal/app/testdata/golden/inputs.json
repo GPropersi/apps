@@ -1,0 +1,55 @@
+{
+  "fixtures": [
+    {"name": "notes_section_empty", "view": "Notes", "section": {}},
+    {"name": "notes_section_rows", "view": "Notes", "section": {"notes": [
+      {"text": "buy <b>milk</b> & \"eggs\"", "by": "ana@example.test", "datetime": "2026-12-09T14:48:00Z", "label": "Dec 9, 2026, 6:48 AM PST"},
+      {"text": "it's café time ☕", "by": "bo<b>@example.test", "datetime": "2026-07-04T19:07:00Z", "label": "Jul 4, 2026, 12:07 PM PDT"}
+    ]}},
+    {"name": "notes_section_list_error", "view": "Notes", "section": {"list_error": true}},
+    {"name": "notes_section_field_error", "view": "Notes", "section": {"value": "  <i>x</i> \"q\"", "field_error": true, "autofocus": true}},
+    {"name": "notes_section_add_alert", "view": "Notes", "section": {"add_alert": "Something went wrong on our side. Try again in a minute."}},
+    {"name": "add_alert_fragment", "view": "AddAlertFragment", "message": "Failed <b>&</b> \"quoted\""},
+    {"name": "note_input_plain", "view": "NoteInput", "value": "abc \"q\" <&>"},
+    {"name": "note_input_invalid_autofocus", "view": "NoteInput", "value": "kept", "invalid": true, "autofocus": true},
+    {"name": "note_input_oob_data_focus", "view": "NoteInput", "value": "again", "data_focus": true, "oob": true},
+    {"name": "note_input_oob_autofocus", "view": "NoteInput", "autofocus": true, "oob": true},
+    {"name": "note_message_hint", "view": "NoteMessage"},
+    {"name": "note_message_error", "view": "NoteMessage", "invalid": true},
+    {"name": "add_status_content_empty", "view": "AddStatusContent"},
+    {"name": "add_status_content_message", "view": "AddStatusContent", "status": "Note added.", "status_counter": 0},
+    {"name": "add_status_content_suffixed", "view": "AddStatusContent", "status": "Note added.", "status_counter": 1},
+    {"name": "add_status_oob", "view": "AddStatusOOB", "status": "Note added.", "status_counter": 0},
+    {"name": "add_status_oob_suffixed", "view": "AddStatusOOB", "status": "Note added.", "status_counter": 3},
+    {"name": "notes_region_empty", "view": "NotesRegion"},
+    {"name": "notes_region_rows", "view": "NotesRegion", "notes": [
+      {"text": "first", "by": "ana@example.test", "datetime": "2026-01-02T03:04:05Z", "label": "Jan 1, 2026, 7:04 PM PST"},
+      {"text": "second <script>alert(1)</script>", "by": "bo@example.test", "datetime": "2026-06-30T00:05:00Z", "label": "Jun 29, 2026, 5:05 PM PDT"}
+    ]},
+    {"name": "notes_region_list_error", "view": "NotesRegion", "list_error": true},
+    {"name": "note_added", "view": "NoteAdded", "status": "Note added.", "status_counter": 0, "notes": [
+      {"text": "fresh", "by": "ana@example.test", "datetime": "2026-12-09T20:00:00Z", "label": "Dec 9, 2026, 12:00 PM PST"}
+    ]},
+    {"name": "note_added_suffixed", "view": "NoteAdded", "status": "Note added.", "status_counter": 1, "notes": [
+      {"text": "fresh", "by": "ana@example.test", "datetime": "2026-12-09T20:00:00Z", "label": "Dec 9, 2026, 12:00 PM PST"}
+    ]},
+    {"name": "note_added_list_error", "view": "NoteAdded", "status": "Note added.", "status_counter": 0, "list_error": true},
+    {"name": "notes_refreshed_plain", "view": "NotesRefreshed", "status": "Notes refreshed.", "status_counter": 0, "notes": [
+      {"text": "kept", "by": "ana@example.test", "datetime": "2026-12-09T08:05:00Z", "label": "Dec 9, 2026, 12:05 AM PST"}
+    ]},
+    {"name": "notes_refreshed_task_suffixed", "view": "NotesRefreshed", "status": "Notes refreshed.", "status_counter": 1, "task": true},
+    {"name": "note_field_error_fragment", "view": "NoteFieldErrorFragment", "value": "  <x> \"y\""},
+    {"name": "task_idle", "view": "Task", "task_section": {}},
+    {"name": "task_queued", "view": "Task", "task_section": {"queued": true}, "status": "Queued. It will show up in your notes in a few seconds.", "status_counter": 0},
+    {"name": "task_queued_suffixed", "view": "Task", "task_section": {"queued": true}, "status": "Queued. It will show up in your notes in a few seconds.", "status_counter": 1},
+    {"name": "task_alert", "view": "Task", "task_section": {"alert": "Too many background tasks are waiting. Try again in a few minutes."}},
+    {"name": "task_alert_fragment", "view": "TaskAlertFragment", "message": "Failed <b>&</b> \"quoted\""},
+    {"name": "task_status_content_empty", "view": "TaskStatusContent"},
+    {"name": "task_status_content_message", "view": "TaskStatusContent", "status": "Queued. It will show up in your notes in a few seconds.", "status_counter": 1},
+    {"name": "task_status_oob", "view": "TaskStatusOOB", "status": "Notes refreshed.", "status_counter": 0},
+    {"name": "refresh_notes_button", "view": "RefreshNotesButton"},
+    {"name": "task_queued_fragment", "view": "TaskQueued", "status": "Queued. It will show up in your notes in a few seconds.", "status_counter": 0},
+    {"name": "task_queued_fragment_suffixed", "view": "TaskQueued", "status": "Queued. It will show up in your notes in a few seconds.", "status_counter": 1},
+    {"name": "member_options_rows", "view": "MemberOptions", "emails": ["alice@example.test", "al<b>@example.test", "a\"b&c@example.test"]},
+    {"name": "member_options_empty", "view": "MemberOptions", "emails": []}
+  ]
+}
