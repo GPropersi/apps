@@ -22,3 +22,8 @@ dev = [
 
 [tool.uv]
 package = false
+
+[tool.pytest.ini_options]
+# The test dirs have no __init__.py (default import mode), so the project root goes on sys.path for `import appplatform`.
+pythonpath = ["."]
+markers = ["live: needs the live Redis (a docker-class suite); excluded from the default run with -m 'not live'"]
