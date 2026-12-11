@@ -59,7 +59,7 @@ def test_a_nested_path_never_serves_a_file_from_a_subdirectory(tmp_path):
 
 
 def test_there_is_exactly_one_static_rule_and_flasks_own_is_off():
-    hn = Harness(probe=False)
+    hn = Harness()
     rules = [r for r in hn.app.url_map.iter_rules() if r.rule.startswith("/static")]
     assert [r.rule for r in rules] == ["/static/<name>"]
     assert hn.app.static_folder is None and hn.app.has_static_folder is False

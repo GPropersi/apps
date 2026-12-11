@@ -75,26 +75,30 @@ def test_the_handler_sees_the_parsed_form():
 @pytest.mark.parametrize("chunked", [False, True])
 def test_the_body_cap_boundary(chunked):
     hn = Harness()
-    assert hn.post_form(body_of(CAP), chunked=chunked).status_code == 303
+    exact = b"text=hi&pad=" + b"a" * (CAP - len(b"text=hi&pad="))  # a valid note, padded to exactly the cap
+    assert len(exact) == CAP
+    assert hn.post_form(exact, chunked=chunked).status_code == 303
     assert len(hn.db.items) == 1
-    assert hn.post_form(body_of(CAP + 1), chunked=chunked).status_code == 413
+    assert hn.post_form(exact + b"a", chunked=chunked).status_code == 413
     assert len(hn.db.items) == 1
+    assert body_of(CAP).startswith(b"text=")  # the unpadded body is a 200+ character note: a 422, not a guard refusal
+    assert hn.post_form(body_of(CAP), chunked=chunked).status_code == 422
 
 
 @pytest.mark.parametrize(
-    ("path", "body", "want"),
+    ("path", "body", "status", "want"),
     [
-        ("/notes?text=query", b"text=body", "body"),
-        ("/notes?text=query", b"other=1", ""),
-        ("/notes?%zz", b"text=body", "body"),
-        ("/notes", b"text=first&text=second", "first"),
+        ("/notes?text=query", b"text=body", 303, ["body"]),
+        ("/notes?text=query", b"other=1", 422, []),
+        ("/notes?%zz", b"text=body", 303, ["body"]),
+        ("/notes", b"text=first&text=second", 303, ["first"]),
     ],
     ids=["query text ignored", "query only is empty", "malformed query is fine", "duplicate text first wins"],
 )
-def test_the_guard_reads_the_body_not_the_query(path, body, want):
+def test_the_guard_reads_the_body_not_the_query(path, body, status, want):
     hn = Harness()
-    assert hn.post_form(body, path=path).status_code == 303
-    assert [row[1] for row in hn.db.items] == [want]
+    assert hn.post_form(body, path=path).status_code == status
+    assert [row[1] for row in hn.db.items] == want
 
 
 @pytest.mark.parametrize("value", ["Same-Origin", "SAME-ORIGIN", "same-origin "])

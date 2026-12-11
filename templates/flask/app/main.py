@@ -6,7 +6,7 @@ answers its own failures with 4xx or 500 and never with 502, 503 or 504.
 One `before_request` chain (`_chain`) drives everything, in go-htmx's order: Access, no-store, the method table, the
 form guard (POST), record-member, then the view. Only an explicit allowlist (endpoint and method) skips it. An unknown
 path or a method outside the table gets Access, no-store and the fixed 404 or 405, and nothing else (no guard, no
-member row). The demo pages (notes, task, members, phone) hook into this file in later steps.
+member row). The demo pages register from their own modules (notes, tasks, members; the phone section is a later step).
 """
 
 import hashlib
@@ -17,12 +17,12 @@ import threading
 import time
 import traceback
 from collections.abc import Callable, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Protocol
 from urllib.parse import parse_qsl
 
-from flask import Flask, Response, g, render_template, request
+from flask import Flask, Response, g, request
 from werkzeug.datastructures import MultiDict
 from werkzeug.exceptions import HTTPException, MethodNotAllowed
 from werkzeug.routing import BaseConverter
@@ -33,6 +33,10 @@ from appplatform.declared import DeclaredApp
 from appplatform.guard import BODY_CAP, state_change_refusal
 from appplatform.headers import SECURITY_HEADERS_HTMX_APP
 from appplatform.jobs import JobsHandler
+from app import members, notes, tasks
+from app.helpers import member_viewer, plain
+from app.responses import build_page, write_page
+from app.status import StatusCounter
 from app.store import Store
 from app.views import HTMX_CONFIG
 
@@ -57,6 +61,9 @@ METHOD_TABLE: dict[str, frozenset[str]] = {
     "healthz": frozenset({"GET", "HEAD"}),
     "index": frozenset({"GET", "HEAD"}),
     "static": frozenset({"GET", "HEAD"}),
+    "notes": frozenset({"GET", "POST"}),
+    "tasks": frozenset({"POST"}),
+    "members": frozenset({"GET"}),
 }
 _ALLOW_ORDER = ("GET", "HEAD", "POST")
 _PROBE_METHODS = ("GET", "POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS")
@@ -89,6 +96,8 @@ class Deps:
     display_name: str = "App"
     clock: Callable[[], float] = time.time
     record_member_timeout_s: float = RECORD_MEMBER_TIMEOUT_S
+    # One per app instance, never module-level: the U+200B status alternation (see app/status.py).
+    status_counter: StatusCounter = field(default_factory=StatusCounter)
 
 
 class RestConverter(BaseConverter):
@@ -97,14 +106,6 @@ class RestConverter(BaseConverter):
 
     regex = ".+"
     part_isolating = False
-
-
-def plain(status: int, message: str, headers: dict[str, str] | None = None) -> Response:
-    """A short text/plain reply: the 404, 405 and refusal writer. It never sets X-App-Fragment or HX-* headers."""
-    out = Response(message + "\n", status=status, content_type="text/plain; charset=utf-8")
-    for name, value in (headers or {}).items():
-        out.headers[name] = value
-    return out
 
 
 def read_up_to(stream: Any, limit: int) -> bytes:
@@ -197,7 +198,7 @@ def create_app(deps: Deps, *, closers: Sequence[Callable[[], None]] = ()) -> Fla
     def record_member(email: str) -> None:
         """Record the viewer (idempotent). A failure, a pool checkout timeout included, is logged by class only and
         never fails the request; the call is bounded so a stuck database cannot hold the request."""
-        viewer = email.strip().lower()
+        viewer = member_viewer()
         if not viewer:
             return
         try:
@@ -336,9 +337,13 @@ def create_app(deps: Deps, *, closers: Sequence[Callable[[], None]] = ()) -> Fla
         return out.make_conditional(request)
 
     @app.route("/", methods=["GET", "HEAD"], provide_automatic_options=False, endpoint="index")
-    def index() -> str:
-        return render_template("layout.html", title=deps.display_name, email=g.email)
+    def index() -> Response:
+        notes_section, task_section = build_page()
+        return write_page(200, notes_section, task_section)
 
+    notes.register(app)
+    tasks.register(app)
+    members.register(app)
     return app
 
 

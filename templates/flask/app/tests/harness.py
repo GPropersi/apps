@@ -1,5 +1,5 @@
-"""The shared test harness: the real Flask app over the in-memory pool, with a probe `/notes` route standing in for the
-page that step 16 adds (it lets the chain, the form guard and the method table be exercised on a GET and a POST route).
+"""The shared test harness: the real Flask app over the in-memory pool. `/notes` is the real notes route (GET and POST),
+which is what exercises the chain, the form guard and the method table on a GET and a POST route.
 
 Imported by the test files in this directory (no `__init__.py`, so the directory is on sys.path)."""
 
@@ -8,12 +8,10 @@ import json
 from pathlib import Path
 from typing import Any
 
-from flask import Response, redirect, request
-
 from appplatform.declared import DeclaredApp
 from appplatform.jobs import JobsHandler
 from app import run
-from app.main import Deps, create_app, plain
+from app.main import Deps, create_app
 from app.store import Store
 from fakes import GOOD_TOKEN, FakeDb, FakeEnqueuer, FakeNotifs, FakePool, FakeVerifier
 
@@ -40,7 +38,7 @@ def job_body(job: str = "add-note", run_id: str = "R1") -> bytes:
 
 
 class Harness:
-    def __init__(self, *, verifier: Any = "fake", static_dir: Path | None = STATIC_DIR, probe: bool = True, **deps_over: Any):
+    def __init__(self, *, verifier: Any = "fake", static_dir: Path | None = STATIC_DIR, **deps_over: Any):
         self.db = FakeDb()
         self.pool = FakePool(self.db)
         self.job_calls: list[Any] = []
@@ -55,21 +53,7 @@ class Harness:
         self.deps = Deps(**deps)
         self.app = create_app(self.deps)
         self.store: Store = self.app.extensions["store"]
-        if probe:
-            self.add_probe()
         self.client = self.app.test_client()
-
-    def add_probe(self) -> None:
-        """`/notes`: GET answers `ok`; POST stores the form's first `text` as an item and answers 303."""
-
-        def notes() -> Response:
-            if request.method == "POST":
-                self.store.create_item(request.form.get("text", ""), "viewer", "web")
-                return redirect("/", code=303)
-            return plain(200, "ok")
-
-        self.app.add_url_rule("/notes", endpoint="notes_probe", view_func=notes, methods=["GET", "POST"], provide_automatic_options=False)
-        self.app.extensions["method_table"]["notes_probe"] = frozenset({"GET", "POST"})
 
     def open(self, method: str, path: str, *, auth: bool = True, headers: dict[str, str] | None = None, body: bytes | None = None,
              chunked: bool = False) -> Any:

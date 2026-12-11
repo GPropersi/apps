@@ -11,11 +11,11 @@ from fakes import EMAIL
 from harness import HOST, JOBS_SECRET, Harness, body_of, form_headers, job_body
 
 # Every non-health, non-jobs route plus the unknown-path and wrong-method cases: each must answer 401 without identity.
-# Later steps append their routes (the probe `/notes` stands in for the notes page).
+# Later steps append their routes.
 ROUTE_TABLE = [
     ("GET", "/"), ("GET", "/static/app.css"), ("GET", "/static/missing.js"), ("GET", "/static/"), ("GET", "/nope"),
     ("POST", "/"), ("DELETE", "/"), ("POST", "/static/app.css"), ("POST", "/healthz"), ("DELETE", "/healthz"),
-    ("OPTIONS", "/"), ("OPTIONS", "/healthz"), ("HEAD", "/notes"), ("GET", "/notes"), ("POST", "/notes"),
+    ("OPTIONS", "/"), ("OPTIONS", "/healthz"), ("HEAD", "/notes"), ("GET", "/notes"), ("POST", "/notes"), ("POST", "/tasks"), ("GET", "/tasks"), ("GET", "/members?q=aa"), ("POST", "/members"),
     ("PROPFIND", "/_jobs/x"), ("GET", "/cdn-cgi/access/logout"), ("GET", "/static//app.css"), ("GET", "/_jobs"),
 ]
 
@@ -33,8 +33,10 @@ RESPONSE_KINDS = {
     "405 options": ("OPTIONS", "/", {}),
     "jobs route": ("POST", "/_jobs/add-note", {"auth": False}),
     "cdn-cgi route 401": ("GET", "/cdn-cgi/access/logout", {"auth": False}),
-    "200 probe": ("GET", "/notes", {}),
-    "303 probe": ("POST", "/notes", {"headers": form_headers(), "body": b"text=hi"}),
+    "200 notes": ("GET", "/notes", {}),
+    "303 notes": ("POST", "/notes", {"headers": form_headers(), "body": b"text=hi"}),
+    "303 tasks": ("POST", "/tasks", {"headers": form_headers(), "body": b""}),
+    "200 members": ("GET", "/members?q=aa", {}),
     "403 guard": ("POST", "/notes", {"headers": form_headers(Origin="https://evil.example"), "body": b"text=hi"}),
     "413 guard": ("POST", "/notes", {"headers": form_headers(), "body": body_of(5000)}),
     "415 guard": ("POST", "/notes", {"headers": form_headers(**{"Content-Type": "application/json"}), "body": b"{}"}),
@@ -223,7 +225,7 @@ def test_head_and_options_follow_the_method_table():
         rec = hn.open("OPTIONS", path)
         assert rec.status_code == 405 and rec.headers["Allow"] == "GET, HEAD", path
     members_before = set(hn.db.members)
-    for method, allow in (("HEAD", "GET, POST"), ("OPTIONS", "GET, POST")):  # the probe `/notes` is GET and POST
+    for method, allow in (("HEAD", "GET, POST"), ("OPTIONS", "GET, POST")):  # `/notes` is GET and POST
         hn.db.members.clear()
         rec = hn.open(method, "/notes")
         assert rec.status_code == 405 and rec.headers["Allow"] == allow, method
@@ -233,7 +235,7 @@ def test_head_and_options_follow_the_method_table():
 
 
 def test_head_on_a_get_only_route_is_405_even_though_werkzeug_adds_head():
-    hn = Harness(probe=False)
+    hn = Harness()
     hn.app.add_url_rule("/only-get", endpoint="only_get", view_func=lambda: "x", methods=["GET"], provide_automatic_options=False)
     hn.app.extensions["method_table"]["only_get"] = frozenset({"GET"})
     assert hn.open("GET", "/only-get").status_code == 200
@@ -243,7 +245,7 @@ def test_head_on_a_get_only_route_is_405_even_though_werkzeug_adds_head():
 
 
 def test_a_route_missing_from_the_table_is_refused_with_405_for_every_method():
-    hn = Harness(probe=False)
+    hn = Harness()
     hn.app.add_url_rule("/unlisted", endpoint="unlisted", view_func=lambda: "x", methods=["GET", "POST"], provide_automatic_options=False)
     for method in ("GET", "HEAD", "POST", "OPTIONS"):
         rec = hn.open(method, "/unlisted", headers=form_headers() if method == "POST" else None, body=b"a=1" if method == "POST" else None)
@@ -252,9 +254,14 @@ def test_a_route_missing_from_the_table_is_refused_with_405_for_every_method():
 
 
 def test_the_method_table_equals_the_url_map():
-    hn = Harness(probe=False)
+    hn = Harness()
     table = hn.app.extensions["method_table"]
     assert table == METHOD_TABLE
+    assert table == {
+        "healthz": {"GET", "HEAD"}, "index": {"GET", "HEAD"}, "static": {"GET", "HEAD"},
+        "notes": {"GET", "POST"}, "tasks": {"POST"}, "members": {"GET"},
+    }  # a later step appends its endpoints here
+    assert [r.rule for r in hn.app.url_map.iter_rules() if r.rule == "/notes"] == ["/notes"]  # one /notes rule, no probe
     rules = [r for r in hn.app.url_map.iter_rules() if r.endpoint not in JOBS_ENDPOINTS]
     assert {r.endpoint for r in rules} == set(table)
     for rule in rules:

@@ -12,6 +12,7 @@ from appplatform.jobs import JobRequest, JobsHandler
 from app.jobs import Jobs
 from app.store import Store
 from fakes import FakeDb, FakePool
+from harness import Harness
 
 
 def make_jobs(db: FakeDb | None = None) -> tuple[Jobs, FakeDb]:
@@ -81,6 +82,18 @@ def test_failure_log_has_the_class_and_never_the_message(caplog):
         jobs.add_note(req(queue_id="01L"))
     assert "outcome=error" in caplog.text and "RuntimeError" in caplog.text
     assert "secret-detail" not in caplog.text
+
+
+def test_the_job_note_shows_up_on_the_notes_page_and_in_the_fragment():
+    # The queued task's note is what the Refresh notes link and button then show (Step 16 renders both).
+    jobs = Jobs()
+    hn = Harness()
+    jobs.store = hn.store
+    jobs.add_note(req("run-1", "01Q"))
+    assert "Added by a background task" in hn.get("/").get_data(as_text=True)
+    rec = hn.get("/notes", headers={"HX-Request": "true"})
+    assert rec.status_code == 200 and "Added by a background task" in rec.get_data(as_text=True)
+    assert "Background task" in rec.get_data(as_text=True)  # the by-line is the job's fixed name
 
 
 def test_through_the_jobs_handler():

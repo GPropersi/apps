@@ -1,4 +1,4 @@
-<!DOCTYPE html>
+{% from "notes.html" import notes %}{% from "task.html" import task %}<!DOCTYPE html>
 <html lang="en">
 <head>
 <meta charset="utf-8">
@@ -24,7 +24,7 @@
 </header>
 <main>
 <div id="page-alert" role="alert"></div>
-{% block page %}{% endblock %}
+{% block page %}{{ notes(notes_section) }}{{ task(task_section) }}{% endblock %}
 </main>
 </div>
 </body>
