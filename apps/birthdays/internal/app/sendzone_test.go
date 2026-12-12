@@ -72,7 +72,7 @@ func TestSendHourMovedLaterWaitsThenSends(t *testing.T) {
 	f.mustRun()
 	f.wantCalls()
 	f.wantRows()
-	if !strings.Contains(logs.String(), "reason=not_yet") {
+	if !strings.Contains(logs.String(), "outcome=not_yet") {
 		t.Fatalf("log = %q", logs.String())
 	}
 	f.j.Now = zoneClock(t, "America/Los_Angeles", 2026, 11, 20, 9, 0)
@@ -92,7 +92,7 @@ func TestSendZoneChangeAcrossDateBoundaryWaits(t *testing.T) {
 	f.mustRun()
 	f.wantCalls()
 	f.wantRows()
-	if !strings.Contains(logs.String(), "reason=not_yet") {
+	if !strings.Contains(logs.String(), "outcome=not_yet") {
 		t.Fatalf("log = %q", logs.String())
 	}
 	f.j.Now = zoneClock(t, "Pacific/Honolulu", 2026, 11, 21, 8, 0)
@@ -110,7 +110,7 @@ func TestSendNotYetGateComesBeforeDateChanged(t *testing.T) {
 	f.mustRun()
 	f.wantCalls()
 	f.wantRows()
-	if !strings.Contains(logs.String(), "reason=not_yet") {
+	if !strings.Contains(logs.String(), "outcome=not_yet") {
 		t.Fatalf("log = %q", logs.String())
 	}
 	f.j.Now = zoneClock(t, "America/Los_Angeles", 2026, 11, 20, 9, 0)

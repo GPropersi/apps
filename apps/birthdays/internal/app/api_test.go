@@ -622,6 +622,12 @@ func TestSettingsPatchSendHourAndZone(t *testing.T) {
 	} {
 		hn.wantStatus(patch(body), 400, code)
 	}
+	// An oversized body is 413 too_large, also without a Content-Length (the handler's own read cap).
+	huge := `{"time_zone":"` + strings.Repeat("a", 5000) + `"}`
+	hn.wantStatus(patch(huge), 413, "too_large")
+	chunked := hn.do(req{method: "PATCH", path: "/api/settings", json: true, chunked: true, body: huge,
+		header: map[string]string{"X-Test-Email": alice}})
+	hn.wantStatus(chunked, 413, "too_large")
 	if h, z := me(); h != 23 || z != "Asia/Tokyo" {
 		t.Fatalf("rejected patches changed hour/zone: %d %s", h, z)
 	}

@@ -13,7 +13,7 @@ import (
 	"github.com/gpropersi/apps/apps/birthdays/internal/platform"
 )
 
-// Scan tests for the per-viewer local date and send hour (plan dates-send-time-zone Step 4).
+// Scan tests for the per-viewer local date and send hour (Pacific fallback, DST, send hour gate).
 
 func TestReminderDue(t *testing.T) {
 	today := Date{2026, 12, 12}
@@ -225,6 +225,21 @@ func TestScanCorruptStoredZoneUsesPacificAndLogsOnce(t *testing.T) {
 	}
 	if !strings.Contains(buf.String(), "zone_fallbacks=2") || !strings.Contains(buf.String(), "not_yet=0") {
 		t.Fatalf("scan done log lacks the new counts: %s", buf.String())
+	}
+}
+
+func TestScanPaddedAndLocalStoredZonesFallBackToPacific(t *testing.T) {
+	f := newScanFx(t, 2026, 12, 12, 7)
+	var buf bytes.Buffer
+	f.j.Logger = slog.New(slog.NewTextHandler(&buf, nil))
+	f.zoned(" Asia/Tokyo ", 7)
+	f.add(12, 12, 0)
+	id := f.add(12, 13, 1)
+	f.viewer(id, "Local", 7, 1)
+	f.scan(t)
+	f.wantKeys(t, "rem-1-1-2026-12-12-0", "rem-2-1-2026-12-13-1", "rem-2-2-2026-12-13-1")
+	if !strings.Contains(buf.String(), "zone_fallbacks=2") {
+		t.Fatalf("scan done log lacks zone_fallbacks=2: %s", buf.String())
 	}
 }
 

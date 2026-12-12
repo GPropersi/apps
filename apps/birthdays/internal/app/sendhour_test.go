@@ -3,6 +3,7 @@ package app
 import (
 	"fmt"
 	"slices"
+	"strings"
 	"testing"
 )
 
@@ -98,6 +99,12 @@ func TestSendHourBadBodies(t *testing.T) {
 		`{"send_hour":7.5}`, `{"send_hour":true}`, `not json`, ``} {
 		hn.wantStatus(hn.as(alice, "PUT", sendHourPath(d.ID), body), 400, "invalid_hour")
 	}
+	// An oversized body is 413 too_large, also without a Content-Length (the handler's own read cap).
+	huge := `{"send_hour":9,"pad":"` + strings.Repeat("a", 5000) + `"}`
+	hn.wantStatus(hn.as(alice, "PUT", sendHourPath(d.ID), huge), 413, "too_large")
+	chunked := hn.do(req{method: "PUT", path: sendHourPath(d.ID), json: true, chunked: true, body: huge,
+		header: map[string]string{"X-Test-Email": alice}})
+	hn.wantStatus(chunked, 413, "too_large")
 	if len(hn.store.sendHours) != 0 {
 		t.Fatalf("a rejected body stored %+v", hn.store.sendHours)
 	}
@@ -158,7 +165,6 @@ func TestSendHourInjectedFailures(t *testing.T) {
 	hn.store.failUpsertSendHour = nil
 	hn.store.failDeleteSendHour = errBoom
 	hn.wantStatus(hn.as(alice, "DELETE", sendHourPath(d.ID), `{}`), 500, "internal")
-	hn.store.failDeleteSendHour = nil
 	hn.store.failDeleteSendHour = nil
 	hn.wantStatus(hn.as(alice, "PUT", sendHourPath(d.ID), `{"send_hour":9}`), 200, "")
 	hn.store.failDeleteRecipientRouting = errBoom
