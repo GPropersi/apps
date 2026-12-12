@@ -40,6 +40,12 @@ type dateVectors struct {
 		Year  *int16 `json:"year"`
 		Want  bool   `json:"want"`
 	} `json:"validDate"`
+	ZoneClock []struct {
+		Instant string `json:"instant"`
+		Zone    string `json:"zone"`
+		Today   string `json:"today"`
+		Hour    int    `json:"hour"`
+	} `json:"zoneClock"`
 	TintIndex []struct {
 		Name string `json:"name"`
 		Want int    `json:"want"`
@@ -57,7 +63,7 @@ func loadVectors(t *testing.T) dateVectors {
 		t.Fatalf("date-vectors.json: %v", err)
 	}
 	if len(v.Occurrence) == 0 || len(v.OneOff) == 0 || len(v.DaysUntil) == 0 || len(v.Turning) == 0 ||
-		len(v.ValidDate) == 0 || len(v.TintIndex) == 0 {
+		len(v.ValidDate) == 0 || len(v.ZoneClock) == 0 || len(v.TintIndex) == 0 {
 		t.Fatal("date-vectors.json has an empty section")
 	}
 	return v
@@ -70,6 +76,23 @@ func mustDate(t *testing.T, s string) Date {
 		t.Fatal(err)
 	}
 	return d
+}
+
+func TestZoneClockVectors(t *testing.T) {
+	for _, c := range loadVectors(t).ZoneClock {
+		at, err := time.Parse(time.RFC3339, c.Instant)
+		if err != nil {
+			t.Fatal(err)
+		}
+		loc, err := time.LoadLocation(c.Zone)
+		if err != nil {
+			t.Fatal(err)
+		}
+		today, hour := viewerClock(at, loc)
+		if today.String() != c.Today || hour != c.Hour {
+			t.Errorf("viewerClock(%s, %s) = %s %d, want %s %d", c.Instant, c.Zone, today, hour, c.Today, c.Hour)
+		}
+	}
 }
 
 func TestOccurrenceVectors(t *testing.T) {

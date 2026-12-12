@@ -1148,7 +1148,8 @@ if grep -q users_email_prefix_idx <<< "$sq_plan"; then _pass; else _fail "the pr
 # The container's clock cannot be injected, so every seed date derives from the real Los Angeles date in SQL: a birthday
 # whose occurrence is tomorrow with offset 1 is due today.
 la_today="(now() at time zone 'America/Los_Angeles')::date"
-dbq "INSERT INTO users (email, ntfy_user_id) VALUES ('jobs@example.test', 'nu-jobs')" > /dev/null
+# send_hour 0 keeps the seeded reminder due at any real time of day (the scan waits for the viewer's send hour).
+dbq "INSERT INTO users (email, ntfy_user_id, send_hour) VALUES ('jobs@example.test', 'nu-jobs', 0)" > /dev/null
 j_uid="$(dbq "SELECT id FROM users WHERE email = 'jobs@example.test'")"
 dbq "INSERT INTO birthdays (owner_id, name, month, day) SELECT $j_uid, 'Jobs Person', extract(month FROM d), extract(day FROM d) FROM (SELECT $la_today + 1 AS d) x" > /dev/null
 j_bid="$(dbq "SELECT id FROM birthdays WHERE owner_id = $j_uid")"
