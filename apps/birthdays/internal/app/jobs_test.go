@@ -16,7 +16,6 @@ import (
 
 	"github.com/jackc/pgx/v5/pgtype"
 
-	"github.com/gpropersi/apps/apps/birthdays/internal/app/db"
 	"github.com/gpropersi/apps/apps/birthdays/internal/platform"
 )
 
@@ -100,7 +99,7 @@ func newScanFx(t *testing.T, y int, m time.Month, d, h int) *scanFx {
 	t.Helper()
 	store := newFakeStore()
 	// The scan pre-filter drops a viewer who can receive nothing, so the fixture user needs an ntfy id.
-	store.users["sam@example.test"] = db.User{ID: 1, Email: "sam@example.test", NtfyUserID: pgtype.Text{String: "nu1", Valid: true}}
+	store.users["sam@example.test"] = testUserNtfy(1, "sam@example.test", "nu1")
 	f := &scanFx{store: store, q: &fakeQueue{}, n: &fakeSender{}}
 	f.j = newJobs(store)
 	f.j.Queue, f.j.Notifs, f.j.Now = f.q, f.n, laClock(t, y, m, d, h)
@@ -303,7 +302,7 @@ func TestScanKeepsTheNearestOfThreeDueOffsets(t *testing.T) {
 func TestScanCollapsesPerViewer(t *testing.T) {
 	f := newScanFx(t, 2026, 11, 20, 7)
 	f.add(11, 20, 1, 0)
-	f.store.users["kim@example.test"] = db.User{ID: 2, Email: "kim@example.test", NtfyUserID: pgtype.Text{String: "nu2", Valid: true}}
+	f.store.users["kim@example.test"] = testUserNtfy(2, "kim@example.test", "nu2")
 	f.store.reminders = append(f.store.reminders, fReminder{BirthdayID: 1, UserID: 2, Offsets: []int16{1, 0}})
 	f.scan(t)
 	if got := strings.Join(f.keys(), ","); got != "rem-1-1-2026-11-20-0,rem-1-2-2026-11-20-0" {
@@ -447,7 +446,7 @@ type sendFx struct {
 func newSendFx(t *testing.T) *sendFx {
 	t.Helper()
 	store := newFakeStore()
-	store.users["sam@example.test"] = db.User{ID: 1, Email: "sam@example.test", NtfyUserID: pgtype.Text{String: "nu1", Valid: true}}
+	store.users["sam@example.test"] = testUserNtfy(1, "sam@example.test", "nu1")
 	store.birthdays = []fBirthday{{ID: 1, OwnerID: 1, Name: "Sam Rivera", Month: 11, Day: 21, Year: pgtype.Int2{Int16: 1995, Valid: true}}}
 	store.reminders = []fReminder{{BirthdayID: 1, UserID: 1, Offsets: []int16{1}}}
 	f := &sendFx{t: t, store: store, n: &fakeSender{}, qid: "01QUEUE000000000000000001",
@@ -1279,7 +1278,7 @@ func TestSendWordingUsesViewerEffectiveKind(t *testing.T) {
 			f.store.kinds = append(f.store.kinds, fKind{ID: 4, UserID: 1, Name: "Gym day"})
 			f.store.birthdays[0].KindID = tc.ownerKind
 			if tc.viewerID == 2 {
-				f.store.users["pat@example.test"] = db.User{ID: 2, Email: "pat@example.test", NtfyUserID: pgtype.Text{String: "nu2", Valid: true}}
+				f.store.users["pat@example.test"] = testUserNtfy(2, "pat@example.test", "nu2")
 				f.store.shares = append(f.store.shares, fShare{BirthdayID: 1, Email: "pat@example.test"})
 				f.store.reminders = append(f.store.reminders, fReminder{BirthdayID: 1, UserID: 2, Offsets: []int16{1}})
 				f.p.UserID = 2

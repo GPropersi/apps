@@ -29,7 +29,9 @@ SET auto_remind     = COALESCE(sqlc.narg(auto_remind), auto_remind),
     start_tab       = COALESCE(sqlc.narg(start_tab), start_tab),
     list_view       = COALESCE(sqlc.narg(list_view), list_view),
     calendar_zoom   = COALESCE(sqlc.narg(calendar_zoom), calendar_zoom),
-    color_scheme    = COALESCE(sqlc.narg(color_scheme), color_scheme)
+    color_scheme    = COALESCE(sqlc.narg(color_scheme), color_scheme),
+    send_hour       = COALESCE(sqlc.narg(send_hour)::smallint, send_hour),
+    time_zone       = COALESCE(sqlc.narg(time_zone)::text, time_zone)
 WHERE id = sqlc.arg(user_id)
 RETURNING *;
 
@@ -65,7 +67,8 @@ SELECT b.id, b.name, b.month, b.day, b.year, b.yearly,
        COALESCE(ks.gift_ideas, ek.gift_ideas)::boolean AS kind_gift_ideas, COALESCE(ks.notes, ek.notes)::boolean AS kind_notes,
        sk.name AS owner_kind_name,
        (CASE WHEN b.owner_id = sqlc.arg(viewer_id)::bigint THEN 'owner' WHEN ko.kind_id IS NOT NULL THEN 'refiled'
-             ELSE 'default' END)::text AS kind_source
+             ELSE 'default' END)::text AS kind_source,
+       dh.send_hour AS send_hour_override
 FROM birthdays b
 JOIN users o ON o.id = b.owner_id
 JOIN kinds sk ON sk.id = b.kind_id
@@ -78,6 +81,7 @@ JOIN kinds ek ON ek.id = CASE WHEN b.owner_id = sqlc.arg(viewer_id)::bigint THEN
                               WHEN vk.id IS NOT NULL THEN vk.id ELSE 3 END
 LEFT JOIN kind_settings ks ON ks.user_id = sqlc.arg(viewer_id)::bigint AND ks.kind_id = ek.id
 LEFT JOIN reminder_settings rs ON rs.birthday_id = b.id AND rs.user_id = sqlc.arg(viewer_id)
+LEFT JOIN date_send_hours dh ON dh.birthday_id = b.id AND dh.user_id = sqlc.arg(viewer_id)
 WHERE b.owner_id = sqlc.arg(viewer_id)
    OR EXISTS (SELECT 1 FROM birthday_shares s WHERE s.birthday_id = b.id AND s.email = sqlc.arg(viewer_email))
 ORDER BY b.id;
@@ -91,7 +95,8 @@ SELECT b.id, b.name, b.month, b.day, b.year, b.yearly,
        COALESCE(ks.gift_ideas, ek.gift_ideas)::boolean AS kind_gift_ideas, COALESCE(ks.notes, ek.notes)::boolean AS kind_notes,
        sk.name AS owner_kind_name,
        (CASE WHEN b.owner_id = sqlc.arg(viewer_id)::bigint THEN 'owner' WHEN ko.kind_id IS NOT NULL THEN 'refiled'
-             ELSE 'default' END)::text AS kind_source
+             ELSE 'default' END)::text AS kind_source,
+       dh.send_hour AS send_hour_override
 FROM birthdays b
 JOIN users o ON o.id = b.owner_id
 JOIN kinds sk ON sk.id = b.kind_id
@@ -104,6 +109,7 @@ JOIN kinds ek ON ek.id = CASE WHEN b.owner_id = sqlc.arg(viewer_id)::bigint THEN
                               WHEN vk.id IS NOT NULL THEN vk.id ELSE 3 END
 LEFT JOIN kind_settings ks ON ks.user_id = sqlc.arg(viewer_id)::bigint AND ks.kind_id = ek.id
 LEFT JOIN reminder_settings rs ON rs.birthday_id = b.id AND rs.user_id = sqlc.arg(viewer_id)
+LEFT JOIN date_send_hours dh ON dh.birthday_id = b.id AND dh.user_id = sqlc.arg(viewer_id)
 WHERE b.id = sqlc.arg(birthday_id)
   AND (b.owner_id = sqlc.arg(viewer_id)
        OR EXISTS (SELECT 1 FROM birthday_shares s WHERE s.birthday_id = b.id AND s.email = sqlc.arg(viewer_email)));
@@ -277,6 +283,21 @@ WHERE b.id = sqlc.arg(birthday_id)
   AND (n.author_id = sqlc.arg(viewer_id) OR n.shared)
 ORDER BY (n.author_id = sqlc.arg(viewer_id)) DESC, a.email;
 
+-- name: UpsertViewerSendHour :one
+-- Creates or replaces the viewer's send-hour override on a birthday the viewer can see; no row (ErrNoRows) otherwise.
+INSERT INTO date_send_hours (user_id, birthday_id, send_hour)
+SELECT sqlc.arg(user_id)::bigint, b.id, sqlc.arg(send_hour)::smallint
+FROM birthdays b
+WHERE b.id = sqlc.arg(birthday_id)
+  AND (b.owner_id = sqlc.arg(user_id)
+       OR EXISTS (SELECT 1 FROM birthday_shares s WHERE s.birthday_id = b.id AND s.email = sqlc.arg(viewer_email)))
+ON CONFLICT (user_id, birthday_id) DO UPDATE
+SET send_hour = EXCLUDED.send_hour, updated_at = now()
+RETURNING send_hour;
+
+-- name: DeleteViewerSendHour :exec
+DELETE FROM date_send_hours WHERE user_id = sqlc.arg(user_id) AND birthday_id = sqlc.arg(birthday_id);
+
 -- name: DeleteOwnNote :exec
 DELETE FROM date_notes
 WHERE birthday_id = sqlc.arg(birthday_id) AND author_id = sqlc.arg(viewer_id);
@@ -426,6 +447,12 @@ DELETE FROM kind_overrides ko
 USING users u
 WHERE ko.user_id = u.id AND u.email = sqlc.arg(email) AND ko.birthday_id = sqlc.arg(birthday_id);
 
+-- name: DeleteRecipientSendHour :exec
+-- The per-date send-hour override of the recipient with this email on one date.
+DELETE FROM date_send_hours dh
+USING users u
+WHERE dh.user_id = u.id AND u.email = sqlc.arg(email) AND dh.birthday_id = sqlc.arg(birthday_id);
+
 -- name: DeleteRecipientDateRoute :exec
 -- The date rule of the recipient with this email on one date.
 DELETE FROM date_routes dr
@@ -515,10 +542,12 @@ ON CONFLICT DO NOTHING;
 -- Pre-filter: keep a viewer only when they can receive something (a non-stale destination or an ntfy id) or hold a
 -- rule that applies to this very date (its date rule, or the kind rule for the viewer-effective kind; same CASE as
 -- GetViewerBirthday).
-SELECT rs.birthday_id, rs.user_id, rs.offsets, b.month, b.day, b.year, b.yearly
+SELECT rs.birthday_id, rs.user_id, rs.offsets, b.month, b.day, b.year, b.yearly,
+       u.time_zone, COALESCE(dh.send_hour, u.send_hour)::smallint AS send_hour
 FROM reminder_settings rs
 JOIN birthdays b ON b.id = rs.birthday_id
 JOIN users u ON u.id = rs.user_id
+LEFT JOIN date_send_hours dh ON dh.user_id = rs.user_id AND dh.birthday_id = rs.birthday_id
 JOIN kinds sk ON sk.id = b.kind_id
 LEFT JOIN kinds vk ON vk.user_id = rs.user_id AND lower(vk.name) = lower(sk.name)
                   AND sk.user_id IS NOT NULL AND b.owner_id <> rs.user_id
@@ -543,7 +572,8 @@ WHERE occurrence >= sqlc.arg(since)::date;
 -- kind_id and kind_name are the viewer-effective kind (same CASE as GetViewerBirthday), not the owner's stored kind.
 SELECT b.name, b.month, b.day, b.year, b.yearly, ek.id AS kind_id, ek.name AS kind_name, u.email, u.ntfy_user_id,
        COALESCE(rs.offsets, ARRAY[]::smallint[])::smallint[] AS offsets,
-       (b.owner_id = u.id OR EXISTS (SELECT 1 FROM birthday_shares s WHERE s.birthday_id = b.id AND s.email = u.email))::boolean AS has_access
+       (b.owner_id = u.id OR EXISTS (SELECT 1 FROM birthday_shares s WHERE s.birthday_id = b.id AND s.email = u.email))::boolean AS has_access,
+       u.time_zone, COALESCE(dh.send_hour, u.send_hour)::smallint AS send_hour
 FROM birthdays b
 JOIN users u ON u.id = sqlc.arg(user_id)
 JOIN kinds sk ON sk.id = b.kind_id
@@ -555,6 +585,7 @@ JOIN kinds ek ON ek.id = CASE WHEN b.owner_id = u.id THEN sk.id
                               WHEN sk.user_id IS NULL THEN sk.id
                               WHEN vk.id IS NOT NULL THEN vk.id ELSE 3 END
 LEFT JOIN reminder_settings rs ON rs.birthday_id = b.id AND rs.user_id = u.id
+LEFT JOIN date_send_hours dh ON dh.user_id = u.id AND dh.birthday_id = b.id
 WHERE b.id = sqlc.arg(birthday_id);
 
 -- name: InsertReminderSent :execrows

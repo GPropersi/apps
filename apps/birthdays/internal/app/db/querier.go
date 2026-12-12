@@ -37,10 +37,13 @@ type Querier interface {
 	DeleteRecipientDateRoute(ctx context.Context, arg DeleteRecipientDateRouteParams) error
 	// The re-file of the recipient with this email on one date (an unshare or a recipient's self-removal).
 	DeleteRecipientKindOverride(ctx context.Context, arg DeleteRecipientKindOverrideParams) error
+	// The per-date send-hour override of the recipient with this email on one date.
+	DeleteRecipientSendHour(ctx context.Context, arg DeleteRecipientSendHourParams) error
 	DeleteSharedPersonGifts(ctx context.Context, arg DeleteSharedPersonGiftsParams) error
 	DeleteSharedPersonNotes(ctx context.Context, arg DeleteSharedPersonNotesParams) error
 	DeleteSharedPersonReminders(ctx context.Context, arg DeleteSharedPersonRemindersParams) error
 	DeleteViewerReminder(ctx context.Context, arg DeleteViewerReminderParams) (int64, error)
+	DeleteViewerSendHour(ctx context.Context, arg DeleteViewerSendHourParams) error
 	GetDestinationCounts(ctx context.Context, userID int64) (GetDestinationCountsRow, error)
 	// The caller's own custom kinds plus every built-in (Other kinds included; the handler decides what to do with it).
 	GetKind(ctx context.Context, arg GetKindParams) (GetKindRow, error)
@@ -144,6 +147,8 @@ type Querier interface {
 	UpsertViewerNote(ctx context.Context, arg UpsertViewerNoteParams) (UpsertViewerNoteRow, error)
 	// ---------------------------------------------------------------- reminder settings (viewer-scoped)
 	UpsertViewerReminder(ctx context.Context, arg UpsertViewerReminderParams) (int64, error)
+	// Creates or replaces the viewer's send-hour override on a birthday the viewer can see; no row (ErrNoRows) otherwise.
+	UpsertViewerSendHour(ctx context.Context, arg UpsertViewerSendHourParams) (int16, error)
 }
 
 var _ Querier = (*Queries)(nil)
