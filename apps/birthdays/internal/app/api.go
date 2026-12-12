@@ -58,6 +58,8 @@ type settingsJSON struct {
 	Ntfy              bool    `json:"ntfy"`
 	Destinations      int64   `json:"destinations"`
 	StaleDestinations int64   `json:"stale_destinations"`
+	SendHour          int     `json:"send_hour"`
+	TimeZone          string  `json:"time_zone"`
 }
 
 type birthdayJSON struct {
@@ -191,7 +193,7 @@ func (s *Server) settingsFor(ctx context.Context, u db.User) (settingsJSON, erro
 	return settingsJSON{
 		AutoRemind: u.AutoRemind, DefaultOffsets: nonNil(u.DefaultOffsets), StartTab: u.StartTab, ListView: u.ListView,
 		CalendarZoom: u.CalendarZoom, ColorScheme: u.ColorScheme, Ntfy: u.NtfyUserID.Valid,
-		Destinations: counts.Total, StaleDestinations: counts.Stale,
+		Destinations: counts.Total, StaleDestinations: counts.Stale, SendHour: int(u.SendHour), TimeZone: u.TimeZone,
 	}, nil
 }
 
@@ -241,15 +243,31 @@ func (s *Server) handlePatchSettings(w http.ResponseWriter, r *http.Request) {
 		ListView       *string `json:"list_view"`
 		CalendarZoom   *string `json:"calendar_zoom"`
 		ColorScheme    *string `json:"color_scheme"`
+		SendHour       *int    `json:"send_hour"`
+		TimeZone       *string `json:"time_zone"`
 	}
-	if ok, handled := decodeBody(w, r, &body); !ok {
-		if !handled {
-			writeError(w, http.StatusBadRequest, "invalid_setting")
+	raw, tooLarge := readBody(r)
+	if tooLarge {
+		writeError(w, http.StatusRequestEntityTooLarge, "too_large")
+		return
+	}
+	// json.Unmarshal keeps going after a type error and returns the first one in document order; its Field picks the code.
+	if err := json.Unmarshal(raw, &body); err != nil {
+		code := "invalid_setting"
+		var te *json.UnmarshalTypeError
+		if errors.As(err, &te) {
+			switch te.Field {
+			case "send_hour":
+				code = "invalid_hour"
+			case "time_zone":
+				code = "invalid_zone"
+			}
 		}
+		writeError(w, http.StatusBadRequest, code)
 		return
 	}
 	if body.AutoRemind == nil && body.DefaultOffsets == nil && body.StartTab == nil && body.ListView == nil &&
-		body.CalendarZoom == nil && body.ColorScheme == nil {
+		body.CalendarZoom == nil && body.ColorScheme == nil && body.SendHour == nil && body.TimeZone == nil {
 		writeError(w, http.StatusBadRequest, "empty")
 		return
 	}
@@ -277,6 +295,21 @@ func (s *Server) handlePatchSettings(w http.ResponseWriter, r *http.Request) {
 		!enum(&p.CalendarZoom, body.CalendarZoom, calendarZooms) || !enum(&p.ColorScheme, body.ColorScheme, colorSchemes) {
 		writeError(w, http.StatusBadRequest, "invalid_setting")
 		return
+	}
+	if body.SendHour != nil {
+		if *body.SendHour < 0 || *body.SendHour > 23 {
+			writeError(w, http.StatusBadRequest, "invalid_hour")
+			return
+		}
+		p.SendHour = int2(body.SendHour)
+	}
+	if body.TimeZone != nil {
+		zone, ok := validZone(*body.TimeZone)
+		if !ok {
+			writeError(w, http.StatusBadRequest, "invalid_zone")
+			return
+		}
+		p.TimeZone = pgtype.Text{String: zone, Valid: true}
 	}
 	if body.AutoRemind != nil {
 		p.AutoRemind = pgtype.Bool{Bool: *body.AutoRemind, Valid: true}

@@ -568,6 +568,63 @@ func TestSettingsPatch(t *testing.T) {
 	}
 }
 
+func TestSettingsPatchSendHourAndZone(t *testing.T) {
+	hn := newHarness(t)
+	me := func() (int, string) {
+		var got struct {
+			Settings struct {
+				SendHour int    `json:"send_hour"`
+				TimeZone string `json:"time_zone"`
+			}
+		}
+		decode(t, hn.as(alice, "GET", "/api/me", "").Body.String(), &got)
+		return got.Settings.SendHour, got.Settings.TimeZone
+	}
+	if h, z := me(); h != 7 || z != "America/Los_Angeles" {
+		t.Fatalf("defaults = %d %s", h, z)
+	}
+	patch := func(body string) *httptest.ResponseRecorder { return hn.as(alice, "PATCH", "/api/settings", body) }
+	// Only one field: accepted, changes only that field.
+	rec := patch(`{"send_hour":0}`)
+	hn.wantStatus(rec, 200, "")
+	if !strings.Contains(rec.Body.String(), `"send_hour":0`) || !strings.Contains(rec.Body.String(), `"time_zone":"America/Los_Angeles"`) {
+		t.Fatalf("hour-only patch = %s", rec.Body.String())
+	}
+	hn.wantStatus(patch(`{"send_hour":23}`), 200, "")
+	rec = patch(`{"time_zone":" Asia/Tokyo "}`)
+	hn.wantStatus(rec, 200, "")
+	if h, z := me(); h != 23 || z != "Asia/Tokyo" {
+		t.Fatalf("after zone-only patch = %d %s (%s)", h, z, rec.Body.String())
+	}
+	// Other settings alone leave both unchanged, and null counts as absent.
+	hn.wantStatus(patch(`{"default_offsets":[1]}`), 200, "")
+	hn.wantStatus(patch(`{"list_view":"name","send_hour":null,"time_zone":null}`), 200, "")
+	if h, z := me(); h != 23 || z != "Asia/Tokyo" {
+		t.Fatalf("unrelated patches changed hour/zone: %d %s", h, z)
+	}
+	hn.wantStatus(patch(`{"send_hour":null}`), 400, "empty")
+	for body, code := range map[string]string{
+		`{"send_hour":24}`: "invalid_hour", `{"send_hour":-1}`: "invalid_hour", `{"send_hour":"7"}`: "invalid_hour",
+		`{"send_hour":7.5}`: "invalid_hour", `{"send_hour":true}`: "invalid_hour",
+		`{"time_zone":""}`: "invalid_zone", `{"time_zone":"Local"}`: "invalid_zone", `{"time_zone":"Mars/Phobos"}`: "invalid_zone",
+		`{"time_zone":5}`: "invalid_zone", `{"time_zone":"america/los_angeles"}`: "invalid_zone",
+		`{"start_tab":"nope","send_hour":99}`:                "invalid_setting",
+		`{"send_hour":"7","time_zone":5}`:                    "invalid_hour",
+		`{"time_zone":5,"send_hour":"7"}`:                    "invalid_zone",
+		`{"send_hour":"7","time_zone":"Mars/Phobos"}`:        "invalid_hour",
+		`{"send_hour":99,"time_zone":"Mars/Phobos"}`:         "invalid_hour",
+		`{"list_view":"name","send_hour":3,"time_zone":"x"}`: "invalid_zone",
+	} {
+		hn.wantStatus(patch(body), 400, code)
+	}
+	if h, z := me(); h != 23 || z != "Asia/Tokyo" {
+		t.Fatalf("rejected patches changed hour/zone: %d %s", h, z)
+	}
+	if body := hn.as(alice, "GET", "/api/me", "").Body.String(); !strings.Contains(body, `"list_view":"name"`) {
+		t.Fatalf("rejected patches changed list_view: %s", body)
+	}
+}
+
 func TestLimits(t *testing.T) {
 	hn := newHarness(t)
 	for i := 0; i < 500; i++ {
