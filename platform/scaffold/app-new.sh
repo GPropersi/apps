@@ -3,7 +3,7 @@
 # call, and no git against the real repository (git runs only inside a throwaway scratch work tree).
 #
 #   platform/scaffold/app-new.sh NAME --purpose "<one line>" [--template T] [--owner O] [--display-name D]
-#   make app-new NAME=<name> PURPOSE="<one line>" [TEMPLATE=go-react] [OWNER=gpropersi] [DISPLAY_NAME="<text>"]
+#   make app-new NAME=<name> PURPOSE="<one line>" [TEMPLATE=go-react|go-htmx|fastapi-react|flask] [OWNER=gpropersi] [DISPLAY_NAME="<text>"]
 #
 # Every new app gets a permanent random `notifs_id` (10 characters, ^[a-z][a-z0-9]{9}$, regenerated on a collision with
 # any existing app's id) whether or not it will use notifications, and a `display_name` (default: NAME).
@@ -15,12 +15,15 @@
 #      existing apps/<name>/ or a name (or Postgres identifier) already declared by any apps/*/app.yaml;
 #   2. TEMPLATE must be a directory under templates/ holding an app.yaml;
 #   3. copy the template into a temp dir under apps/, replace the placeholder app name (the Go package identifier
-#      becomes app_<name with - as _>, so a name such as `go` or `map` never collides with a Go keyword), write
-#      owner and purpose into app.yaml, and check that no placeholder is left;
+#      becomes app_<name with - as _>, so a name such as `go` or `map` never collides with a Go keyword; a Python
+#      template's pyproject.toml and uv.lock root package carry the PEP 503 normalised name), write owner and purpose
+#      into app.yaml, and check that no placeholder is left;
 #   4. build a scratch git work tree (outside the repo) holding only the new app and the template, `git add` it, and run
-#      validate-app-yaml.sh, check-apps.sh and check-template-copies.sh against it (those two read only tracked files,
-#      so an untracked scaffold would pass vacuously). When the template is not go-react, templates/go-react is copied
-#      in too: it is the single source of truth for internal/platform that check-template-copies.sh compares against;
+#      validate-app-yaml.sh, check-apps.sh, check-template-copies.sh and check-python.sh against it (those read only
+#      tracked files, so an untracked scaffold would pass vacuously; check-python.sh skips a tree with no pyproject.toml,
+#      so Go scaffolds are unaffected). The source-of-truth template of the scaffolded template's family
+#      is copied in too (go-react for go-*, fastapi-react for fastapi-react and flask; any other template is refused):
+#      it holds the helper package that check-template-copies.sh compares against;
 #   5. rename the temp dir to apps/<name>/.
 set -uo pipefail
 
@@ -57,7 +60,7 @@ while [ $# -gt 0 ]; do
     --owner) [ $# -ge 2 ] || usage; owner="$2"; shift 2 ;;
     --purpose) [ $# -ge 2 ] || usage; purpose="$2"; have_purpose=1; shift 2 ;;
     --display-name) [ $# -ge 2 ] || usage; display_name="$2"; shift 2 ;;
-    -h | --help) sed -n '2,27p' "$0"; exit 0 ;;
+    -h | --help) sed -n '2,31p' "$0"; exit 0 ;;
     -*) echo "app-new: unknown argument: $1" >&2; usage ;;
     *) [ -z "$name" ] || usage; name="$1"; shift ;;
   esac
@@ -198,7 +201,7 @@ tmpapp="$(mktemp -d "$apps/.app-new.XXXXXX")" || die "cannot create a temp direc
 
 # copy_tree <src> <dest>: the template without build output or installed packages.
 copy_tree() {
-  tar -C "$1" --exclude=node_modules --exclude=./web/dist --exclude=.git -cf - . | tar -C "$2" -xf -
+  tar -C "$1" --exclude=node_modules --exclude=./web/dist --exclude=.git --exclude=.venv --exclude=__pycache__ -cf - . | tar -C "$2" -xf -
 }
 copy_tree "$templates/$template" "$tmpapp" || die "copying templates/$template failed"
 if links="$(find "$tmpapp" -type l)" && [ -n "$links" ]; then
@@ -210,6 +213,14 @@ if names="$(find "$tmpapp" -name '*
 fi
 
 ident="app_${name//-/_}"
+# Python templates: the project name in pyproject.toml and the root package of uv.lock is the PEP 503 normalised name
+# (lowercase, runs of - _ . as one -), which is what `uv lock --check` compares. It is written before the generic pass,
+# which then rewrites every other occurrence (app.yaml, display name) with the plain name.
+pyname="$(printf '%s' "$name" | tr '[:upper:]' '[:lower:]' | sed -E 's/[-_.]+/-/g')"
+for f in "$tmpapp/pyproject.toml" "$tmpapp/uv.lock"; do
+  [ -f "$f" ] || continue
+  sed -i -e "s#$placeholder#$pyname#g" "$f" || die "rewriting ${f#"$tmpapp"/} failed"
+done
 # Go files: the module path keeps the hyphenated name, every other use of the placeholder is a Go identifier.
 while IFS= read -r -d '' f; do
   sed -i -e "s#apps/apps/$placeholder#apps/apps/$name#g" -e "s#$placeholder#$ident#g" "$f" || die "rewriting $f failed"
@@ -251,10 +262,17 @@ scratch="$(mktemp -d)" || die "cannot create a scratch directory"
 mkdir -p "$scratch/apps/$name" "$scratch/templates/$template" || die "cannot create the scratch tree"
 copy_tree "$tmpapp" "$scratch/apps/$name" || die "copying into the scratch tree failed"
 copy_tree "$templates/$template" "$scratch/templates/$template" || die "copying the template into the scratch tree failed"
-# go-react stays the single source of truth for internal/platform: check-template-copies.sh compares against it.
-if [ "$template" != "go-react" ] && [ -d "$templates/go-react" ]; then
-  mkdir -p "$scratch/templates/go-react" || die "cannot create the scratch tree"
-  copy_tree "$templates/go-react" "$scratch/templates/go-react" || die "copying templates/go-react into the scratch tree failed"
+# Each family has one source-of-truth template for its helper package, and check-template-copies.sh compares against it:
+# go-react for the Go templates, fastapi-react for fastapi-react and flask. A template in no known family is refused
+# (fail closed) rather than compared against nothing.
+case "$template" in
+  go-*) family_src="go-react" ;;
+  fastapi-react | flask) family_src="fastapi-react" ;;
+  *) die "refused: template '$template' belongs to no known helper family (go-*, fastapi-react, flask), so its helper copy cannot be checked" ;;
+esac
+if [ "$template" != "$family_src" ] && [ -d "$templates/$family_src" ]; then
+  mkdir -p "$scratch/templates/$family_src" || die "cannot create the scratch tree"
+  copy_tree "$templates/$family_src" "$scratch/templates/$family_src" || die "copying templates/$family_src into the scratch tree failed"
 fi
 git -C "$scratch" init -q || die "git init in the scratch tree failed"
 git -C "$scratch" add -A || die "git add in the scratch tree failed"
@@ -272,6 +290,7 @@ run_check() { # <label> <cmd...>
 run_check "app.yaml" "$here/../registry/validate-app-yaml.sh" "$scratch/apps/$name/app.yaml"
 run_check "per-app contract" "$here/../lint/check-apps.sh" --root "$scratch"
 run_check "helper copies" "$here/../lint/check-template-copies.sh" --root "$scratch"
+run_check "check-python" "$here/../lint/check-python.sh" --root "$scratch"
 [ "$problems" -eq 0 ] || die "nothing was created (apps/ is unchanged)"
 
 # ---- 5. rename into place ----

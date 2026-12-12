@@ -8,3 +8,15 @@ apps/birthdays/internal/app/notify_test.go ipv4
 templates/go-htmx/internal/app/notify_destinations.go webhook-url
 templates/go-htmx/internal/app/notify_destinations_test.go webhook-url
 templates/go-htmx/internal/app/notify_destinations_test.go ipv4
+# fastapi-react appplatform destination validator: the RFC 1918 / link-local network constants (public ranges, not hosts) it must refuse.
+templates/fastapi-react/appplatform/notifs_destination.py ipv4
+# flask appplatform: the byte-identical copy of the fastapi-react destination validator above (same RFC 1918 / link-local constants).
+templates/flask/appplatform/notifs_destination.py ipv4
+# fastapi-react notify tests: fake Discord-shaped webhook URLs (placeholder ids and tokens) used as request bodies and as the prefix the validator must accept.
+templates/fastapi-react/app/tests/test_notify.py webhook-url
+templates/fastapi-react/app/tests/test_notify_ntfy.py webhook-url
+# flask notify routes and tests: the fake Discord-shaped webhook URL probe for the label check (placeholder id and token), fake webhook URLs used as request bodies, and private/loopback IP literals (RFC 1918 and 127.0.0.1) the validator must refuse.
+templates/flask/app/notify.py webhook-url
+templates/flask/app/tests/test_notify_destinations.py webhook-url
+templates/flask/app/tests/test_notify_destinations.py ipv4
+templates/flask/app/tests/test_notify_routes.py webhook-url

@@ -1,0 +1,9 @@
+devserver.py
+**/tests/
+**/__pycache__/
+**/*.pyc
+.venv/
+**/node_modules
+web/dist
+app/static
+test/
