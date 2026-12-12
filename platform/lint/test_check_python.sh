@@ -57,6 +57,14 @@ expect_fail() {
 new_root; add_tpl templates/fastapi-react; run_check
 expect_pass "a clean template passes"
 
+new_root; add_tpl templates/fastapi-react
+sed -i 's|"pytest==9.0.0"|{ include-group = "x" }, "pytest==9.0.0"|' "$root/templates/fastapi-react/pyproject.toml"; run_check
+expect_pass "a dev group with an include-group entry passes"
+
+new_root; add_tpl templates/fastapi-react
+add_tpl apps/pyapp "ghcr.io/astral-sh/uv:0.0.2@sha256:$(printf 'c%.0s' $(seq 64))" "python:3.13.2-slim-bookworm@sha256:$(printf 'd%.0s' $(seq 64))"; run_check
+expect_pass "an app may use different uv and py-base refs from the templates"
+
 new_root; mkdir -p "$root/apps/goapp" "$root/templates/go-react"; run_check
 expect_pass "directories without pyproject.toml are skipped"
 

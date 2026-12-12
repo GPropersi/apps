@@ -35,8 +35,9 @@ done
 tmpl_dir="$here/../../templates/go-react"
 htmx_dir="$here/../../templates/go-htmx"
 fapi_dir="$here/../../templates/fastapi-react"
+flask_dir="$here/../../templates/flask"
 # A stage alias (FROM py-base AS deps) is never an image.
-grep -h '^FROM ' "$jobs_dir/Dockerfile" "$jobs_dir/Dockerfile.testapp" "$tmpl_dir/Dockerfile" "$htmx_dir/Dockerfile" "$fapi_dir/Dockerfile" | awk '$2 != "web" && $2 != "py-base" {print $2}' >> "$expected"
+grep -h '^FROM ' "$jobs_dir/Dockerfile" "$jobs_dir/Dockerfile.testapp" "$tmpl_dir/Dockerfile" "$htmx_dir/Dockerfile" "$fapi_dir/Dockerfile" "$flask_dir/Dockerfile" | awk '$2 != "web" && $2 != "py-base" {print $2}' >> "$expected"
 LC_ALL=C sort -u -o "$expected" "$expected"
 # The template's node and sqlc images are in the set (its FROM web is a stage alias, never an image).
 if grep -q '^node:' "$expected" && grep -q '^sqlc/sqlc:' "$expected"; then _pass; else _fail "the template's node and sqlc images are in the expected set" "got: $(cat "$expected")"; fi
@@ -57,6 +58,8 @@ mkdir -p "$S/templates/go-htmx"
 cp -- "$htmx_dir/Dockerfile" "$S/templates/go-htmx/"
 mkdir -p "$S/templates/fastapi-react"
 cp -- "$fapi_dir/Dockerfile" "$S/templates/fastapi-react/"
+mkdir -p "$S/templates/flask"
+cp -- "$flask_dir/Dockerfile" "$S/templates/flask/"
 R="$S/platform/test/run.sh"
 
 PRESENT="$T_TMP/present"
