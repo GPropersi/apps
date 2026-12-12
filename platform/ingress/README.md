@@ -32,7 +32,7 @@ Order matters: the Access app must exist before the route, so the name is never 
 ### 1. Cloudflare dashboard (you, in this order)
 
 1. **Access app first.** Zero Trust, Access, Applications: add a self-hosted application for the wildcard
-   hostname `*.<your domain>`. Policy: Allow, selector **Access Group** (the sign-in list, managed with
+   hostname `*.<your domain>`. Policy: Allow, include selector **Access rule groups** (the sign-in list, managed with
    `make host-access-user`, see "Managing who can sign in (Access Group)" below), login method one-time PIN.
    The list lives only in Cloudflare, never in this repo. (On a first setup, start with the group selector once the
    group exists; until then an inline Emails selector is the stopgap the migration section replaces.)
@@ -155,8 +155,20 @@ or the Cloudflare account). `<alias>` is the host alias, and every value below i
    `sudo groupadd --gid 64325 platform-access`
 2. Create the state directory (`/var/lib/platform/access`, with the audit log and lock; needs no token):
    `make host-access-user HOST=<alias> ARGS="init"`
-3. In the Cloudflare dashboard (Zero Trust, Access, Groups) create the group and seed it with every email from the
-   current inline Emails policy. This yields the group id that `group.env` needs below.
+3. Create the group and seed it with every email from the current inline Emails policy. The dashboard has no page to
+   create an Access Group (the "Access rule groups" selector in a policy only picks existing ones), so create it
+   through the API. First create the token (see "The token" below) and find your account id (the 32-character hex string
+   in the dashboard URL). In zsh, read the token without echo or history, then create the group with one
+   `{"email":{"email":"<address>"}}` entry per email:
+
+   ```
+   read -rs "CF_TOKEN?Token: "
+   printf 'Authorization: Bearer %s\n' "$CF_TOKEN" | curl -sS -X POST -H @- -H "Content-Type: application/json" \
+     "https://api.cloudflare.com/client/v4/accounts/<account id>/access/groups" \
+     --data '{"name":"platform-access","include":[{"email":{"email":"user@example.test"}}]}'
+   ```
+
+   The response's `result.id` is the group id that `group.env` needs below. Never paste the token anywhere else.
 4. Create the token directory and its two files. The directory is `root:platform-access` `0750`; `token` and
    `group.env` are `0640`. Pre-create each file empty, then fill it with `tee`, so the token is never world-readable
    and stays out of argv and shell history. First-time setup only: `install ... /dev/null` empties an existing file,
@@ -175,16 +187,18 @@ or the Cloudflare account). `<alias>` is the host alias, and every value below i
    or spaces: `ACCESS_ACCOUNT_ID=<32 lowercase hex characters>` and `ACCESS_GROUP_ID=<lowercase group uuid>`.
 5. Check the setup, read-only: `make host-access-user HOST=<alias> ARGS="--check"`
 6. Compare the group with the inline list: `make host-access-user HOST=<alias> ARGS="ls"` must show the same emails.
-7. Repoint the wildcard Allow policy to also include the group (Zero Trust, Access, Applications, the wildcard app).
-   ADD the group as an extra include and keep the inline Emails rule in place until step 10; only do this once step 6
-   showed a non-empty group matching the inline list.
+7. Repoint the wildcard Allow policy to also include the group (Zero Trust, Access controls, Applications, the wildcard
+   app, then open its Allow policy; it is usually a reusable policy under Access controls, Policies, shared by every app
+   that uses it). ADD an include rule with the selector **Access rule groups** and pick the group, and keep the inline
+   Emails rule in place until step 10; only do this once step 6 showed a non-empty group matching the inline list.
 8. Run the public gate check: `make host-verify-ingress HOST=<alias> ARGS="--domain <your domain>"`
 9. Sign in once as a listed member (positive: the app loads) and once as a non-member (negative: refused at the login wall).
 10. Keep the inline emails until both sign-ins are confirmed, then remove them from the policy.
 
-**The token.** An account-owned API token scoped to the one account, with only the permission
-`Access: Organizations, Identity Providers, and Groups` set to Edit (never `Zero Trust` write), plus an optional
-client-IP filter and an expiry. Rotation means replacing the `token` file (`sudo tee` on the existing file keeps its
+**The token.** An account-owned API token (Manage Account, Account API Tokens, custom token) scoped to the one account,
+with only the permission `Access: Groups` (Cloudflare One / Zero Trust section) with both Read and Edit ticked (never
+`Zero Trust` write), plus an optional client-IP filter and an expiry. This is enough for `--check`, `ls`, `add` and `rm`;
+the broader `Access: Organizations, Identity Providers, and Groups` also works but grants more than the tool needs. Rotation means replacing the `token` file (`sudo tee` on the existing file keeps its
 owner and mode), then `ARGS="--check"`.
 
 ### Usage
