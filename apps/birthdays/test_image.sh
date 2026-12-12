@@ -747,6 +747,12 @@ expect_eq "ListViewerBirthdays: the recipient reads only their own override" "$(
 expect_eq "ListViewerBirthdays: a third viewer with none reads NULL" "$(hz_list "$other_id" other@example.test 101)" ""
 expect_eq "ListViewerBirthdays: one row per date even with several viewers' overrides" "$(list_row "$owner_id" owner@example.test 101 | wc -l)/$(list_row "$friend_id" friend@example.test 101 | wc -l)" "1/1"
 expect_eq "GetViewerBirthday agrees with the list for each viewer" "$(hz_get "$owner_id" owner@example.test 101),$(hz_get "$friend_id" friend@example.test 101),$(hz_get "$other_id" other@example.test 101)" "6,20,"
+# The override is not a reminder_settings column (migration 00008): clearing the viewer's reminders leaves it untouched.
+dbq "INSERT INTO reminder_settings (birthday_id, user_id, offsets) VALUES (101, $owner_id, '{0}') ON CONFLICT DO NOTHING" > /dev/null
+hz_before="$(hz_state)|$(hz_list "$owner_id" owner@example.test 101)"
+expect_eq "DeleteViewerReminder: clearing the viewer's reminders deletes their reminder_settings row" "$(dbq "$(gen_query deleteViewerReminder 101 "$owner_id" "'owner@example.test'")" | kq_tag)/$(dbq "SELECT count(*) FROM reminder_settings WHERE birthday_id = 101 AND user_id = $owner_id")" "DELETE 1/0"
+expect_eq "the per-date send-hour override survives clearing the viewer's reminders (rows and the list's send_hour_override unchanged)" "$(hz_state)|$(hz_list "$owner_id" owner@example.test 101)" "$hz_before"
+dbq "INSERT INTO reminder_settings (birthday_id, user_id, offsets) VALUES (101, $owner_id, '{0}') ON CONFLICT DO NOTHING" > /dev/null # restore the seed row for the checks below
 expect_eq "DeleteRecipientSendHour removes only the named recipient's row for that date" "$(dbq "$(gen_query deleteRecipientSendHour "'friend@example.test'" 101)" | kq_tag)/$(hz_state)" "DELETE 1/$owner_id:101:6"
 expect_eq "DeleteViewerSendHour removes the viewer's row" "$(dbq "$(gen_query deleteViewerSendHour "$owner_id" 101)" | kq_tag)/$(hz_state)" "DELETE 1/"
 expect_eq "DeleteViewerSendHour with nothing stored deletes nothing" "$(dbq "$(gen_query deleteViewerSendHour "$owner_id" 101)" | kq_tag)" "DELETE 0"
