@@ -30,8 +30,10 @@ func (s *fakeStore) ListReminderCandidates(context.Context) ([]db.ListReminderCa
 		if !s.candidateReachable(b, r.UserID) {
 			continue
 		}
+		u, _ := s.userByID(r.UserID)
 		out = append(out, db.ListReminderCandidatesRow{BirthdayID: r.BirthdayID, UserID: r.UserID, Offsets: r.Offsets,
-			Month: b.Month, Day: b.Day, Year: b.Year, Yearly: !b.OneOff})
+			Month: b.Month, Day: b.Day, Year: b.Year, Yearly: !b.OneOff,
+			TimeZone: u.TimeZone, SendHour: s.effectiveSendHour(u, b.ID)})
 	}
 	return out, nil
 }
@@ -86,7 +88,8 @@ func (s *fakeStore) GetReminderContext(_ context.Context, a db.GetReminderContex
 	ek := s.effectiveKind(b, u.ID)
 	return db.GetReminderContextRow{Name: b.Name, Month: b.Month, Day: b.Day, Year: b.Year, Yearly: !b.OneOff,
 		KindID: ek.ID, KindName: ek.Name, Email: u.Email,
-		NtfyUserID: u.NtfyUserID, Offsets: offsets, HasAccess: s.canSee(b, u.ID, u.Email)}, nil
+		NtfyUserID: u.NtfyUserID, Offsets: offsets, HasAccess: s.canSee(b, u.ID, u.Email),
+		TimeZone: u.TimeZone, SendHour: s.effectiveSendHour(u, b.ID)}, nil
 }
 
 func (s *fakeStore) InsertReminderSent(_ context.Context, a db.InsertReminderSentParams) (int64, error) {

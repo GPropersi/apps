@@ -59,16 +59,11 @@ func (j *Jobs) Funcs() map[string]platform.JobFunc {
 	}
 }
 
-func (j *Jobs) today() (Date, error) {
-	zone, err := platform.ScheduleZone()
-	if err != nil {
-		return Date{}, err
-	}
-	now := time.Now
+func (j *Jobs) now() time.Time {
 	if j.Now != nil {
-		now = j.Now
+		return j.Now()
 	}
-	return DateOf(now().In(zone)), nil
+	return time.Now()
 }
 
 func (j *Jobs) log() *slog.Logger {
@@ -116,7 +111,8 @@ func (j *Jobs) ReminderScan(ctx context.Context, _ platform.JobRequest) error {
 		log.Error("reminder scan: notifs not configured, nothing queued", "error", err)
 		return err
 	}
-	today, err := j.today()
+	now := j.now()
+	pacificToday, err := scheduleToday(now)
 	if err != nil {
 		return err
 	}
@@ -124,7 +120,26 @@ func (j *Jobs) ReminderScan(ctx context.Context, _ platform.JobRequest) error {
 	if err != nil {
 		return fmt.Errorf("list reminder candidates: %w", err)
 	}
-	sentRows, err := j.Store.ListRemindersSentSince(ctx, pgDate(today))
+	// Each viewer's local date and hour. The sent-row bound is the earliest local today (no margin: a candidate's
+	// occurrence is never before its own local today), or the Pacific today when there are no candidates.
+	zones := newZoneCache(log)
+	type clock struct {
+		today Date
+		hour  int
+	}
+	clocks := make([]clock, len(cands))
+	since := pacificToday
+	for i, c := range cands {
+		loc, err := zones.get(c.UserID, c.TimeZone)
+		if err != nil {
+			return err
+		}
+		clocks[i].today, clocks[i].hour = viewerClock(now, loc)
+		if i == 0 || clocks[i].today.Before(since) {
+			since = clocks[i].today
+		}
+	}
+	sentRows, err := j.Store.ListRemindersSentSince(ctx, pgDate(since))
 	if err != nil {
 		return fmt.Errorf("list reminders sent: %w", err)
 	}
@@ -134,8 +149,9 @@ func (j *Jobs) ReminderScan(ctx context.Context, _ platform.JobRequest) error {
 	}
 
 	var due []reminderPayload
-	superseded := 0
-	for _, c := range cands {
+	superseded, notYet := 0, 0
+	for i, c := range cands {
+		today, hour := clocks[i].today, clocks[i].hour
 		occ, upcoming := NextOccurrence(c.Month, c.Day, yearPtr(c.Year), c.Yearly, today)
 		if !upcoming {
 			if !c.Yearly && !c.Year.Valid {
@@ -172,6 +188,12 @@ func (j *Jobs) ReminderScan(ctx context.Context, _ platform.JobRequest) error {
 			log.Info("reminder scan: superseded", "birthday_id", c.BirthdayID, "user_id", c.UserID, "occurrence", occ.String(),
 				"offset", off, "kept_offset", candDue[0])
 		}
+		// The keeper is the nearest unsent in-window offset even when its hour has not come: nothing is sent now and
+		// nothing is recorded for it, so a date yields at most one reminder per viewer.
+		if !reminderDue(occ.AddDays(-int(candDue[0])), today, hour, int(c.SendHour)) {
+			notYet++
+			continue
+		}
 		due = append(due, reminderPayload{BirthdayID: c.BirthdayID, UserID: c.UserID, Occurrence: occ.String(), OffsetDays: candDue[0]})
 	}
 
@@ -195,7 +217,8 @@ func (j *Jobs) ReminderScan(ctx context.Context, _ platform.JobRequest) error {
 			dupes++
 		}
 	}
-	log.Info("reminder scan done", "today", today.String(), "due", len(due), "superseded", superseded, "enqueued", enqueued, "duplicates", dupes,
+	log.Info("reminder scan done", "today", pacificToday.String(), "due", len(due), "not_yet", notYet, "zone_fallbacks", zones.fallbacks,
+		"superseded", superseded, "enqueued", enqueued, "duplicates", dupes,
 		"duration_ms", time.Since(started).Milliseconds())
 	return nil
 }
@@ -219,10 +242,7 @@ func (j *Jobs) SendReminder(ctx context.Context, req platform.JobRequest) error 
 	if j.Notifs == nil {
 		return platform.ErrNotifsUnconfigured
 	}
-	today, err := j.today()
-	if err != nil {
-		return err
-	}
+	now := j.now()
 	key := reminderKey(p.BirthdayID, p.UserID, p.Occurrence, p.OffsetDays)
 	logf := func(outcome string, attrs ...any) {
 		log.Info("send-reminder", append([]any{"key", key, "outcome", outcome, "duration_ms", time.Since(started).Milliseconds()}, attrs...)...)
@@ -245,13 +265,34 @@ func (j *Jobs) SendReminder(ctx context.Context, req platform.JobRequest) error 
 		return nil
 	}
 
+	// Zone and effective hour come from the database now, never from the payload.
+	zones := newZoneCache(log)
+	loc, err := zones.get(p.UserID, rc.TimeZone)
+	if err != nil {
+		return err
+	}
+	today, hour := viewerClock(now, loc)
+
 	switch {
 	case !rc.HasAccess:
 		return j.record(ctx, req, p, occ, "skipped", "no_access", logf)
 	case !slices.Contains(rc.Offsets, p.OffsetDays):
 		return j.record(ctx, req, p, occ, "skipped", "offset_off", logf)
-	case occ.Before(today):
-		return j.record(ctx, req, p, occ, "skipped", "past", logf)
+	}
+	// Not-yet gate: the viewer's local date or hour has not arrived (an hour or zone change after enqueue). Nothing is
+	// recorded; a later scan re-enqueues it.
+	remindOn := occ.AddDays(-int(p.OffsetDays))
+	if today.Before(remindOn) || (remindOn == today && hour < int(rc.SendHour)) {
+		logf("not_yet", "zone", loc.String(), "local_today", today.String(), "local_hour", hour, "send_hour", int(rc.SendHour))
+		return nil
+	}
+	if occ.Before(today) {
+		reason := "past"
+		if occ == today.AddDays(-1) {
+			reason = "past_after_midnight"
+			log.Warn("send-reminder: skipped after local midnight", "key", key, "zone", loc.String(), "local_today", today.String())
+		}
+		return j.record(ctx, req, p, occ, "skipped", reason, logf)
 	}
 	if want, _ := NextOccurrence(rc.Month, rc.Day, yearPtr(rc.Year), rc.Yearly, occ); want != occ {
 		return j.record(ctx, req, p, occ, "skipped", "date_changed", logf)

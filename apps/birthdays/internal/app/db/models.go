@@ -43,6 +43,13 @@ type DateRoute struct {
 	UpdatedAt      pgtype.Timestamptz
 }
 
+type DateSendHour struct {
+	UserID     int64
+	BirthdayID int64
+	SendHour   int16
+	UpdatedAt  pgtype.Timestamptz
+}
+
 type Destination struct {
 	ID        int64
 	UserID    int64
@@ -127,4 +134,6 @@ type User struct {
 	CalendarZoom   string
 	ColorScheme    string
 	CreatedAt      pgtype.Timestamptz
+	SendHour       int16
+	TimeZone       string
 }

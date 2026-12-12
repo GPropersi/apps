@@ -104,6 +104,8 @@ func (s *Server) Handler() http.Handler {
 		write.Post("/birthdays/{id}/gifts", s.handlePostGift)
 		write.Put("/birthdays/{id}/note", s.handlePutNote)
 		write.Delete("/birthdays/{id}/note", s.handleDeleteNote)
+		write.Put("/birthdays/{id}/send-hour", s.handlePutBirthdaySendHour)
+		write.Delete("/birthdays/{id}/send-hour", s.handleDeleteBirthdaySendHour)
 		api.Get("/kinds", s.handleListKinds)
 		write.Post("/kinds", s.handleCreateKind)
 		write.Patch("/kinds/{id}", s.handlePatchKind)

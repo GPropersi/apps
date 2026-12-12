@@ -334,6 +334,11 @@ rejects "month 13" birthdays_month_check "$(ins 13 1 NULL)"
 rejects "year 1899" birthdays_year_check "$(ins 1 1 1899)"
 rejects "year 2201" birthdays_year_check "$(ins 1 1 2201)"
 rejects "an upper-case user email" users_email_check "INSERT INTO users (email) VALUES ('Mixed@Example.test')"
+# Send hour and zone (migration 00008): the seed above is the old binary's INSERT INTO users (email), so it gets the defaults.
+expect_eq "an old-binary-shaped INSERT INTO users (email) gets send_hour 7 and time_zone America/Los_Angeles" "$(dbq "SELECT send_hour || '|' || time_zone FROM users WHERE id = $owner_id")" "7|America/Los_Angeles"
+rejects "a send_hour of 24" users_send_hour_check "UPDATE users SET send_hour = 24 WHERE id = $owner_id"
+rejects "a send_hour of -1" users_send_hour_check "UPDATE users SET send_hour = -1 WHERE id = $owner_id"
+rejects "an empty time_zone" users_time_zone_check "UPDATE users SET time_zone = '' WHERE id = $owner_id"
 expect_eq "Feb 29 with no year is accepted" "$(dbq "$(ins 2 29 NULL) RETURNING 'ok'" | head -n 1)" ok
 expect_eq "Feb 29 2024 (a leap year) is accepted" "$(dbq "$(ins 2 29 2024) RETURNING 'ok'" | head -n 1)" ok
 expect_eq "Feb 29 2000 (divisible by 400) is accepted" "$(dbq "$(ins 2 29 2000) RETURNING 'ok'" | head -n 1)" ok
@@ -486,9 +491,9 @@ expect_eq "the friend's own reminder offsets come back" "$(db -c "$(gen_query li
 
 # The projected columns: is_mine, owner_email and the viewer's own offsets ({} when reminders are off).
 list_row() { db -c "$(gen_query listViewerBirthdays "$1" "'$2'") " < /dev/null | grep "^$3|"; }
-expect_eq "owner's row for the shared birthday" "$(list_row "$owner_id" owner@example.test 101)" "101|Shared with friend|3|1|1990|t|t|owner@example.test|{0}|1|Birthday|t|0|t|t|Birthday|owner"
-expect_eq "owner's row for the private birthday (no reminder row = {})" "$(list_row "$owner_id" owner@example.test 102)" "102|Owner private|4|2||t|t|owner@example.test|{}|1|Birthday|t|0|t|t|Birthday|owner"
-expect_eq "the friend's row for the shared birthday (not theirs)" "$(list_row "$friend_id" friend@example.test 101)" "101|Shared with friend|3|1|1990|t|f|owner@example.test|{7,1}|1|Birthday|t|0|t|t|Birthday|default"
+expect_eq "owner's row for the shared birthday" "$(list_row "$owner_id" owner@example.test 101)" "101|Shared with friend|3|1|1990|t|t|owner@example.test|{0}|1|Birthday|t|0|t|t|Birthday|owner|"
+expect_eq "owner's row for the private birthday (no reminder row = {})" "$(list_row "$owner_id" owner@example.test 102)" "102|Owner private|4|2||t|t|owner@example.test|{}|1|Birthday|t|0|t|t|Birthday|owner|"
+expect_eq "the friend's row for the shared birthday (not theirs)" "$(list_row "$friend_id" friend@example.test 101)" "101|Shared with friend|3|1|1990|t|f|owner@example.test|{7,1}|1|Birthday|t|0|t|t|Birthday|default|"
 
 # The viewer-effective kind (trailing columns: kind_id|kind_name|kind_built_in|kind_tint|kind_gift_ideas|kind_notes|owner_kind_name|kind_source): the owner sees the
 # stored kind; a recipient sees a built-in as itself, else their own same-named custom kind (case-insensitive), else
@@ -498,10 +503,10 @@ kv_friend="$(dbq "INSERT INTO kinds (user_id, name, tint) VALUES ($friend_id, 'p
 dbq "INSERT INTO birthdays (id, owner_id, name, month, day, kind_id) VALUES (170, $owner_id, 'KV custom', 6, 1, $kv_owner), (171, $owner_id, 'KV builtin', 6, 2, 2)" > /dev/null
 dbq "INSERT INTO birthday_shares (birthday_id, email) VALUES (170, 'friend@example.test'), (170, 'other@example.test'), (171, 'other@example.test')" > /dev/null
 get_row() { db -c "$(gen_query getViewerBirthday "$1" "$3" "'$2'") " < /dev/null | grep "^$3|"; }
-expect_eq "kind: the owner sees the stored custom kind" "$(list_row "$owner_id" owner@example.test 170)" "170|KV custom|6|1||t|t|owner@example.test|{}|$kv_owner|Pet|f|3|f|t|Pet|owner"
-expect_eq "kind: a recipient with a same-named custom kind (other case) sees their own id and tint" "$(list_row "$friend_id" friend@example.test 170)" "170|KV custom|6|1||t|f|owner@example.test|{}|$kv_friend|pet|f|4|f|t|Pet|default"
-expect_eq "kind: a recipient with no match sees Other kinds with its built-in tint" "$(list_row "$other_id" other@example.test 170)" "170|KV custom|6|1||t|f|owner@example.test|{}|3|Other kinds|t|2|t|t|Pet|default"
-expect_eq "kind: a built-in kind is itself for a recipient" "$(list_row "$other_id" other@example.test 171)" "171|KV builtin|6|2||t|f|owner@example.test|{}|2|Anniversary|t|1|t|t|Anniversary|default"
+expect_eq "kind: the owner sees the stored custom kind" "$(list_row "$owner_id" owner@example.test 170)" "170|KV custom|6|1||t|t|owner@example.test|{}|$kv_owner|Pet|f|3|f|t|Pet|owner|"
+expect_eq "kind: a recipient with a same-named custom kind (other case) sees their own id and tint" "$(list_row "$friend_id" friend@example.test 170)" "170|KV custom|6|1||t|f|owner@example.test|{}|$kv_friend|pet|f|4|f|t|Pet|default|"
+expect_eq "kind: a recipient with no match sees Other kinds with its built-in tint" "$(list_row "$other_id" other@example.test 170)" "170|KV custom|6|1||t|f|owner@example.test|{}|3|Other kinds|t|2|t|t|Pet|default|"
+expect_eq "kind: a built-in kind is itself for a recipient" "$(list_row "$other_id" other@example.test 171)" "171|KV builtin|6|2||t|f|owner@example.test|{}|2|Anniversary|t|1|t|t|Anniversary|default|"
 for kv_case in "$owner_id owner@example.test 170" "$friend_id friend@example.test 170" "$other_id other@example.test 170" "$other_id other@example.test 171"; do
   read -r kv_v kv_e kv_d <<< "$kv_case"
   expect_eq "kind: GetViewerBirthday returns the same row as the list for viewer $kv_v, date $kv_d" "$(get_row "$kv_v" "$kv_e" "$kv_d")" "$(list_row "$kv_v" "$kv_e" "$kv_d")"
@@ -688,7 +693,7 @@ expect_eq "a one-off with a year is accepted" "$(dbq "INSERT INTO birthdays (own
 expect_eq "a Feb 29 one-off with a leap year is accepted" "$(dbq "INSERT INTO birthdays (owner_id, name, month, day, year, yearly) VALUES ($owner_id, 'OO', 2, 29, 2032, false) RETURNING yearly" | head -n 1)" f
 oo_id="$(dbq "$(gen_query insertBirthday "$owner_id" "'OO q'" 6 3 2030 NULL false)" | head -n 1 | cut -d '|' -f 1)"
 expect_eq "InsertBirthday with yearly false stores a one-off" "$(dbq "SELECT yearly FROM birthdays WHERE id = $oo_id")" f
-expect_eq "a one-off projects yearly = f in the list row" "$(list_row "$owner_id" owner@example.test "$oo_id")" "$oo_id|OO q|6|3|2030|f|t|owner@example.test|{}|1|Birthday|t|0|t|t|Birthday|owner"
+expect_eq "a one-off projects yearly = f in the list row" "$(list_row "$owner_id" owner@example.test "$oo_id")" "$oo_id|OO q|6|3|2030|f|t|owner@example.test|{}|1|Birthday|t|0|t|t|Birthday|owner|"
 expect_eq "a one-off projects yearly = f in the get row, same as the list" "$(get_row "$owner_id" owner@example.test "$oo_id")" "$(list_row "$owner_id" owner@example.test "$oo_id")"
 rejects "UpdateOwnedBirthday clearing a one-off's year" birthdays_one_off_needs_year "$(gen_query updateOwnedBirthday "'OO q'" 6 3 NULL NULL NULL "$oo_id" "$owner_id")"
 dbq "$(gen_query updateOwnedBirthday "'OO q'" 6 3 2031 NULL NULL "$oo_id" "$owner_id")" > /dev/null
@@ -700,7 +705,17 @@ oo2_id="$(dbq "$(gen_query insertBirthday "$owner_id" "'OO rem'" 6 4 2030 NULL f
 dbq "INSERT INTO reminder_settings (birthday_id, user_id, offsets) VALUES ($oo2_id, $owner_id, '{1}')" > /dev/null
 # The pre-filter keeps a candidate only when its viewer can receive something: the owner needs an ntfy id here.
 dbq "UPDATE users SET ntfy_user_id = 'nu-owner' WHERE id = $owner_id" > /dev/null
-expect_eq "ListReminderCandidates carries year and yearly = f for a one-off" "$(dbq "$(gen_query listReminderCandidates)" | grep "^$oo2_id|")" "$oo2_id|$owner_id|{1}|6|4|2030|f"
+expect_eq "ListReminderCandidates carries year and yearly = f for a one-off" "$(dbq "$(gen_query listReminderCandidates)" | grep "^$oo2_id|")" "$oo2_id|$owner_id|{1}|6|4|2030|f|America/Los_Angeles|7"
+expect_eq "GetReminderContext ends with the user's zone and default hour" "$(dbq "$(gen_query getReminderContext "$owner_id" "$oo2_id")" | cut -d '|' -f 11-13)" "t|America/Los_Angeles|7"
+# The per-date override wins over the user default in both queries, and only for its own viewer.
+dbq "UPDATE users SET time_zone = 'Asia/Kolkata', send_hour = 9 WHERE id = $owner_id" > /dev/null
+expect_eq "the candidate and context queries return the user's own zone and hour with no override" "$(dbq "$(gen_query listReminderCandidates)" | grep "^$oo2_id|" | cut -d '|' -f 8-9)/$(dbq "$(gen_query getReminderContext "$owner_id" "$oo2_id")" | cut -d '|' -f 12-13)" "Asia/Kolkata|9/Asia/Kolkata|9"
+dbq "INSERT INTO date_send_hours (user_id, birthday_id, send_hour) VALUES ($owner_id, $oo2_id, 22)" > /dev/null
+expect_eq "the candidate and context queries return the per-date override over the user default" "$(dbq "$(gen_query listReminderCandidates)" | grep "^$oo2_id|" | cut -d '|' -f 8-9)/$(dbq "$(gen_query getReminderContext "$owner_id" "$oo2_id")" | cut -d '|' -f 12-13)" "Asia/Kolkata|22/Asia/Kolkata|22"
+dbq "INSERT INTO date_send_hours (user_id, birthday_id, send_hour) VALUES ($friend_id, $oo2_id, 3)" > /dev/null
+expect_eq "another viewer's override does not change the owner's hour" "$(dbq "$(gen_query getReminderContext "$owner_id" "$oo2_id")" | cut -d '|' -f 13)" "22"
+dbq "DELETE FROM date_send_hours" > /dev/null
+dbq "UPDATE users SET time_zone = 'America/Los_Angeles', send_hour = 7 WHERE id = $owner_id" > /dev/null
 expect_eq "GetReminderContext carries year and yearly = f for a one-off" "$(dbq "$(gen_query getReminderContext "$owner_id" "$oo2_id")" | cut -d '|' -f 1-5)" "OO rem|6|4|2030|f"
 expect_eq "GetReminderContext carries the Birthday kind id and name by default" "$(dbq "$(gen_query getReminderContext "$owner_id" "$oo2_id")" | cut -d '|' -f 6-7)" "1|Birthday"
 rk_kind="$(dbq "INSERT INTO kinds (user_id, name) VALUES ($owner_id, 'Gym day') RETURNING id" | head -n 1)"
@@ -710,6 +725,38 @@ dbq "DELETE FROM birthdays WHERE id = $oo2_id" > /dev/null # later cascade count
 dbq "DELETE FROM birthdays WHERE name IN ('OO', 'OO q') OR id = ${oo_old%|*}" > /dev/null
 dbq "DELETE FROM kinds WHERE id = $rk_kind" > /dev/null
 dbq "UPDATE users SET ntfy_user_id = NULL WHERE id = $owner_id" > /dev/null
+
+# Per-date send-hour overrides (migration 00008), from the shipped SQL text. Date 101 is the owner's, shared with friend (and
+# with other for this block); date 102 is the owner's and private. The viewer rows' last column (field 18) is send_hour_override.
+hz_list() { list_row "$1" "$2" "$3" | cut -d '|' -f 18; } # <viewer id> <email> <date>
+hz_get() { get_row "$1" "$2" "$3" | cut -d '|' -f 18; }
+dbq "INSERT INTO birthday_shares (birthday_id, email) VALUES (101, 'other@example.test')" > /dev/null # so a third viewer sees date 101 and a NULL is a real NULL
+hz_rows() { grep -c -E '^[0-9]+$' || true; } # a one-column RETURNING row is a bare number (kq_rows counts '|')
+hz_state() { dbq "SELECT coalesce(string_agg(user_id || ':' || birthday_id || ':' || send_hour, ',' ORDER BY user_id, birthday_id), '') FROM date_send_hours"; }
+rejects "a date_send_hours row with hour 24" date_send_hours_hour_check "INSERT INTO date_send_hours (user_id, birthday_id, send_hour) VALUES ($owner_id, 101, 24)"
+expect_eq "a viewer with no override reads NULL (an empty last column)" "$(hz_list "$owner_id" owner@example.test 101)|$(hz_get "$owner_id" owner@example.test 101)" "|"
+expect_eq "UpsertViewerSendHour: the owner's first call stores and returns the hour" "$(dbq "$(gen_query upsertViewerSendHour "$owner_id" 5 101 "'owner@example.test'")" | kq_first 1)" 5
+expect_eq "UpsertViewerSendHour: a shared recipient stores their own hour on the same date" "$(dbq "$(gen_query upsertViewerSendHour "$friend_id" 20 101 "'friend@example.test'")" | kq_first 1)" 20
+expect_eq "UpsertViewerSendHour: a second call replaces, never adds a row" "$(dbq "$(gen_query upsertViewerSendHour "$owner_id" 6 101 "'owner@example.test'")" | kq_first 1)/$(hz_state)" "6/$owner_id:101:6,$friend_id:101:20"
+expect_eq "UpsertViewerSendHour: no row for a date the user cannot see, and nothing is stored" "$(dbq "$(gen_query upsertViewerSendHour "$friend_id" 8 102 "'friend@example.test'")" | hz_rows)/$(hz_state)" "0/$owner_id:101:6,$friend_id:101:20"
+expect_eq "UpsertViewerSendHour: a share is matched by the viewer's email, not by id" "$(dbq "$(gen_query upsertViewerSendHour "$other_id" 8 101 "'friend@example.test'")" | hz_rows)" 1
+expect_eq "ListViewerBirthdays: a viewer holding the shared email reads their own override, not the friend's" "$(hz_list "$other_id" friend@example.test 101)" 8
+dbq "DELETE FROM date_send_hours WHERE user_id = $other_id" > /dev/null
+expect_eq "ListViewerBirthdays: the owner reads only their own override" "$(hz_list "$owner_id" owner@example.test 101)" 6
+expect_eq "ListViewerBirthdays: the recipient reads only their own override" "$(hz_list "$friend_id" friend@example.test 101)" 20
+expect_eq "ListViewerBirthdays: a third viewer with none reads NULL" "$(hz_list "$other_id" other@example.test 101)" ""
+expect_eq "ListViewerBirthdays: one row per date even with several viewers' overrides" "$(list_row "$owner_id" owner@example.test 101 | wc -l)/$(list_row "$friend_id" friend@example.test 101 | wc -l)" "1/1"
+expect_eq "GetViewerBirthday agrees with the list for each viewer" "$(hz_get "$owner_id" owner@example.test 101),$(hz_get "$friend_id" friend@example.test 101),$(hz_get "$other_id" other@example.test 101)" "6,20,"
+# The override is not a reminder_settings column (migration 00008): clearing the viewer's reminders leaves it untouched.
+dbq "INSERT INTO reminder_settings (birthday_id, user_id, offsets) VALUES (101, $owner_id, '{0}') ON CONFLICT DO NOTHING" > /dev/null
+hz_before="$(hz_state)|$(hz_list "$owner_id" owner@example.test 101)"
+expect_eq "DeleteViewerReminder: clearing the viewer's reminders deletes their reminder_settings row" "$(dbq "$(gen_query deleteViewerReminder 101 "$owner_id" "'owner@example.test'")" | kq_tag)/$(dbq "SELECT count(*) FROM reminder_settings WHERE birthday_id = 101 AND user_id = $owner_id")" "DELETE 1/0"
+expect_eq "the per-date send-hour override survives clearing the viewer's reminders (rows and the list's send_hour_override unchanged)" "$(hz_state)|$(hz_list "$owner_id" owner@example.test 101)" "$hz_before"
+dbq "INSERT INTO reminder_settings (birthday_id, user_id, offsets) VALUES (101, $owner_id, '{0}') ON CONFLICT DO NOTHING" > /dev/null # restore the seed row for the checks below
+expect_eq "DeleteRecipientSendHour removes only the named recipient's row for that date" "$(dbq "$(gen_query deleteRecipientSendHour "'friend@example.test'" 101)" | kq_tag)/$(hz_state)" "DELETE 1/$owner_id:101:6"
+expect_eq "DeleteViewerSendHour removes the viewer's row" "$(dbq "$(gen_query deleteViewerSendHour "$owner_id" 101)" | kq_tag)/$(hz_state)" "DELETE 1/"
+expect_eq "DeleteViewerSendHour with nothing stored deletes nothing" "$(dbq "$(gen_query deleteViewerSendHour "$owner_id" 101)" | kq_tag)" "DELETE 0"
+dbq "DELETE FROM birthday_shares WHERE birthday_id = 101 AND email = 'other@example.test'" > /dev/null
 
 # ListReminderCandidates pre-filter: a viewer stays only with a non-stale destination, a non-empty ntfy id, a date rule for that birthday or a kind
 # rule for that candidate's viewer-effective kind (same CASE as GetViewerBirthday); a rule for anything else never keeps it.
@@ -769,7 +816,7 @@ dbq "DELETE FROM kinds WHERE id = $pf_ok" > /dev/null
 
 # Cascades. Deleting a user removes what hangs off the user FK (their settings, gifts, destinations, sent records) while
 # the birthday they were shared on survives; deleting a birthday removes its shares, settings, gifts and sent records.
-state() { dbq "SELECT (SELECT count(*) FROM birthday_shares) || ',' || (SELECT count(*) FROM reminder_settings) || ',' || (SELECT count(*) FROM gift_ideas) || ',' || (SELECT count(*) FROM reminders_sent) || ',' || (SELECT count(*) FROM destinations) || ',' || (SELECT count(*) FROM kind_overrides) || ',' || (SELECT count(*) FROM kind_routes) || ',' || (SELECT count(*) FROM date_routes) || ',' || (SELECT count(*) FROM date_notes) || ',' || (SELECT count(*) FROM kind_settings)"; }
+state() { dbq "SELECT (SELECT count(*) FROM birthday_shares) || ',' || (SELECT count(*) FROM reminder_settings) || ',' || (SELECT count(*) FROM gift_ideas) || ',' || (SELECT count(*) FROM reminders_sent) || ',' || (SELECT count(*) FROM destinations) || ',' || (SELECT count(*) FROM kind_overrides) || ',' || (SELECT count(*) FROM kind_routes) || ',' || (SELECT count(*) FROM date_routes) || ',' || (SELECT count(*) FROM date_notes) || ',' || (SELECT count(*) FROM kind_settings) || ',' || (SELECT count(*) FROM date_send_hours)"; }
 dbq "INSERT INTO destinations (user_id, notifs_id, kind, label, hint) VALUES ($other_id, 1, 'discord', 'x', 'abc')" > /dev/null
 # Re-files and rules on the shared birthday 101 (friend and owner each) and on Birthday (kind 1): the user FKs and the birthday FKs cascade.
 dbq "INSERT INTO kind_overrides (user_id, birthday_id, kind_id) VALUES ($friend_id, 101, 2), ($owner_id, 101, 2)" > /dev/null
@@ -777,12 +824,13 @@ dbq "INSERT INTO kind_routes (user_id, kind_id, ntfy) VALUES ($friend_id, 1, 'ma
 dbq "INSERT INTO date_routes (user_id, birthday_id, ntfy) VALUES ($friend_id, 101, 'main'), ($owner_id, 101, 'main')" > /dev/null
 dbq "INSERT INTO date_notes (birthday_id, author_id, text, shared) VALUES (101, $friend_id, 'f', true), (101, $owner_id, 'o', false)" > /dev/null
 dbq "INSERT INTO kind_settings (user_id, kind_id, gift_ideas, notes) VALUES ($friend_id, 1, false, NULL), ($owner_id, 1, NULL, false)" > /dev/null
-expect_eq "the fixture rows exist before any delete (shares,settings,gifts,sent,destinations,overrides,kind rules,date rules,notes,kind settings)" "$(state)" "1,2,3,1,1,2,2,2,2,2"
+dbq "INSERT INTO date_send_hours (user_id, birthday_id, send_hour) VALUES ($friend_id, 101, 9), ($owner_id, 101, 10)" > /dev/null
+expect_eq "the fixture rows exist before any delete (shares,settings,gifts,sent,destinations,overrides,kind rules,date rules,notes,kind settings,send hours)" "$(state)" "1,2,3,1,1,2,2,2,2,2,2"
 dbq "DELETE FROM users WHERE id = $friend_id" > /dev/null
-expect_eq "deleting a user cascades to their settings, gifts, sent records, re-files, rules, notes and kind settings but not to the shared birthday" "$(state)" "1,1,1,0,1,1,1,1,1,1"
+expect_eq "deleting a user cascades to their settings, gifts, sent records, re-files, rules, notes and kind settings but not to the shared birthday" "$(state)" "1,1,1,0,1,1,1,1,1,1,1"
 expect_eq "the birthday the deleted user was shared on survives" "$(dbq "SELECT count(*) FROM birthdays WHERE id = 101")" 1
 dbq "DELETE FROM birthdays WHERE id = 101" > /dev/null
-expect_eq "deleting a birthday cascades to shares, settings, gifts, sent records, re-files, date rules and notes (kind rules and kind settings stay)" "$(state)" "0,0,0,0,1,0,1,0,0,1"
+expect_eq "deleting a birthday cascades to shares, settings, gifts, sent records, re-files, date rules and notes (kind rules and kind settings stay)" "$(state)" "0,0,0,0,1,0,1,0,0,1,0"
 dbq "DELETE FROM kind_routes" > /dev/null
 dbq "DELETE FROM kind_settings" > /dev/null
 dbq "DELETE FROM users WHERE id = $other_id" > /dev/null
@@ -952,15 +1000,29 @@ expect_eq "a birthday delete cascades to its notes" "$(dbq "SELECT count(*) FROM
 # Settings: a one-column UPDATE leaves the other columns unchanged; the enum CHECKs reject bad values.
 settings_row() { dbq "SELECT auto_remind::text || '|' || default_offsets::text || '|' || start_tab || '|' || list_view || '|' || calendar_zoom || '|' || color_scheme FROM users WHERE id = $o5"; }
 expect_eq "the settings defaults" "$(settings_row)" "false|{14,7,1}|auto|upcoming|month|confetti"
-dml "$(gen_query updateSettings NULL NULL NULL "'name'" NULL NULL "$o5")"
+dml "$(gen_query updateSettings NULL NULL NULL "'name'" NULL NULL NULL NULL "$o5")"
 expect_eq "a one-column settings UPDATE leaves the other columns unchanged" "$(settings_row)" "false|{14,7,1}|auto|name|month|confetti"
-dml "$(gen_query updateSettings true "'{0}'" NULL NULL "'week'" "'candle'" "$o5")"
+dml "$(gen_query updateSettings true "'{0}'" NULL NULL "'week'" "'candle'" NULL NULL "$o5")"
 expect_eq "a multi-column settings UPDATE sets just those columns" "$(settings_row)" "true|{0}|auto|name|week|candle"
-rejects "an unknown start_tab" users_start_tab_check "$(gen_query updateSettings NULL NULL "'bogus'" NULL NULL NULL "$o5")"
-rejects "an unknown list_view" users_list_view_check "$(gen_query updateSettings NULL NULL NULL "'bogus'" NULL NULL "$o5")"
-rejects "an unknown calendar_zoom" users_calendar_zoom_check "$(gen_query updateSettings NULL NULL NULL NULL "'bogus'" NULL "$o5")"
-rejects "an unknown color_scheme" users_color_scheme_check "$(gen_query updateSettings NULL NULL NULL NULL NULL "'bogus'" "$o5")"
+rejects "an unknown start_tab" users_start_tab_check "$(gen_query updateSettings NULL NULL "'bogus'" NULL NULL NULL NULL NULL "$o5")"
+rejects "an unknown list_view" users_list_view_check "$(gen_query updateSettings NULL NULL NULL "'bogus'" NULL NULL NULL NULL "$o5")"
+rejects "an unknown calendar_zoom" users_calendar_zoom_check "$(gen_query updateSettings NULL NULL NULL NULL "'bogus'" NULL NULL NULL "$o5")"
+rejects "an unknown color_scheme" users_color_scheme_check "$(gen_query updateSettings NULL NULL NULL NULL NULL "'bogus'" NULL NULL "$o5")"
 expect_eq "rejected settings UPDATEs changed nothing" "$(settings_row)" "true|{0}|auto|name|week|candle"
+# send_hour / time_zone (migration 00008): each narg changes only its own column; both NULL change neither.
+hz_row() { dbq "SELECT send_hour || '|' || time_zone FROM users WHERE id = $o5"; }
+expect_eq "the send hour and zone defaults" "$(hz_row)" "7|America/Los_Angeles"
+dml "$(gen_query updateSettings NULL NULL NULL NULL NULL NULL 21 NULL "$o5")"
+expect_eq "UpdateSettings with only an hour changes only the hour" "$(hz_row)" "21|America/Los_Angeles"
+dml "$(gen_query updateSettings NULL NULL NULL NULL NULL NULL NULL "'Asia/Tokyo'" "$o5")"
+expect_eq "UpdateSettings with only a zone changes only the zone" "$(hz_row)" "21|Asia/Tokyo"
+dml "$(gen_query updateSettings NULL NULL NULL NULL NULL NULL NULL NULL "$o5")"
+expect_eq "UpdateSettings with both NULL leaves the hour and zone unchanged" "$(hz_row)" "21|Asia/Tokyo"
+dml "$(gen_query updateSettings NULL NULL NULL NULL NULL NULL 7 "'America/Los_Angeles'" "$o5")"
+expect_eq "UpdateSettings with both set changes both" "$(hz_row)" "7|America/Los_Angeles"
+rejects "the shipped UpdateSettings with an hour of 24" users_send_hour_check "$(gen_query updateSettings NULL NULL NULL NULL NULL NULL 24 NULL "$o5")"
+rejects "the shipped UpdateSettings with an empty zone" users_time_zone_check "$(gen_query updateSettings NULL NULL NULL NULL NULL NULL NULL "''" "$o5")"
+expect_eq "rejected hour and zone UPDATEs changed nothing" "$(hz_row)" "7|America/Los_Angeles"
 rejects "reminder offsets with a value outside the allowed set" reminder_settings_offsets_check "$(gen_query upsertViewerReminder "$o5" "'{2}'" 201 "'s5owner@example.test'")"
 rejects "reminder offsets {8} (not a whole week)" reminder_settings_offsets_check "$(gen_query upsertViewerReminder "$o5" "'{8}'" 201 "'s5owner@example.test'")"
 rejects "reminder offsets {365} (past 52 weeks)" reminder_settings_offsets_check "$(gen_query upsertViewerReminder "$o5" "'{365}'" 201 "'s5owner@example.test'")"
@@ -1092,7 +1154,8 @@ if grep -q users_email_prefix_idx <<< "$sq_plan"; then _pass; else _fail "the pr
 # The container's clock cannot be injected, so every seed date derives from the real Los Angeles date in SQL: a birthday
 # whose occurrence is tomorrow with offset 1 is due today.
 la_today="(now() at time zone 'America/Los_Angeles')::date"
-dbq "INSERT INTO users (email, ntfy_user_id) VALUES ('jobs@example.test', 'nu-jobs')" > /dev/null
+# send_hour 0 keeps the seeded reminder due at any real time of day (the scan waits for the viewer's send hour).
+dbq "INSERT INTO users (email, ntfy_user_id, send_hour) VALUES ('jobs@example.test', 'nu-jobs', 0)" > /dev/null
 j_uid="$(dbq "SELECT id FROM users WHERE email = 'jobs@example.test'")"
 dbq "INSERT INTO birthdays (owner_id, name, month, day) SELECT $j_uid, 'Jobs Person', extract(month FROM d), extract(day FROM d) FROM (SELECT $la_today + 1 AS d) x" > /dev/null
 j_bid="$(dbq "SELECT id FROM birthdays WHERE owner_id = $j_uid")"

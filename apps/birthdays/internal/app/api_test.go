@@ -48,6 +48,7 @@ type bday struct {
 	Kind            kindRef `json:"kind"`
 	OwnerKindName   string  `json:"owner_kind_name"`
 	KindSource      string  `json:"kind_source"`
+	SendHour        *int    `json:"send_hour"`
 }
 
 // kindRef is the kind object on a date response.
@@ -129,6 +130,7 @@ var realWrites = []struct {
 	{"PUT", "/api/birthdays/1/kind"}, {"DELETE", "/api/birthdays/1/kind"},
 	{"POST", "/api/birthdays/1/gifts"}, {"PATCH", "/api/gifts/1"}, {"DELETE", "/api/gifts/1"},
 	{"PUT", "/api/birthdays/1/note"}, {"DELETE", "/api/birthdays/1/note"},
+	{"PUT", "/api/birthdays/1/send-hour"}, {"DELETE", "/api/birthdays/1/send-hour"},
 	{"POST", "/api/notify/ntfy"}, {"POST", "/api/notify/ntfy/reset"}, {"POST", "/api/notify/destinations"},
 	{"POST", "/api/notify/destinations/1/check"}, {"DELETE", "/api/notify/destinations/1"},
 	{"POST", "/api/notify/ntfy/test"}, {"POST", "/api/notify/destinations/1/test"},
@@ -334,6 +336,9 @@ func TestStrangerGets404OnEveryPerIDRoute(t *testing.T) {
 		{"GET", "/api/birthdays/999", ""}, {"GET", "/api/birthdays/abc", ""}, {"PATCH", "/api/gifts/999", `{"shared":true}`},
 		{"PUT", "/api/birthdays/999/note", `{"text":"hi"}`}, {"DELETE", "/api/birthdays/999/note", `{}`},
 		{"PUT", "/api/birthdays/abc/note", `{"text":"hi"}`}, {"DELETE", "/api/birthdays/abc/note", `{}`},
+		{"PUT", id + "/send-hour", `{"send_hour":9}`}, {"DELETE", id + "/send-hour", `{}`},
+		{"PUT", "/api/birthdays/999/send-hour", `{"send_hour":9}`}, {"DELETE", "/api/birthdays/999/send-hour", `{}`},
+		{"PUT", "/api/birthdays/abc/send-hour", `{"send_hour":9}`}, {"DELETE", "/api/birthdays/abc/send-hour", `{}`},
 	} {
 		rec := hn.as(carol, rt.method, rt.path, rt.body)
 		if rec.Code != 404 {
@@ -565,6 +570,69 @@ func TestSettingsPatch(t *testing.T) {
 	rec = hn.as(alice, "GET", "/api/me", "")
 	if !strings.Contains(rec.Body.String(), `"list_view":"calendar"`) {
 		t.Fatalf("me after rejected patches: %s", rec.Body.String())
+	}
+}
+
+func TestSettingsPatchSendHourAndZone(t *testing.T) {
+	hn := newHarness(t)
+	me := func() (int, string) {
+		var got struct {
+			Settings struct {
+				SendHour int    `json:"send_hour"`
+				TimeZone string `json:"time_zone"`
+			}
+		}
+		decode(t, hn.as(alice, "GET", "/api/me", "").Body.String(), &got)
+		return got.Settings.SendHour, got.Settings.TimeZone
+	}
+	if h, z := me(); h != 7 || z != "America/Los_Angeles" {
+		t.Fatalf("defaults = %d %s", h, z)
+	}
+	patch := func(body string) *httptest.ResponseRecorder { return hn.as(alice, "PATCH", "/api/settings", body) }
+	// Only one field: accepted, changes only that field.
+	rec := patch(`{"send_hour":0}`)
+	hn.wantStatus(rec, 200, "")
+	if !strings.Contains(rec.Body.String(), `"send_hour":0`) || !strings.Contains(rec.Body.String(), `"time_zone":"America/Los_Angeles"`) {
+		t.Fatalf("hour-only patch = %s", rec.Body.String())
+	}
+	hn.wantStatus(patch(`{"send_hour":23}`), 200, "")
+	rec = patch(`{"time_zone":" Asia/Tokyo "}`)
+	hn.wantStatus(rec, 200, "")
+	if h, z := me(); h != 23 || z != "Asia/Tokyo" {
+		t.Fatalf("after zone-only patch = %d %s (%s)", h, z, rec.Body.String())
+	}
+	// Other settings alone leave both unchanged, and null counts as absent.
+	hn.wantStatus(patch(`{"default_offsets":[1]}`), 200, "")
+	hn.wantStatus(patch(`{"list_view":"name","send_hour":null,"time_zone":null}`), 200, "")
+	if h, z := me(); h != 23 || z != "Asia/Tokyo" {
+		t.Fatalf("unrelated patches changed hour/zone: %d %s", h, z)
+	}
+	hn.wantStatus(patch(`{"send_hour":null}`), 400, "empty")
+	for body, code := range map[string]string{
+		`{"send_hour":24}`: "invalid_hour", `{"send_hour":-1}`: "invalid_hour", `{"send_hour":"7"}`: "invalid_hour",
+		`{"send_hour":7.5}`: "invalid_hour", `{"send_hour":true}`: "invalid_hour",
+		`{"time_zone":""}`: "invalid_zone", `{"time_zone":"Local"}`: "invalid_zone", `{"time_zone":"Mars/Phobos"}`: "invalid_zone",
+		`{"time_zone":5}`: "invalid_zone", `{"time_zone":"america/los_angeles"}`: "invalid_zone",
+		`{"start_tab":"nope","send_hour":99}`:                "invalid_setting",
+		`{"send_hour":"7","time_zone":5}`:                    "invalid_hour",
+		`{"time_zone":5,"send_hour":"7"}`:                    "invalid_zone",
+		`{"send_hour":"7","time_zone":"Mars/Phobos"}`:        "invalid_hour",
+		`{"send_hour":99,"time_zone":"Mars/Phobos"}`:         "invalid_hour",
+		`{"list_view":"name","send_hour":3,"time_zone":"x"}`: "invalid_zone",
+	} {
+		hn.wantStatus(patch(body), 400, code)
+	}
+	// An oversized body is 413 too_large, also without a Content-Length (the handler's own read cap).
+	huge := `{"time_zone":"` + strings.Repeat("a", 5000) + `"}`
+	hn.wantStatus(patch(huge), 413, "too_large")
+	chunked := hn.do(req{method: "PATCH", path: "/api/settings", json: true, chunked: true, body: huge,
+		header: map[string]string{"X-Test-Email": alice}})
+	hn.wantStatus(chunked, 413, "too_large")
+	if h, z := me(); h != 23 || z != "Asia/Tokyo" {
+		t.Fatalf("rejected patches changed hour/zone: %d %s", h, z)
+	}
+	if body := hn.as(alice, "GET", "/api/me", "").Body.String(); !strings.Contains(body, `"list_view":"name"`) {
+		t.Fatalf("rejected patches changed list_view: %s", body)
 	}
 }
 

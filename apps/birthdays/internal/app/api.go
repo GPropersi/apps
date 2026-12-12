@@ -58,6 +58,8 @@ type settingsJSON struct {
 	Ntfy              bool    `json:"ntfy"`
 	Destinations      int64   `json:"destinations"`
 	StaleDestinations int64   `json:"stale_destinations"`
+	SendHour          int     `json:"send_hour"`
+	TimeZone          string  `json:"time_zone"`
 }
 
 type birthdayJSON struct {
@@ -77,6 +79,17 @@ type birthdayJSON struct {
 	// KindSource says where Kind came from: "owner" (the viewer owns the date), "refiled" (the viewer re-filed it) or
 	// "default" (built-in identity, name-match or Other kinds).
 	KindSource string `json:"kind_source"`
+	// SendHour is the viewer's own send-hour override on this date (null = follows the default).
+	SendHour *int16 `json:"send_hour"`
+}
+
+// sendHourPtr maps the nullable override column to the response pointer.
+func sendHourPtr(v pgtype.Int2) *int16 {
+	if !v.Valid {
+		return nil
+	}
+	h := v.Int16
+	return &h
 }
 
 // dateKindJSON is the kind object on a date response.
@@ -191,7 +204,7 @@ func (s *Server) settingsFor(ctx context.Context, u db.User) (settingsJSON, erro
 	return settingsJSON{
 		AutoRemind: u.AutoRemind, DefaultOffsets: nonNil(u.DefaultOffsets), StartTab: u.StartTab, ListView: u.ListView,
 		CalendarZoom: u.CalendarZoom, ColorScheme: u.ColorScheme, Ntfy: u.NtfyUserID.Valid,
-		Destinations: counts.Total, StaleDestinations: counts.Stale,
+		Destinations: counts.Total, StaleDestinations: counts.Stale, SendHour: int(u.SendHour), TimeZone: u.TimeZone,
 	}, nil
 }
 
@@ -241,15 +254,31 @@ func (s *Server) handlePatchSettings(w http.ResponseWriter, r *http.Request) {
 		ListView       *string `json:"list_view"`
 		CalendarZoom   *string `json:"calendar_zoom"`
 		ColorScheme    *string `json:"color_scheme"`
+		SendHour       *int    `json:"send_hour"`
+		TimeZone       *string `json:"time_zone"`
 	}
-	if ok, handled := decodeBody(w, r, &body); !ok {
-		if !handled {
-			writeError(w, http.StatusBadRequest, "invalid_setting")
+	raw, tooLarge := readBody(r)
+	if tooLarge {
+		writeError(w, http.StatusRequestEntityTooLarge, "too_large")
+		return
+	}
+	// json.Unmarshal keeps going after a type error and returns the first one in document order; its Field picks the code.
+	if err := json.Unmarshal(raw, &body); err != nil {
+		code := "invalid_setting"
+		var te *json.UnmarshalTypeError
+		if errors.As(err, &te) {
+			switch te.Field {
+			case "send_hour":
+				code = "invalid_hour"
+			case "time_zone":
+				code = "invalid_zone"
+			}
 		}
+		writeError(w, http.StatusBadRequest, code)
 		return
 	}
 	if body.AutoRemind == nil && body.DefaultOffsets == nil && body.StartTab == nil && body.ListView == nil &&
-		body.CalendarZoom == nil && body.ColorScheme == nil {
+		body.CalendarZoom == nil && body.ColorScheme == nil && body.SendHour == nil && body.TimeZone == nil {
 		writeError(w, http.StatusBadRequest, "empty")
 		return
 	}
@@ -277,6 +306,21 @@ func (s *Server) handlePatchSettings(w http.ResponseWriter, r *http.Request) {
 		!enum(&p.CalendarZoom, body.CalendarZoom, calendarZooms) || !enum(&p.ColorScheme, body.ColorScheme, colorSchemes) {
 		writeError(w, http.StatusBadRequest, "invalid_setting")
 		return
+	}
+	if body.SendHour != nil {
+		if *body.SendHour < 0 || *body.SendHour > 23 {
+			writeError(w, http.StatusBadRequest, "invalid_hour")
+			return
+		}
+		p.SendHour = int2(body.SendHour)
+	}
+	if body.TimeZone != nil {
+		zone, ok := validZone(*body.TimeZone)
+		if !ok {
+			writeError(w, http.StatusBadRequest, "invalid_zone")
+			return
+		}
+		p.TimeZone = pgtype.Text{String: zone, Valid: true}
 	}
 	if body.AutoRemind != nil {
 		p.AutoRemind = pgtype.Bool{Bool: *body.AutoRemind, Valid: true}
@@ -480,7 +524,8 @@ func (s *Server) handleListBirthdays(w http.ResponseWriter, r *http.Request) {
 				ID: b.KindID, Name: b.KindName, BuiltIn: b.KindBuiltIn, Tint: b.KindTint,
 				GiftIdeas: b.KindGiftIdeas, Notes: b.KindNotes,
 			},
-			OwnerKindName: ownerKindName(b.IsMine, b.OwnerKindName), KindSource: b.KindSource})
+			OwnerKindName: ownerKindName(b.IsMine, b.OwnerKindName), KindSource: b.KindSource,
+			SendHour: sendHourPtr(b.SendHourOverride)})
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"birthdays": out})
 }
@@ -613,7 +658,8 @@ func birthdayFromViewerRow(row db.GetViewerBirthdayRow) birthdayJSON {
 			ID: row.KindID, Name: row.KindName, BuiltIn: row.KindBuiltIn, Tint: row.KindTint,
 			GiftIdeas: row.KindGiftIdeas, Notes: row.KindNotes,
 		},
-		OwnerKindName: ownerKindName(row.IsMine, row.OwnerKindName), KindSource: row.KindSource}
+		OwnerKindName: ownerKindName(row.IsMine, row.OwnerKindName), KindSource: row.KindSource,
+		SendHour: sendHourPtr(row.SendHourOverride)}
 }
 
 // ownerKindName is the owner's stored kind name for a recipient, empty for the owner.
@@ -798,7 +844,10 @@ func deleteRecipientRouting(ctx context.Context, q db.Querier, birthdayID int64,
 	if err := q.DeleteRecipientKindOverride(ctx, db.DeleteRecipientKindOverrideParams{Email: email, BirthdayID: birthdayID}); err != nil {
 		return err
 	}
-	return q.DeleteRecipientDateRoute(ctx, db.DeleteRecipientDateRouteParams{Email: email, BirthdayID: birthdayID})
+	if err := q.DeleteRecipientDateRoute(ctx, db.DeleteRecipientDateRouteParams{Email: email, BirthdayID: birthdayID}); err != nil {
+		return err
+	}
+	return q.DeleteRecipientSendHour(ctx, db.DeleteRecipientSendHourParams{Email: email, BirthdayID: birthdayID})
 }
 
 func (s *Server) handleDeleteBirthday(w http.ResponseWriter, r *http.Request) {
@@ -1214,6 +1263,65 @@ func (s *Server) handleDeleteNote(w http.ResponseWriter, r *http.Request) {
 	switch {
 	case err != nil:
 		s.internal(w, r, "delete note", err)
+	case gone:
+		writeError(w, http.StatusNotFound, "not_found")
+	default:
+		w.WriteHeader(http.StatusNoContent)
+	}
+}
+
+// handlePutBirthdaySendHour sets or replaces the viewer's own send-hour override on a date they can see.
+func (s *Server) handlePutBirthdaySendHour(w http.ResponseWriter, r *http.Request) {
+	v, id, ok := s.dateWriteTarget(w, r)
+	if !ok {
+		return
+	}
+	raw, tooLarge := readBody(r)
+	if tooLarge {
+		writeError(w, http.StatusRequestEntityTooLarge, "too_large")
+		return
+	}
+	var body struct {
+		SendHour *int `json:"send_hour"`
+	}
+	if err := json.Unmarshal(raw, &body); err != nil || body.SendHour == nil || *body.SendHour < 0 || *body.SendHour > 23 {
+		writeError(w, http.StatusBadRequest, "invalid_hour")
+		return
+	}
+	var hour int16
+	lost := false
+	gone, err := s.inDateLock(r.Context(), v, id, func(q db.Querier) error {
+		h, err := q.UpsertViewerSendHour(r.Context(), db.UpsertViewerSendHourParams{UserID: v.user.ID,
+			SendHour: int16(*body.SendHour), BirthdayID: id, ViewerEmail: v.email})
+		if errors.Is(err, pgx.ErrNoRows) {
+			lost = true
+			return nil
+		}
+		hour = h
+		return err
+	})
+	switch {
+	case err != nil:
+		s.internal(w, r, "put send hour", err)
+	case gone || lost:
+		writeError(w, http.StatusNotFound, "not_found")
+	default:
+		writeJSON(w, http.StatusOK, map[string]int16{"send_hour": hour})
+	}
+}
+
+// handleDeleteBirthdaySendHour clears the viewer's own override; with none stored it is a 204 no-op.
+func (s *Server) handleDeleteBirthdaySendHour(w http.ResponseWriter, r *http.Request) {
+	v, id, ok := s.dateWriteTarget(w, r)
+	if !ok {
+		return
+	}
+	gone, err := s.inDateLock(r.Context(), v, id, func(q db.Querier) error {
+		return q.DeleteViewerSendHour(r.Context(), db.DeleteViewerSendHourParams{UserID: v.user.ID, BirthdayID: id})
+	})
+	switch {
+	case err != nil:
+		s.internal(w, r, "delete send hour", err)
 	case gone:
 		writeError(w, http.StatusNotFound, "not_found")
 	default:
