@@ -165,10 +165,10 @@ or the Cloudflare account). `<alias>` is the host alias, and every value below i
    read -rs "CF_TOKEN?Token: "
    printf 'Authorization: Bearer %s\n' "$CF_TOKEN" | curl -sS -X POST -H @- -H "Content-Type: application/json" \
      "https://api.cloudflare.com/client/v4/accounts/<account id>/access/groups" \
-     --data '{"name":"platform-access","include":[{"email":{"email":"user@example.test"}}]}'
+     --data '{"name":"platform-access","include":[{"email":{"email":"<address>"}}]}'
    ```
 
-   The response's `result.id` is the group id that `group.env` needs below. Never paste the token anywhere else.
+   The `id` field of the response's `result` object is the group id that `group.env` needs below. Never paste the token anywhere else.
 4. Create the token directory and its two files. The directory is `root:platform-access` `0750`; `token` and
    `group.env` are `0640`. Pre-create each file empty, then fill it with `tee`, so the token is never world-readable
    and stays out of argv and shell history. First-time setup only: `install ... /dev/null` empties an existing file,
