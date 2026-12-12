@@ -283,7 +283,7 @@ func (j *Jobs) SendReminder(ctx context.Context, req platform.JobRequest) error 
 	// recorded; a later scan re-enqueues it.
 	remindOn := occ.AddDays(-int(p.OffsetDays))
 	if today.Before(remindOn) || (remindOn == today && hour < int(rc.SendHour)) {
-		logf("not_yet","zone", loc.String(), "local_today", today.String(), "local_hour", hour, "send_hour", int(rc.SendHour))
+		logf("not_yet", "zone", loc.String(), "local_today", today.String(), "local_hour", hour, "send_hour", int(rc.SendHour))
 		return nil
 	}
 	if occ.Before(today) {
