@@ -48,6 +48,7 @@ type bday struct {
 	Kind            kindRef `json:"kind"`
 	OwnerKindName   string  `json:"owner_kind_name"`
 	KindSource      string  `json:"kind_source"`
+	SendHour        *int    `json:"send_hour"`
 }
 
 // kindRef is the kind object on a date response.
@@ -129,6 +130,7 @@ var realWrites = []struct {
 	{"PUT", "/api/birthdays/1/kind"}, {"DELETE", "/api/birthdays/1/kind"},
 	{"POST", "/api/birthdays/1/gifts"}, {"PATCH", "/api/gifts/1"}, {"DELETE", "/api/gifts/1"},
 	{"PUT", "/api/birthdays/1/note"}, {"DELETE", "/api/birthdays/1/note"},
+	{"PUT", "/api/birthdays/1/send-hour"}, {"DELETE", "/api/birthdays/1/send-hour"},
 	{"POST", "/api/notify/ntfy"}, {"POST", "/api/notify/ntfy/reset"}, {"POST", "/api/notify/destinations"},
 	{"POST", "/api/notify/destinations/1/check"}, {"DELETE", "/api/notify/destinations/1"},
 	{"POST", "/api/notify/ntfy/test"}, {"POST", "/api/notify/destinations/1/test"},
@@ -334,6 +336,9 @@ func TestStrangerGets404OnEveryPerIDRoute(t *testing.T) {
 		{"GET", "/api/birthdays/999", ""}, {"GET", "/api/birthdays/abc", ""}, {"PATCH", "/api/gifts/999", `{"shared":true}`},
 		{"PUT", "/api/birthdays/999/note", `{"text":"hi"}`}, {"DELETE", "/api/birthdays/999/note", `{}`},
 		{"PUT", "/api/birthdays/abc/note", `{"text":"hi"}`}, {"DELETE", "/api/birthdays/abc/note", `{}`},
+		{"PUT", id + "/send-hour", `{"send_hour":9}`}, {"DELETE", id + "/send-hour", `{}`},
+		{"PUT", "/api/birthdays/999/send-hour", `{"send_hour":9}`}, {"DELETE", "/api/birthdays/999/send-hour", `{}`},
+		{"PUT", "/api/birthdays/abc/send-hour", `{"send_hour":9}`}, {"DELETE", "/api/birthdays/abc/send-hour", `{}`},
 	} {
 		rec := hn.as(carol, rt.method, rt.path, rt.body)
 		if rec.Code != 404 {
