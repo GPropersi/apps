@@ -595,9 +595,10 @@ func TestSendSkips(t *testing.T) {
 		{"viewer lost access", "no_access", func(f *sendFx) { f.store.birthdays[0].OwnerID = 2 }},
 		{"offset no longer set", "offset_off", func(f *sendFx) { f.store.reminders[0].Offsets = []int16{7} }},
 		{"reminders turned off", "offset_off", func(f *sendFx) { f.store.reminders = nil }},
-		{"occurrence already past", "past", func(f *sendFx) { f.j.Now = laClock(f.t, 2026, 11, 22, 8) }},
+		{"occurrence already past", "past_after_midnight", func(f *sendFx) { f.j.Now = laClock(f.t, 2026, 11, 22, 8) }},
+		{"occurrence two days past", "past", func(f *sendFx) { f.j.Now = laClock(f.t, 2026, 11, 23, 8) }},
 		{"birthday date edited after the scan", "date_changed", func(f *sendFx) { f.store.birthdays[0].Day = 22 }},
-		{"passed one-off", "past", func(f *sendFx) {
+		{"passed one-off", "past_after_midnight", func(f *sendFx) {
 			f.store.birthdays[0].Year, f.store.birthdays[0].OneOff = pgtype.Int2{Int16: 2026, Valid: true}, true
 			f.j.Now = laClock(f.t, 2026, 11, 22, 8)
 		}},
@@ -614,7 +615,7 @@ func TestSendSkips(t *testing.T) {
 			f.store.birthdays[0].Month, f.store.birthdays[0].Day = 3, 1
 		}},
 		{"Feb 29 edited to Feb 27 after the scan", "date_changed", func(f *sendFx) {
-			f.j.Now = laClock(f.t, 2027, 2, 26, 8)
+			f.j.Now = laClock(f.t, 2027, 2, 27, 8) // remindOn (Feb 27) has arrived, so the not-yet gate passes
 			f.p.Occurrence = "2027-02-28"
 			f.store.birthdays[0].Month, f.store.birthdays[0].Day = 2, 27
 		}},

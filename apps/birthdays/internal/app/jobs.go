@@ -66,9 +66,6 @@ func (j *Jobs) now() time.Time {
 	return time.Now()
 }
 
-// today is the Pacific schedule date; SendReminder uses it until Step 5 makes it per-viewer.
-func (j *Jobs) today() (Date, error) { return scheduleToday(j.now()) }
-
 func (j *Jobs) log() *slog.Logger {
 	if j.Logger != nil {
 		return j.Logger
@@ -245,10 +242,7 @@ func (j *Jobs) SendReminder(ctx context.Context, req platform.JobRequest) error 
 	if j.Notifs == nil {
 		return platform.ErrNotifsUnconfigured
 	}
-	today, err := j.today()
-	if err != nil {
-		return err
-	}
+	now := j.now()
 	key := reminderKey(p.BirthdayID, p.UserID, p.Occurrence, p.OffsetDays)
 	logf := func(outcome string, attrs ...any) {
 		log.Info("send-reminder", append([]any{"key", key, "outcome", outcome, "duration_ms", time.Since(started).Milliseconds()}, attrs...)...)
@@ -271,13 +265,34 @@ func (j *Jobs) SendReminder(ctx context.Context, req platform.JobRequest) error 
 		return nil
 	}
 
+	// Zone and effective hour come from the database now, never from the payload.
+	zones := newZoneCache(log)
+	loc, err := zones.get(p.UserID, rc.TimeZone)
+	if err != nil {
+		return err
+	}
+	today, hour := viewerClock(now, loc)
+
 	switch {
 	case !rc.HasAccess:
 		return j.record(ctx, req, p, occ, "skipped", "no_access", logf)
 	case !slices.Contains(rc.Offsets, p.OffsetDays):
 		return j.record(ctx, req, p, occ, "skipped", "offset_off", logf)
-	case occ.Before(today):
-		return j.record(ctx, req, p, occ, "skipped", "past", logf)
+	}
+	// Not-yet gate: the viewer's local date or hour has not arrived (an hour or zone change after enqueue). Nothing is
+	// recorded; a later scan re-enqueues it.
+	remindOn := occ.AddDays(-int(p.OffsetDays))
+	if today.Before(remindOn) || (remindOn == today && hour < int(rc.SendHour)) {
+		logf("not_yet", "reason", "not_yet", "zone", loc.String(), "local_today", today.String(), "local_hour", hour, "send_hour", int(rc.SendHour))
+		return nil
+	}
+	if occ.Before(today) {
+		reason := "past"
+		if occ == today.AddDays(-1) {
+			reason = "past_after_midnight"
+			log.Warn("send-reminder: skipped after local midnight", "key", key, "zone", loc.String(), "local_today", today.String())
+		}
+		return j.record(ctx, req, p, occ, "skipped", reason, logf)
 	}
 	if want, _ := NextOccurrence(rc.Month, rc.Day, yearPtr(rc.Year), rc.Yearly, occ); want != occ {
 		return j.record(ctx, req, p, occ, "skipped", "date_changed", logf)
