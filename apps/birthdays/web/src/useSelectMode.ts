@@ -20,6 +20,8 @@ type Params = {
   headingRef: RefObject<HTMLHeadingElement | null>;
   onBulkKind: (ids: number[], kindId: number) => Promise<ApiResult<undefined>>;
   onNotice: (message: string) => void;
+  // Only tests pass this, to hit the cap without rendering MAX_SELECT + 1 rows; the app always uses MAX_SELECT.
+  maxSelect?: number;
 };
 
 // Select mode. The message trio is written only through setSelectMsg; the nonce remounts the status span so an identical
@@ -35,6 +37,7 @@ export function useSelectMode({
   headingRef,
   onBulkKind,
   onNotice,
+  maxSelect = MAX_SELECT,
 }: Params) {
   const toggleRef = useRef<HTMLButtonElement>(null);
   const barRef = useRef<HTMLDivElement>(null);
@@ -123,9 +126,9 @@ export function useSelectMode({
     if (shown.length === 0) {
       return;
     }
-    if (shown.length > MAX_SELECT) {
-      setSelected(new Set(shown.slice(0, MAX_SELECT)));
-      setSelectMsg(`Selected ${MAX_SELECT} of ${shown.length}; select the rest in a second pass.`, "");
+    if (shown.length > maxSelect) {
+      setSelected(new Set(shown.slice(0, maxSelect)));
+      setSelectMsg(`Selected ${maxSelect} of ${shown.length}; select the rest in a second pass.`, "");
       return;
     }
     setSelected(new Set(shown));

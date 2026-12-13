@@ -1,9 +1,23 @@
 import { render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import type { ApiResult, Birthday, KindsInfo, ListView } from "./api";
 import { BirthdaysTab } from "./BirthdaysTab";
 import { useCalendar } from "./useCalendar";
+import type * as SelectMode from "./useSelectMode";
+
+// Lets one test lower the select cap so the capped path renders three rows, not 501. Undefined keeps the real MAX_SELECT.
+const cap = vi.hoisted(() => ({ value: undefined as number | undefined }));
+vi.mock("./useSelectMode", async (importOriginal) => {
+  const real = await importOriginal<typeof SelectMode>();
+  return {
+    ...real,
+    useSelectMode: (p: Parameters<typeof real.useSelectMode>[0]) => real.useSelectMode({ ...p, maxSelect: cap.value }),
+  };
+});
+afterEach(() => {
+  cap.value = undefined;
+});
 
 const TODAY = "2026-11-16";
 const KINDS: KindsInfo = { kinds: [], status: "ok", refetch: () => Promise.resolve() };
@@ -98,6 +112,21 @@ function setup(props: Props) {
 const status = () => screen.getByTestId("select-status");
 const box = (name: string) => screen.getByRole("checkbox", { name });
 const hasBar = () => screen.queryByRole("region", { name: "Change kind for selected dates" }) !== null;
+
+describe("select all cap, rendered", () => {
+  it("Select all shown keeps the first rows in display order, shows the count and the second-pass message, and stays offered", async () => {
+    cap.value = 2;
+    const { user } = setup({ list: [CAL, ADA, BOB], view: "name", filter: new Set() });
+    await user.click(screen.getByRole("button", { name: "Select" }));
+    await user.click(screen.getByRole("button", { name: "Select all shown" }));
+    expect(box("Ada Lovelace")).toBeChecked();
+    expect(box("Bob Stone")).toBeChecked();
+    expect(box("Cal Reed")).not.toBeChecked();
+    expect(screen.getByText("2 selected")).toBeInTheDocument();
+    expect(status().textContent).toBe("Selected 2 of 3; select the rest in a second pass.");
+    expect(screen.getByRole("button", { name: "Select all shown" })).toBeInTheDocument();
+  });
+});
 
 describe("select mode driven by props", () => {
   it("a list refetch that drops selected ids drops exactly those ids, silently", async () => {
