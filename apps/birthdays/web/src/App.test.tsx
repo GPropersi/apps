@@ -2509,8 +2509,8 @@ describe("kind badge, filter and Past", () => {
     const countText = () => (bar().querySelector(".count") as HTMLElement).textContent;
     const hasHero = () => document.querySelector(".hero") !== null;
 
-    async function enter(list: Birthday[], view: Settings["list_view"] = "upcoming") {
-      const m = mountList(list, {}, view);
+    async function enter(list: Birthday[]) {
+      const m = mountList(list);
       await m.user.click(await screen.findByRole("button", { name: "Select" }));
       return m;
     }
@@ -2644,8 +2644,8 @@ describe("kind badge, filter and Past", () => {
       const selLines = () => bar().querySelectorAll(":scope > .selline").length;
       const isDisabled = (el: HTMLElement) => el.getAttribute("aria-disabled") === "true";
 
-      async function bulk(list: Birthday[], over: Routes = {}, view: Settings["list_view"] = "upcoming") {
-        const m = mountList(list, over, view);
+      async function bulk(list: Birthday[], over: Routes = {}) {
+        const m = mountList(list, over);
         await m.user.click(await screen.findByRole("button", { name: "Select" }));
         await waitFor(() => expect(kindSel()).toBeEnabled());
         await m.user.selectOptions(kindSel(), "Anniversary");
