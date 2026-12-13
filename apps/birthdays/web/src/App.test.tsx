@@ -2509,8 +2509,8 @@ describe("kind badge, filter and Past", () => {
     const countText = () => (bar().querySelector(".count") as HTMLElement).textContent;
     const hasHero = () => document.querySelector(".hero") !== null;
 
-    async function enter(list: Birthday[], view: Settings["list_view"] = "upcoming") {
-      const m = mountList(list, {}, view);
+    async function enter(list: Birthday[]) {
+      const m = mountList(list);
       await m.user.click(await screen.findByRole("button", { name: "Select" }));
       return m;
     }
@@ -2634,19 +2634,6 @@ describe("kind badge, filter and Past", () => {
       expect(shownIds("calendar", upcoming, past, true).length).toBe(0);
     });
 
-    it("caps Select all shown at 500 ids and says so", async () => {
-      // Ids run opposite to the A-Z order and days cycle, so only the display order decides the first 500.
-      const big = Array.from({ length: 501 }, (_, i) => bd(2000 - i, `Date ${String(i).padStart(3, "0")}`, 11, 17 + (i % 10)));
-      const { user } = await enter(big, "name");
-      await user.click(screen.getByRole("button", { name: "Select all shown" }));
-      expect(countText()).toBe("500 selected");
-      expect(box("Date 000")).toBeChecked();
-      expect(box("Date 499")).toBeChecked();
-      expect(box("Date 500")).not.toBeChecked();
-      expect(status().textContent).toBe("Selected 500 of 501; select the rest in a second pass.");
-      expect(screen.getByRole("button", { name: "Select all shown" })).toBeInTheDocument();
-    });
-
     describe("bulk change kind", () => {
       const POST = "POST /api/birthdays/kind";
       const ok204 = () => new Response(null, { status: 204 });
@@ -2657,8 +2644,8 @@ describe("kind badge, filter and Past", () => {
       const selLines = () => bar().querySelectorAll(":scope > .selline").length;
       const isDisabled = (el: HTMLElement) => el.getAttribute("aria-disabled") === "true";
 
-      async function bulk(list: Birthday[], over: Routes = {}, view: Settings["list_view"] = "upcoming") {
-        const m = mountList(list, over, view);
+      async function bulk(list: Birthday[], over: Routes = {}) {
+        const m = mountList(list, over);
         await m.user.click(await screen.findByRole("button", { name: "Select" }));
         await waitFor(() => expect(kindSel()).toBeEnabled());
         await m.user.selectOptions(kindSel(), "Anniversary");
@@ -2731,18 +2718,8 @@ describe("kind badge, filter and Past", () => {
         await waitFor(() => expect(kindSel()).toBeEnabled());
       });
 
-      // Rendering and clicking through 501 rows is CPU-bound: about 2 s alone on 1 CPU, over the 5 s default at 0.4 CPU,
-      // which is what the CI runner gives it beside 22 other test files. The explicit timeout is the legitimate worst case.
-      it("sends exactly 500 ids for 501 shown dates", async () => {
-        const big = Array.from({ length: 501 }, (_, i) => bd(2000 - i, `Date ${String(i).padStart(3, "0")}`, 11, 17 + (i % 10)));
-        const { user } = await bulk(big, { [POST]: ok204 }, "name");
-        await selectAll(user);
-        await user.click(changeBtn());
-        await waitFor(() => expect(count(POST)).toBe(1), { timeout: 10_000 });
-        const ids = (bodyOf(POST) as { ids: number[] }).ids;
-        expect(ids.length).toBe(500);
-        expect(ids[0]).toBe(2000);
-      }, 30_000);
+      // The 500-id cap (501 dates in, 500 ids out) is tested on the hook in useSelectMode.test.ts: rendering 501 rows here
+      // timed out on the CI runner.
 
       it("blocks a second click while in flight, shows Changing N dates, keeps a ticked row, then applies the 204", async () => {
         const d = deferred();
