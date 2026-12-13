@@ -71,7 +71,7 @@ if [ -n "${line_of['install -d -m 0750']:-}" ] && [ -n "${line_of['seed it']:-}"
   [ "${line_of['install -d -m 0750']}" -gt "${line_of['seed it']}" ]; then _pass; else _fail "install -d must come after the seed step"; fi
 
 # (c) the Google sign-in section (outcome A: the Access group is the only gate)
-google_section="$T_TMP/google.md"
+google_section="$T_TMP/google${section_name}.md"
 extract_section "Google sign-in" > "$google_section"
 if [ -s "$google_section" ]; then _pass; else _fail "section extract is empty" "no heading: Google sign-in"; fi
 for p in "Testing" "openid" "One-time PIN" "The Access group is the only gate"; do
