@@ -255,6 +255,25 @@ be overwritten, so avoid dashboard edits to the group. On `stale` or `busy` just
 hand: before step 10, repoint the policy back to the kept inline list; after step 10, re-add the emails to an inline
 Emails rule by hand (keep a copy of `ls` output). The token and `group.env` files can stay in place.
 
+## Google sign-in
+
+Google is an Access login method beside One-time PIN. Setup, by name only (no ids or team names belong here):
+
+- A Google Cloud project holds an External OAuth client. The app stays in Testing mode and requests only the
+  `openid`, email and profile scopes; never add another scope.
+- Wire the client into Cloudflare Zero Trust as a Google login method, beside the existing one. One-time PIN stays as the
+  fallback login.
+- Redirect-URI gotcha: register the team name Cloudflare actually sends, read from the `redirect_uri_mismatch` details
+  Google shows, not the one you expect.
+- Policy gotcha (2026-11-24): the reusable policy must not carry a `Login Method: One-time PIN` Require rule, or Google
+  logins get "That account does not have access".
+
+The Access group is the only gate. Google test users are not required: an app in Testing that requests only the basic
+identity scopes is exempt from the test-user list (verified live on 2026-12-13 with an account in the Access group and
+not on the list, which signed in with no warning). Adding any Google scope brings back the test-user list, its cap of
+100 users and the 7-day consent expiry. A person who signs in with Google but is not in the Access group is denied by
+Access ("That account does not have access").
+
 ## Routing and label contract
 
 - **Routing comes only from files.** Traefik reads `dynamic.yml` plus one `app-<app>.yml` per app from
