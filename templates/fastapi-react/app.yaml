@@ -1,0 +1,13 @@
+schema_version: 1
+name: tmplfastapireact
+owner: gpropersi
+purpose: Starter app for the fastapi-react template; make app-new replaces this text.
+template: fastapi-react
+memory_cap: 128m
+port: 8080
+health_path: /healthz
+notifs_id: a0b0c0d0e0
+display_name: tmplfastapireact
+jobs:
+  - name: add-note
+    timeout: 30s

@@ -7,17 +7,22 @@ node build. Pick `go-react` when the page needs rich client state; pick `go-htmx
 same starter page (notes, a background task, phone notifications) and share the data layer, jobs, Access check and notifs
 helpers byte for byte.
 
+`fastapi-react/` and `flask/` are the Python counterparts: a FastAPI server with the same Vite + React page, and a Flask
+server with server-rendered pages (Jinja and htmx, no node build). Both run under a pinned CPython from a committed
+`uv.lock`, ship the same starter page, and share the `appplatform/` helper package byte for byte. Each has its own README.
+
 ## Scaffolding an app
 
 ```
-make app-new NAME=<name> PURPOSE="<one line>" [TEMPLATE=go-react|go-htmx] [OWNER=gpropersi]
+make app-new NAME=<name> PURPOSE="<one line>" [TEMPLATE=go-react|go-htmx|fastapi-react|flask] [OWNER=gpropersi]
 ```
 
 `platform/scaffold/app-new.sh` is offline (no network, ssh or `platform new-db` call; CI's first deploy creates the
 database). It validates the name with the registry validator (name rule, `reserved-names.txt`, Postgres identifier rule),
 refuses an existing `apps/<name>/` or a name already declared by another `app.yaml`, copies the template into a temp
-directory under `apps/`, replaces the template's placeholder app name (`tmplgoreact` or `tmplgohtmx`), writes `owner` and `purpose` into `app.yaml`,
-and runs `validate-app-yaml.sh`, `check-apps.sh` and `check-template-copies.sh` against a throwaway scratch git work tree
+directory under `apps/`, replaces the template's placeholder app name (`tmplgoreact`, `tmplgohtmx`, `tmplfastapireact` or
+`tmplflask`), writes `owner` and `purpose` into `app.yaml`, and runs `validate-app-yaml.sh`, `check-apps.sh`,
+`check-template-copies.sh` and `check-python.sh` against a throwaway scratch git work tree
 (those lints read tracked files only). Only if all pass does it rename the directory into `apps/<name>/`; any failure
 leaves `apps/` exactly as it was. `git add` the new directory before `make lint`, which reads tracked files.
 
@@ -25,6 +30,12 @@ The go-react placeholder is `tmplgoreact` (go-htmx: `tmplgohtmx`, never in a `.t
 `web/src/appName.ts` and the Go import paths. In Go files the package identifier becomes `app_<name>` (hyphens as
 underscores), so a name such as `go` or `map` never collides with a Go keyword. The string must not appear anywhere else
 in a template: `app-new` refuses a scaffold that still carries it, and `internal/platform/` must never name it.
+
+Python templates: `pyproject.toml` and the root package of `uv.lock` take the PEP 503 normalised name (lowercase, runs of
+`-`, `_`, `.` as one `-`), which is what `uv lock --check` compares, so the name `py--demo` is `py-demo` there and
+`py--demo` everywhere else. The scaffold never copies a `.venv` or `__pycache__`. `make app-rename` reads the template
+from the old `app.yaml` and rewrites the same two names (and the fastapi-react web names); a template it does not know is
+refused before anything is staged.
 
 ## Files a new app rewrites
 
@@ -113,8 +124,16 @@ go-react and go-htmx app (and `templates/go-htmx`) run `rm -r <dir>/internal/pla
 templates/go-react/internal/platform <dir>/internal/platform`. `check-go.sh` also requires each template and app
 Dockerfile's `golang` builder (tag and digest) to equal `platform/jobs/Dockerfile`'s.
 
-The go-react and go-htmx templates support `access` absent or `family` only (they validate one shared Access audience);
-`check-apps.sh` refuses `access: public` and `access: restricted` for a `template: go-react` or `template: go-htmx` app.
+The Python helper package is `templates/fastapi-react/appplatform/`, the single source: it is copied byte for byte into
+`templates/flask/appplatform/` and into every fastapi-react and flask app (the Go rule above, with fastapi-react in
+go-react's place; `check-template-copies.sh` enforces it). To change a helper, edit the fastapi-react template and copy
+the directory into the others. `check-python.sh` (run by `make lint`) requires every dependency to be pinned
+`name==version`, `requires-python` to be `==X.Y.Z`, a committed `uv.lock`, and digest-pinned `uv` and `py-base` stage
+aliases that equal fastapi-react's. `make app-lock TEMPLATE=<name>` (or `APP=<name>`, exactly one; needs docker and
+network) regenerates `uv.lock` with the pinned uv image against the pinned interpreter.
+
+The go-react, go-htmx, fastapi-react and flask templates support `access` absent or `family` only (they validate one
+shared Access audience); `check-apps.sh` refuses `access: public` and `access: restricted` for an app of any of them.
 
 `make app-sqlc APP=<name>` (or `TEMPLATE=<name>`) regenerates an app's or template's sqlc Go code with the pinned
 generator image.

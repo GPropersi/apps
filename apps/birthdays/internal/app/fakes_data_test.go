@@ -131,7 +131,8 @@ func (s *fakeStore) viewerRow(b fBirthday, viewerID int64) db.GetViewerBirthdayR
 		IsMine: b.OwnerID == viewerID, OwnerEmail: owner.Email, ReminderOffsets: s.offsetsOf(b.ID, viewerID),
 		KindID: ek.ID, KindName: ek.Name, KindBuiltIn: ek.UserID == 0, KindTint: ek.Tint,
 		KindGiftIdeas: gift, KindNotes: notes,
-		OwnerKindName: s.kindByID(kindOf(b)).Name, KindSource: s.kindSource(b, viewerID)}
+		OwnerKindName: s.kindByID(kindOf(b)).Name, KindSource: s.kindSource(b, viewerID),
+		SendHourOverride: s.sendHourOf(viewerID, b.ID)}
 }
 
 func (s *fakeStore) UpdateSettings(_ context.Context, a db.UpdateSettingsParams) (db.User, error) {
@@ -160,6 +161,12 @@ func (s *fakeStore) UpdateSettings(_ context.Context, a db.UpdateSettingsParams)
 		}
 		if a.ColorScheme.Valid {
 			u.ColorScheme = a.ColorScheme.String
+		}
+		if a.SendHour.Valid {
+			u.SendHour = a.SendHour.Int16
+		}
+		if a.TimeZone.Valid {
+			u.TimeZone = a.TimeZone.String
 		}
 		s.users[email] = u
 		if s.failAfterUpdSettings != nil { // the update is applied, then the transaction step fails
@@ -368,6 +375,7 @@ func (s *fakeStore) DeleteOwnedBirthday(_ context.Context, a db.DeleteOwnedBirth
 	s.notes = slices.DeleteFunc(s.notes, func(x fNote) bool { return x.BirthdayID == b.ID })
 	s.overrides = slices.DeleteFunc(s.overrides, func(x fOverride) bool { return x.BirthdayID == b.ID })
 	s.dateRoutes = slices.DeleteFunc(s.dateRoutes, func(x fDateRoute) bool { return x.BirthdayID == b.ID })
+	s.sendHours = slices.DeleteFunc(s.sendHours, func(x fSendHour) bool { return x.BirthdayID == b.ID })
 	return 1, nil
 }
 
@@ -419,7 +427,7 @@ func (s *fakeStore) seedUsers(emails ...string) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	for _, e := range emails {
-		s.users[e] = db.User{ID: int64(len(s.users) + 1), Email: e}
+		s.users[e] = testUser(int64(len(s.users)+1), e)
 	}
 }
 

@@ -8,9 +8,6 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/jackc/pgx/v5/pgtype"
-
-	"github.com/gpropersi/apps/apps/birthdays/internal/app/db"
 	"github.com/gpropersi/apps/apps/birthdays/internal/platform"
 )
 
@@ -25,7 +22,7 @@ func withPat(t *testing.T) *scanFx {
 	t.Helper()
 	f := newScanFx(t, 2026, 11, 20, 7)
 	f.add(11, 21, 1)
-	f.store.users["pat@example.test"] = db.User{ID: patID, Email: "pat@example.test"}
+	f.store.users["pat@example.test"] = testUser(patID, "pat@example.test")
 	f.store.shares = append(f.store.shares, fShare{BirthdayID: 1, Email: "pat@example.test"})
 	f.store.reminders = append(f.store.reminders, fReminder{BirthdayID: 1, UserID: patID, Offsets: []int16{1}})
 	return f
@@ -80,13 +77,13 @@ func TestScanPreFilterDropsAnUnroutableViewer(t *testing.T) {
 			f.store.dests = append(f.store.dests, fDest{ID: 100, UserID: patID, NotifsID: 601, Stale: true})
 		}, "1:1"},
 		{"an empty-string ntfy id is not an id", func(f *scanFx) {
-			f.store.users["pat@example.test"] = db.User{ID: patID, Email: "pat@example.test", NtfyUserID: pgtype.Text{Valid: true}}
+			f.store.users["pat@example.test"] = testUserNtfy(patID, "pat@example.test", "")
 		}, "1:1"},
 		{"a destination keeps the viewer", func(f *scanFx) {
 			f.store.dests = append(f.store.dests, fDest{ID: 100, UserID: patID, NotifsID: 601})
 		}, "1:1,1:2"},
 		{"an ntfy id keeps the viewer", func(f *scanFx) {
-			f.store.users["pat@example.test"] = db.User{ID: patID, Email: "pat@example.test", NtfyUserID: pgtype.Text{String: "nu2", Valid: true}}
+			f.store.users["pat@example.test"] = testUserNtfy(patID, "pat@example.test", "nu2")
 		}, "1:1,1:2"},
 		{"a date rule for this birthday keeps the viewer", func(f *scanFx) {
 			f.store.dateRoutes = append(f.store.dateRoutes, fDateRoute{UserID: patID, BirthdayID: 1, Ntfy: "off"})
@@ -143,7 +140,7 @@ func TestScanPreFilterDropsAnUnroutableViewer(t *testing.T) {
 
 func TestScanPreFilterOneViewersRuleDoesNotKeepAnother(t *testing.T) {
 	f := withPat(t)
-	f.store.users["lee@example.test"] = db.User{ID: 3, Email: "lee@example.test"}
+	f.store.users["lee@example.test"] = testUser(3, "lee@example.test")
 	f.store.shares = append(f.store.shares, fShare{BirthdayID: 1, Email: "lee@example.test"})
 	f.store.reminders = append(f.store.reminders, fReminder{BirthdayID: 1, UserID: 3, Offsets: []int16{1}})
 	f.store.dateRoutes = append(f.store.dateRoutes, fDateRoute{UserID: patID, BirthdayID: 1, Ntfy: "off"})
@@ -173,7 +170,7 @@ func TestScanCatchUpSendsOnceADestinationExists(t *testing.T) {
 func TestScanCatchUpSendsOnceAnNtfyIdExists(t *testing.T) {
 	f := withPat(t)
 	f.scan(t)
-	f.store.users["pat@example.test"] = db.User{ID: patID, Email: "pat@example.test", NtfyUserID: pgtype.Text{String: "nu2", Valid: true}}
+	f.store.users["pat@example.test"] = testUserNtfy(patID, "pat@example.test", "nu2")
 	f.scan(t)
 	if got := f.queued(t); got != "1:1,1:2" {
 		t.Fatalf("queued = %q after an ntfy id", got)

@@ -1,0 +1,13 @@
+schema_version: 1
+name: tmplflask
+owner: gpropersi
+purpose: Starter app for the flask template; make app-new replaces this text.
+template: flask
+memory_cap: 128m
+port: 8080
+health_path: /healthz
+notifs_id: a0b0c0d0e0
+display_name: tmplflask
+jobs:
+  - name: add-note
+    timeout: 30s

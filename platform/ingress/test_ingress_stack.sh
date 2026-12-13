@@ -94,6 +94,7 @@ host_registry2="ghcr.io" # the registry of the supervisor image
 host_label="platform.app"
 host_fake="example.test"
 host_access="cloudflareaccess.com" # Cloudflare's own public team-domain suffix, named in access.env.example and the README
+host_cfapi="api.cloudflare.com" # Cloudflare's own public API host, named in the README's access group checklist
 host_files=" env.example access.env.example lib.sh yaml-subset.sh test_ingress_stack.sh test_traefik_dynamic.sh test_lib.sh README.md "
 # File names that platform/host/README.md mentions.
 host_files="$host_files platform.sh login-shell.sh install-deploy-user.sh claude-access.sh claude-helper.sh install-claude-access.sh install-ingress.sh "
@@ -122,6 +123,7 @@ hostname_ok() {
   [ "$t" = "$host_label" ] && return 0
   [ "$t" = "$host_fake" ] && return 0
   [ "$t" = "$host_access" ] && return 0
+  [ "$t" = "$host_cfapi" ] && return 0
   [[ "$t" == *".$host_fake" ]] && return 0
   [[ "$host_files" == *" $t "* ]] && return 0
   [[ "$host_exts" == *" $last "* ]] && return 0

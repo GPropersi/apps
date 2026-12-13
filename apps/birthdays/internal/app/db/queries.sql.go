@@ -352,6 +352,23 @@ func (q *Queries) DeleteRecipientKindOverride(ctx context.Context, arg DeleteRec
 	return err
 }
 
+const deleteRecipientSendHour = `-- name: DeleteRecipientSendHour :exec
+DELETE FROM date_send_hours dh
+USING users u
+WHERE dh.user_id = u.id AND u.email = $1 AND dh.birthday_id = $2
+`
+
+type DeleteRecipientSendHourParams struct {
+	Email      string
+	BirthdayID int64
+}
+
+// The per-date send-hour override of the recipient with this email on one date.
+func (q *Queries) DeleteRecipientSendHour(ctx context.Context, arg DeleteRecipientSendHourParams) error {
+	_, err := q.db.Exec(ctx, deleteRecipientSendHour, arg.Email, arg.BirthdayID)
+	return err
+}
+
 const deleteSharedPersonGifts = `-- name: DeleteSharedPersonGifts :exec
 DELETE FROM gift_ideas g
 USING birthdays b, users u
@@ -426,6 +443,20 @@ func (q *Queries) DeleteViewerReminder(ctx context.Context, arg DeleteViewerRemi
 		return 0, err
 	}
 	return result.RowsAffected(), nil
+}
+
+const deleteViewerSendHour = `-- name: DeleteViewerSendHour :exec
+DELETE FROM date_send_hours WHERE user_id = $1 AND birthday_id = $2
+`
+
+type DeleteViewerSendHourParams struct {
+	UserID     int64
+	BirthdayID int64
+}
+
+func (q *Queries) DeleteViewerSendHour(ctx context.Context, arg DeleteViewerSendHourParams) error {
+	_, err := q.db.Exec(ctx, deleteViewerSendHour, arg.UserID, arg.BirthdayID)
+	return err
 }
 
 const getDestinationCounts = `-- name: GetDestinationCounts :one
@@ -552,7 +583,8 @@ func (q *Queries) GetOwnGiftBirthday(ctx context.Context, arg GetOwnGiftBirthday
 const getReminderContext = `-- name: GetReminderContext :one
 SELECT b.name, b.month, b.day, b.year, b.yearly, ek.id AS kind_id, ek.name AS kind_name, u.email, u.ntfy_user_id,
        COALESCE(rs.offsets, ARRAY[]::smallint[])::smallint[] AS offsets,
-       (b.owner_id = u.id OR EXISTS (SELECT 1 FROM birthday_shares s WHERE s.birthday_id = b.id AND s.email = u.email))::boolean AS has_access
+       (b.owner_id = u.id OR EXISTS (SELECT 1 FROM birthday_shares s WHERE s.birthday_id = b.id AND s.email = u.email))::boolean AS has_access,
+       u.time_zone, COALESCE(dh.send_hour, u.send_hour)::smallint AS send_hour
 FROM birthdays b
 JOIN users u ON u.id = $1
 JOIN kinds sk ON sk.id = b.kind_id
@@ -564,6 +596,7 @@ JOIN kinds ek ON ek.id = CASE WHEN b.owner_id = u.id THEN sk.id
                               WHEN sk.user_id IS NULL THEN sk.id
                               WHEN vk.id IS NOT NULL THEN vk.id ELSE 3 END
 LEFT JOIN reminder_settings rs ON rs.birthday_id = b.id AND rs.user_id = u.id
+LEFT JOIN date_send_hours dh ON dh.user_id = u.id AND dh.birthday_id = b.id
 WHERE b.id = $2
 `
 
@@ -584,6 +617,8 @@ type GetReminderContextRow struct {
 	NtfyUserID pgtype.Text
 	Offsets    []int16
 	HasAccess  bool
+	TimeZone   string
+	SendHour   int16
 }
 
 // The send job's re-read: the birthday, the person, whether they still have access and their current offsets.
@@ -603,6 +638,8 @@ func (q *Queries) GetReminderContext(ctx context.Context, arg GetReminderContext
 		&i.NtfyUserID,
 		&i.Offsets,
 		&i.HasAccess,
+		&i.TimeZone,
+		&i.SendHour,
 	)
 	return i, err
 }
@@ -616,7 +653,8 @@ SELECT b.id, b.name, b.month, b.day, b.year, b.yearly,
        COALESCE(ks.gift_ideas, ek.gift_ideas)::boolean AS kind_gift_ideas, COALESCE(ks.notes, ek.notes)::boolean AS kind_notes,
        sk.name AS owner_kind_name,
        (CASE WHEN b.owner_id = $1::bigint THEN 'owner' WHEN ko.kind_id IS NOT NULL THEN 'refiled'
-             ELSE 'default' END)::text AS kind_source
+             ELSE 'default' END)::text AS kind_source,
+       dh.send_hour AS send_hour_override
 FROM birthdays b
 JOIN users o ON o.id = b.owner_id
 JOIN kinds sk ON sk.id = b.kind_id
@@ -629,6 +667,7 @@ JOIN kinds ek ON ek.id = CASE WHEN b.owner_id = $1::bigint THEN sk.id
                               WHEN vk.id IS NOT NULL THEN vk.id ELSE 3 END
 LEFT JOIN kind_settings ks ON ks.user_id = $1::bigint AND ks.kind_id = ek.id
 LEFT JOIN reminder_settings rs ON rs.birthday_id = b.id AND rs.user_id = $1
+LEFT JOIN date_send_hours dh ON dh.birthday_id = b.id AND dh.user_id = $1
 WHERE b.id = $2
   AND (b.owner_id = $1
        OR EXISTS (SELECT 1 FROM birthday_shares s WHERE s.birthday_id = b.id AND s.email = $3))
@@ -641,23 +680,24 @@ type GetViewerBirthdayParams struct {
 }
 
 type GetViewerBirthdayRow struct {
-	ID              int64
-	Name            string
-	Month           int16
-	Day             int16
-	Year            pgtype.Int2
-	Yearly          bool
-	IsMine          bool
-	OwnerEmail      string
-	ReminderOffsets []int16
-	KindID          int64
-	KindName        string
-	KindBuiltIn     bool
-	KindTint        int16
-	KindGiftIdeas   bool
-	KindNotes       bool
-	OwnerKindName   string
-	KindSource      string
+	ID               int64
+	Name             string
+	Month            int16
+	Day              int16
+	Year             pgtype.Int2
+	Yearly           bool
+	IsMine           bool
+	OwnerEmail       string
+	ReminderOffsets  []int16
+	KindID           int64
+	KindName         string
+	KindBuiltIn      bool
+	KindTint         int16
+	KindGiftIdeas    bool
+	KindNotes        bool
+	OwnerKindName    string
+	KindSource       string
+	SendHourOverride pgtype.Int2
 }
 
 func (q *Queries) GetViewerBirthday(ctx context.Context, arg GetViewerBirthdayParams) (GetViewerBirthdayRow, error) {
@@ -681,6 +721,7 @@ func (q *Queries) GetViewerBirthday(ctx context.Context, arg GetViewerBirthdayPa
 		&i.KindNotes,
 		&i.OwnerKindName,
 		&i.KindSource,
+		&i.SendHourOverride,
 	)
 	return i, err
 }
@@ -1192,10 +1233,12 @@ func (q *Queries) ListOwnedShares(ctx context.Context, arg ListOwnedSharesParams
 }
 
 const listReminderCandidates = `-- name: ListReminderCandidates :many
-SELECT rs.birthday_id, rs.user_id, rs.offsets, b.month, b.day, b.year, b.yearly
+SELECT rs.birthday_id, rs.user_id, rs.offsets, b.month, b.day, b.year, b.yearly,
+       u.time_zone, COALESCE(dh.send_hour, u.send_hour)::smallint AS send_hour
 FROM reminder_settings rs
 JOIN birthdays b ON b.id = rs.birthday_id
 JOIN users u ON u.id = rs.user_id
+LEFT JOIN date_send_hours dh ON dh.user_id = rs.user_id AND dh.birthday_id = rs.birthday_id
 JOIN kinds sk ON sk.id = b.kind_id
 LEFT JOIN kinds vk ON vk.user_id = rs.user_id AND lower(vk.name) = lower(sk.name)
                   AND sk.user_id IS NOT NULL AND b.owner_id <> rs.user_id
@@ -1219,6 +1262,8 @@ type ListReminderCandidatesRow struct {
 	Day        int16
 	Year       pgtype.Int2
 	Yearly     bool
+	TimeZone   string
+	SendHour   int16
 }
 
 // Every reminder setting with the birthday's date; the scan applies the date rules in Go.
@@ -1242,6 +1287,8 @@ func (q *Queries) ListReminderCandidates(ctx context.Context) ([]ListReminderCan
 			&i.Day,
 			&i.Year,
 			&i.Yearly,
+			&i.TimeZone,
+			&i.SendHour,
 		); err != nil {
 			return nil, err
 		}
@@ -1387,7 +1434,8 @@ SELECT b.id, b.name, b.month, b.day, b.year, b.yearly,
        COALESCE(ks.gift_ideas, ek.gift_ideas)::boolean AS kind_gift_ideas, COALESCE(ks.notes, ek.notes)::boolean AS kind_notes,
        sk.name AS owner_kind_name,
        (CASE WHEN b.owner_id = $1::bigint THEN 'owner' WHEN ko.kind_id IS NOT NULL THEN 'refiled'
-             ELSE 'default' END)::text AS kind_source
+             ELSE 'default' END)::text AS kind_source,
+       dh.send_hour AS send_hour_override
 FROM birthdays b
 JOIN users o ON o.id = b.owner_id
 JOIN kinds sk ON sk.id = b.kind_id
@@ -1400,6 +1448,7 @@ JOIN kinds ek ON ek.id = CASE WHEN b.owner_id = $1::bigint THEN sk.id
                               WHEN vk.id IS NOT NULL THEN vk.id ELSE 3 END
 LEFT JOIN kind_settings ks ON ks.user_id = $1::bigint AND ks.kind_id = ek.id
 LEFT JOIN reminder_settings rs ON rs.birthday_id = b.id AND rs.user_id = $1
+LEFT JOIN date_send_hours dh ON dh.birthday_id = b.id AND dh.user_id = $1
 WHERE b.owner_id = $1
    OR EXISTS (SELECT 1 FROM birthday_shares s WHERE s.birthday_id = b.id AND s.email = $2)
 ORDER BY b.id
@@ -1411,23 +1460,24 @@ type ListViewerBirthdaysParams struct {
 }
 
 type ListViewerBirthdaysRow struct {
-	ID              int64
-	Name            string
-	Month           int16
-	Day             int16
-	Year            pgtype.Int2
-	Yearly          bool
-	IsMine          bool
-	OwnerEmail      string
-	ReminderOffsets []int16
-	KindID          int64
-	KindName        string
-	KindBuiltIn     bool
-	KindTint        int16
-	KindGiftIdeas   bool
-	KindNotes       bool
-	OwnerKindName   string
-	KindSource      string
+	ID               int64
+	Name             string
+	Month            int16
+	Day              int16
+	Year             pgtype.Int2
+	Yearly           bool
+	IsMine           bool
+	OwnerEmail       string
+	ReminderOffsets  []int16
+	KindID           int64
+	KindName         string
+	KindBuiltIn      bool
+	KindTint         int16
+	KindGiftIdeas    bool
+	KindNotes        bool
+	OwnerKindName    string
+	KindSource       string
+	SendHourOverride pgtype.Int2
 }
 
 // ---------------------------------------------------------------- birthdays (viewer-scoped)
@@ -1463,6 +1513,7 @@ func (q *Queries) ListViewerBirthdays(ctx context.Context, arg ListViewerBirthda
 			&i.KindNotes,
 			&i.OwnerKindName,
 			&i.KindSource,
+			&i.SendHourOverride,
 		); err != nil {
 			return nil, err
 		}
@@ -1907,9 +1958,11 @@ SET auto_remind     = COALESCE($1, auto_remind),
     start_tab       = COALESCE($3, start_tab),
     list_view       = COALESCE($4, list_view),
     calendar_zoom   = COALESCE($5, calendar_zoom),
-    color_scheme    = COALESCE($6, color_scheme)
-WHERE id = $7
-RETURNING id, email, auto_remind, default_offsets, ntfy_user_id, start_tab, list_view, calendar_zoom, color_scheme, created_at
+    color_scheme    = COALESCE($6, color_scheme),
+    send_hour       = COALESCE($7::smallint, send_hour),
+    time_zone       = COALESCE($8::text, time_zone)
+WHERE id = $9
+RETURNING id, email, auto_remind, default_offsets, ntfy_user_id, start_tab, list_view, calendar_zoom, color_scheme, created_at, send_hour, time_zone
 `
 
 type UpdateSettingsParams struct {
@@ -1919,6 +1972,8 @@ type UpdateSettingsParams struct {
 	ListView       pgtype.Text
 	CalendarZoom   pgtype.Text
 	ColorScheme    pgtype.Text
+	SendHour       pgtype.Int2
+	TimeZone       pgtype.Text
 	UserID         int64
 }
 
@@ -1930,6 +1985,8 @@ func (q *Queries) UpdateSettings(ctx context.Context, arg UpdateSettingsParams) 
 		arg.ListView,
 		arg.CalendarZoom,
 		arg.ColorScheme,
+		arg.SendHour,
+		arg.TimeZone,
 		arg.UserID,
 	)
 	var i User
@@ -1944,6 +2001,8 @@ func (q *Queries) UpdateSettings(ctx context.Context, arg UpdateSettingsParams) 
 		&i.CalendarZoom,
 		&i.ColorScheme,
 		&i.CreatedAt,
+		&i.SendHour,
+		&i.TimeZone,
 	)
 	return i, err
 }
@@ -2048,7 +2107,7 @@ const upsertUser = `-- name: UpsertUser :one
 INSERT INTO users (email)
 VALUES ($1)
 ON CONFLICT (email) DO UPDATE SET email = EXCLUDED.email
-RETURNING id, email, auto_remind, default_offsets, ntfy_user_id, start_tab, list_view, calendar_zoom, color_scheme, created_at
+RETURNING id, email, auto_remind, default_offsets, ntfy_user_id, start_tab, list_view, calendar_zoom, color_scheme, created_at, send_hour, time_zone
 `
 
 // Access rule, used by every viewer-scoped query: a viewer sees birthday B iff B.owner_id = viewer id, or a
@@ -2070,6 +2129,8 @@ func (q *Queries) UpsertUser(ctx context.Context, email string) (User, error) {
 		&i.CalendarZoom,
 		&i.ColorScheme,
 		&i.CreatedAt,
+		&i.SendHour,
+		&i.TimeZone,
 	)
 	return i, err
 }
@@ -2150,4 +2211,36 @@ func (q *Queries) UpsertViewerReminder(ctx context.Context, arg UpsertViewerRemi
 		return 0, err
 	}
 	return result.RowsAffected(), nil
+}
+
+const upsertViewerSendHour = `-- name: UpsertViewerSendHour :one
+INSERT INTO date_send_hours (user_id, birthday_id, send_hour)
+SELECT $1::bigint, b.id, $2::smallint
+FROM birthdays b
+WHERE b.id = $3
+  AND (b.owner_id = $1
+       OR EXISTS (SELECT 1 FROM birthday_shares s WHERE s.birthday_id = b.id AND s.email = $4))
+ON CONFLICT (user_id, birthday_id) DO UPDATE
+SET send_hour = EXCLUDED.send_hour, updated_at = now()
+RETURNING send_hour
+`
+
+type UpsertViewerSendHourParams struct {
+	UserID      int64
+	SendHour    int16
+	BirthdayID  int64
+	ViewerEmail string
+}
+
+// Creates or replaces the viewer's send-hour override on a birthday the viewer can see; no row (ErrNoRows) otherwise.
+func (q *Queries) UpsertViewerSendHour(ctx context.Context, arg UpsertViewerSendHourParams) (int16, error) {
+	row := q.db.QueryRow(ctx, upsertViewerSendHour,
+		arg.UserID,
+		arg.SendHour,
+		arg.BirthdayID,
+		arg.ViewerEmail,
+	)
+	var send_hour int16
+	err := row.Scan(&send_hour)
+	return send_hour, err
 }

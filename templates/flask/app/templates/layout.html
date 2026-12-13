@@ -1,0 +1,31 @@
+{% from "notes.html" import notes %}{% from "task.html" import task %}{% from "phone.html" import phone %}<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="htmx-config" content="{{ htmx_config }}">
+<title>{{ title }}</title>
+<link rel="stylesheet" href="/static/app.css">
+<link rel="icon" href="/static/favicon.svg" type="image/svg+xml">
+<script src="/static/htmx.min.js" defer></script>
+<script src="/static/app.js" defer></script>
+</head>
+<body>
+<div class="app">
+<header>
+<div class="bar">
+<h1>{{ title }}</h1>
+<div class="who">
+<span>Signed in as <strong>{{ email }}</strong></span>
+<a class="signout" href="/cdn-cgi/access/logout">Sign out</a>
+<span class="hint">Signs you out of all family apps</span>
+</div>
+</div>
+</header>
+<main>
+<div id="page-alert" role="alert"></div>
+{% block page %}{{ notes(notes_section) }}{{ task(task_section) }}{% if phone_section.enabled %}{{ phone(phone_section) }}{% endif %}{% endblock %}
+</main>
+</div>
+</body>
+</html>

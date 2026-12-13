@@ -73,8 +73,11 @@ type fakeStore struct {
 	kindRoutes           []fKindRoute
 	kindSettings         []fKindSetting // per-person overrides of the built-ins 1 and 2 (the kind_settings table)
 	dateRoutes           []fDateRoute
-	lockLog              *[]string // "lock-user:<id>" / "lock-shared:<id>" in call order (nil = not recording)
-	onLockShared         *lockHook // one-shot: runs in LockBirthdayShared before its existence check
+	sendHours            []fSendHour // per-viewer per-date send-hour overrides (the date_send_hours table)
+	failUpsertSendHour   error       // UpsertViewerSendHour returns this when set
+	failDeleteSendHour   error       // DeleteViewerSendHour returns this when set
+	lockLog              *[]string   // "lock-user:<id>" / "lock-shared:<id>" in call order (nil = not recording)
+	onLockShared         *lockHook   // one-shot: runs in LockBirthdayShared before its existence check
 
 	inTx                       bool  // set on the transaction copy
 	rereadGone                 bool  // GetViewerBirthday inside a transaction finds no row (the date vanished before the re-read)
@@ -82,7 +85,7 @@ type fakeStore struct {
 	failDeleteOverride         error // DeleteKindOverride returns this when set
 	failRepointOverrides       error // RepointKindOverrides returns this when set
 	failDeleteOverridesForKind error // DeleteKindOverridesForKind returns this when set
-	failDeleteRecipientRouting error // DeleteRecipientKindOverride and DeleteRecipientDateRoute return this when set
+	failDeleteRecipientRouting error // DeleteRecipientKindOverride, DeleteRecipientDateRoute and DeleteRecipientSendHour return this when set
 	failUpsertKindRoute        error // UpsertKindRoute returns this when set
 	failDeleteKindRoute        error // DeleteKindRoute returns this when set
 	failListKindRoutes         error // ListKindRoutes returns this when set
@@ -108,6 +111,7 @@ func (s *fakeStore) UpsertUser(_ context.Context, email string) (db.User, error)
 	u := db.User{
 		ID: int64(len(s.users) + 1), Email: email, DefaultOffsets: []int16{14, 7, 1},
 		StartTab: "auto", ListView: "upcoming", CalendarZoom: "month", ColorScheme: "confetti",
+		SendHour: 7, TimeZone: platform.ScheduleZoneName,
 	}
 	s.users[email] = u
 	return u, nil
@@ -139,6 +143,7 @@ func (s *fakeStore) InTx(_ context.Context, fn func(db.Querier) error) error {
 		failSetKind: s.failSetKind, failSetKindShort: s.failSetKindShort,
 		failListKinds: s.failListKinds, failInsertKind: s.failInsertKind, failUpdateKind: s.failUpdateKind,
 		overrides: slices.Clone(s.overrides), kindSettings: slices.Clone(s.kindSettings), kindRoutes: slices.Clone(s.kindRoutes), dateRoutes: slices.Clone(s.dateRoutes),
+		sendHours: slices.Clone(s.sendHours), failUpsertSendHour: s.failUpsertSendHour, failDeleteSendHour: s.failDeleteSendHour,
 		lockLog: s.lockLog, onLockShared: s.onLockShared,
 		failUpsertOverride: s.failUpsertOverride, failDeleteOverride: s.failDeleteOverride,
 		failRepointOverrides: s.failRepointOverrides, failDeleteOverridesForKind: s.failDeleteOverridesForKind,
@@ -166,6 +171,7 @@ func (s *fakeStore) InTx(_ context.Context, fn func(db.Querier) error) error {
 	s.kinds, s.nextKindID = cp.kinds, cp.nextKindID
 	s.overrides, s.kindRoutes, s.dateRoutes = cp.overrides, cp.kindRoutes, cp.dateRoutes
 	s.kindSettings = cp.kindSettings
+	s.sendHours = cp.sendHours
 	return nil
 }
 

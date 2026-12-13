@@ -11,7 +11,6 @@ import (
 
 	"github.com/jackc/pgx/v5/pgtype"
 
-	"github.com/gpropersi/apps/apps/birthdays/internal/app/db"
 	"github.com/gpropersi/apps/apps/birthdays/internal/platform"
 )
 
@@ -52,7 +51,7 @@ func (f *sendFx) refile(userID, kindID int64) {
 // addViewer shares birthday 1 with a second user (id 2) who has their own reminder, ntfy id and destination 601, and
 // switches the payload to that user.
 func (f *sendFx) addViewer() {
-	f.store.users["pat@example.test"] = db.User{ID: 2, Email: "pat@example.test", NtfyUserID: pgtype.Text{String: "nu2", Valid: true}}
+	f.store.users["pat@example.test"] = testUserNtfy(2, "pat@example.test", "nu2")
 	f.store.shares = append(f.store.shares, fShare{BirthdayID: 1, Email: "pat@example.test"})
 	f.store.reminders = append(f.store.reminders, fReminder{BirthdayID: 1, UserID: 2, Offsets: []int16{1}})
 	f.store.dests = append(f.store.dests, fDest{ID: 900, UserID: 2, NotifsID: 601, Kind: "discord", Label: "v", Hint: "abc"})

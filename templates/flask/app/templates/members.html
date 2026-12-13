@@ -1,0 +1,2 @@
+{#- go-htmx views/members.templ: the datalist options for the member search. Autoescape escapes each email. -#}
+{% macro member_options(emails) -%}{% for email in emails %}<option value="{{ email }}"></option>{% endfor %}{%- endmacro %}

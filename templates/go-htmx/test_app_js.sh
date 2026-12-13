@@ -45,7 +45,7 @@ trap 'exit 129' HUP
 
 echo "test_app_js: node --test test/app_js.test.mjs"
 # The mount is read-only and the container has no network; output goes to a file, never inline.
-if timeout 120 docker run --rm --name "test-app-js-$$" --network none --memory 512m --memory-swap 512m --pids-limit 256 --user "$(id -u):$(id -g)" -v "$here:/src:ro" -w /src "$img" \
+if timeout 120 docker run --rm --name "test-app-js-$$" --network none --memory 512m --memory-swap 512m --pids-limit 256 --user "$(id -u):$(id -g)" -e APP_JS=internal/app/static/app.js -v "$here:/src:ro" -w /src "$img" \
   node --test test/app_js.test.mjs > "$log" 2>&1; then
   echo "test_app_js: passed"
 else
