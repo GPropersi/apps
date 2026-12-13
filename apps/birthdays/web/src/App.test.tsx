@@ -2731,16 +2731,18 @@ describe("kind badge, filter and Past", () => {
         await waitFor(() => expect(kindSel()).toBeEnabled());
       });
 
+      // Rendering and clicking through 501 rows is CPU-bound: about 2 s alone on 1 CPU, over the 5 s default at 0.4 CPU,
+      // which is what the CI runner gives it beside 22 other test files. The explicit timeout is the legitimate worst case.
       it("sends exactly 500 ids for 501 shown dates", async () => {
         const big = Array.from({ length: 501 }, (_, i) => bd(2000 - i, `Date ${String(i).padStart(3, "0")}`, 11, 17 + (i % 10)));
         const { user } = await bulk(big, { [POST]: ok204 }, "name");
         await selectAll(user);
         await user.click(changeBtn());
-        await waitFor(() => expect(count(POST)).toBe(1));
+        await waitFor(() => expect(count(POST)).toBe(1), { timeout: 10_000 });
         const ids = (bodyOf(POST) as { ids: number[] }).ids;
         expect(ids.length).toBe(500);
         expect(ids[0]).toBe(2000);
-      });
+      }, 30_000);
 
       it("blocks a second click while in flight, shows Changing N dates, keeps a ticked row, then applies the 204", async () => {
         const d = deferred();
