@@ -272,7 +272,8 @@ The Access group is the only gate. Google test users are not required: an app in
 identity scopes is exempt from the test-user list (verified live on 2026-12-13 with an account in the Access group and
 not on the list, which signed in with no warning). Adding any Google scope brings back the test-user list, its cap of
 100 users and the 7-day consent expiry. A person who signs in with Google but is not in the Access group is denied by
-Access ("That account does not have access").
+Access ("That account does not have access"). Re-verify the test-user exemption if an Access-group user reports a
+Google consent block.
 
 ## Routing and label contract
 
