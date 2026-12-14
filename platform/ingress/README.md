@@ -2,7 +2,7 @@
 
 The front door of the app host: any name under the home domain reaches Traefik on the Pi through one wildcard
 Cloudflare Tunnel route, behind one wildcard Cloudflare Access app (its Allow policy includes the Access Group
-managed with `make host-access-user`, one-time PIN). Everything
+managed with `make host-access-user`, one-time PIN plus Google, see "Google sign-in"). Everything
 here is **run by you**; Claude never touches the live host or the Cloudflare account.
 
 ## What is here
@@ -33,7 +33,7 @@ Order matters: the Access app must exist before the route, so the name is never 
 
 1. **Access app first.** Zero Trust, Access, Applications: add a self-hosted application for the wildcard
    hostname `*.<your domain>`. Policy: Allow, include selector **Access rule groups** (the sign-in list, managed with
-   `make host-access-user`, see "Managing who can sign in (Access Group)" below), login method one-time PIN.
+   `make host-access-user`, see "Managing who can sign in (Access Group)" below), login method one-time PIN plus Google, see "Google sign-in".
    The list lives only in Cloudflare, never in this repo. (On a first setup, start with the group selector once the
    group exists; until then an inline Emails selector is the stopgap the migration section replaces.)
 2. **Tunnel route.** Create (or open) the remotely managed tunnel and add a public hostname route for
