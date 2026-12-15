@@ -40,24 +40,51 @@ type deps struct {
 	BeforeCancelSrv func()
 }
 
+// requestBudget bounds the whole authenticated request (JWKS fetch plus admin fetch); it sits below writeTimeout so
+// the page is still delivered.
+const requestBudget = 12 * time.Second
+
 // Server is the portal's request handling state.
 type Server struct {
 	verifier *platform.AccessVerifier
 	adminset *adminset.Set
 	domain   string
+	// budget overrides requestBudget when non-zero (tests only).
+	budget time.Duration
+	// life is the server-lifetime context; cancelling it ends every in-flight request's context. go-oidc detaches its
+	// key fetch from the verifier's context (context.WithoutCancel), so this is what ends a stuck sign-in at shutdown.
+	life context.Context
 }
 
-// Handler serves /healthz openly and everything else behind RequireAccess. Until the pages are wired in, the
-// catch-all answers 401 even to a valid JWT, because nothing authorised is served yet.
+// Handler serves /healthz openly, /assets/portal.css behind RequireAccess, and everything else behind RequireAccess
+// then RequireAdmin. All of it except /healthz runs under the request budget.
 func (s *Server) Handler() http.Handler {
-	protected := platform.RequireAccess(s.verifier, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		w.Header().Set("Content-Type", "text/plain; charset=utf-8")
-		w.Header().Set("Cache-Control", "no-store")
-		w.WriteHeader(http.StatusUnauthorized)
-		_, _ = io.WriteString(w, platform.SignInRequired)
-	}))
+	inner := http.NewServeMux()
+	inner.HandleFunc("GET /{$}", s.signedIn)
+	admin := platform.RequireAdmin(s.adminset.IsAdmin, s.pages(), inner)
+	css := http.HandlerFunc(serveCSS)
+	routed := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodGet && r.URL.Path == "/assets/portal.css" {
+			css.ServeHTTP(w, r)
+			return
+		}
+		admin.ServeHTTP(w, r)
+	})
+	budget := s.budget
+	if budget <= 0 {
+		budget = requestBudget
+	}
+	access := platform.RequireAccess(s.verifier, routed)
+	protected := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		ctx, cancel := context.WithTimeout(r.Context(), budget)
+		defer cancel()
+		if s.life != nil {
+			defer context.AfterFunc(s.life, cancel)()
+		}
+		access.ServeHTTP(w, r.WithContext(ctx))
+	})
 
-	// No ServeMux here: it answers an unclean path (//x, /a/../b) with an unauthenticated 301 before any auth runs.
+	// No ServeMux at the top: it answers an unclean path (//x, /a/../b) with an unauthenticated 301 before any auth runs.
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		h := w.Header()
 		h.Set("Content-Security-Policy", contentSecurityPolicy)
@@ -104,7 +131,7 @@ func RunServe(ctx context.Context, getenv func(string) string, version string, d
 	aopts := append([]adminset.Option{adminset.WithBaseContext(srvCtx), adminset.WithLog(logf)}, d.AdminOptions...)
 	set := adminset.New(cfgroup.NewClient(hc.Token, copts...), hc.AccountID, hc.AdminGroupID, aopts...)
 
-	s := &Server{verifier: v, adminset: set, domain: cfg.Domain}
+	s := &Server{verifier: v, adminset: set, domain: cfg.Domain, life: srvCtx}
 	var handler http.Handler = s.Handler()
 	if d.WrapHandler != nil {
 		handler = d.WrapHandler(handler)

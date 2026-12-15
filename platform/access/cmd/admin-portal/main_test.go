@@ -255,24 +255,28 @@ func checkHeaders(t *testing.T, h http.Header) {
 func b64(b []byte) string { return base64.RawURLEncoding.EncodeToString(b) }
 
 // jwksAndSigner serves one throwaway key and returns the verifier options plus a token signer (nothing here is a credential).
-func jwksAndSigner(t *testing.T) ([]platform.AccessOption, func() string) {
+// pre, when set, runs in the JWKS handler before it answers (a delay or a block).
+func jwksAndSigner(t *testing.T, pre func(*http.Request)) ([]platform.AccessOption, func(email, aud string) string) {
 	t.Helper()
 	key, err := rsa.GenerateKey(rand.Reader, 2048)
 	if err != nil {
 		t.Fatal(err)
 	}
-	jwks := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+	jwks := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if pre != nil {
+			pre(r)
+		}
 		_ = json.NewEncoder(w).Encode(map[string]any{"keys": []map[string]string{{
 			"kty": "RSA", "kid": "k1", "alg": "RS256", "use": "sig",
 			"n": b64(key.N.Bytes()), "e": b64(big.NewInt(int64(key.E)).Bytes()),
 		}}})
 	}))
 	t.Cleanup(jwks.Close)
-	sign := func() string {
+	sign := func(email, aud string) string {
 		now := time.Now()
 		hdr, _ := json.Marshal(map[string]any{"alg": "RS256", "typ": "JWT", "kid": "k1"})
 		claims, _ := json.Marshal(map[string]any{
-			"iss": "https://" + team, "aud": []string{"SENTINEL-AUD"}, "email": "someone@example.test",
+			"iss": "https://" + team, "aud": []string{aud}, "email": email,
 			"exp": now.Add(time.Hour).Unix(), "nbf": now.Add(-time.Minute).Unix(), "iat": now.Add(-time.Minute).Unix(),
 		})
 		signing := b64(hdr) + "." + b64(claims)
@@ -284,31 +288,6 @@ func jwksAndSigner(t *testing.T) ([]platform.AccessOption, func() string) {
 		return signing + "." + b64(sig)
 	}
 	return []platform.AccessOption{platform.WithJWKSURL(jwks.URL), platform.WithMinRefetchInterval(0)}, sign
-}
-
-// TestValidJWTStill401: until Step 5 wires the pages, even a valid JWT gets the 401 (nothing authorised is served).
-func TestValidJWTStill401(t *testing.T) {
-	opts, sign := jwksAndSigner(t)
-	base, stop, done := start(t, deps{AccessOptions: opts})
-	client := &http.Client{Timeout: wait}
-	for name, tok := range map[string]string{"valid": sign(), "garbage": "not.a.jwt"} {
-		req, _ := http.NewRequest(http.MethodGet, base+"/", nil)
-		req.Header.Set("Cf-Access-Jwt-Assertion", tok)
-		resp, err := client.Do(req)
-		if err != nil {
-			t.Fatal(err)
-		}
-		b, _ := io.ReadAll(resp.Body)
-		_ = resp.Body.Close()
-		if resp.StatusCode != 401 || string(b) != "Sign-in required" {
-			t.Fatalf("%s JWT: %d %q", name, resp.StatusCode, b)
-		}
-		checkHeaders(t, resp.Header)
-	}
-	stop()
-	if err := waitDone(t, done, "shutdown"); err != nil {
-		t.Fatal(err)
-	}
 }
 
 // TestUncleanPathIs401 sends raw unclean paths: a ServeMux would answer them with an unauthenticated 301.

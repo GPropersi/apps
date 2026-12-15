@@ -37,8 +37,45 @@ func signInRequired(w http.ResponseWriter) {
 // class is logged, never the token or the email.
 func RequireAccess(v *AccessVerifier, next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		id, err := v.Verify(r.Context(), r.Header.Get(accessHeader))
+		// Verify runs in a goroutine so the request context bounds the JWKS fetch even though the key set was built
+		// with the server-lifetime context. The buffered channel lets an abandoned goroutine end on its own.
+		type outcome struct {
+			id  Identity
+			err error
+		}
+		ctx, token := r.Context(), r.Header.Get(accessHeader)
+		res := make(chan outcome, 1)
+		go func() {
+			defer func() {
+				if p := recover(); p != nil {
+					res <- outcome{err: &AccessError{Reason: ReasonInvalid}}
+				}
+			}()
+			id, err := v.Verify(ctx, token)
+			res <- outcome{id, err}
+		}()
+		ctxDenied := func() {
+			reason := "canceled"
+			if errors.Is(ctx.Err(), context.DeadlineExceeded) {
+				reason = "budget"
+			}
+			log.Printf("admin-portal: access denied path=%q reason=%q", r.URL.Path, reason)
+			signInRequired(w)
+		}
+		var id Identity
+		var err error
+		select {
+		case o := <-res:
+			id, err = o.id, o.err
+		case <-ctx.Done():
+			ctxDenied()
+			return
+		}
 		if err != nil {
+			if ctx.Err() != nil {
+				ctxDenied()
+				return
+			}
 			reason := ReasonInvalid
 			if ae, ok := err.(*AccessError); ok {
 				reason = ae.Reason

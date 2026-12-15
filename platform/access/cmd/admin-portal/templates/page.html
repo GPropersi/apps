@@ -1,0 +1,28 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>{{.Heading}} - Admin portal</title>
+<link rel="stylesheet" href="/assets/portal.css">
+</head>
+<body>
+<header><div class="bar"><h1 tabindex="-1">{{.Heading}}</h1><span class="who">{{.Email}}{{if .ShowStatusLink}} · <a href="{{.StatusURL}}">Status page</a>{{end}} · <a href="/cdn-cgi/access/logout">Sign out</a></span></div></header>
+<main>
+{{- if eq .Kind "signed-in"}}
+  <section aria-labelledby="h-members"><h2 id="h-members">Members</h2>
+    <p class="empty">Adding and removing people here is not switched on yet. Until it is, use the CLI.</p></section>
+{{- else if eq .Kind "forbidden"}}
+  <section aria-labelledby="h-f"><h2 id="h-f">This page is for platform admins</h2>
+    <p>You are signed in as {{.Email}}, which is not on the admin list. Nothing here is available to you.</p>
+    <p class="meta">If you were just added, wait a minute and reload.</p>
+    <p><a class="button" href="{{.StatusURL}}">Go to the status page</a></p></section>
+{{- else}}
+  <div class="alert" role="alert"><strong>Your admin access could not be confirmed.</strong> The admin list could not be read, so nothing here is available right now.</div>
+  <section aria-labelledby="h-u"><h2 id="h-u">What to do</h2>
+    <p>Try again in a minute. If it keeps failing, the admins group may need fixing by the platform operator; check the portal logs. The CLI still works for member changes.</p>
+    <p><a class="button" href="{{.StatusURL}}">Go to the status page</a></p></section>
+{{- end}}
+</main>
+</body>
+</html>
