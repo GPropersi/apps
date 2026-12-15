@@ -19,7 +19,7 @@ func TestScheduleZoneIsPacificWithDST(t *testing.T) {
 	if summer != -7*3600 || winter != -8*3600 {
 		t.Fatalf("offsets summer %d winter %d, want -25200 and -28800", summer, winter)
 	}
-	// 05:00 UTC on Nov 17 is still Nov 16 in Los Angeles: the day a daily job must pick.
+	// 05:00 UTC on Nov 17 is still Nov 16 in Los Angeles: the day a scheduled job must pick.
 	if got := time.Date(2026, 11, 17, 5, 0, 0, 0, time.UTC).In(loc).Format("2006-01-02"); got != "2026-11-16" {
 		t.Fatalf("date = %s, want 2026-11-16", got)
 	}
