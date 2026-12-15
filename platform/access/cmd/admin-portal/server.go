@@ -169,9 +169,14 @@ func RunServe(ctx context.Context, getenv func(string) string, version string, d
 	}
 }
 
-// RunHealthcheck succeeds when PORTAL_HEALTHZ_URL (default http://127.0.0.1:8080/healthz) answers 200.
+// RunHealthcheck succeeds when PORTAL_HEALTHZ_URL answers 200. When unset, the
+// URL is http://127.0.0.1:<port>/healthz with the port taken from PORTAL_ADDR (default :8080).
 func RunHealthcheck(ctx context.Context, getenv func(string) string) error {
-	url := def(getenv, "PORTAL_HEALTHZ_URL", "http://127.0.0.1:8080/healthz")
+	port := "8080"
+	if _, p, err := net.SplitHostPort(def(getenv, "PORTAL_ADDR", ":8080")); err == nil && p != "" {
+		port = p
+	}
+	url := def(getenv, "PORTAL_HEALTHZ_URL", "http://127.0.0.1:"+port+"/healthz")
 	ctx, cancel := context.WithTimeout(ctx, 4*time.Second)
 	defer cancel()
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)

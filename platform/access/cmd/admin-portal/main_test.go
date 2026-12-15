@@ -374,6 +374,23 @@ func TestHealthcheck(t *testing.T) {
 	if err := RunHealthcheck(context.Background(), func(string) string { return bad.URL }); err == nil {
 		t.Fatal("500: want error")
 	}
+
+	// No PORTAL_HEALTHZ_URL: the probe follows the port of PORTAL_ADDR.
+	_, okPort, err := net.SplitHostPort(strings.TrimPrefix(ok.URL, "http://"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	fromAddr := func(addr string) func(string) string {
+		return func(k string) string {
+			if k == "PORTAL_ADDR" {
+				return addr
+			}
+			return ""
+		}
+	}
+	if err := RunHealthcheck(context.Background(), fromAddr("0.0.0.0:"+okPort)); err != nil {
+		t.Fatalf("non-default PORTAL_ADDR: %v", err)
+	}
 }
 
 func TestShutdownDrain(t *testing.T) {
