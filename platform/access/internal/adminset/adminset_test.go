@@ -135,8 +135,8 @@ func TestReadErrorsDeny(t *testing.T) {
 		"id mismatch":  {reply: &cftest.Reply{Body: `{"success":true,"errors":[],"result":{"id":"11111111-89ab-cdef-0123-456789abcdef","name":"x","include":[],"exclude":[],"require":[]}}`}, class: ClassReadFailed},
 		"empty":        {stored: group("", "", ""), class: ClassNoAdmins},
 		"domain only":  {stored: group(`{"email_domain":{"domain":"example.test"}}`, "", ""), class: ClassNoAdmins},
-		"exclude rule": {stored: group(emailRule("admin@example.test"), `{"ip":{"ip":"1.2.3.4/32"}}`, ""), class: ClassUnsupportedRules},
-		"require rule": {stored: group(emailRule("admin@example.test"), "", `{"ip":{"ip":"1.2.3.4/32"}}`), class: ClassUnsupportedRules},
+		"exclude rule": {stored: group(emailRule("admin@example.test"), `{"geo":{"country_code":"US"}}`, ""), class: ClassUnsupportedRules},
+		"require rule": {stored: group(emailRule("admin@example.test"), "", `{"geo":{"country_code":"US"}}`), class: ClassUnsupportedRules},
 	}
 	for name, c := range cases {
 		t.Run(name, func(t *testing.T) {
