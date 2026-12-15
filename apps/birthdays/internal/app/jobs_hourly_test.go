@@ -58,9 +58,29 @@ func (f *scanFx) sendCall(t *testing.T, c queued, qid string) {
 	}
 }
 
-func (f *scanFx) la(t *testing.T, h, min int) {
+func (f *scanFx) setLAClock(t *testing.T, h, minute int) {
 	t.Helper()
-	f.j.Now = zoneClock(t, "America/Los_Angeles", 2026, 11, 20, h, min)
+	f.j.Now = zoneClock(t, "America/Los_Angeles", 2026, 11, 20, h, minute)
+}
+
+// A key queued at 07:00 is still live at 07:49 (the repeat scan is a duplicate) and expired at 07:51 (re-queued).
+func TestScanDedupeKeyBoundaryAt49And51Minutes(t *testing.T) {
+	f := newScanFx(t, 2026, 11, 20, 7)
+	f.add(11, 21, 1)
+	f.scan(t)
+	if len(f.q.calls) != 1 {
+		t.Fatalf("07:00 scan queued %v, want one", f.keys())
+	}
+	f.setLAClock(t, 7, 49)
+	f.scan(t)
+	if len(f.q.calls) != 1 {
+		t.Fatalf("07:49 scan queued %v, want the duplicate suppressed", f.keys())
+	}
+	f.setLAClock(t, 7, 51)
+	f.scan(t)
+	if len(f.q.calls) != 2 || f.q.calls[0].key != f.q.calls[1].key {
+		t.Fatalf("07:51 scan queued %v, want the same key re-queued", f.keys())
+	}
 }
 
 func TestScanRequeuesAReminderHeldBackByNotYetOnceItsHourArrives(t *testing.T) {
@@ -85,7 +105,7 @@ func TestScanRequeuesAReminderHeldBackByNotYetOnceItsHourArrives(t *testing.T) {
 	// 07:30: the hour has not arrived, so the scan skips it before it reaches the queue.
 	logs.Reset()
 	f.q.calls = nil
-	f.la(t, 7, 30)
+	f.setLAClock(t, 7, 30)
 	f.scan(t)
 	if len(f.q.calls) != 0 {
 		t.Fatalf("07:30 scan queued %v, want nothing", f.keys())
@@ -95,7 +115,7 @@ func TestScanRequeuesAReminderHeldBackByNotYetOnceItsHourArrives(t *testing.T) {
 	}
 
 	// 10:00: the hour has arrived and the 07:00 key (50 min) has expired: queued exactly once.
-	f.la(t, 10, 0)
+	f.setLAClock(t, 10, 0)
 	f.scan(t)
 	if got := strings.Join(f.keys(), ","); got != "rem-1-1-2026-11-21-1" {
 		t.Fatalf("10:00 scan queued %q, want the reminder once", got)
@@ -112,7 +132,7 @@ func TestScanAfterASentReminderQueuesNothing(t *testing.T) {
 	f.scan(t)
 	f.sendQueued(t)
 	f.q.calls = nil
-	f.la(t, 8, 0) // the dedupe key has expired; only the sent row can stop it
+	f.setLAClock(t, 8, 0) // the dedupe key has expired; only the sent row can stop it
 	f.scan(t)
 	if len(f.q.calls) != 0 {
 		t.Fatalf("second hourly scan queued %v, want nothing", f.keys())
@@ -128,7 +148,7 @@ func TestRequeueAfterExpiryOfAnUnsentJobSendsOnce(t *testing.T) {
 	f.j.Logger = slog.New(slog.NewTextHandler(&logs, nil))
 	f.add(11, 21, 1)
 	f.scan(t) // job A queued, still unsent
-	f.la(t, 8, 0)
+	f.setLAClock(t, 8, 0)
 	f.scan(t) // the key expired while A is still queued: job B for the same reminder
 	if len(f.q.calls) != 2 || f.q.calls[0].key != f.q.calls[1].key {
 		t.Fatalf("queued %v, want the same key twice after expiry", f.keys())
@@ -208,7 +228,7 @@ func TestCapRemainderIsQueuedByTheNextHourlyRun(t *testing.T) {
 	}
 	f.sendQueued(t)
 	f.q.calls = nil
-	f.la(t, 8, 0)
+	f.setLAClock(t, 8, 0)
 	f.scan(t)
 	if len(f.q.calls) != 5 {
 		t.Fatalf("next hourly run queued %d, want the remaining 5", len(f.q.calls))
