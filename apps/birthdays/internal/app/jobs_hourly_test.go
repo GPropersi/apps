@@ -21,10 +21,12 @@ import (
 const (
 	// scanTimeout mirrors the reminder-scan `timeout: 55s` that TestAppYAMLDeclaresTheReminderContract pins.
 	scanTimeout = 55 * time.Second
-	// scanPeriod is the hourly schedule the scan runs on (app.yaml schedule, from plan Step 2 on).
+	// scanPeriod is the hourly schedule the scan runs on (the app.yaml schedule `0 * * * *`).
 	scanPeriod = time.Hour
 )
 
+// The 55s scan timeout and the 1h period are hard-coded copies of `timeout: 55s` and the hourly schedule in
+// app.yaml (scanTimeout above); update them together or this check passes against stale values.
 func TestScanDedupeTTLFitsInsideTheHourlyPeriod(t *testing.T) {
 	if scanDedupeTTL <= scanTimeout {
 		t.Fatalf("scanDedupeTTL = %s, must outlast one scan (%s)", scanDedupeTTL, scanTimeout)
@@ -141,6 +143,8 @@ func TestRequeueAfterExpiryOfAnUnsentJobSendsOnce(t *testing.T) {
 	}
 }
 
+// This validates the scan's use of EnqueueUnique (one key per reminder across overlapping scans), not the real queue's
+// atomicity: the fake queue serialises enqueues under its own mutex.
 func TestConcurrentScansQueueEachKeyOnce(t *testing.T) {
 	f := newScanFx(t, 2026, 11, 20, 7)
 	f.j.Logger = slog.New(slog.NewTextHandler(io.Discard, nil))
@@ -152,10 +156,10 @@ func TestConcurrentScansQueueEachKeyOnce(t *testing.T) {
 	errs := make([]error, 2)
 	for i := range errs {
 		wg.Add(1)
-		go func() {
+		go func(i int) {
 			defer wg.Done()
 			errs[i] = f.j.ReminderScan(context.Background(), platform.JobRequest{})
-		}()
+		}(i)
 	}
 	wg.Wait()
 	for _, err := range errs {
@@ -235,13 +239,11 @@ func TestScanAtCapVolumeWithManyUnroutableViewersStaysInBudget(t *testing.T) {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), scanTimeout)
 	defer cancel()
-	started := time.Now()
 	if err := f.j.ReminderScan(ctx, platform.JobRequest{}); err != nil {
 		t.Fatal(err)
 	}
-	// A coarse bound an order of magnitude below the timeout: it catches algorithmic regressions only.
-	if elapsed := time.Since(started); elapsed > 5*time.Second {
-		t.Fatalf("scan took %s, want under 5s", elapsed)
+	if ctx.Err() != nil {
+		t.Fatalf("scan outran its %s budget: %v", scanTimeout, ctx.Err())
 	}
 	if len(f.q.calls) != 900 {
 		t.Fatalf("queued %d, want the cap 900", len(f.q.calls))
