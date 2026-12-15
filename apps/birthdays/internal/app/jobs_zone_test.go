@@ -195,8 +195,8 @@ func TestScanCollapseKeepsTheNearestEvenWhenNotYetDue(t *testing.T) {
 	}
 }
 
-func TestScanFarAheadViewerLosesAnOffsetZeroKeeperOnTheDailyRun(t *testing.T) {
-	// The 07:00 Pacific run on 12-13 is 00:00 on 12-14 in Tokyo: offset 0 on 12-14 has not reached hour 7.
+func TestScanFarAheadViewerLosesAnOffsetZeroKeeperAtPacific0700(t *testing.T) {
+	// The scan at 07:00 Pacific on 12-13 is 00:00 on 12-14 in Tokyo: offset 0 on 12-14 has not reached hour 7.
 	f := newScanFx(t, 2026, 12, 13, 7)
 	f.zoned("Asia/Tokyo", 7)
 	f.add(12, 14, 1, 0)

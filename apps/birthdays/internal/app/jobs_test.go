@@ -50,7 +50,7 @@ func TestAppYAMLDeclaresTheReminderContract(t *testing.T) {
 	y := string(appYAMLForTest)
 	for _, want := range []string{
 		"notifs: true", "memory_cap: 64m",
-		"name: reminder-scan", `schedule: "0 7 * * *"`, "timeout: 55s", "catch_up: true",
+		"name: reminder-scan", `schedule: "0 * * * *"`, "timeout: 55s", "catch_up: true",
 		"name: send-reminder", "timeout: 45s",
 	} {
 		if !strings.Contains(y, want) {

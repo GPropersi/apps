@@ -103,7 +103,8 @@ type sentKey struct {
 	offset         int16
 }
 
-// ReminderScan is the daily scheduled job: it finds every reminder due today (or missed inside the catch-up window)
+// ReminderScan is the hourly scheduled job (each reminder goes out at the first run at or after the viewer's local
+// send hour): it finds every reminder due today (or missed inside the catch-up window)
 // that has no outcome yet and queues one send-reminder job per birthday and viewer (the nearest offset when several
 // are due). Its only database write is the skipped row for each older offset it supersedes.
 func (j *Jobs) ReminderScan(ctx context.Context, _ platform.JobRequest) error {

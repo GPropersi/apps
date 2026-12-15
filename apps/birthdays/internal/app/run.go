@@ -118,7 +118,7 @@ func Run(ctx context.Context, d Deps) error {
 	log := d.Logger
 	started := time.Now()
 
-	// Daily jobs decide "today" in the schedule zone; refuse to start without it (zoneinfo is embedded in the binary).
+	// Scheduled jobs decide "today" in the schedule zone; refuse to start without it (zoneinfo is embedded in the binary).
 	if d.LoadZone == nil {
 		return errors.New("startup: no schedule zone loader")
 	}
