@@ -29,13 +29,16 @@ done
 # (b) extract the section: from its heading to the next heading of the same or higher level (or EOF)
 section_name="section"
 section="$T_TMP/${section_name}.md"
-awk -v h="$heading" '
-  function level(s,   n) { n = 0; while (substr(s, n + 1, 1) == "#") n++; return n }
-  /^```/ { fence = !fence }
-  !inside && !fence && /^#+ / && substr($0, index($0, " ") + 1) == h { inside = 1; lvl = level($0); print; next }
-  inside && !fence && /^#+ / && level($0) <= lvl { exit }
-  inside { print }
-' "$readme" > "$section"
+extract_section() {
+  awk -v h="$1" '
+    function level(s,   n) { n = 0; while (substr(s, n + 1, 1) == "#") n++; return n }
+    /^```/ { fence = !fence }
+    !inside && !fence && /^#+ / && substr($0, index($0, " ") + 1) == h { inside = 1; lvl = level($0); print; next }
+    inside && !fence && /^#+ / && level($0) <= lvl { exit }
+    inside { print }
+  ' "$readme"
+}
+extract_section "$heading" > "$section"
 if [ -s "$section" ]; then _pass; else _fail "section extract is empty" "no heading: $heading"; fi
 
 anchors=(
@@ -66,5 +69,18 @@ done
 # the group exists before group.env is written
 if [ -n "${line_of['install -d -m 0750']:-}" ] && [ -n "${line_of['seed it']:-}" ] &&
   [ "${line_of['install -d -m 0750']}" -gt "${line_of['seed it']}" ]; then _pass; else _fail "install -d must come after the seed step"; fi
+
+# (c) the Google sign-in section (outcome A: the Access group is the only gate)
+google_section="$T_TMP/google_section.txt"
+extract_section "Google sign-in" > "$google_section"
+if [ -s "$google_section" ]; then _pass; else _fail "section extract is empty" "no heading: Google sign-in"; fi
+for p in "Testing mode" "openid" "One-time PIN" "The Access group is the only gate" "redirect_uri_mismatch" \
+  "Require rule" "never add another scope" "does not have access"; do
+  if grep -qF -- "$p" "$google_section"; then _pass; else _fail "Google sign-in section lacks phrase" "$p"; fi
+done
+
+dot="."
+team_suffix="cloudflareaccess${dot}com"
+if grep -qF -- "$team_suffix" "$google_section"; then _fail "Google sign-in section names a team domain" "$team_suffix"; else _pass; fi
 
 t_finish

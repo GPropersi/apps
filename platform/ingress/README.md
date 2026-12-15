@@ -2,7 +2,7 @@
 
 The front door of the app host: any name under the home domain reaches Traefik on the Pi through one wildcard
 Cloudflare Tunnel route, behind one wildcard Cloudflare Access app (its Allow policy includes the Access Group
-managed with `make host-access-user`, one-time PIN). Everything
+managed with `make host-access-user`, one-time PIN plus Google, see "Google sign-in"). Everything
 here is **run by you**; Claude never touches the live host or the Cloudflare account.
 
 ## What is here
@@ -33,7 +33,7 @@ Order matters: the Access app must exist before the route, so the name is never 
 
 1. **Access app first.** Zero Trust, Access, Applications: add a self-hosted application for the wildcard
    hostname `*.<your domain>`. Policy: Allow, include selector **Access rule groups** (the sign-in list, managed with
-   `make host-access-user`, see "Managing who can sign in (Access Group)" below), login method one-time PIN.
+   `make host-access-user`, see "Managing who can sign in (Access Group)" below), login method one-time PIN plus Google, see "Google sign-in".
    The list lives only in Cloudflare, never in this repo. (On a first setup, start with the group selector once the
    group exists; until then an inline Emails selector is the stopgap the migration section replaces.)
 2. **Tunnel route.** Create (or open) the remotely managed tunnel and add a public hostname route for
@@ -254,6 +254,26 @@ For an incident, revoke the user's session in the Cloudflare Zero Trust dashboar
 be overwritten, so avoid dashboard edits to the group. On `stale` or `busy` just rerun the command. Rollback is by
 hand: before step 10, repoint the policy back to the kept inline list; after step 10, re-add the emails to an inline
 Emails rule by hand (keep a copy of `ls` output). The token and `group.env` files can stay in place.
+
+## Google sign-in
+
+Google is an Access login method beside One-time PIN. Setup, by name only (no ids or team names belong here):
+
+- A Google Cloud project holds an External OAuth client. The app stays in Testing mode and requests only the
+  `openid`, email and profile scopes; never add another scope.
+- Wire the client into Cloudflare Zero Trust as a Google login method, beside the existing one. One-time PIN stays as the
+  fallback login.
+- Redirect-URI gotcha: register the team name Cloudflare actually sends, read from the `redirect_uri_mismatch` details
+  Google shows, not the one you expect.
+- Policy gotcha (2026-11-24): the reusable policy must not carry a `Login Method: One-time PIN` Require rule, or Google
+  logins get "That account does not have access".
+
+The Access group is the only gate. Google test users are not required: an app in Testing that requests only the basic
+identity scopes is exempt from the test-user list (verified live on 2026-12-13 with an account in the Access group and
+not on the list, which signed in with no warning). Adding any Google scope brings back the test-user list, its cap of
+100 users and the 7-day consent expiry. A person who signs in with Google but is not in the Access group is denied by
+Access ("That account does not have access"). Re-verify the test-user exemption if an Access-group user reports a
+Google consent block.
 
 ## Routing and label contract
 
