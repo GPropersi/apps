@@ -116,6 +116,7 @@ type fakeSender struct {
 	state       map[int64]platform.DestinationState // an id with no entry is DestGone
 	calls       []string
 	sent        []platform.Message
+	dupNext     bool // the next Send is accepted with Duplicate: true (the hub already had that idempotency key); cleared after use
 }
 
 func (f *fakeSender) Configured() error { return f.configErr }
@@ -123,6 +124,10 @@ func (f *fakeSender) Configured() error { return f.configErr }
 func (f *fakeSender) Send(_ context.Context, m platform.Message) (platform.Result, error) {
 	f.calls = append(f.calls, "send")
 	f.sent = append(f.sent, m)
+	if f.dupNext {
+		f.dupNext = false
+		return platform.Result{Status: 202, Duplicate: true}, nil
+	}
 	if len(f.sendResults) == 0 {
 		return platform.Result{Status: 202}, nil
 	}

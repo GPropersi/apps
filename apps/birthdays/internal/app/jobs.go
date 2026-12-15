@@ -22,9 +22,14 @@ import (
 const (
 	scanWindowDays  = 2               // a reminder missed this many days ago is still sent
 	maxScanEnqueues = 900             // one scan queues at most this many sends
-	scanDedupeTTL   = 20 * time.Hour  // shorter than the daily scan period, so the next scan can re-enqueue an unsent reminder
 	jobSendReminder = "send-reminder" // the queued job's name in app.yaml
 )
+
+// scanDedupeTTL is shorter than the hourly scan period (60 min) minus the scan timeout (55s), so the next hourly scan
+// can re-enqueue a reminder that was queued but not recorded (not_yet, an exhausted send, a dropped enqueue). Duplicate
+// sends are prevented by alreadyRecorded, the reminders_sent primary key and the notifs idempotency key, never by this
+// TTL. reminderKey is unchanged because it is the notifs IdempotencyKey.
+const scanDedupeTTL = 50 * time.Minute
 
 // Transactor runs fn inside one database transaction: commit when fn returns nil, roll back otherwise.
 type Transactor interface {
@@ -98,9 +103,10 @@ type sentKey struct {
 	offset         int16
 }
 
-// ReminderScan is the daily scheduled job: it finds every reminder due today (or missed inside the catch-up window)
-// that has no outcome yet and queues one send-reminder job per birthday and viewer (the nearest offset when several
-// are due). Its only database write is the skipped row for each older offset it supersedes.
+// ReminderScan is the hourly scheduled job (each reminder goes out at the first run at or after the viewer's local
+// send hour): it finds every reminder due today (or missed inside the catch-up window) that has no outcome yet and
+// queues one send-reminder job per birthday and viewer (the nearest offset when several are due). Its only database
+// write is the skipped row for each older offset it supersedes.
 func (j *Jobs) ReminderScan(ctx context.Context, _ platform.JobRequest) error {
 	started := time.Now()
 	log := j.log()

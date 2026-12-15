@@ -109,9 +109,9 @@ func TestScanFallBackRepeatedHourSendsOnce(t *testing.T) {
 	f.at(t, "2026-11-01T05:30:00Z") // 01:30 EDT
 	f.scan(t)
 	f.wantKeys(t, "rem-1-1-2026-11-01-0")
-	// The send ran and recorded its outcome; the dedupe key has expired (reset).
+	// The send ran and recorded its outcome; an hour later the 50-minute dedupe key has expired in the fake queue, so
+	// only the sent row can stop a second queueing.
 	f.store.remSent = append(f.store.remSent, fSent{BirthdayID: 1, UserID: 1, Occurrence: Date{2026, 11, 1}, OffsetDays: 0, Outcome: "sent"})
-	f.q.seenKeys = nil
 	f.q.calls = nil
 	f.at(t, "2026-11-01T06:30:00Z") // 01:30 EST, the repeated hour
 	f.scan(t)
@@ -135,9 +135,12 @@ func TestScanPerDateOverrideHour(t *testing.T) {
 	f.store.sendHours = append(f.store.sendHours, fSendHour{UserID: 1, BirthdayID: id, SendHour: 9})
 	f.scan(t)
 	f.wantKeys(t, "rem-1-2-2026-12-12-0") // only the viewer with no override at 07:00
+	// Two hours on, the 50-minute key for the viewer queued at 07:00 has expired (their send was never recorded in
+	// this fixture), so that viewer is queued again beside the override viewer: each queued at most once per scan.
+	f.q.calls = nil
 	f.j.Now = laClock(t, 2026, 12, 12, 9)
 	f.scan(t)
-	f.wantKeys(t, "rem-1-2-2026-12-12-0", "rem-1-1-2026-12-12-0")
+	f.wantKeys(t, "rem-1-1-2026-12-12-0", "rem-1-2-2026-12-12-0")
 }
 
 func TestScanHourChangedToOnePassedIsDueAtTheNextRun(t *testing.T) {
@@ -192,8 +195,8 @@ func TestScanCollapseKeepsTheNearestEvenWhenNotYetDue(t *testing.T) {
 	}
 }
 
-func TestScanFarAheadViewerLosesAnOffsetZeroKeeperOnTheDailyRun(t *testing.T) {
-	// The 07:00 Pacific run on 12-13 is 00:00 on 12-14 in Tokyo: offset 0 on 12-14 has not reached hour 7.
+func TestScanFarAheadViewerLosesAnOffsetZeroKeeperAtPacific0700(t *testing.T) {
+	// The scan at 07:00 Pacific on 12-13 is 00:00 on 12-14 in Tokyo: offset 0 on 12-14 has not reached hour 7.
 	f := newScanFx(t, 2026, 12, 13, 7)
 	f.zoned("Asia/Tokyo", 7)
 	f.add(12, 14, 1, 0)
