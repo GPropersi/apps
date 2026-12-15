@@ -47,7 +47,7 @@ problem() {
   problems=$((problems + 1))
 }
 
-tracked="$(git -C "$root" ls-files -z -- 'apps/*' 'templates/*' 'platform/status/*' | tr '\0' '\n')" || exit 2
+tracked="$(git -C "$root" ls-files -z -- 'apps/*' 'templates/*' 'platform/status/*' 'platform/access/*' | tr '\0' '\n')" || exit 2
 
 # top_value <app.yaml path> <key>: the top-level scalar, quotes removed.
 top_value() {
@@ -139,13 +139,25 @@ done <<< "$tracked"
 
 # 4. the status page copies exactly one template file, the Access check (platform/status/internal/platform/access.go),
 # keeping its `package platform`; it must stay byte-identical to the template's. middleware.go and access_dev.go are
-# deliberately not copied. Checked only when the status module is tracked.
+# deliberately not copied. Checked only when the status module is tracked. The admin portal (4b) copies the same file.
 status_copy="platform/status/internal/platform/access.go"
 if grep -q '^platform/status/' <<< "$tracked"; then
   if [ -z "$(entry platform/status/internal/platform access.go)" ]; then
     problem "$status_copy" "missing: the status page carries a copy of $helper/access.go"
   elif [ "$(entry "$helper" access.go)" != "$(entry platform/status/internal/platform access.go)" ]; then
     problem "$status_copy" "differs from $helper/access.go (copy the template's file over it: cp $helper/access.go $status_copy)"
+  fi
+fi
+
+# 4b. the admin portal (platform/access) copies the same one file, platform/access/internal/platform/access.go. Gated on
+# the portal main or anything under internal/platform/ being tracked, so it fails closed when either exists without the
+# copy; a CLI-only platform/access passes.
+portal_copy="platform/access/internal/platform/access.go"
+if grep -qE '^platform/access/(cmd/admin-portal/main\.go|internal/platform/)' <<< "$tracked"; then
+  if [ -z "$(entry platform/access/internal/platform access.go)" ]; then
+    problem "$portal_copy" "missing: the admin portal carries a copy of $helper/access.go"
+  elif [ "$(entry "$helper" access.go)" != "$(entry platform/access/internal/platform access.go)" ]; then
+    problem "$portal_copy" "differs from $helper/access.go (copy the template's file over it: cp $helper/access.go $portal_copy)"
   fi
 fi
 

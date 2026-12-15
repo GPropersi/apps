@@ -211,6 +211,35 @@ expect_fail "an executable-bit difference in the status copy" "^$status_dir/acce
 new_root; printf 'package platform\n' > "$root/$helper/access.go"; track; run_check
 expect_pass "no status module means no status check"
 
+# The admin portal's Access check copy (platform/access/internal/platform/access.go), gated on the portal main or the
+# internal/platform dir being tracked.
+portal_dir="platform/access/internal/platform"
+add_portal() {
+  printf 'package platform\n\nconst Access = 1\n' > "$root/$helper/access.go"
+  mkdir -p "$root/$portal_dir" "$root/platform/access/cmd/admin-portal"
+  cp "$root/$helper/access.go" "$root/$portal_dir/access.go"
+  printf 'package main\n' > "$root/platform/access/cmd/admin-portal/main.go"
+}
+new_root; add_portal; track; run_check
+expect_pass "an identical portal access.go passes"
+
+new_root; add_portal; printf 'x' >> "$root/$portal_dir/access.go"; track; run_check
+expect_fail "a drifted portal access.go" "^$portal_dir/access\\.go: differs from $helper/access\\.go .*cp "
+
+new_root; add_portal; rm "$root/$portal_dir/access.go"; track; run_check
+expect_fail "a missing portal access.go with the portal main tracked" "^$portal_dir/access\\.go: missing: the admin portal carries a copy"
+
+new_root; add_portal; chmod +x "$root/$portal_dir/access.go"; track; run_check
+expect_fail "an executable-bit difference in the portal copy" "^$portal_dir/access\\.go: differs"
+
+new_root; printf 'package platform\n' > "$root/$helper/access.go"; mkdir -p "$root/platform/access/cmd/access-user"
+printf 'package main\n' > "$root/platform/access/cmd/access-user/main.go"; track; run_check
+expect_pass "a CLI-only platform/access (no portal main, no copy) passes"
+
+new_root; printf 'package platform\n' > "$root/$helper/access.go"; mkdir -p "$root/$portal_dir"
+printf 'package platform\n' > "$root/$portal_dir/support.go"; track; run_check
+expect_fail "support.go alone under internal/platform with no access.go" "^$portal_dir/access\\.go: missing"
+
 # The Python family: templates/fastapi-react/appplatform is the source of truth for templates/flask/appplatform and every
 # fastapi-react or flask app's appplatform/. Byte, exec-bit and symlink drift in any compared file fail and name both paths.
 py_src="templates/fastapi-react/appplatform"
@@ -401,7 +430,8 @@ for src in templates/fastapi-react/appplatform/__init__.py templates/flask/apppl
   templates/go-htmx/test/app_js.test.mjs templates/flask/test/app_js.test.mjs templates/flask/app/static/app.js templates/flask/app/static/htmx.min.js templates/flask/app/static/app.css \
   templates/flask/appplatform/testdata/notifs-app-ids.txt \
   templates/go-react/web/src/App.test.tsx templates/fastapi-react/web/src/App.test.tsx \
-  templates/go-htmx/internal/app/testdata/golden/inputs.json templates/flask/app/tests/golden/inputs.json; do
+  templates/go-htmx/internal/app/testdata/golden/inputs.json templates/flask/app/tests/golden/inputs.json \
+  platform/access/internal/platform/access.go platform/status/internal/platform/access.go; do
   if [ -n "$(git -C "$repo_root" ls-files -- "$src")" ]; then passed=$((passed + 1)); else failed=$((failed + 1)); echo "FAIL: real repo: $src is not tracked"; fi
 done
 

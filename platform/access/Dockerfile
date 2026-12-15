@@ -7,7 +7,8 @@ ENV GOTOOLCHAIN=local
 ARG GOARCH
 ARG VERSION=dev
 WORKDIR /src
-COPY go.mod ./
+COPY go.mod go.sum ./
+RUN go mod download
 COPY cmd/access-user/main.go ./cmd/access-user/
 COPY internal/cfgroup/client.go internal/cfgroup/email.go internal/cfgroup/group.go internal/cfgroup/rules.go ./internal/cfgroup/
 COPY internal/hostfs/fs.go internal/hostfs/hostfs.go ./internal/hostfs/
