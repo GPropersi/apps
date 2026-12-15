@@ -127,6 +127,7 @@ func TestLoadAccessEnvBad(t *testing.T) {
 		"no equals":        {secret + "\n", ""},
 		"absent file":      {"", ""},
 		"wildcard present": {"", goodEnv},
+		"duplicate key":    {goodEnv + "ACCESS_AUD=" + secret + "\n", ""},
 	}
 	for name, c := range cases {
 		t.Run(name, func(t *testing.T) {

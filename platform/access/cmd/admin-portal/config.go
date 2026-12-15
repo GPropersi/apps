@@ -63,6 +63,9 @@ func LoadAccessEnv(dir string) (team, aud string, err error) {
 		if !ok || (k != "ACCESS_TEAM_DOMAIN" && k != "ACCESS_AUD") {
 			return "", "", fmt.Errorf("%s: line %d is not ACCESS_TEAM_DOMAIN=... or ACCESS_AUD=...", accessEnvFile, i+1)
 		}
+		if _, dup := vals[k]; dup {
+			return "", "", fmt.Errorf("%s: line %d repeats %s", accessEnvFile, i+1, k)
+		}
 		vals[k] = strings.Trim(strings.TrimSpace(v), `"'`)
 	}
 	for _, k := range []string{"ACCESS_TEAM_DOMAIN", "ACCESS_AUD"} {

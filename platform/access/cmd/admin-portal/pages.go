@@ -73,10 +73,7 @@ func (s *Server) pages() platform.DenyPages {
 func (s *Server) signedIn(w http.ResponseWriter, r *http.Request) {
 	id, ok := platform.IdentityFrom(r.Context())
 	if !ok {
-		w.Header().Set("Content-Type", "text/plain; charset=utf-8")
-		w.Header().Set("Cache-Control", "no-store")
-		w.WriteHeader(http.StatusUnauthorized)
-		_, _ = io.WriteString(w, platform.SignInRequired)
+		platform.WriteSignInRequired(w)
 		return
 	}
 	renderPage(w, http.StatusOK, pageData{Kind: kindSignedIn, Heading: "Access members", Email: id.Email, StatusURL: s.statusURL(), ShowStatusLink: true})

@@ -30,8 +30,6 @@ type deps struct {
 	CFOptions []cfgroup.Option
 	// AccessOptions configure the JWT verifier (e.g. platform.WithJWKSURL).
 	AccessOptions []platform.AccessOption
-	// AdminOptions are appended after the adminset defaults.
-	AdminOptions []adminset.Option
 	// Listener, when set, is served instead of listening on ServeConfig.Addr.
 	Listener net.Listener
 	// WrapHandler, when set, wraps the finished handler (tests add a blocked route).
@@ -62,10 +60,9 @@ func (s *Server) Handler() http.Handler {
 	inner := http.NewServeMux()
 	inner.HandleFunc("GET /{$}", s.signedIn)
 	admin := platform.RequireAdmin(s.adminset.IsAdmin, s.pages(), inner)
-	css := http.HandlerFunc(serveCSS)
 	routed := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Method == http.MethodGet && r.URL.Path == "/assets/portal.css" {
-			css.ServeHTTP(w, r)
+			serveCSS(w, r)
 			return
 		}
 		admin.ServeHTTP(w, r)
@@ -128,11 +125,11 @@ func RunServe(ctx context.Context, getenv func(string) string, version string, d
 	}
 	logf := func(s string) { log.Printf("admin-portal: %s", s) }
 	copts := append([]cfgroup.Option{cfgroup.WithLog(logf)}, d.CFOptions...)
-	aopts := append([]adminset.Option{adminset.WithBaseContext(srvCtx), adminset.WithLog(logf)}, d.AdminOptions...)
-	set := adminset.New(cfgroup.NewClient(hc.Token, copts...), hc.AccountID, hc.AdminGroupID, aopts...)
+	set := adminset.New(cfgroup.NewClient(hc.Token, copts...), hc.AccountID, hc.AdminGroupID,
+		adminset.WithBaseContext(srvCtx), adminset.WithLog(logf))
 
 	s := &Server{verifier: v, adminset: set, domain: cfg.Domain, life: srvCtx}
-	var handler http.Handler = s.Handler()
+	handler := s.Handler()
 	if d.WrapHandler != nil {
 		handler = d.WrapHandler(handler)
 	}

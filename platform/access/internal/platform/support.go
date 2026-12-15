@@ -25,7 +25,7 @@ func (e *ConfigError) Error() string { return "config: " + e.Key + " " + e.Probl
 // SignInRequired is the body of every 401: text only, no data.
 const SignInRequired = "Sign-in required"
 
-func signInRequired(w http.ResponseWriter) {
+func WriteSignInRequired(w http.ResponseWriter) {
 	w.Header().Set("Content-Type", "text/plain; charset=utf-8")
 	w.Header().Set("Cache-Control", "no-store")
 	w.WriteHeader(http.StatusUnauthorized)
@@ -60,7 +60,7 @@ func RequireAccess(v *AccessVerifier, next http.Handler) http.Handler {
 				reason = "budget"
 			}
 			log.Printf("admin-portal: access denied path=%q reason=%q", r.URL.Path, reason)
-			signInRequired(w)
+			WriteSignInRequired(w)
 		}
 		var id Identity
 		var err error
@@ -81,7 +81,7 @@ func RequireAccess(v *AccessVerifier, next http.Handler) http.Handler {
 				reason = ae.Reason
 			}
 			log.Printf("admin-portal: access denied path=%q reason=%q", r.URL.Path, reason)
-			signInRequired(w)
+			WriteSignInRequired(w)
 			return
 		}
 		next.ServeHTTP(w, r.WithContext(withIdentity(r.Context(), id)))
@@ -118,7 +118,7 @@ func RequireAdmin(check AdminCheck, pages DenyPages, next http.Handler) http.Han
 		id, ok := IdentityFrom(r.Context())
 		if !ok {
 			log.Printf("admin-portal: access denied path=%q reason=%q", r.URL.Path, "no identity")
-			signInRequired(w)
+			WriteSignInRequired(w)
 			return
 		}
 		admin, err := check(r.Context(), id.Email)

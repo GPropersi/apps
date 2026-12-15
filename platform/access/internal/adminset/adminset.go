@@ -128,15 +128,6 @@ func New(g Getter, accountID, adminGroupID string, opts ...Option) *Set {
 	if s.negTTL > s.ttl {
 		s.negTTL = s.ttl
 	}
-	if s.base == nil {
-		s.base = context.Background()
-	}
-	if s.now == nil {
-		s.now = time.Now
-	}
-	if s.logf == nil {
-		s.logf = func(string) {}
-	}
 	return s
 }
 
@@ -201,14 +192,6 @@ func (s *Set) deadline(ctx context.Context) (time.Duration, bool) {
 	return d, true
 }
 
-// err2s is the error text for the log: the cfgroup client already scrubs the token from its errors.
-func err2s(cause, out error) string {
-	if cause != nil {
-		return cause.Error()
-	}
-	return out.Error()
-}
-
 func (s *Set) fetch(c *call, d time.Duration, full bool) {
 	started := s.now()
 	t0 := time.Now()
@@ -220,22 +203,24 @@ func (s *Set) fetch(c *call, d time.Duration, full bool) {
 
 	var admins map[string]struct{}
 	var out error
+	var outClass string
+	fail := func(class string, e error) { out, outClass = &Error{class: class, err: e}, class }
 	switch {
 	case err != nil:
 		switch {
 		case s.base.Err() != nil:
-			out = &Error{class: ClassCanceled, err: err}
+			fail(ClassCanceled, err)
 		case errors.Is(err, context.DeadlineExceeded) || errors.Is(fctxErr, context.DeadlineExceeded):
-			out = &Error{class: ClassTimeout, err: err}
+			fail(ClassTimeout, err)
 		default:
-			out = &Error{class: ClassReadFailed, err: err}
+			fail(ClassReadFailed, err)
 		}
 	case len(g.Exclude) > 0 || len(g.Require) > 0:
-		out = &Error{class: ClassUnsupportedRules, err: errors.New("admin group has exclude or require rules")}
+		fail(ClassUnsupportedRules, errors.New("admin group has exclude or require rules"))
 	default:
 		emails := cfgroup.Emails(g)
 		if len(emails) == 0 {
-			out = &Error{class: ClassNoAdmins, err: ErrNoAdmins}
+			fail(ClassNoAdmins, ErrNoAdmins)
 		} else {
 			admins = make(map[string]struct{}, len(emails))
 			for _, e := range emails {
@@ -244,10 +229,15 @@ func (s *Set) fetch(c *call, d time.Duration, full bool) {
 		}
 	}
 
+	// The error text is logged as is: the cfgroup client already scrubs the token from its errors.
 	class, count, detail := "ok", len(admins), ""
 	if out != nil {
-		class = out.(*Error).class
-		detail = " error=" + err2s(err, out)
+		class = outClass
+		errText := out.Error()
+		if err != nil {
+			errText = err.Error()
+		}
+		detail = " error=" + errText
 	}
 	s.logf(fmt.Sprintf("admin group read: end class=%s admins=%d %s%s", class, count, time.Since(t0).Round(time.Millisecond), detail))
 
@@ -257,7 +247,7 @@ func (s *Set) fetch(c *call, d time.Duration, full bool) {
 		s.negErr = nil
 	} else {
 		s.hasCache, s.admins = false, nil
-		cls := out.(*Error).class
+		cls := outClass
 		if cls != ClassCanceled && (cls != ClassTimeout || full) {
 			s.negErr, s.negUntil = out, s.now().Add(s.negTTL)
 		}
