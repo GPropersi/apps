@@ -175,20 +175,32 @@ func (s *fakeStore) InTx(_ context.Context, fn func(db.Querier) error) error {
 	return nil
 }
 
+// fakeQueue is goroutine-safe (mu guards calls and seenKeys). seenKeys maps "job:key" to the time the dedupe key
+// expires: now()+ttl, where now is the fixture's injected clock. A nil now means keys never expire, so a bare
+// &fakeQueue{} behaves as before. Setting seenKeys to nil resets the dedupe state.
 type fakeQueue struct {
+	mu        sync.Mutex
 	err       error
 	fullAfter int // when > 0, the queue reports ErrQueueFull once this many sends are queued
 	calls     []queued
-	seenKeys  map[string]bool
+	seenKeys  map[string]time.Time
+	now       func() time.Time
 }
 
 type queued struct {
 	job     string
 	key     string
+	ttl     time.Duration // the dedupe ttl passed to EnqueueUnique (0 for a plain Enqueue)
 	payload any
 }
 
 func (q *fakeQueue) Enqueue(_ context.Context, job string, payload any) (string, error) {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	return q.enqueueLocked(job, payload)
+}
+
+func (q *fakeQueue) enqueueLocked(job string, payload any) (string, error) {
 	if q.err != nil {
 		return "", q.err
 	}
@@ -202,19 +214,26 @@ func (q *fakeQueue) Enqueue(_ context.Context, job string, payload any) (string,
 	return "01JTESTULID0000000000000000", nil
 }
 
-func (q *fakeQueue) EnqueueUnique(ctx context.Context, job, key string, payload any, _ time.Duration) (string, bool, error) {
+func (q *fakeQueue) EnqueueUnique(_ context.Context, job, key string, payload any, ttl time.Duration) (string, bool, error) {
+	q.mu.Lock()
+	defer q.mu.Unlock()
 	if q.seenKeys == nil {
-		q.seenKeys = map[string]bool{}
+		q.seenKeys = map[string]time.Time{}
 	}
-	if q.seenKeys[job+":"+key] {
+	var now time.Time
+	if q.now != nil {
+		now = q.now()
+	}
+	if exp, seen := q.seenKeys[job+":"+key]; seen && (q.now == nil || now.Before(exp)) {
 		return "", false, nil
 	}
-	id, err := q.Enqueue(ctx, job, payload)
+	id, err := q.enqueueLocked(job, payload)
 	if err != nil {
 		return "", false, err
 	}
 	q.calls[len(q.calls)-1].key = key
-	q.seenKeys[job+":"+key] = true
+	q.calls[len(q.calls)-1].ttl = ttl
+	q.seenKeys[job+":"+key] = now.Add(ttl)
 	return id, true, nil
 }
 

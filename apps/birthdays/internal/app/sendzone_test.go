@@ -223,8 +223,8 @@ func TestScanThenSendWithHourChangedBetween(t *testing.T) {
 	if len(f.n.calls) != 0 || len(f.store.remSent) != 0 {
 		t.Fatalf("calls=%v rows=%d, want not-yet with nothing recorded", f.n.calls, len(f.store.remSent))
 	}
-	// The next day's 07:00 run is catch-up (offset 1 remindOn is before the new today). The real dedupe key expired.
-	f.q.seenKeys = nil
+	// The next day's 07:00 run is catch-up (offset 1 remindOn is before the new today). The fake queue expires the
+	// dedupe key (50 min TTL) against the injected clock, so no manual reset is needed.
 	f.q.calls = nil
 	f.j.Now = laClock(t, 2026, 11, 21, 7)
 	f.scan(t)

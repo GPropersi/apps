@@ -103,6 +103,7 @@ func newScanFx(t *testing.T, y int, m time.Month, d, h int) *scanFx {
 	f := &scanFx{store: store, q: &fakeQueue{}, n: &fakeSender{}}
 	f.j = newJobs(store)
 	f.j.Queue, f.j.Notifs, f.j.Now = f.q, f.n, laClock(t, y, m, d, h)
+	f.q.now = func() time.Time { return f.j.now() } // lazily, so f.j.Now reassignments are honoured
 	return f
 }
 
