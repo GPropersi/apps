@@ -427,7 +427,7 @@ func TestSendRouteAfterKindDelete(t *testing.T) {
 
 			jobs := newJobs(hn.store)
 			sender := &fakeSender{}
-			jobs.Notifs, jobs.Now = sender, laClock(t, 2026, 11, 20, 8)
+			jobs.Notifs, jobs.Clock = sender, laClock(t, 2026, 11, 20, 8)
 			var logs strings.Builder
 			jobs.Logger = slog.New(slog.NewTextHandler(&logs, nil))
 			qid := "01QUEUE000000000000000001"

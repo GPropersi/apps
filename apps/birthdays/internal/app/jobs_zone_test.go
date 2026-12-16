@@ -49,7 +49,7 @@ func (f *scanFx) at(t *testing.T, instant string) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	f.j.Now = fixedClock(at)
+	f.j.Clock = fixedClock(at)
 }
 
 // setUser edits a seeded user in place.
@@ -138,7 +138,7 @@ func TestScanPerDateOverrideHour(t *testing.T) {
 	// Two hours on, the 50-minute key for the viewer queued at 07:00 has expired (their send was never recorded in
 	// this fixture), so that viewer is queued again beside the override viewer: each queued at most once per scan.
 	f.q.calls = nil
-	f.j.Now = laClock(t, 2026, 12, 12, 9)
+	f.j.Clock = laClock(t, 2026, 12, 12, 9)
 	f.scan(t)
 	f.wantKeys(t, "rem-1-1-2026-12-12-0", "rem-1-2-2026-12-12-0")
 }
@@ -160,7 +160,7 @@ func TestScanNextDayCatchUpForAPositiveOffset(t *testing.T) {
 	f.add(12, 14, 1) // remindOn 12-13
 	f.scan(t)
 	f.wantKeys(t)
-	f.j.Now = laClock(t, 2026, 12, 14, 7)
+	f.j.Clock = laClock(t, 2026, 12, 14, 7)
 	f.scan(t)
 	f.wantKeys(t, "rem-1-1-2026-12-14-1")
 }
@@ -170,7 +170,7 @@ func TestScanOffsetZeroMissedHourIsNotSentAndNotRecorded(t *testing.T) {
 	f.zoned(platform.ScheduleZoneName, 9)
 	f.add(12, 13, 0)
 	f.scan(t)
-	f.j.Now = laClock(t, 2026, 12, 14, 7)
+	f.j.Clock = laClock(t, 2026, 12, 14, 7)
 	f.scan(t)
 	f.wantKeys(t)
 	if len(f.store.remSent) != 0 {
@@ -187,7 +187,7 @@ func TestScanCollapseKeepsTheNearestEvenWhenNotYetDue(t *testing.T) {
 	if len(f.store.remSent) != 1 || f.store.remSent[0].OffsetDays != 1 || f.store.remSent[0].Outcome != "skipped" {
 		t.Fatalf("recorded %v, want one skipped row for offset 1", f.store.remSent)
 	}
-	f.j.Now = laClock(t, 2026, 12, 13, 9)
+	f.j.Clock = laClock(t, 2026, 12, 13, 9)
 	f.scan(t)
 	f.wantKeys(t, "rem-1-1-2026-12-13-0")
 	if len(f.store.remSent) != 1 {
@@ -205,7 +205,7 @@ func TestScanFarAheadViewerLosesAnOffsetZeroKeeperAtPacific0700(t *testing.T) {
 	if len(f.store.remSent) != 1 || f.store.remSent[0].OffsetDays != 1 || f.store.remSent[0].Outcome != "skipped" {
 		t.Fatalf("recorded %v, want one skipped row for offset 1", f.store.remSent)
 	}
-	f.j.Now = laClock(t, 2026, 12, 14, 7) // Tokyo 12-15 00:00: the next occurrence is 2027
+	f.j.Clock = laClock(t, 2026, 12, 14, 7) // Tokyo 12-15 00:00: the next occurrence is 2027
 	f.scan(t)
 	f.wantKeys(t)
 	if len(f.store.remSent) != 1 {

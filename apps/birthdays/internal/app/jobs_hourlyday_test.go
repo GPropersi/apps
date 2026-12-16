@@ -31,7 +31,7 @@ func (f *scanFx) hourlyDay(t *testing.T, y int, m time.Month, d int) (string, in
 	var out []string
 	scans := 0
 	for at := time.Date(y, m, d, 0, 0, 0, 0, loc); at.Before(end); at = at.Add(time.Hour) {
-		f.j.Now = fixedClock(at)
+		f.j.Clock = fixedClock(at)
 		f.q.calls = nil
 		f.scan(t)
 		scans++
@@ -76,12 +76,12 @@ func TestHourlyTokyoViewerIsSentAtTheirOwnHour(t *testing.T) {
 	f.add(12, 14, 0) // Tokyo 07:00 on 12-14 is 14:00 Pacific on 12-13
 	f.scan(t)        // 13:00 Pacific, Tokyo 06:00
 	f.wantKeys(t)
-	f.j.Now = laClock(t, 2026, 12, 13, 14)
+	f.j.Clock = laClock(t, 2026, 12, 13, 14)
 	f.scan(t)
 	f.wantKeys(t, "rem-1-1-2026-12-14-0")
 	f.sendQueued(t)
 	f.q.calls = nil
-	f.j.Now = laClock(t, 2026, 12, 13, 15)
+	f.j.Clock = laClock(t, 2026, 12, 13, 15)
 	f.scan(t)
 	f.wantKeys(t)
 	if len(f.n.calls) != 1 || len(f.store.remSent) != 1 {
@@ -147,7 +147,7 @@ func TestHourlyDayFallBackUnsentFirstHourAbsorbsTheSecondJob(t *testing.T) {
 	var hours []string
 	for i := 0; i < 3; i++ { // 00:00 PDT, 01:00 PDT, 01:00 PST: nothing is sent in between
 		last = start.Add(time.Duration(i) * time.Hour)
-		f.j.Now = fixedClock(last)
+		f.j.Clock = fixedClock(last)
 		n := len(f.q.calls)
 		f.scan(t)
 		hours = append(hours, fmt.Sprintf("%d:%d", last.In(loc).Hour(), len(f.q.calls)-n))
@@ -169,7 +169,7 @@ func TestHourlyDayFallBackUnsentFirstHourAbsorbsTheSecondJob(t *testing.T) {
 		t.Fatalf("sends=%d rows=%d, want 1 of each", len(f.n.calls), len(f.store.remSent))
 	}
 	f.q.calls = nil
-	f.j.Now = fixedClock(last.Add(time.Hour)) // 02:00 PST
+	f.j.Clock = fixedClock(last.Add(time.Hour)) // 02:00 PST
 	f.scan(t)
 	f.wantKeys(t)
 }

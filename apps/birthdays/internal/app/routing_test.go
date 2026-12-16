@@ -462,7 +462,7 @@ func TestStoredRulesDriveTheSend(t *testing.T) {
 	jobs := newJobs(hn.store) // the same store as the API harness
 	sender := &fakeSender{}
 	queue := &fakeQueue{}
-	jobs.Notifs, jobs.Queue, jobs.Now = sender, queue, laClock(t, 2026, 11, 20, 8)
+	jobs.Notifs, jobs.Queue, jobs.Clock = sender, queue, laClock(t, 2026, 11, 20, 8)
 
 	// run scans, then sends each queued job, and returns the queued keys and payloads and the sent envelopes.
 	run := func() (keys []string, sent []platform.Message) {

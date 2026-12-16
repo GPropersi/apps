@@ -45,6 +45,12 @@ Never use `-tags dev` in the Dockerfile or any deploy build. Tests: `make test-a
 `dev` tag, the web unit tests, sqlc drift, and the final image against real Postgres and Redis). Jobs follow
 [`platform/jobs/CONTRACT.md`](../../platform/jobs/CONTRACT.md); regenerate sqlc with `make app-sqlc APP=<name>`.
 
+Jobs that depend on the date read time through `platform.JobClock{}.Now(ctx)` (or take a `platform.Clock`; use
+`platform.ClockFunc` in tests), never `time.Now()`. It is the real time everywhere except a throwaway test instance the
+platform started (env `PLATFORM_TEST_INSTANCE=1`, set only by `make host-test up`): there a run given a CONTRACT `now`
+sees that instant plus elapsed time, and jobs it enqueues inherit it. Production containers ignore `now` (logged) and
+never carry the marker.
+
 ## Server
 
 `GET /healthz` needs no sign-in. `/api/*` needs a Cloudflare Access identity. The server never answers 502, 503 or 504

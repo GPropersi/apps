@@ -60,7 +60,7 @@ func (f *scanFx) sendCall(t *testing.T, c queued, qid string) {
 
 func (f *scanFx) setLAClock(t *testing.T, h, minute int) {
 	t.Helper()
-	f.j.Now = zoneClock(t, "America/Los_Angeles", 2026, 11, 20, h, minute)
+	f.j.Clock = zoneClock(t, "America/Los_Angeles", 2026, 11, 20, h, minute)
 }
 
 // A key queued at 07:00 is still live at 07:49 (the repeat scan is a duplicate) and expired at 07:51 (re-queued).
