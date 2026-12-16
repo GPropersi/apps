@@ -153,6 +153,17 @@ expect_fail "unformatted platform/access file" "^FAIL gofmt: main\\.go is not fo
 new_root; add_module platform/access; printf 'package main\n\nfunc broken() { undefinedSymbol() }\n' > "$root/platform/access/bad.go"; run_check
 expect_fail "platform/access file that does not compile" "^FAIL go vet \\./\\.\\.\\. failed .*\\(in platform/access\\)"
 
+# platform/testinstance/sink is covered too: toolchain line, gofmt, vet and the builder digest.
+new_root; add_module platform/testinstance/sink; run_check
+expect_pass "a clean platform/testinstance/sink module passes"
+if grep -qE '(^|[^0-9])2 module' <<< "$out"; then passed=$((passed + 1)); else failed=$((failed + 1)); echo "FAIL: sink module not counted"; echo "$out"; fi
+
+new_root; add_module platform/testinstance/sink; sed -i "s/^toolchain go.*/toolchain go9.9.9/" "$root/platform/testinstance/sink/go.mod"; run_check
+expect_fail "sink toolchain line differs" "^FAIL go.mod toolchain line mismatch: .*go9\\.9\\.9 \\(in platform/testinstance/sink\\)"
+
+new_root; add_module platform/testinstance/sink; printf 'package main\n\nfunc   main( ) {  }\n' > "$root/platform/testinstance/sink/main.go"; run_check
+expect_fail "unformatted sink file" "^FAIL gofmt: main\\.go is not formatted .*\\(in platform/testinstance/sink\\)"
+
 # The golang builder of a template or app Dockerfile equals platform/jobs/Dockerfile's.
 jobs_ref="golang:1.26.0@sha256:$(printf 'a%.0s' $(seq 64))"
 other_ref="golang:1.26.0@sha256:$(printf 'b%.0s' $(seq 64))"
@@ -178,6 +189,16 @@ new_root; add_module platform/access
 printf 'FROM %s AS build\n' "$jobs_ref" > "$root/platform/jobs/Dockerfile"
 set_dockerfile platform/access "$other_ref"; run_check
 expect_fail "a platform/access builder digest differs" "^FAIL golang builder mismatch: platform/access/Dockerfile has golang:1\\.26\\.0@sha256:b+, "
+
+new_root; add_module platform/testinstance/sink
+printf 'FROM %s AS build\n' "$jobs_ref" > "$root/platform/jobs/Dockerfile"
+set_dockerfile platform/testinstance/sink "$jobs_ref"; run_check
+expect_pass "a sink builder digest equal to platform/jobs passes"
+
+new_root; add_module platform/testinstance/sink
+printf 'FROM %s AS build\n' "$jobs_ref" > "$root/platform/jobs/Dockerfile"
+set_dockerfile platform/testinstance/sink "$other_ref"; run_check
+expect_fail "a sink builder digest differs" "^FAIL golang builder mismatch: platform/testinstance/sink/Dockerfile has golang:1\\.26\\.0@sha256:b+, platform/jobs/Dockerfile has golang:1\\.26\\.0@sha256:a+"
 
 new_root; add_module templates/t1
 printf 'FROM %s AS build\n' "$jobs_ref" > "$root/platform/jobs/Dockerfile"

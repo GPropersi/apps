@@ -43,6 +43,11 @@
 #     builder digest in platform/jobs/Dockerfile, so the jobs row also lists access. `host` holds the host-access-user
 #     make-target tests, `lint` the Go checks that cover platform/access, and `ingress` test_access_readme.sh, which
 #     reads cmd/access-user.
+#   testinstance (platform/testinstance/**) -> testinstance,host,lint: the sink's test_go.sh reads ../jobs/go-env.sh,
+#     GO_VERSION and the builder digest (so the jobs row also lists testinstance) and copies the template's notifs.go for
+#     its client test; `host` holds the make-target and installer tests the plan adds, `lint` the Go checks that cover
+#     platform/testinstance/sink. The templates/** row also lists testinstance: the sink's client test drives the
+#     template's notifs.go, so a change to it must rerun that test.
 #   A push to main still runs everything (CI runs `make test` there), which catches a wrong map.
 platform/registry/README.md platform/data/README.md	status
 README.md **/README.md docs/** .claude/**	none
@@ -54,8 +59,9 @@ Makefile	test,host,lint,registry,scaffold,templates
 platform/lib/**	registry,data,host,backup,jobs,scaffold,templates,ci,ingress,deploy,apps,test,status
 platform/registry/**	registry,data,host,backup,jobs,status,scaffold,templates,lint,deploy,apps,test
 platform/data/**	data,host,backup,jobs,status,scaffold,templates,lint,deploy,apps,test
-platform/jobs/**	jobs,status,access,host,lint,scaffold,templates,apps,test
+platform/jobs/**	jobs,status,access,testinstance,host,lint,scaffold,templates,apps,test
 platform/status/**	status,host,lint
+platform/testinstance/**	testinstance,host,lint
 platform/access/**	access,host,lint,ingress
 platform/backup/**	backup,host,data,lint,apps
 platform/ingress/**	ingress,host,lint,apps,test
@@ -63,7 +69,7 @@ platform/host/**	host,data,backup,jobs,lint,apps,ci
 platform/deploy/**	deploy,host,lint,data,scaffold,templates
 platform/lint/**	lint,ci,scaffold,templates
 platform/scaffold/**	scaffold,templates,lint
-templates/**	scaffold,templates,lint,registry
+templates/**	scaffold,templates,lint,registry,testinstance
 platform/ci/**	ci
 platform/notifs/**	ci,lint
 **	all

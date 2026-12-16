@@ -1,0 +1,2 @@
+# test_go.sh copies the template's notifs.go here for the client test and removes it on exit.
+/internal/
