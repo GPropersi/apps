@@ -104,6 +104,7 @@ host_files="$host_files access-user.sh verify-egress.sh verify-ingress.sh server
 host_files="$host_files write-access-env.sh check-installer-stamps.sh check-workflows.sh test_gate_run.sh "
 host_files="$host_files check-unique-hosts.sh _hostname-claims.lock "
 host_files="$host_files install-status.sh platform-status-collect.timer platform-status-collect.service "
+host_files="$host_files install-test-instance.sh test-instance.sh platform-test-reap.service platform-test-reap.timer "
 # The supervisor image's script path and the webhook file the supervisor connectors mount (exact tokens).
 host_files="$host_files cloudflared-supervisor.sh cloudflared.webhook "
 host_files="$host_files docker-user.rules.bak docker-user.rules docker-user-firewall.service "

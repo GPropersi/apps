@@ -13,7 +13,7 @@
 # A blank command (empty or whitespace only) is rejected with exit 2 in both shapes.
 #
 # Accepted commands (validated as one unsplit string, split once with read, never eval'd):
-#   ps | stats | status | logs <app> [lines] | restart <app>
+#   ps | stats | status | logs <app> [lines] | restart <app> | job-runs <app> | test-sink <app> [n]
 # Each is passed, as separate argv words, to the root helper through one fixed sudo call; the helper re-validates
 # everything and is the one that checks the platform.app label.
 #
@@ -35,7 +35,7 @@ readonly LINES_RE='^[1-9][0-9]{0,3}$'
 
 usage() {
   cat >&2 <<'EOF'
-usage: ps | stats | status | logs <app> [lines] | restart <app>
+usage: ps | stats | status | logs <app> [lines] | restart <app> | job-runs <app> | test-sink <app> [n]
 EOF
 }
 
@@ -98,6 +98,20 @@ case "$sub" in
   restart)
     [ "$nargs" -eq 1 ] || reject arg-count "$len"
     valid_app
+    ;;
+  job-runs)
+    [ "$nargs" -eq 1 ] || reject arg-count "$len"
+    valid_app
+    ;;
+  test-sink)
+    { [ "$nargs" -ge 1 ] && [ "$nargs" -le 2 ]; } || reject arg-count "$len"
+    valid_app
+    # the sink record is keyed by the base name: an instance name is never accepted
+    [[ "${words[1]}" != *-test ]] || reject bad-app "$len"
+    if [ "$nargs" -eq 2 ]; then
+      [[ "${words[2]}" =~ $LINES_RE ]] || reject bad-lines "$len"
+      [ "${words[2]}" -le "$MAX_LINES" ] || reject bad-lines "$len"
+    fi
     ;;
   *)
     reject unknown-command "$len"

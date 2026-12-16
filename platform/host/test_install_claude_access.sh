@@ -187,6 +187,8 @@ if [ "$claude" -eq 1 ]; then
       [ "${words[1]}" = "platform-livetest" ] && exit 0
       [ ! -f "$STATE/traefik_ok" ] || exit 0
       exit 1 ;;
+    job-runs) exit 0 ;;
+    test-sink) exit 2 ;;
     id) [ ! -f "$STATE/id_ok" ] || exit 0; exit 2 ;;
     *) exit 2 ;;
   esac
@@ -915,6 +917,8 @@ expect_calls_has "the admin docker call is run with batch mode and timeouts" "ss
 expect_calls_has "claude restart of the test app is run" "-- pi-test restart platform-livetest"
 expect_calls_has "claude restart of an unlabelled name is probed" "-- pi-test restart traefik"
 expect_calls_has "an arbitrary command is probed" "-- pi-test id"
+expect_calls_has "claude job-runs is run" "-- pi-test job-runs platform-livetest"
+expect_calls_has "claude test-sink of an instance name is probed" "-- pi-test test-sink platform-livetest-test"
 expect_eq "the private key is never forwarded as content" "$(grep -c 'not a real key' "$CALL_LOG")" "0"
 
 # negative: a claude command that does not behave as expected fails the run, and the container is still removed

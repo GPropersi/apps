@@ -47,6 +47,7 @@ dry_case() {
   expect_out_has "dry run passes --host with the alias: $label" '--host "$HOST"'
   expect_eq "dry run made no ssh or sudo call: $label" "$(t_calls)" ""
 }
+dry_case "test instance" host-test host-test.sh
 dry_case "deploy-user, ARGS unset" host-deploy-user install-deploy-user.sh
 dry_case "claude-access, ARGS unset" host-claude-access install-claude-access.sh
 dry_case "deploy-user with ARGS" host-deploy-user install-deploy-user.sh ARGS='install --pubkey-file k'
@@ -61,7 +62,7 @@ dry_case "access-user with ARGS" host-access-user access-user.sh ARGS='ls'
 dry_case "data, ARGS unset" host-data install-data.sh
 dry_case "data with ARGS" host-data install-data.sh ARGS='verify'
 dry_case "jobs, ARGS unset" host-jobs install-jobs.sh
-dry_case "jobs with ARGS" host-jobs install-jobs.sh ARGS='testapp-up'
+dry_case "jobs with ARGS" host-jobs install-jobs.sh ARGS='verify'
 dry_case "status, ARGS unset" host-status install-status.sh
 dry_case "status with ARGS" host-status install-status.sh ARGS='verify'
 dry_case "backup, ARGS unset" host-backup install-backup.sh
@@ -113,8 +114,8 @@ expect_eq "ARGS set: data receives ARGS then --host" "$(cat "$stub_argv")" "inst
 stub_run host-jobs
 expect_rc "stub run: jobs, ARGS unset" 0
 expect_eq "ARGS unset: jobs defaults to status" "$(cat "$stub_argv")" "status --host alias"
-stub_run host-jobs 'testapp-down'
-expect_eq "ARGS set: jobs receives ARGS then --host" "$(cat "$stub_argv")" "testapp-down --host alias"
+stub_run host-jobs 'install'
+expect_eq "ARGS set: jobs receives ARGS then --host" "$(cat "$stub_argv")" "install --host alias"
 stub_run host-status
 expect_rc "stub run: status, ARGS unset" 0
 expect_eq "ARGS unset: status defaults to status" "$(cat "$stub_argv")" "status --host alias"
@@ -190,6 +191,29 @@ t_reset_calls
 run_cmd env ARGS='myapp --confirm myapp --stop' make -s -C "$stub_tree" host-app-rm HOST=alias
 expect_eq "host-app-rm argv" "$(t_calls)" "ssh -o BatchMode=yes -- alias sudo -n /opt/platform/data/rm-db.sh myapp --confirm myapp --stop"
 
+# host-test: the real host-test.sh runs in the stub tree against the stub ssh; ARGS words reach the host script as separate
+# arguments in exactly one ssh call, and nothing runs without HOST.
+cp -- "$root/platform/host/host-test.sh" "$stub_tree/platform/host/host-test.sh"
+t_reset_calls
+run_cmd env -u HOST ARGS='status' make -s -C "$stub_tree" host-test
+expect_rc "host-test without HOST is a usage error" 2
+expect_out_has "host-test without HOST prints the usage line" "usage: make host-test HOST="
+expect_eq "host-test without HOST makes no ssh call" "$(t_calls)" ""
+t_reset_calls
+run_cmd env ARGS='job-run birthdays reminder-scan --at 2026-12-15T07:00:00-08:00' make -s -C "$stub_tree" host-test HOST=alias
+expect_rc "host-test job-run passes through" 0
+expect_eq "host-test job-run argv" "$(t_calls)" "ssh -o BatchMode=yes -- alias sudo -n /opt/platform/test-instance/test-instance.sh job-run birthdays reminder-scan --at 2026-12-15T07:00:00-08:00"
+t_reset_calls
+run_cmd env ARGS='down' make -s -C "$stub_tree" host-test HOST=alias
+expect_eq "host-test down is one ssh call with no install first" "$(t_calls)" "ssh -o BatchMode=yes -- alias sudo -n /opt/platform/test-instance/test-instance.sh down"
+t_reset_calls
+run_cmd env ARGS='status' make -s -C "$stub_tree" host-test HOST=alias
+expect_eq "host-test status argv" "$(t_calls)" "ssh -o BatchMode=yes -- alias sudo -n /opt/platform/test-instance/test-instance.sh status"
+t_reset_calls
+run_cmd env -u ARGS make -s -C "$stub_tree" host-test HOST=alias
+expect_rc "host-test with no ARGS is a usage error" 2
+expect_eq "host-test with no ARGS makes no ssh call" "$(t_calls)" ""
+
 # make test on scratch trees: a failing test fails the run, a passing tree passes, an empty tree is an error.
 scratch_make() {
   local dir="$1"
@@ -260,8 +284,8 @@ run_cmd "${ENVU[@]}" env TEST_JOBS=8 make -s -C "$scratch" test-app APP=foo
 expect_rc "make test-app passes with TEST_JOBS=8" 0
 expect_out_lacks "test-app with TEST_JOBS=8 did not run foo-bar's test" "foo-bar"
 
-# No live-host target may be offered in a worktree except the three exempt ones (so branch installers can run before merge): the allowed list in CLAUDE.md is help, lint, test, test-changed, test-app, embed, app-ls, app-new, app-sqlc, app-templ, host-app-ls, host-deploy-user, host-jobs.
-exempt="host-app-ls host-deploy-user host-jobs"
+# No live-host target may be offered in a worktree except the four exempt ones (so branch installers can run before merge, and host-test builds the worktree's own branch): the allowed list in CLAUDE.md is help, lint, test, test-changed, test-app, embed, app-ls, app-new, app-sqlc, app-templ, host-app-ls, host-deploy-user, host-jobs, host-test.
+exempt="host-app-ls host-deploy-user host-jobs host-test"
 allowed=$(grep -E '^- \*\*Worktree allowed targets:\*\*' "$root/CLAUDE.md" || true)
 for want in help lint test test-changed test-app embed app-ls app-new app-sqlc app-templ $exempt; do
   case "$allowed" in

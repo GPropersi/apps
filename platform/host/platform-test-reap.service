@@ -1,0 +1,18 @@
+[Unit]
+Description=Platform test instance reaper (removes the test instance once it is over its time limit)
+After=docker.service
+Wants=docker.service
+
+[Service]
+Type=oneshot
+User=root
+ExecStart=/opt/platform/test-instance/test-instance.sh reap
+# TimeoutStartSec must exceed the worst-case teardown budget of test-instance.sh: reap lock wait 120s + two container
+# removals 2x30s + registry 30s + rm-db 300s + two image removals 2x30s + inspects, about 600-700s. A longer TI_* default
+# must raise this too.
+TimeoutStartSec=900
+Nice=10
+NoNewPrivileges=yes
+PrivateTmp=yes
+MemoryHigh=96M
+MemoryMax=128M

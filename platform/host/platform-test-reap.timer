@@ -1,0 +1,11 @@
+[Unit]
+Description=Platform test instance reaper timer (every 5 minutes)
+
+[Timer]
+OnBootSec=5min
+OnUnitActiveSec=5min
+AccuracySec=30s
+Unit=platform-test-reap.service
+
+[Install]
+WantedBy=timers.target

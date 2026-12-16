@@ -29,6 +29,10 @@ Design and phases live in the stronghold: `~/code/plans/stronghold/open/app-host
   manual `app-rollback.yml`, and app removal is admin-only (`make host-app-rm`), never a CI path. Moving servers:
   `platform/backup/RUNBOOK.md` "Moving to a new server".
 - Every change reaches `main` through a PR with the `ci` check green; reviewer `GPropersi`.
+- Layout, test instance: `platform/host/test-instance.sh` is the root-only host lifecycle of the one throwaway `<app>-test`
+  instance (`up`, `down`, `status`, `reap`), placed by `platform/host/install-test-instance.sh` with a 5-minute reaper timer
+  (`platform-test-reap.{service,timer}`); the recording notifs sink image lives in `platform/testinstance/sink/`. It is never
+  reachable through `platform` or `platform-login`. Contract: the script's header and `platform/host/README.md`.
 - Pin every dependency, image and action to an exact version (actions to a full commit SHA).
 - Tests never assert directly on DOM nodes or node lists (fake or real): a failing `assert.deepEqual` prints the whole
   cyclic parent/document graph (~10 GB) and OOM-kills the host. Compare short strings, lengths or `a === b`
@@ -83,7 +87,8 @@ Design and phases live in the stronghold: `~/code/plans/stronghold/open/app-host
   | Live host: write `/etc/platform/access.env` from `ACCESS_TEAM_DOMAIN` / `ACCESS_AUD` in the environment, else the GitHub `production` environment variables; idempotent, `--force` to replace different values, `--check` is read-only (you run it; `HOST` required) | `make host-access-env HOST=<alias> ARGS="--check"` |
   | Live host: list/add/remove Cloudflare Access group members, init the state dir or --check host files; builds locally with docker, runs on your TTY (you run it; `HOST` required) | `make host-access-user HOST=<alias> ARGS="ls"` |
   | Live host: shared Postgres and Redis installer (you run it; `HOST` required) | `make host-data HOST=<alias> ARGS="install"` |
-  | Live host: jobs runner installer, incl. the explicit `testapp-up` / `testapp-down` (you run it; also runnable from a worktree to install branch code before merge; `HOST` required) | `make host-jobs HOST=<alias> ARGS="install"` |
+  | Live host: jobs runner installer (you run it; also runnable from a worktree to install branch code before merge; `HOST` required) | `make host-jobs HOST=<alias> ARGS="install"` |
+  | Live host: throwaway test instance of one app (`up` builds the checkout here, ships it and starts `<app>-test`; `job-run` queues a job, optionally as if at `--at`); runnable from a worktree; the only host state it touches is the installed test-instance script, its reaper units and the one `<app>-test` instance (you run it; `HOST` required) | `make host-test HOST=<alias> ARGS="up <app> \| down \| status \| job-run <app> <job> [--at <RFC3339>] \| install"` |
   | Live host: status page, alerter and collector-timer installer; `verify` is read-only (you run it; `HOST` required) | `make host-status HOST=<alias> ARGS="install"` |
   | Live host: nightly backup installer and checks, incl. `run-now` and `init-repo` (you run it; `HOST` required) | `make host-backup HOST=<alias> ARGS="install"` |
   | Live host: restore from the backup, runs `restore.sh` as root over ssh (you run it; `HOST` required) | `make host-restore HOST=<alias> ARGS="list"` |
@@ -94,7 +99,7 @@ Design and phases live in the stronghold: `~/code/plans/stronghold/open/app-host
 - **Issue labels:** n/a
 - **PR reviewer:** `GPropersi`
 - **Worktree policy:** `build-only`
-- **Worktree allowed targets:** `help, lint, test, test-changed, test-app, embed, app-ls, app-which, app-new, app-rehost, app-rename, app-sqlc, app-templ, host-app-ls, host-deploy-user, host-jobs, app-lock`
+- **Worktree allowed targets:** `help, lint, test, test-changed, test-app, embed, app-ls, app-which, app-new, app-rehost, app-rename, app-sqlc, app-templ, host-app-ls, host-deploy-user, host-jobs, host-test, app-lock`
 - **Worktree link:** `n/a`
 - **Worktree setup:** `n/a`
 - **Worktree teardown:** `n/a`
