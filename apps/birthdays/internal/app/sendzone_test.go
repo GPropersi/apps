@@ -14,7 +14,7 @@ import (
 )
 
 // zoneClock is a fixed clock at a wall time in a named zone.
-func zoneClock(t *testing.T, zone string, y int, m time.Month, d, h, min int) func() time.Time {
+func zoneClock(t *testing.T, zone string, y int, m time.Month, d, h, min int) platform.ClockFunc {
 	t.Helper()
 	loc, err := time.LoadLocation(zone)
 	if err != nil {
@@ -47,14 +47,14 @@ func TestSendRetryAcrossLocalMidnight(t *testing.T) {
 	f.setUser("", 23)
 	// 23:30 local: the send fails with a retryable error, so nothing is recorded.
 	f.n.sendResults = []error{nerr(500, "boom")}
-	f.j.Now = zoneClock(t, "America/Los_Angeles", 2026, 11, 20, 23, 30)
+	f.j.Clock = zoneClock(t, "America/Los_Angeles", 2026, 11, 20, 23, 30)
 	if err := f.run(); err == nil {
 		t.Fatal("want a retryable error")
 	}
 	f.wantRows()
 	// The runner retries after local midnight.
 	f.n.calls = nil
-	f.j.Now = zoneClock(t, "America/Los_Angeles", 2026, 11, 21, 0, 30)
+	f.j.Clock = zoneClock(t, "America/Los_Angeles", 2026, 11, 21, 0, 30)
 	f.mustRun()
 	f.wantCalls()
 	f.wantRows("skipped")
@@ -68,14 +68,14 @@ func TestSendHourMovedLaterWaitsThenSends(t *testing.T) {
 	f := newSendFx(t)
 	logs := f.logs()
 	f.setUser("", 9)
-	f.j.Now = zoneClock(t, "America/Los_Angeles", 2026, 11, 20, 8, 0)
+	f.j.Clock = zoneClock(t, "America/Los_Angeles", 2026, 11, 20, 8, 0)
 	f.mustRun()
 	f.wantCalls()
 	f.wantRows()
 	if !strings.Contains(logs.String(), "outcome=not_yet") {
 		t.Fatalf("log = %q", logs.String())
 	}
-	f.j.Now = zoneClock(t, "America/Los_Angeles", 2026, 11, 20, 9, 0)
+	f.j.Clock = zoneClock(t, "America/Los_Angeles", 2026, 11, 20, 9, 0)
 	f.mustRun()
 	f.wantCalls("send")
 	f.wantRows("sent")
@@ -88,14 +88,14 @@ func TestSendZoneChangeAcrossDateBoundaryWaits(t *testing.T) {
 	f.store.reminders[0].Offsets = []int16{0}
 	f.setUser("Pacific/Honolulu", 7)
 	// 01:00 Pacific on Nov 21 is 23:00 Nov 20 in Honolulu: the remind date has not arrived there.
-	f.j.Now = zoneClock(t, "America/Los_Angeles", 2026, 11, 21, 1, 0)
+	f.j.Clock = zoneClock(t, "America/Los_Angeles", 2026, 11, 21, 1, 0)
 	f.mustRun()
 	f.wantCalls()
 	f.wantRows()
 	if !strings.Contains(logs.String(), "outcome=not_yet") {
 		t.Fatalf("log = %q", logs.String())
 	}
-	f.j.Now = zoneClock(t, "Pacific/Honolulu", 2026, 11, 21, 8, 0)
+	f.j.Clock = zoneClock(t, "Pacific/Honolulu", 2026, 11, 21, 8, 0)
 	f.mustRun()
 	f.wantCalls("send")
 	f.wantRows("sent")
@@ -106,14 +106,14 @@ func TestSendNotYetGateComesBeforeDateChanged(t *testing.T) {
 	f.store.birthdays[0].Day = 22 // edited after enqueue: NextOccurrence no longer matches the payload
 	f.setUser("", 9)
 	logs := f.logs()
-	f.j.Now = zoneClock(t, "America/Los_Angeles", 2026, 11, 20, 8, 0)
+	f.j.Clock = zoneClock(t, "America/Los_Angeles", 2026, 11, 20, 8, 0)
 	f.mustRun()
 	f.wantCalls()
 	f.wantRows()
 	if !strings.Contains(logs.String(), "outcome=not_yet") {
 		t.Fatalf("log = %q", logs.String())
 	}
-	f.j.Now = zoneClock(t, "America/Los_Angeles", 2026, 11, 20, 9, 0)
+	f.j.Clock = zoneClock(t, "America/Los_Angeles", 2026, 11, 20, 9, 0)
 	f.mustRun()
 	f.wantCalls()
 	f.wantRows("skipped")
@@ -140,7 +140,7 @@ func TestSendPassedOneOffInTokyo(t *testing.T) {
 			f := newSendFx(t)
 			logs := f.logs()
 			oneOff(f)
-			f.j.Now = zoneClock(t, "Asia/Tokyo", 2026, 11, tc.day, 12, 0)
+			f.j.Clock = zoneClock(t, "Asia/Tokyo", 2026, 11, tc.day, 12, 0)
 			f.mustRun()
 			f.wantCalls()
 			f.wantRows("skipped")
@@ -160,7 +160,7 @@ func TestSendOneOffDatedTodayInTokyoSends(t *testing.T) {
 	f.store.reminders[0].Offsets = []int16{0}
 	f.p.Occurrence, f.p.OffsetDays = "2026-11-21", 0
 	f.setUser("Asia/Tokyo", 7)
-	f.j.Now = zoneClock(t, "Asia/Tokyo", 2026, 11, 21, 8, 0) // Nov 20 in Pacific
+	f.j.Clock = zoneClock(t, "Asia/Tokyo", 2026, 11, 21, 8, 0) // Nov 20 in Pacific
 	f.mustRun()
 	f.wantCalls("send")
 	f.wantRows("sent")
@@ -169,7 +169,7 @@ func TestSendOneOffDatedTodayInTokyoSends(t *testing.T) {
 func TestSendWordingUsesTheViewerLocalDate(t *testing.T) {
 	f := newSendFx(t)
 	f.setUser("Asia/Tokyo", 7)
-	f.j.Now = zoneClock(t, "Asia/Tokyo", 2026, 11, 20, 8, 0) // Nov 19 in Pacific, which would say "in 2 days"
+	f.j.Clock = zoneClock(t, "Asia/Tokyo", 2026, 11, 20, 8, 0) // Nov 19 in Pacific, which would say "in 2 days"
 	f.mustRun()
 	if got := f.n.sent[0].Title; got != "Sam Rivera's birthday is tomorrow" {
 		t.Fatalf("title = %q", got)
@@ -179,7 +179,7 @@ func TestSendWordingUsesTheViewerLocalDate(t *testing.T) {
 	g.store.reminders[0].Offsets = []int16{0}
 	g.p.Occurrence, g.p.OffsetDays = "2026-11-21", 0
 	g.setUser("Asia/Tokyo", 7)
-	g.j.Now = zoneClock(t, "Asia/Tokyo", 2026, 11, 21, 8, 0)
+	g.j.Clock = zoneClock(t, "Asia/Tokyo", 2026, 11, 21, 8, 0)
 	g.mustRun()
 	if got := g.n.sent[0].Title; got != "Sam Rivera's birthday is today" {
 		t.Fatalf("title = %q", got)
@@ -226,7 +226,7 @@ func TestScanThenSendWithHourChangedBetween(t *testing.T) {
 	// The next day's 07:00 run is catch-up (offset 1 remindOn is before the new today). The fake queue expires the
 	// dedupe key (50 min TTL) against the injected clock, so no manual reset is needed.
 	f.q.calls = nil
-	f.j.Now = laClock(t, 2026, 11, 21, 7)
+	f.j.Clock = laClock(t, 2026, 11, 21, 7)
 	f.scan(t)
 	if len(f.q.calls) != 1 {
 		t.Fatalf("next-day queued = %v", f.keys())

@@ -53,7 +53,7 @@ type Jobs struct {
 	Queue  Enqueuer
 	Notifs ReminderNotifier
 	Logger *slog.Logger
-	Now    func() time.Time // the clock behind every "today"; time.Now when nil
+	Clock  platform.Clock // the clock behind every "today"; platform.JobClock when nil
 }
 
 // Funcs maps each job name to its handler; platform.VerifyJobs checks the keys against app.yaml `jobs[]`.
@@ -64,11 +64,11 @@ func (j *Jobs) Funcs() map[string]platform.JobFunc {
 	}
 }
 
-func (j *Jobs) now() time.Time {
-	if j.Now != nil {
-		return j.Now()
+func (j *Jobs) now(ctx context.Context) time.Time {
+	if j.Clock != nil {
+		return j.Clock.Now(ctx)
 	}
-	return time.Now()
+	return platform.JobClock{}.Now(ctx)
 }
 
 func (j *Jobs) log() *slog.Logger {
@@ -117,7 +117,7 @@ func (j *Jobs) ReminderScan(ctx context.Context, _ platform.JobRequest) error {
 		log.Error("reminder scan: notifs not configured, nothing queued", "error", err)
 		return err
 	}
-	now := j.now()
+	now := j.now(ctx)
 	pacificToday, err := scheduleToday(now)
 	if err != nil {
 		return err
@@ -223,7 +223,7 @@ func (j *Jobs) ReminderScan(ctx context.Context, _ platform.JobRequest) error {
 			dupes++
 		}
 	}
-	log.Info("reminder scan done", "today", pacificToday.String(), "due", len(due), "not_yet", notYet, "zone_fallbacks", zones.fallbacks,
+	log.Info("reminder scan done", "now", now.UTC().Format(time.RFC3339), "today", pacificToday.String(), "due", len(due), "not_yet", notYet, "zone_fallbacks", zones.fallbacks,
 		"superseded", superseded, "enqueued", enqueued, "duplicates", dupes,
 		"duration_ms", time.Since(started).Milliseconds())
 	return nil
@@ -248,7 +248,7 @@ func (j *Jobs) SendReminder(ctx context.Context, req platform.JobRequest) error 
 	if j.Notifs == nil {
 		return platform.ErrNotifsUnconfigured
 	}
-	now := j.now()
+	now := j.now(ctx)
 	key := reminderKey(p.BirthdayID, p.UserID, p.Occurrence, p.OffsetDays)
 	logf := func(outcome string, attrs ...any) {
 		log.Info("send-reminder", append([]any{"key", key, "outcome", outcome, "duration_ms", time.Since(started).Milliseconds()}, attrs...)...)

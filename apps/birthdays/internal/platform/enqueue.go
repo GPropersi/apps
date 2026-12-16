@@ -86,6 +86,8 @@ type envelope struct {
 	Job        string          `json:"job"`
 	Payload    json.RawMessage `json:"payload"`
 	EnqueuedAt string          `json:"enqueued_at"`
+	// Now carries a test-instance job's shifted instant to the jobs it queues (CONTRACT `now`); omitted otherwise.
+	Now string `json:"now,omitempty"`
 }
 
 // NewEnqueuer takes the Redis client, the key prefix (REDIS_KEY_PREFIX, e.g. "myapp:") and the declared job names.
@@ -121,7 +123,7 @@ func marshalPlain(v any) ([]byte, error) {
 // Enqueue follows CONTRACT section 1 in order and returns the new job id (a ULID). The LLEN check and the LPUSH are
 // two commands, so the cap is a soft bound under concurrent enqueues.
 func (e *Enqueuer) Enqueue(ctx context.Context, job string, payload any) (string, error) {
-	p, err := e.prepare(job, payload)
+	p, err := e.prepare(ctx, job, payload)
 	if err != nil {
 		return "", err
 	}
@@ -141,7 +143,7 @@ type prepared struct {
 }
 
 // prepare runs the declared-job, payload and size checks and builds the envelope.
-func (e *Enqueuer) prepare(job string, payload any) (prepared, error) {
+func (e *Enqueuer) prepare(ctx context.Context, job string, payload any) (prepared, error) {
 	if !e.declared[job] {
 		return prepared{}, ErrUndeclaredJob
 	}
@@ -154,7 +156,11 @@ func (e *Enqueuer) prepare(job string, payload any) (prepared, error) {
 	if err != nil {
 		return prepared{}, fmt.Errorf("platform: enqueue %q: id: %w", job, err)
 	}
-	body, err := marshalPlain(envelope{V: 1, ID: id.String(), Job: job, Payload: raw, EnqueuedAt: now.Format(time.RFC3339)})
+	env := envelope{V: 1, ID: id.String(), Job: job, Payload: raw, EnqueuedAt: now.Format(time.RFC3339)}
+	if hasJobInstant(ctx) {
+		env.Now = JobClock{}.Now(ctx).UTC().Format(time.RFC3339)
+	}
+	body, err := marshalPlain(env)
 	if err != nil {
 		return prepared{}, fmt.Errorf("platform: enqueue %q: envelope: %w", job, err)
 	}
@@ -189,7 +195,7 @@ func (e *Enqueuer) EnqueueUnique(ctx context.Context, job, key string, payload a
 	if !dedupeKeyRE.MatchString(key) || ttl < MinDedupeTTL || ttl > MaxDedupeTTL {
 		return "", false, ErrInvalidDedupeKey
 	}
-	p, err := e.prepare(job, payload)
+	p, err := e.prepare(ctx, job, payload)
 	if err != nil {
 		return "", false, err
 	}

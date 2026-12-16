@@ -160,4 +160,6 @@ func (f *fakeSender) LookupPersonalDestinations(_ context.Context, _ string, ids
 	return out, nil
 }
 
-func fixedClock(t time.Time) func() time.Time { return func() time.Time { return t } }
+func fixedClock(t time.Time) platform.ClockFunc {
+	return func(context.Context) time.Time { return t }
+}

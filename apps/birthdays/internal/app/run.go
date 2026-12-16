@@ -141,6 +141,9 @@ func Run(ctx context.Context, d Deps) error {
 	if jobs.Logger == nil {
 		jobs.Logger = log
 	}
+	if jobs.Clock == nil {
+		jobs.Clock = platform.JobClock{}
+	}
 	jobFuncs := jobs.Funcs()
 	if err := platform.VerifyJobs(declared, jobFuncs); err != nil {
 		return fmt.Errorf("startup: %w", err)

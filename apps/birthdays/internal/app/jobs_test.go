@@ -19,7 +19,7 @@ import (
 	"github.com/gpropersi/apps/apps/birthdays/internal/platform"
 )
 
-func laClock(t *testing.T, y int, m time.Month, d, h int) func() time.Time {
+func laClock(t *testing.T, y int, m time.Month, d, h int) platform.ClockFunc {
 	t.Helper()
 	zone, err := platform.ScheduleZone()
 	if err != nil {
@@ -102,8 +102,8 @@ func newScanFx(t *testing.T, y int, m time.Month, d, h int) *scanFx {
 	store.users["sam@example.test"] = testUserNtfy(1, "sam@example.test", "nu1")
 	f := &scanFx{store: store, q: &fakeQueue{}, n: &fakeSender{}}
 	f.j = newJobs(store)
-	f.j.Queue, f.j.Notifs, f.j.Now = f.q, f.n, laClock(t, y, m, d, h)
-	f.q.now = func() time.Time { return f.j.now() } // lazily, so f.j.Now reassignments are honoured
+	f.j.Queue, f.j.Notifs, f.j.Clock = f.q, f.n, laClock(t, y, m, d, h)
+	f.q.now = func() time.Time { return f.j.now(context.Background()) } // lazily, so f.j.Clock reassignments are honoured
 	return f
 }
 
@@ -215,7 +215,7 @@ func TestScanLogsAOneOffWithoutAYear(t *testing.T) {
 func TestScanUsesTheLosAngelesDate(t *testing.T) {
 	// 2026-11-21 02:00 UTC is still 2026-11-20 in Los Angeles.
 	f := newScanFx(t, 2026, 11, 20, 18)
-	f.j.Now = fixedClock(time.Date(2026, 11, 21, 2, 0, 0, 0, time.UTC))
+	f.j.Clock = fixedClock(time.Date(2026, 11, 21, 2, 0, 0, 0, time.UTC))
 	f.add(11, 21, 1) // due: tomorrow in LA
 	f.add(11, 22, 1) // not due: that would be the UTC reading
 	f.scan(t)
@@ -453,7 +453,7 @@ func newSendFx(t *testing.T) *sendFx {
 	f := &sendFx{t: t, store: store, n: &fakeSender{}, qid: "01QUEUE000000000000000001",
 		p: reminderPayload{BirthdayID: 1, UserID: 1, Occurrence: "2026-11-21", OffsetDays: 1}}
 	f.j = newJobs(store)
-	f.j.Notifs, f.j.Now = f.n, laClock(t, 2026, 11, 20, 8)
+	f.j.Notifs, f.j.Clock = f.n, laClock(t, 2026, 11, 20, 8)
 	return f
 }
 
@@ -596,12 +596,12 @@ func TestSendSkips(t *testing.T) {
 		{"viewer lost access", "no_access", func(f *sendFx) { f.store.birthdays[0].OwnerID = 2 }},
 		{"offset no longer set", "offset_off", func(f *sendFx) { f.store.reminders[0].Offsets = []int16{7} }},
 		{"reminders turned off", "offset_off", func(f *sendFx) { f.store.reminders = nil }},
-		{"occurrence already past", "past_after_midnight", func(f *sendFx) { f.j.Now = laClock(f.t, 2026, 11, 22, 8) }},
-		{"occurrence two days past", "past", func(f *sendFx) { f.j.Now = laClock(f.t, 2026, 11, 23, 8) }},
+		{"occurrence already past", "past_after_midnight", func(f *sendFx) { f.j.Clock = laClock(f.t, 2026, 11, 22, 8) }},
+		{"occurrence two days past", "past", func(f *sendFx) { f.j.Clock = laClock(f.t, 2026, 11, 23, 8) }},
 		{"birthday date edited after the scan", "date_changed", func(f *sendFx) { f.store.birthdays[0].Day = 22 }},
 		{"passed one-off", "past_after_midnight", func(f *sendFx) {
 			f.store.birthdays[0].Year, f.store.birthdays[0].OneOff = pgtype.Int2{Int16: 2026, Valid: true}, true
-			f.j.Now = laClock(f.t, 2026, 11, 22, 8)
+			f.j.Clock = laClock(f.t, 2026, 11, 22, 8)
 		}},
 		{"one-off whose stored year changed after the scan", "date_changed", func(f *sendFx) {
 			f.store.birthdays[0].Year, f.store.birthdays[0].OneOff = pgtype.Int2{Int16: 2027, Valid: true}, true
@@ -610,13 +610,13 @@ func TestSendSkips(t *testing.T) {
 			f.store.birthdays[0].Year, f.store.birthdays[0].OneOff = pgtype.Int2{Int16: 2030, Valid: true}, true
 		}},
 		{"Feb 29 edited to Mar 1 after the scan", "date_changed", func(f *sendFx) {
-			f.j.Now = laClock(f.t, 2027, 2, 27, 8)
+			f.j.Clock = laClock(f.t, 2027, 2, 27, 8)
 			f.p.Occurrence = "2027-02-28"
 			// The scan saw a Feb 29 birthday (occurrence Feb 28 in 2027); it is now Mar 1.
 			f.store.birthdays[0].Month, f.store.birthdays[0].Day = 3, 1
 		}},
 		{"Feb 29 edited to Feb 27 after the scan", "date_changed", func(f *sendFx) {
-			f.j.Now = laClock(f.t, 2027, 2, 27, 8) // remindOn (Feb 27) has arrived, so the not-yet gate passes
+			f.j.Clock = laClock(f.t, 2027, 2, 27, 8) // remindOn (Feb 27) has arrived, so the not-yet gate passes
 			f.p.Occurrence = "2027-02-28"
 			f.store.birthdays[0].Month, f.store.birthdays[0].Day = 2, 27
 		}},
@@ -652,7 +652,7 @@ func TestSendOneOffDatedTodaySendsWithoutACount(t *testing.T) {
 
 func TestSendFeb29IsNotSkippedInACommonYear(t *testing.T) {
 	f := newSendFx(t)
-	f.j.Now = laClock(t, 2027, 2, 27, 8)
+	f.j.Clock = laClock(t, 2027, 2, 27, 8)
 	f.p.Occurrence = "2027-02-28"
 	f.store.birthdays[0].Month, f.store.birthdays[0].Day, f.store.birthdays[0].Year = 2, 29, pgtype.Int2{}
 	f.mustRun()

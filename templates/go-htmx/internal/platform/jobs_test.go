@@ -42,7 +42,7 @@ func (f *fakeJobs) do(_ context.Context, req JobRequest) error {
 
 func newTestHandler(t *testing.T, jobs map[string]JobFunc) http.Handler {
 	t.Helper()
-	h, err := newJobsHandler([]byte(testSecret), jobs, func(string, ...any) {})
+	h, err := newJobsHandler([]byte(testSecret), jobs, func(string, ...any) {}, false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -324,7 +324,7 @@ func TestResponsesAreFixedPlainText(t *testing.T) {
 
 func TestLoggedValuesAreClippedAndQuoted(t *testing.T) {
 	var lines []string
-	h, err := newJobsHandler([]byte(testSecret), nil, func(f string, a ...any) { lines = append(lines, f) })
+	h, err := newJobsHandler([]byte(testSecret), nil, func(f string, a ...any) { lines = append(lines, f) }, false)
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -290,3 +290,12 @@ def test_logged_values_are_clipped_and_quoted(caplog):
     assert "\n" not in message
     assert "a" * 80 in message
     assert "a" * 81 not in message
+
+
+def test_body_carrying_now_is_accepted_and_ignored():
+    f = FakeJobs()
+    h = new_handler({"add-note": f.do})
+    for now in ('"2026-12-15T15:00:00Z"', '"nope"', "null"):
+        body = GOOD_BODY[:-1] + ', "now": ' + now + "}"
+        assert call(h, "POST", "/_jobs/add-note", BEARER, body).status == 200, now
+    assert f.effects == {"Q1": 1}

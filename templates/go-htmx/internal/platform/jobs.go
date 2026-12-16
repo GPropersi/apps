@@ -11,7 +11,9 @@ import (
 	"log"
 	"maps"
 	"net/http"
+	"os"
 	"strings"
+	"time"
 )
 
 // JobRequest is the POST body the jobs runner sends (platform/jobs/CONTRACT.md section 2).
@@ -25,6 +27,9 @@ type JobRequest struct {
 	QueueID      *string         `json:"queue_id"`
 	EnqueuedAt   *string         `json:"enqueued_at"`
 	Payload      json.RawMessage `json:"payload"`
+	// Now is the optional instant (RFC3339 UTC) a manual run asks to be treated as "now". Only a platform test
+	// instance honours it; see JobClock.
+	Now *string `json:"now,omitempty"`
 }
 
 // IdempotencyKey is what a JobFunc dedupes on: the queue id for a queued run, else the run id (a scheduled run).
@@ -54,20 +59,33 @@ type jobsHandler struct {
 	secretSum [sha256.Size]byte
 	jobs      map[string]JobFunc
 	logf      func(format string, a ...any)
+	// testInstance is true only when PLATFORM_TEST_INSTANCE=1 was set at construction.
+	testInstance bool
 }
 
 // JobsHandler serves POST /_jobs/<name> for the runner. Checks run in this order: path (404), method (405), bearer
 // (401, before the body is read), declared job (404), body (400), then the JobFunc (nil 200, error 500). An empty
 // secret is an error.
 func JobsHandler(secret []byte, jobs map[string]JobFunc) (http.Handler, error) {
-	return newJobsHandler(secret, jobs, log.Printf)
+	return newJobsHandler(secret, jobs, log.Printf, os.Getenv(TestInstanceEnv) == "1")
 }
 
-func newJobsHandler(secret []byte, jobs map[string]JobFunc, logf func(string, ...any)) (http.Handler, error) {
+func newJobsHandler(secret []byte, jobs map[string]JobFunc, logf func(string, ...any), testInstance bool) (http.Handler, error) {
 	if len(secret) == 0 {
 		return nil, ErrNoJobsSecret
 	}
-	return &jobsHandler{secretSum: sha256.Sum256([]byte("Bearer " + string(secret))), jobs: maps.Clone(jobs), logf: logf}, nil
+	return &jobsHandler{
+		secretSum: sha256.Sum256([]byte("Bearer " + string(secret))), jobs: maps.Clone(jobs), logf: logf, testInstance: testInstance,
+	}, nil
+}
+
+// parseNow accepts only an RFC3339 instant in UTC written with a trailing Z.
+func parseNow(s string) (time.Time, bool) {
+	if !strings.HasSuffix(s, "Z") {
+		return time.Time{}, false
+	}
+	t, err := time.Parse(time.RFC3339, s)
+	return t, err == nil
 }
 
 // authorized compares fixed-length digests in constant time, so neither the content nor the length of the secret
@@ -113,7 +131,18 @@ func (h *jobsHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		h.reply(w, r, job, http.StatusBadRequest, "bad request body")
 		return
 	}
-	if err := h.run(r.Context(), fn, req); err != nil {
+	ctx := r.Context()
+	if req.Now != nil {
+		if !h.testInstance {
+			h.logf("jobs: now ignored, not a test instance run_id=%q", clip(req.RunID))
+		} else if at, ok := parseNow(*req.Now); ok {
+			ctx = withJobInstant(ctx, at)
+		} else {
+			h.reply(w, r, job, http.StatusBadRequest, "bad now")
+			return
+		}
+	}
+	if err := h.run(ctx, fn, req); err != nil {
 		h.logf("jobs: job=%q run_id=%q failed: %q", clip(job), clip(req.RunID), clip(err.Error()))
 		h.reply(w, r, job, http.StatusInternalServerError, "job failed")
 		return

@@ -185,6 +185,8 @@ type fakeQueue struct {
 	calls     []queued
 	seenKeys  map[string]time.Time
 	now       func() time.Time
+	// uniqueCtxs records the ctx each EnqueueUnique got, so a test can prove the scan's job instant reaches the queue.
+	uniqueCtxs []context.Context
 }
 
 type queued struct {
@@ -214,9 +216,10 @@ func (q *fakeQueue) enqueueLocked(job string, payload any) (string, error) {
 	return "01JTESTULID0000000000000000", nil
 }
 
-func (q *fakeQueue) EnqueueUnique(_ context.Context, job, key string, payload any, ttl time.Duration) (string, bool, error) {
+func (q *fakeQueue) EnqueueUnique(ctx context.Context, job, key string, payload any, ttl time.Duration) (string, bool, error) {
 	q.mu.Lock()
 	defer q.mu.Unlock()
+	q.uniqueCtxs = append(q.uniqueCtxs, ctx)
 	if q.seenKeys == nil {
 		q.seenKeys = map[string]time.Time{}
 	}
