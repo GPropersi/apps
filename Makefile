@@ -1,5 +1,5 @@
 .DEFAULT_GOAL := help
-.PHONY: help lint test test-changed test-app embed app-ls app-which app-sqlc app-lock app-templ app-new app-rehost app-rename host-app-ls host-deploy-user host-claude-access host-verify-egress host-ingress host-access-env host-access-user host-data host-jobs host-status host-backup host-restore host-app-rm host-verify-ingress
+.PHONY: help lint test test-changed test-app embed app-ls app-which app-sqlc app-lock app-templ app-new app-rehost app-rename host-app-ls host-deploy-user host-claude-access host-verify-egress host-ingress host-access-env host-access-user host-data host-jobs host-status host-backup host-restore host-app-rm host-verify-ingress host-test
 
 # Live-host targets (host-*) stream a script to the app host over SSH. HOST (an ssh alias) is required, with no
 # default alias; ARGS is passed to the script. They are for you to run, never inside a worktree.
@@ -80,9 +80,14 @@ host-data: ## LIVE: shared Postgres and Redis installer (HOST=<alias> ARGS="inst
 	@[ -n "$$HOST" ] || { echo 'usage: make host-data HOST=<ssh-alias> [ARGS="install | status | verify"]' >&2; exit 2; }
 	@platform/host/install-data.sh $${ARGS:-status} --host "$$HOST"
 
-host-jobs: ## LIVE: jobs runner installer (HOST=<alias> ARGS="install | verify | testapp-up | testapp-down"; default status)
-	@[ -n "$$HOST" ] || { echo 'usage: make host-jobs HOST=<ssh-alias> [ARGS="install | status | verify | testapp-up | testapp-down"]' >&2; exit 2; }
+host-jobs: ## LIVE: jobs runner installer (HOST=<alias> ARGS="install | verify"; default status)
+	@[ -n "$$HOST" ] || { echo 'usage: make host-jobs HOST=<ssh-alias> [ARGS="install | status | verify"]' >&2; exit 2; }
 	@platform/host/install-jobs.sh $${ARGS:-status} --host "$$HOST"
+
+host-test: ## LIVE: throwaway test instance of an app on HOST (HOST=<alias> ARGS="up <app> | down | status | job-run <app> <job> [--at <RFC3339>] | install")
+	@[ -n "$$HOST" ] || { echo 'usage: make host-test HOST=<ssh-alias> ARGS="up <app> | down [--app <app>] | status | job-run <app> <job> [--at <RFC3339>] | install"' >&2; exit 2; }
+	@# ARGS words must be plain tokens (no spaces or shell metacharacters): the remote shell re-parses them as root.
+	@set -f; platform/host/host-test.sh --host "$$HOST" $$ARGS
 
 host-status: ## LIVE: status page, alerter and collector installer (HOST=<alias> ARGS="install | verify"; default status)
 	@[ -n "$$HOST" ] || { echo 'usage: make host-status HOST=<ssh-alias> [ARGS="install | status | verify"]' >&2; exit 2; }

@@ -84,6 +84,11 @@ ok_case "HELPER[logs][myapp] argc=2" "logs myapp"
 ok_case "HELPER[logs][myapp][50] argc=3" "logs myapp 50"
 ok_case "HELPER[logs][my-app-2][1000] argc=3" "logs my-app-2 1000"
 ok_case "HELPER[restart][myapp] argc=2" "restart myapp"
+ok_case "HELPER[job-runs][birthdays] argc=2" "job-runs birthdays"
+ok_case "HELPER[job-runs][birthdays-test] argc=2" "job-runs birthdays-test"
+ok_case "HELPER[test-sink][birthdays] argc=2" "test-sink birthdays"
+ok_case "HELPER[test-sink][birthdays][5] argc=3" "test-sink birthdays 5"
+ok_case "HELPER[test-sink][birthdays][1000] argc=3" "test-sink birthdays 1000"
 # name-length boundaries: 2 and 31 characters are accepted (1 and 32 are rejected below)
 ok_case "HELPER[restart][ab] argc=2" "restart ab"
 app31="a$(printf 'b%.0s' $(seq 1 30))"
@@ -228,6 +233,23 @@ reject_case "over-length, otherwise a valid word sequence" "ps$(printf ' ps%.0s'
 reject_case "case-variant command" "PS" unknown-command
 reject_case "dotdot" "logs ../x" bad-app
 reject_case "the wrapper path itself as the command" "$wrapper" unknown-command
+reject_case "job-runs with no app" "job-runs" arg-count
+reject_case "job-runs with two args" "job-runs a1 b2" arg-count
+reject_case "job-runs bad app" "job-runs My_App" bad-app
+reject_case "job-runs docker flag" "job-runs --all" bad-app
+reject_case "job-runs unicode app" "job-runs caf$(printf '\303\251')" bad-app
+reject_case "job-runs over-length" "job-runs $(printf 'a%.0s' $(seq 1 300))" too-long
+reject_case "test-sink with no app" "test-sink" arg-count
+reject_case "test-sink with three args" "test-sink myapp 5 6" arg-count
+reject_case "test-sink bad app" "test-sink MyApp" bad-app
+reject_case "test-sink instance name" "test-sink birthdays-test" bad-app
+reject_case "test-sink instance name with n" "test-sink birthdays-test 5" bad-app
+reject_case "test-sink n zero" "test-sink birthdays 0" bad-lines
+reject_case "test-sink n over maximum" "test-sink birthdays 10000" bad-lines
+reject_case "test-sink n non-integer" "test-sink birthdays abc" bad-lines
+reject_case "test-sink n 1001" "test-sink birthdays 1001" bad-lines
+reject_case "test-sink unicode n" "test-sink birthdays 5$(printf '\303\251')" bad-lines
+reject_case "test-sink over-length" "test-sink birthdays $(printf '5%.0s' $(seq 1 300))" too-long
 
 # trailing-newline app name: the regex is anchored, so a final newline is not forgiven
 reject_case "app with trailing newline" $'restart myapp\n' newline

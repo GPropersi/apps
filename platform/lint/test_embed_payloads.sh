@@ -284,6 +284,8 @@ if [[ "$out" =~ ([0-9]+)\ payload\(s\) ]] && [ "${BASH_REMATCH[1]}" -ge 2 ]; the
   rm -rf "$real"
   mkdir -p "$real/platform/host"
   cp "$repo_root"/platform/host/*.sh "$real/platform/host/"
+  # the test-instance installer's unit payload sources
+  cp "$repo_root/platform/host/platform-test-reap.service" "$repo_root/platform/host/platform-test-reap.timer" "$real/platform/host/"
   mkdir -p "$real/platform/ingress/down-page"
   cp "$repo_root/platform/ingress/compose.yaml" "$repo_root/platform/ingress/dynamic.yml" "$real/platform/ingress/"
   cp "$repo_root/platform/ingress/down-page/index.html" "$real/platform/ingress/down-page/"
