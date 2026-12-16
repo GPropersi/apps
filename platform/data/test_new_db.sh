@@ -404,7 +404,7 @@ expect_eq "db-password mode" "$(/usr/bin/stat -c '%a' "$SECRETS/myapp/db-passwor
 expect_eq "redis-password mode" "$(/usr/bin/stat -c '%a' "$SECRETS/myapp/redis-password")" "440"
 expect_eq "the app directory is 2750 (setgid inherited from the root)" "$(/usr/bin/stat -c '%a' "$SECRETS/myapp")" "2750"
 expect_eq "the files own the group of the setgid root" "$(/usr/bin/stat -c '%g' "$SECRETS/myapp/db-password")" "$(/usr/bin/stat -c '%g' "$SECRETS")"
-expect_eq "the files are owned by the caller" "$(/usr/bin/stat -c '%u' "$SECRETS/myapp/db-password")" "$(id -u)"
+expect_eq "the files are owned by the caller" "$(/usr/bin/stat -c '%u' "$SECRETS/myapp/db-password")" "$(/usr/bin/id -u)"
 expect_eq "no temp file is left in the app directory" "$(count_named "$SECRETS/myapp" '.tmp*')" "0"
 expect_calls_lacks "no chgrp is ever issued" "chgrp"
 expect_calls_lacks "no chown is ever issued" "chown"
