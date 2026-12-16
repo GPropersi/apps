@@ -44,6 +44,8 @@ type Config struct {
 	Token     string
 	AccountID string
 	GroupID   string
+	// AdminGroupID is the optional admins group; empty when absent (or when LoadConfig ignored a bad line).
+	AdminGroupID string
 }
 
 // Problem is one failed check, rendered as `FAIL <subject>: <reason>`.
@@ -79,13 +81,14 @@ func checkNode(f FS, path string, want fs.FileMode, rootOwned bool, missing stri
 }
 
 // loadConfig validates the token dir and both files. Reasons never contain file content.
-func loadConfig(f FS) (Config, []Problem) {
+// hard holds the token-dir/file and required-key problems; soft holds only admin-line problems (reported
+// only once the required keys parse; empty whenever hard is non-empty).
+func loadConfig(f FS) (cfg Config, hard []Problem, soft []Problem) {
 	var ps []Problem
 	missing := "missing; " + howTo
 	if r := checkNode(f, TokenDir, tokenDirMode, true, missing); r != "" {
-		return Config{}, []Problem{{TokenDir, r + "; " + howTo}}
+		return Config{}, []Problem{{TokenDir, r + "; " + howTo}}, nil
 	}
-	var cfg Config
 	tokenOK, envOK := true, true
 	for _, n := range []string{TokenFile, GroupEnvFile} {
 		if r := checkNode(f, n, tokenFileMode, true, missing); r != "" {
@@ -113,52 +116,96 @@ func loadConfig(f FS) (Config, []Problem) {
 		b, err := f.ReadFile(GroupEnvFile)
 		if err != nil {
 			ps = append(ps, Problem{GroupEnvFile, "cannot read: " + err.Error()})
-		} else if reason := parseGroupEnv(string(b), &cfg); reason != "" {
-			ps = append(ps, Problem{GroupEnvFile, reason + "; " + howTo})
+		} else {
+			h, sf := parseGroupEnv(string(b), &cfg)
+			if h != "" {
+				ps = append(ps, Problem{GroupEnvFile, h + "; " + howTo})
+			}
+			for _, r := range sf {
+				soft = append(soft, Problem{GroupEnvFile, r + "; " + howTo})
+			}
 		}
 	}
-	return cfg, ps
+	if len(ps) > 0 {
+		cfg.AdminGroupID, soft = "", nil
+	}
+	return cfg, ps, soft
 }
 
-// parseGroupEnv fills cfg from exactly two KEY=value lines; the returned reason never echoes file content.
-func parseGroupEnv(s string, cfg *Config) string {
+// parseGroupEnv fills cfg from the KEY=value lines. Only the two required keys are hard-validated; every
+// other line problem is soft (admin-line problems), returned separately. Reasons never echo file content.
+func parseGroupEnv(s string, cfg *Config) (hard string, soft []string) {
 	lines := strings.Split(strings.TrimSuffix(s, "\n"), "\n")
-	if len(lines) != 2 {
-		return "must have exactly two lines (ACCESS_ACCOUNT_ID and ACCESS_GROUP_ID)"
-	}
-	var account, group string
-	var seenAccount, seenGroup bool
-	for _, l := range lines {
+	var account, group, admin string
+	var seenAccount, seenGroup, seenAdmin bool
+	for i, l := range lines {
 		switch {
 		case strings.HasPrefix(l, "ACCESS_ACCOUNT_ID="):
 			if seenAccount {
-				return "duplicate ACCESS_ACCOUNT_ID"
+				return "duplicate ACCESS_ACCOUNT_ID", nil
 			}
 			seenAccount, account = true, strings.TrimPrefix(l, "ACCESS_ACCOUNT_ID=")
 		case strings.HasPrefix(l, "ACCESS_GROUP_ID="):
 			if seenGroup {
-				return "duplicate ACCESS_GROUP_ID"
+				return "duplicate ACCESS_GROUP_ID", nil
 			}
 			seenGroup, group = true, strings.TrimPrefix(l, "ACCESS_GROUP_ID=")
+		case strings.HasPrefix(l, "ACCESS_ADMIN_GROUP_ID="):
+			if seenAdmin {
+				soft = append(soft, "duplicate ACCESS_ADMIN_GROUP_ID")
+				continue
+			}
+			seenAdmin, admin = true, strings.TrimPrefix(l, "ACCESS_ADMIN_GROUP_ID=")
 		default:
-			return "contains a line that is neither ACCESS_ACCOUNT_ID nor ACCESS_GROUP_ID"
+			soft = append(soft, fmt.Sprintf("unexpected line %d in group.env (only ACCESS_ACCOUNT_ID, ACCESS_GROUP_ID and optionally ACCESS_ADMIN_GROUP_ID are allowed)", i+1))
 		}
 	}
-	if !cfgroup.ValidAccountID(account) {
-		return "ACCESS_ACCOUNT_ID must be 32 lowercase hex characters with no quotes or whitespace"
-	}
-	if !cfgroup.ValidGroupID(group) {
-		return "ACCESS_GROUP_ID must be a lowercase UUID with no quotes or whitespace"
+	switch {
+	case !seenAccount:
+		return "ACCESS_ACCOUNT_ID is missing", nil
+	case !seenGroup:
+		return "ACCESS_GROUP_ID is missing", nil
+	case !cfgroup.ValidAccountID(account):
+		return "ACCESS_ACCOUNT_ID must be 32 lowercase hex characters with no quotes or whitespace", nil
+	case !cfgroup.ValidGroupID(group):
+		return "ACCESS_GROUP_ID must be a lowercase UUID with no quotes or whitespace", nil
 	}
 	cfg.AccountID, cfg.GroupID = account, group
-	return ""
+	if seenAdmin {
+		switch {
+		case !cfgroup.ValidGroupID(admin):
+			soft = append(soft, "ACCESS_ADMIN_GROUP_ID must be a lowercase UUID with no quotes or whitespace")
+		case admin == group:
+			soft = append(soft, "ACCESS_ADMIN_GROUP_ID must differ from ACCESS_GROUP_ID")
+		}
+		if len(soft) == 0 {
+			cfg.AdminGroupID = admin
+		}
+	}
+	return "", soft
 }
 
-// LoadConfig returns the validated token and ids, or a refusal naming the first problem and how to fix it.
+// LoadConfig returns the validated token and ids, or a refusal naming the first hard problem and how to fix it.
+// Admin-line (soft) problems are ignored: AdminGroupID stays empty so the CLI keeps working.
 func LoadConfig(f FS) (Config, error) {
-	cfg, ps := loadConfig(f)
-	if len(ps) > 0 {
-		return Config{}, refuse("%s: %s", ps[0].Subject, ps[0].Reason)
+	cfg, hard, _ := loadConfig(f)
+	if len(hard) > 0 {
+		return Config{}, refuse("%s: %s", hard[0].Subject, hard[0].Reason)
+	}
+	return cfg, nil
+}
+
+// LoadPortalConfig is LoadConfig plus the admin group id: it refuses on the first hard problem, then the
+// first admin-line problem, then a missing ACCESS_ADMIN_GROUP_ID.
+func LoadPortalConfig(f FS) (Config, error) {
+	cfg, hard, soft := loadConfig(f)
+	switch {
+	case len(hard) > 0:
+		return Config{}, refuse("%s: %s", hard[0].Subject, hard[0].Reason)
+	case len(soft) > 0:
+		return Config{}, refuse("%s: %s", soft[0].Subject, soft[0].Reason)
+	case cfg.AdminGroupID == "":
+		return Config{}, refuse("%s: ACCESS_ADMIN_GROUP_ID is missing; the admin portal needs it; %s", GroupEnvFile, howTo)
 	}
 	return cfg, nil
 }
@@ -191,7 +238,8 @@ func groupProblems(f FS) []string {
 
 // Check runs every read-only validation and returns one Problem per failure (nil when all is well).
 func Check(f FS) []Problem {
-	_, ps := loadConfig(f)
+	_, ps, soft := loadConfig(f)
+	ps = append(ps, soft...)
 	if r := checkNode(f, StateDir, stateDirMode, true, "missing; run init"); r != "" {
 		ps = append(ps, Problem{StateDir, r})
 	}

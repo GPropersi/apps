@@ -11,8 +11,8 @@ passed=0
 failed=0
 
 new_repo() {
-  repo="$tmp/repo-$RANDOM"
-  mkdir -p "$repo"
+  # mktemp, not $RANDOM: 49 draws from 32768 values collide about 3% of the time and a reused repo leaks files between cases.
+  repo="$(mktemp -d "$tmp/repo-XXXXXX")"
   git -C "$repo" init -q
   printf 'plain text\n' > "$repo/README.md"
   git -C "$repo" add README.md

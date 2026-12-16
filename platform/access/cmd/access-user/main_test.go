@@ -683,6 +683,34 @@ func TestCheck(t *testing.T) {
 	h3.wantRC(h3.run("--check"), 1)
 }
 
+const adminLine = "ACCESS_ADMIN_GROUP_ID=11111111-1111-1111-1111-111111111111\n"
+
+func TestAdminGroupLine(t *testing.T) {
+	base := "ACCESS_ACCOUNT_ID=" + acct + "\nACCESS_GROUP_ID=" + gid + "\n"
+	h := newHarness(t, "a@example.test")
+	h.fs.content[hostfs.GroupEnvFile] = base + adminLine
+	h.wantRC(h.run("--check"), 0)
+	h.wantRC(h.run("ls"), 0)
+	h.wantRC(h.run("add", "b@example.test", "--yes"), 0)
+
+	for name, line := range map[string]string{
+		"invalid": "ACCESS_ADMIN_GROUP_ID=not-a-uuid\n",
+		"equal":   "ACCESS_ADMIN_GROUP_ID=" + gid + "\n",
+	} {
+		t.Run(name, func(t *testing.T) {
+			h := newHarness(t, "a@example.test", "b@example.test")
+			h.fs.content[hostfs.GroupEnvFile] = base + line
+			h.wantRC(h.run("--check"), 1)
+			if !strings.Contains(h.out.String(), "FAIL "+hostfs.GroupEnvFile+": ACCESS_ADMIN_GROUP_ID") {
+				t.Errorf("stdout = %q", h.out.String())
+			}
+			h.wantRC(h.run("ls"), 0)
+			h.wantRC(h.run("add", "c@example.test", "--yes"), 0)
+			h.wantRC(h.run("rm", "b@example.test", "--yes"), 0)
+		})
+	}
+}
+
 func TestActor(t *testing.T) {
 	h := newHarness(t, "a@example.test")
 	h.wantRC(h.run("add", "b@example.test", "--yes"), 0)

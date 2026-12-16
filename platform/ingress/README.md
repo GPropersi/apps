@@ -183,8 +183,11 @@ or the Cloudflare account). `<alias>` is the host alias, and every value below i
    sudo tee /etc/platform/access-token/group.env >/dev/null
    ```
 
-   Paste the token (one line, Enter, Ctrl-D) for the first `tee`. For the second, paste exactly two lines, no quotes
+   Paste the token (one line, Enter, Ctrl-D) for the first `tee`. For the second, paste two lines, no quotes
    or spaces: `ACCESS_ACCOUNT_ID=<32 lowercase hex characters>` and `ACCESS_GROUP_ID=<lowercase group uuid>`.
+   An optional third line, `ACCESS_ADMIN_GROUP_ID=<lowercase uuid of the Cloudflare admins group>`, must differ from
+   `ACCESS_GROUP_ID`; only the admin portal requires it. The access tool works without it, and `--check` reports a
+   FAIL if the line is present but invalid. Any other line in the file is also reported by `--check`.
 5. Check the setup, read-only: `make host-access-user HOST=<alias> ARGS="--check"`
 6. Compare the group with the inline list: `make host-access-user HOST=<alias> ARGS="ls"` must show the same emails.
 7. Repoint the wildcard Allow policy to also include the group (Zero Trust, Access controls, Applications, the wildcard

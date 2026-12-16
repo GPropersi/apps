@@ -119,6 +119,134 @@ func TestLoadConfigOK(t *testing.T) {
 	}
 }
 
+const (
+	adminGID = "11111111-1111-1111-1111-111111111111"
+	baseEnv  = "ACCESS_ACCOUNT_ID=" + acct + "\nACCESS_GROUP_ID=" + gid + "\n"
+)
+
+func envFS(content string) *fakeFS {
+	f := goodFS()
+	f.content[GroupEnvFile] = content
+	return f
+}
+
+func TestAdminGroupID(t *testing.T) {
+	cfg, err := LoadConfig(envFS(baseEnv + "ACCESS_ADMIN_GROUP_ID=" + adminGID + "\n"))
+	if err != nil || cfg.AdminGroupID != adminGID {
+		t.Fatalf("three-line LoadConfig: err=%v admin=%q", err, cfg.AdminGroupID)
+	}
+	cfg, err = LoadConfig(goodFS())
+	if err != nil || cfg.AdminGroupID != "" {
+		t.Fatalf("two-line LoadConfig: err=%v admin=%q", err, cfg.AdminGroupID)
+	}
+	// any order
+	cfg, err = LoadPortalConfig(envFS("ACCESS_ADMIN_GROUP_ID=" + adminGID + "\nACCESS_GROUP_ID=" + gid + "\nACCESS_ACCOUNT_ID=" + acct + "\n"))
+	if err != nil || cfg.AdminGroupID != adminGID {
+		t.Fatalf("portal reordered: err=%v admin=%q", err, cfg.AdminGroupID)
+	}
+	_, err = LoadPortalConfig(goodFS())
+	if err == nil || !strings.Contains(err.Error(), "ACCESS_ADMIN_GROUP_ID is missing") {
+		t.Fatalf("portal two-line: %v", err)
+	}
+}
+
+func TestAdminLineSoftProblems(t *testing.T) {
+	adm := "ACCESS_ADMIN_GROUP_ID=" + adminGID + "\n"
+	cases := map[string]struct{ content, reason string }{
+		"non-uuid":  {baseEnv + "ACCESS_ADMIN_GROUP_ID=" + sentinel + "\n", "must be a lowercase UUID"},
+		"equal":     {baseEnv + "ACCESS_ADMIN_GROUP_ID=" + gid + "\n", "must differ from ACCESS_GROUP_ID"},
+		"quoted":    {baseEnv + "ACCESS_ADMIN_GROUP_ID=\"" + adminGID + "\"\n", "must be a lowercase UUID"},
+		"upper":     {baseEnv + "ACCESS_ADMIN_GROUP_ID=" + "ABCDEF00-1111-1111-1111-111111111111\n", "must be a lowercase UUID"},
+		"duplicate": {baseEnv + adm + adm, "duplicate ACCESS_ADMIN_GROUP_ID"},
+		"fourth":    {baseEnv + adm + "FOURTH=" + sentinel + "\n", "unexpected line 4 in group.env"},
+		"typo":      {baseEnv + "ACCESS_ADMIN_GROUP_IDD=" + sentinel + "\n", "unexpected line 3 in group.env"},
+		"extra":     {baseEnv + "EXTRA=1\n", "unexpected line 3 in group.env"},
+		"no equals": {baseEnv + sentinel + "\n", "unexpected line 3 in group.env"},
+	}
+	for name, c := range cases {
+		t.Run(name, func(t *testing.T) {
+			cfg, err := LoadConfig(envFS(c.content))
+			if err != nil || cfg.AdminGroupID != "" || cfg.GroupID != gid {
+				t.Fatalf("LoadConfig: err=%v admin=%q", err, cfg.AdminGroupID)
+			}
+			_, err = LoadPortalConfig(envFS(c.content))
+			if err == nil || !strings.Contains(err.Error(), c.reason) || !strings.Contains(err.Error(), "README") {
+				t.Fatalf("LoadPortalConfig: %v", err)
+			}
+			if strings.Contains(err.Error(), sentinel) || strings.Contains(err.Error(), acct) {
+				t.Fatalf("error leaks a value: %v", err)
+			}
+			found := false
+			for _, p := range Check(envFS(c.content)) {
+				if p.Subject == GroupEnvFile && strings.Contains(p.Reason, c.reason) {
+					found = true
+				}
+			}
+			if !found {
+				t.Fatalf("Check reports no FAIL with %q", c.reason)
+			}
+		})
+	}
+}
+
+func TestRequiredKeysStayHardInEveryEntryPoint(t *testing.T) {
+	adm := "ACCESS_ADMIN_GROUP_ID=" + adminGID + "\n"
+	cases := map[string]string{
+		"missing account": "ACCESS_GROUP_ID=" + gid + "\n" + adm,
+		"missing group":   "ACCESS_ACCOUNT_ID=" + acct + "\n" + adm,
+		"duplicate group": baseEnv + "ACCESS_GROUP_ID=" + gid + "\n" + adm,
+		"duplicate acct":  baseEnv + "ACCESS_ACCOUNT_ID=" + acct + "\n" + adm,
+	}
+	for name, content := range cases {
+		t.Run(name, func(t *testing.T) {
+			if _, err := LoadConfig(envFS(content)); err == nil {
+				t.Fatal("LoadConfig accepted it")
+			}
+			if _, err := LoadPortalConfig(envFS(content)); err == nil || strings.Contains(err.Error(), acct) {
+				t.Fatalf("LoadPortalConfig: %v", err)
+			}
+			if len(Check(envFS(content))) == 0 {
+				t.Fatal("Check passed it")
+			}
+		})
+	}
+}
+
+func TestReportingOrder(t *testing.T) {
+	// hard (duplicate required key) plus soft (bad admin line): hard wins everywhere, hard listed before soft.
+	content := baseEnv + "ACCESS_GROUP_ID=" + gid + "\nACCESS_ADMIN_GROUP_ID=bad\n"
+	for _, load := range []func(FS) (Config, error){LoadConfig, LoadPortalConfig} {
+		_, err := load(envFS(content))
+		if err == nil || !strings.Contains(err.Error(), "duplicate ACCESS_GROUP_ID") {
+			t.Fatalf("want hard refusal, got %v", err)
+		}
+	}
+	hardSeen := false
+	for _, p := range Check(envFS(content)) {
+		if strings.Contains(p.Reason, "ACCESS_ADMIN_GROUP_ID") {
+			t.Fatalf("soft problem reported alongside a hard one: %v", p)
+		}
+		if strings.Contains(p.Reason, "duplicate ACCESS_GROUP_ID") {
+			hardSeen = true
+		}
+	}
+	if !hardSeen {
+		t.Fatal("Check did not report the hard duplicate-key problem")
+	}
+	// hard problem in the token file: soft problems are held back until the hard ones are fixed.
+	f := envFS(baseEnv + "ACCESS_ADMIN_GROUP_ID=bad\n")
+	f.content[TokenFile] = "short"
+	ps := Check(f)
+	if len(ps) != 1 || ps[0].Subject != TokenFile {
+		t.Fatalf("order: %v", ps)
+	}
+	// soft only: the soft reason, not the missing-key reason.
+	_, err := LoadPortalConfig(envFS(baseEnv + "ACCESS_ADMIN_GROUP_ID=bad\n"))
+	if err == nil || strings.Contains(err.Error(), "is missing") {
+		t.Fatalf("want soft reason, got %v", err)
+	}
+}
+
 func TestLoadConfigRefuses(t *testing.T) {
 	cases := map[string]func(f *fakeFS){
 		"missing dir":     func(f *fakeFS) { delete(f.nodes, TokenDir) },
@@ -135,8 +263,7 @@ func TestLoadConfigRefuses(t *testing.T) {
 		"duplicate key": func(f *fakeFS) {
 			f.content[GroupEnvFile] = "ACCESS_GROUP_ID=" + gid + "\nACCESS_GROUP_ID=" + gid + "\n"
 		},
-		"extra key": func(f *fakeFS) { f.content[GroupEnvFile] += "EXTRA=1\n" },
-		"unknown key": func(f *fakeFS) {
+		"missing group key": func(f *fakeFS) {
 			f.content[GroupEnvFile] = "ACCESS_ACCOUNT_ID=" + acct + "\n" + "FOO=" + sentinel + "\n"
 		},
 		"CR": func(f *fakeFS) {
@@ -256,7 +383,7 @@ func TestCheckProblemClasses(t *testing.T) {
 		"state dir gid":       {func(f *fakeFS) { f.nodes[StateDir] = Info{Mode: fs.ModeDir | fs.ModeSetgid | 0o770, GID: 0} }, "FAIL " + StateDir + ": gid is 0"},
 		"token dir missing":   {func(f *fakeFS) { delete(f.nodes, TokenDir) }, "FAIL " + TokenDir + ": missing"},
 		"token dir symlink":   {func(f *fakeFS) { f.nodes[TokenDir] = Info{Mode: fs.ModeSymlink | 0o777, GID: AccessGID} }, "FAIL " + TokenDir + ": is a symlink"},
-		"env bad content":     {func(f *fakeFS) { f.content[GroupEnvFile] = "junk\n" }, "FAIL " + GroupEnvFile + ": must have exactly two lines"},
+		"env bad content":     {func(f *fakeFS) { f.content[GroupEnvFile] = "junk\n" }, "FAIL " + GroupEnvFile + ": ACCESS_ACCOUNT_ID is missing"},
 		"env loose":           {func(f *fakeFS) { f.nodes[GroupEnvFile] = Info{Mode: 0o666, GID: AccessGID} }, "FAIL " + GroupEnvFile + ": mode is"},
 		"lock loose":          {func(f *fakeFS) { f.nodes[LockFile] = Info{Mode: 0o666, GID: AccessGID} }, "FAIL " + LockFile + ": mode is"},
 		"audit symlink":       {func(f *fakeFS) { f.nodes[AuditFile] = Info{Mode: fs.ModeSymlink | 0o660, GID: AccessGID} }, "FAIL " + AuditFile + ": is a symlink"},
