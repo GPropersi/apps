@@ -4,7 +4,8 @@
 #
 #   platform/lint/check-go.sh [--root DIR]      DIR holds platform/jobs (default: the git top level)
 #
-# Modules covered: platform/jobs, platform/status and platform/access (when present), templates/*/go.mod and
+# Modules covered: platform/jobs, platform/status, platform/access and platform/testinstance/sink (when present),
+# templates/*/go.mod and
 # apps/*/go.mod (the pin lives in platform/jobs/GO_VERSION).
 # Checks, in order:
 #   1. GOTOOLCHAIN=go<GO_VERSION> is exported, `go version` run inside platform/jobs equals GO_VERSION;
@@ -12,7 +13,7 @@
 #   2. go.mod's `toolchain` line equals go<GO_VERSION> (it is only a minimum under GOTOOLCHAIN=auto, so
 #      this equality is what keeps it honest);
 #   3. the pinned toolchain's gofmt lists no file in the module;
-#   3b. for a platform/status, platform/access, template or app module with a Dockerfile, its golang builder (tag
+#   3b. for a platform/status, platform/access, platform/testinstance/sink, template or app module with a Dockerfile, its golang builder (tag
 #      and digest) equals platform/jobs/Dockerfile's;
 #   4. `go vet ./...` passes, plus `go vet -tags live ./...` for platform/jobs (the live-tagged files must compile
 #      and vet locally, not only in the Docker-gated CI step) and `go vet -tags dev ./...` for template and app
@@ -104,6 +105,10 @@ if [ -f "$root/platform/status/go.mod" ]; then
 fi
 if [ -f "$root/platform/access/go.mod" ]; then
   check_module "platform/access" ""
+  count=$((count + 1))
+fi
+if [ -f "$root/platform/testinstance/sink/go.mod" ]; then
+  check_module "platform/testinstance/sink" ""
   count=$((count + 1))
 fi
 for mod in "$root"/templates/*/go.mod "$root"/apps/*/go.mod; do
