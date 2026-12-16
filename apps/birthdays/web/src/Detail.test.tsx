@@ -1423,7 +1423,7 @@ describe("kind-gated gift sections, the stale kind and silent refreshes", () => 
     kinds2.resolve(json({ kinds: NO_RENEWAL }));
     await waitFor(() => expect(live()).toHaveTextContent("Date reloaded."));
     noReload();
-    expect(screen.getByRole("heading", { level: 2, name: "Gift Off" })).toHaveFocus();
+    await waitFor(() => expect(screen.getByRole("heading", { level: 2, name: "Gift Off" })).toHaveFocus());
     expect(live()).toHaveTextContent("Date reloaded.");
     // The list row follows the refreshed kind (onChanged).
     await user.click(within(nav()).getByRole("link", { name: /Dates/ }));
@@ -1459,7 +1459,7 @@ describe("kind-gated gift sections, the stale kind and silent refreshes", () => 
     expect(screen.queryByText(STALE_TEXT)).not.toBeInTheDocument();
     expect(screen.getByLabelText("New gift idea")).toHaveValue("Sca");
     expect(screen.queryByText("Loading…")).not.toBeInTheDocument();
-    expect(screen.getByRole("heading", { level: 2, name: "Custom Day" })).toHaveFocus();
+    await waitFor(() => expect(screen.getByRole("heading", { level: 2, name: "Custom Day" })).toHaveFocus());
     expect(live()).toHaveTextContent("Date reloaded.");
   });
 
