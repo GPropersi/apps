@@ -10,7 +10,7 @@ import (
 // The package is copied byte-for-byte into every app, so it must never name the template's placeholder app. The
 // word is assembled here so this file does not contain it either.
 func TestPackageNeverNamesThePlaceholderApp(t *testing.T) {
-	placeholder := "tmpl" + "goreact"
+	placeholders := []string{"tmpl" + "goreact", "tmpl" + "nodehono"}
 	var checked int
 	err := filepath.WalkDir(".", func(path string, d os.DirEntry, err error) error {
 		if err != nil || d.IsDir() {
@@ -21,8 +21,10 @@ func TestPackageNeverNamesThePlaceholderApp(t *testing.T) {
 			return err
 		}
 		checked++
-		if strings.Contains(string(b), placeholder) {
-			t.Errorf("%s contains the placeholder app name", path)
+		for _, placeholder := range placeholders {
+			if strings.Contains(string(b), placeholder) {
+				t.Errorf("%s contains the placeholder app name", path)
+			}
 		}
 		return nil
 	})

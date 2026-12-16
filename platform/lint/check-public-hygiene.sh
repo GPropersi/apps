@@ -6,7 +6,8 @@
 # prints the matched text, so a leak is not copied into CI logs. Exit 1 on any finding.
 #
 # Allowlist (platform/lint/hygiene-allow.txt): one exact `<path> <rule>` pair per line, '#' comments.
-# No wildcards, so an entry excuses exactly one rule in exactly one file.
+# No wildcards, so an entry excuses exactly one rule in exactly one file. The single narrow glob exception is
+# is_test_leaf_key below: the test-only node-hono TLS leaf key, for the private-key and tracked-key-file rules only.
 #
 # Usage: check-public-hygiene.sh [--root DIR] [--allow FILE]
 set -euo pipefail
@@ -17,7 +18,7 @@ while [ $# -gt 0 ]; do
   case "$1" in
     --root) [ $# -ge 2 ] || { echo "missing value for --root" >&2; exit 2; }; root="$2"; shift 2 ;;
     --allow) [ $# -ge 2 ] || { echo "missing value for --allow" >&2; exit 2; }; allow="$2"; shift 2 ;;
-    -h|--help) sed -n '2,11p' "$0"; exit 0 ;;
+    -h|--help) sed -n '2,12p' "$0"; exit 0 ;;
     *) echo "unknown argument: $1" >&2; exit 2 ;;
   esac
 done
@@ -47,11 +48,33 @@ is_allowed() {
   [ -f "$allow" ] && grep -qxF -- "$1 $2" "$allow"
 }
 
+# The one glob exception: the committed test-only TLS leaf key of the node-hono template and of every app scaffolded
+# from it (its CA is never trusted outside a test child process; see templates/node-hono/appplatform/testdata/pki/NOTE.txt).
+# It excuses only the private-key and tracked-key-file rules, only for exactly this path, and under apps/ only when
+# the app's app.yaml says `template: node-hono`.
+is_test_leaf_key() {
+  case "$1" in
+    templates/node-hono/appplatform/testdata/pki/leaf.key) return 0 ;;
+    apps/*/appplatform/testdata/pki/leaf.key)
+      local app="${1#apps/}"
+      app="${app%%/*}"
+      # `*` in a case pattern also matches `/`: require exactly one directory between apps/ and appplatform/.
+      [ "$1" = "apps/$app/appplatform/testdata/pki/leaf.key" ] || return 1
+      [ ! -L "$1" ] || return 1
+      [ -f "apps/$app/app.yaml" ] && grep -qE '^template:[[:space:]]*node-hono[[:space:]]*$' "apps/$app/app.yaml"
+      return ;;
+  esac
+  return 1
+}
+
 report() {
   # $1 file, $2 rule, $3 line-number prefix (may be empty)
   if is_allowed "$1" "$2"; then
     return 0
   fi
+  case "$2" in
+    private-key|tracked-key-file) if is_test_leaf_key "$1"; then return 0; fi ;;
+  esac
   echo "FAIL $1${3:+:$3} $2"
   failures=$((failures + 1))
 }

@@ -1,0 +1,26 @@
+Test-only TLS fixtures for appplatform/tests/access.test.ts. Nothing here is a secret or is trusted anywhere.
+
+leaf.key is committed ON PURPOSE. Its CA (ca.crt) is never installed in any image, host or trust store: the tests
+point NODE_EXTRA_CA_CERTS at ca.crt only inside one spawned test child process. The CA and other-CA private keys were
+discarded after signing, so nothing trusted by these tests can mint further certificates.
+
+Validity: 100 years (36500 days), so no expiry flake.
+
+Commands that produced the files (OpenSSL 3.5):
+
+  openssl req -x509 -newkey rsa:2048 -nodes -keyout ca.key -out ca.crt -days 36500 \
+    -subj "/CN=node-hono test CA" -addext basicConstraints=critical,CA:TRUE \
+    -addext keyUsage=critical,keyCertSign,cRLSign
+  openssl req -x509 -newkey rsa:2048 -nodes -keyout other-ca.key -out other-ca.crt -days 36500 \
+    -subj "/CN=node-hono unrelated test CA" -addext basicConstraints=critical,CA:TRUE \
+    -addext keyUsage=critical,keyCertSign,cRLSign
+  openssl req -new -newkey rsa:2048 -nodes -keyout leaf.key -out leaf.csr -subj "/CN=localhost"
+  openssl x509 -req -in leaf.csr -CA ca.crt -CAkey ca.key -CAcreateserial -out leaf.crt -days 36500 -extfile leaf.ext
+  rm ca.key other-ca.key leaf.csr ca.srl
+
+leaf.ext:
+
+  basicConstraints=critical,CA:FALSE
+  keyUsage=critical,digitalSignature,keyEncipherment
+  extendedKeyUsage=serverAuth
+  subjectAltName=IP:127.0.0.1,DNS:localhost

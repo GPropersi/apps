@@ -7,6 +7,9 @@ node_modules/
 !.env.example
 *.pem
 *.key
+# The one committed test-only TLS leaf key (node-hono template and its apps); see templates/node-hono/appplatform/testdata/pki/NOTE.txt.
+!templates/node-hono/appplatform/testdata/pki/leaf.key
+!apps/*/appplatform/testdata/pki/leaf.key
 *.p12
 *.pfx
 *.tfstate
@@ -16,3 +19,5 @@ id_rsa*
 id_ed25519*
 credentials.json
 tmp/
+# The node-hono dev loop's tsc output (templates/node-hono/README.md, Local development).
+.dev/
