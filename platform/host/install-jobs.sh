@@ -20,13 +20,12 @@
 #   /var/lib/platform/jobs-status          65532:65532 0755 (the runner's status files)
 #   /var/lib/platform/jobs-state           65532:65532 0700 (the runner's state)
 #
-# Two groups of payload files are embedded below (BEGIN-PAYLOAD/END-PAYLOAD) because the host has no checkout:
+# The runner's payload files are embedded below (BEGIN-PAYLOAD/END-PAYLOAD) because the host has no checkout:
 # `platform/lint/embed-payloads.sh` regenerates them from the tracked sources (`make embed`), and `make lint` fails if
-# they differ. Group 1 is the runner (Go sources, go.mod, go.sum, Dockerfile, compose.yaml); group 2 is the test app
-# (platform/jobs/testapp/*.go and Dockerfile.testapp). The runner image tag is a hash of group 1's build inputs (Go
-# sources, go.mod, go.sum, Dockerfile; not compose.yaml, which `compose up` applies, and never the test app).
+# they differ (Go sources, go.mod, go.sum, Dockerfile, compose.yaml). The runner image tag is a hash of the build
+# inputs (Go sources, go.mod, go.sum, Dockerfile; not compose.yaml, which `compose up` applies).
 #
-# Usage: install-jobs.sh [install|status|verify|testapp-up|testapp-down] [--host ALIAS]
+# Usage: install-jobs.sh [install|status|verify] [--host ALIAS]
 #   install      checks every precondition first and reports all problems together; nothing is installed and no mutating
 #                docker command runs until they all pass. The build network (builder image pull and `go mod download`) is
 #                checked only when the runner image for the current source hash is absent. Then it builds the image when
@@ -37,11 +36,6 @@
 #                run with unchanged inputs prints only "already:" lines.
 #   status       report every check (PASS/FAIL/WARN), exit 0
 #   verify       the same checks, exit 1 on any FAIL (a WARN never changes the status)
-#   testapp-up   build the test app image, write /var/lib/platform/registry/jobstest/app.yaml and start the test app
-#                container (label platform.app=jobstest, alias jobstest). Needs `platform new-db jobstest` done first.
-#                Never run implicitly: install, status and verify never touch the test app.
-#   testapp-down remove the test app container, its registry file and its image (the job secret and the Redis user are
-#                left to the hand-run removal commands it prints)
 #   --host       stream this script over one `ssh <alias> bash -s` call (BatchMode, no tty; passwordless sudo needed).
 #
 # Exit: 0 ok | 1 failed check, wrong state or unusable input | 2 usage error. ssh failures pass through ssh's status.
@@ -50,7 +44,7 @@
 # privilege prefix; "sudo -n" by default, none when already root), INSTALL_JOBS_HEALTH_TIMEOUT / INSTALL_JOBS_POLL /
 # INSTALL_JOBS_BUILD_TIMEOUT / INSTALL_JOBS_NET_TIMEOUT (seconds), INSTALL_JOBS_NOW (epoch seconds), INSTALL_JOBS_NETWORK,
 # INSTALL_JOBS_DISK_PATH, INSTALL_JOBS_MIN_FREE_KB, INSTALL_JOBS_PG_CONTAINER / INSTALL_JOBS_REDIS_CONTAINER /
-# INSTALL_JOBS_RUNNER_CONTAINER / INSTALL_JOBS_TESTAPP_CONTAINER, INSTALL_JOBS_REDIS_CTR_ADMIN_FILE, and per-path
+# INSTALL_JOBS_RUNNER_CONTAINER, INSTALL_JOBS_REDIS_CTR_ADMIN_FILE, and per-path
 # overrides (absolute, not prefixed by the root): INSTALL_JOBS_DIR, INSTALL_JOBS_VAR_DIR, INSTALL_JOBS_REGISTRY_DIR,
 # INSTALL_JOBS_JOB_SECRETS_ROOT, INSTALL_JOBS_STATUS_DIR, INSTALL_JOBS_STATE_DIR, INSTALL_JOBS_BACKUP_DIR,
 # INSTALL_JOBS_NOTIFS_DIR, INSTALL_JOBS_PW_FILE. INSTALL_JOBS_SOURCE_ONLY=1 makes the script define its functions and
@@ -61,19 +55,11 @@ export LC_ALL=C
 # getent and friends live in /usr/sbin, which a non-root ssh user's PATH lacks
 export PATH="$PATH:/usr/sbin:/sbin"
 
-readonly INSTALLER_STAMP=61c5914b6cb4d6e4
+readonly INSTALLER_STAMP=6a606daaa1705a66
 readonly JOBS_GID=64324
 readonly RUNNER_UID=65532
 readonly PROJECT="platform-jobs"
 readonly RUNNER_IMAGE_REPO="platform-jobs-runner"
-readonly TESTAPP_IMAGE_REPO="platform-jobs-testapp"
-readonly TESTAPP_APP="jobstest"
-# The declared jobs of the test app: the one list behind both the app.yaml it writes and the JOBS_DECLARED env var of
-# its container (the registry directory is not mounted into the test app, so the env var carries them).
-readonly TESTAPP_JOBS="ok-job always-fail"
-# Only this job is scheduled, so the scheduled trigger is visible end to end; the others are queue-only.
-readonly TESTAPP_SCHEDULED_JOB="ok-job"
-readonly TESTAPP_SCHEDULE='*/2 * * * *'
 NETWORK="${INSTALL_JOBS_NETWORK:-platform}"
 [[ "$NETWORK" =~ ^[A-Za-z0-9][A-Za-z0-9_.-]*$ ]] || { printf '%s\n' "INSTALL_JOBS_NETWORK must be a Docker network name (letters, digits, _ . -)" >&2; exit 2; }
 readonly NETWORK
@@ -93,7 +79,6 @@ REDIS_CTR_ADMIN_FILE="${INSTALL_JOBS_REDIS_CTR_ADMIN_FILE:-/etc/platform/redis-a
 PG="${INSTALL_JOBS_PG_CONTAINER:-platform-data-postgres}"
 REDIS="${INSTALL_JOBS_REDIS_CONTAINER:-platform-data-redis}"
 RUNNER="${INSTALL_JOBS_RUNNER_CONTAINER:-platform-jobs-runner}"
-TESTAPP="${INSTALL_JOBS_TESTAPP_CONTAINER:-platform-jobs-testapp}"
 HEALTH_TIMEOUT="${INSTALL_JOBS_HEALTH_TIMEOUT:-90}"
 POLL="${INSTALL_JOBS_POLL:-2}"
 BUILD_TIMEOUT="${INSTALL_JOBS_BUILD_TIMEOUT:-1200}"
@@ -118,7 +103,6 @@ CHANGED=0
 TMP=""
 SECRET=""
 RUNNER_TAG=""
-TESTAPP_TAG=""
 PW_HASH=""
 
 info() { printf '%s\n' "$1"; }
@@ -144,8 +128,7 @@ require_privilege() {
 }
 
 # ---- embedded payloads (regenerated by platform/lint/embed-payloads.sh; do not edit between the markers) ----
-# Group 1: the runner. Group 2: the test app. Go file basenames are unique across both groups (function names come
-# from basenames).
+# Go file basenames are unique across the payloads (function names come from basenames).
 
 # BEGIN-PAYLOAD platform/jobs/go.mod
 payload_go_mod() {
@@ -1201,6 +1184,7 @@ type Request struct {
 	QueueID      string          // "" for a scheduled run
 	EnqueuedAt   time.Time       // zero for a scheduled run
 	Payload      json.RawMessage // nil or empty means null
+	Now          string          // test-instance instant (RFC3339 UTC Z), "" for none; never set on scheduled runs
 }
 
 // Result is the outcome of one call.
@@ -1248,6 +1232,7 @@ type body struct {
 	QueueID      *string         `json:"queue_id"`
 	EnqueuedAt   *string         `json:"enqueued_at"`
 	Payload      json.RawMessage `json:"payload"`
+	Now          *string         `json:"now,omitempty"`
 }
 
 func optTime(t time.Time) *string {
@@ -1305,7 +1290,7 @@ func (d *Dispatcher) Call(parent context.Context, r Request) Result {
 	buf, err := json.Marshal(body{
 		V: 1, RunID: r.RunID, Job: r.Job, Trigger: r.Trigger, Attempt: r.Attempt,
 		ScheduledFor: optTime(r.ScheduledFor), QueueID: strPtr(r.QueueID), EnqueuedAt: optTime(r.EnqueuedAt),
-		Payload: payload,
+		Payload: payload, Now: strPtr(r.Now),
 	})
 	if err != nil { // an invalid payload cannot be fixed by retrying
 		return Result{Class: ClassPermanent, Err: mask.Text("request body: " + err.Error())}
@@ -2366,6 +2351,7 @@ package queue
 import (
 	"context"
 	"sort"
+	"strings"
 	"sync"
 	"time"
 
@@ -2498,6 +2484,7 @@ type Consumer struct {
 	redisFails int
 	redisNext  time.Time
 	oomActive  bool
+	oomAlerted bool // an OOM alert was sent for a real app, so the recovery alert follows
 
 	// Test-only hooks. They are nil in production (New leaves them nil; TestHookNilInProduction asserts it).
 	afterPeek  func(app string) // between the peek and the LMOVE
@@ -2671,8 +2658,15 @@ func (c *Consumer) newID() string { return c.cfg.NewRunID() }
 // text masks and caps an error for a record or an alert.
 func text(s string) string { return mask.Text(s) }
 
-// notify logs and sends a state-change alert.
-func (c *Consumer) notify(msg string) {
+// IsTestApp reports whether a registry app name is a throwaway test instance (`<app>-test`); its alerts are never sent.
+func IsTestApp(app string) bool { return strings.HasSuffix(app, "-test") }
+
+// notify logs and sends a state-change alert about app ("" for a host-wide alert). A test instance is only logged.
+func (c *Consumer) notify(app, msg string) {
+	if IsTestApp(app) {
+		c.logf("alert suppressed (test instance) %s", msg)
+		return
+	}
 	c.logf("alert %s", msg)
 	if c.cfg.Notifier != nil {
 		c.cfg.Notifier.Notify(msg)
@@ -2681,6 +2675,10 @@ func (c *Consumer) notify(msg string) {
 
 // alertRun sends a run alert, collapsed per (app, job, result) when the notifier supports it.
 func (c *Consumer) alertRun(app, job, result, msg string) {
+	if IsTestApp(app) {
+		c.logf("alert suppressed (test instance) %s", msg)
+		return
+	}
 	c.logf("alert %s", msg)
 	if c.cfg.Notifier == nil {
 		return
@@ -2780,6 +2778,8 @@ type Envelope struct {
 	EnqueuedAt string          `json:"enqueued_at"`
 	Attempt    int             `json:"attempt,omitempty"`
 	LastError  string          `json:"last_error,omitempty"`
+	// Now is the optional instant a platform test instance should treat as the current time (RFC3339 UTC Z).
+	Now string `json:"now,omitempty"`
 }
 
 // Verdict is the result of Validate.
@@ -2854,11 +2854,28 @@ func Validate(raw string, declared func(job string) bool) Verdict {
 			return v
 		}
 	}
+	if raw, ok := fields["now"]; ok {
+		var n string
+		if err := json.Unmarshal(raw, &n); err != nil || !validNow(n) {
+			v.Detail = "now is not RFC3339 UTC"
+			return v
+		}
+		e.Now = n
+	}
 	if declared == nil || !declared(e.Job) {
 		v.Reason, v.Detail = ReasonUndeclare, "job "+e.Job+" is not declared in app.yaml"
 		return v
 	}
 	return Verdict{Env: &e, ID: e.ID, Job: e.Job}
+}
+
+// validNow reports whether s is an RFC3339 instant written in UTC with the Z suffix.
+func validNow(s string) bool {
+	if !strings.HasSuffix(s, "Z") {
+		return false
+	}
+	_, err := time.Parse(time.RFC3339, s)
+	return err == nil
 }
 
 // Encode renders the envelope for re-queueing with the given attempt and masked last_error. The payload bytes are
@@ -3072,11 +3089,11 @@ func (c *Consumer) setRedis(state, why string) {
 	c.logf("redis state=%s prev=%s why=%q", state, prev, why)
 	switch state {
 	case "down":
-		c.notify("Redis is unreachable, queued jobs are paused (scheduled jobs keep running): " + text(why))
+		c.notify("", "Redis is unreachable, queued jobs are paused (scheduled jobs keep running): "+text(why))
 	case "invalid":
-		c.notify("Redis rejected the runner user (NOPERM or WRONGPASS), queued jobs are paused (scheduled jobs keep running): " + text(why))
+		c.notify("", "Redis rejected the runner user (NOPERM or WRONGPASS), queued jobs are paused (scheduled jobs keep running): "+text(why))
 	case "ok":
-		c.notify("Redis is reachable again, queued jobs resume")
+		c.notify("", "Redis is reachable again, queued jobs resume")
 	}
 }
 
@@ -3117,20 +3134,29 @@ func (c *Consumer) markOK() {
 }
 
 // wroteOK clears an OOM condition. Only a write command that Redis accepted proves it again takes writes; reads
-// succeed under OOM and must not end it.
-func (c *Consumer) wroteOK() {
+// succeed under OOM and must not end it. A test instance's write is ignored: its writes can succeed while a real
+// app's still fail, and the recovery alert must not fire then.
+func (c *Consumer) wroteOK(app string) {
+	if IsTestApp(app) {
+		return
+	}
 	if c.oomActive {
 		c.oomActive = false
-		c.notify("Redis accepts writes again after an OOM rejection")
+		if c.oomAlerted {
+			c.oomAlerted = false
+			c.notify("", "Redis accepts writes again after an OOM rejection")
+		}
 	}
 }
 
 // noteOOM alerts once per state change and logs every backoff cycle.
 func (c *Consumer) noteOOM(app, cmd string, attempt int, next time.Duration) {
 	c.logf("OOM app=%s command=%s attempt=%d next_delay=%s", app, cmd, attempt, next)
-	if !c.oomActive {
-		c.oomActive = true
-		c.notify("Redis is out of memory (OOM): queue writes for " + app + " are being retried, nothing is lost")
+	c.oomActive = true
+	// A test instance's OOM is never alerted, and must not mask a real app's OOM in the same episode.
+	if !c.oomAlerted && !IsTestApp(app) {
+		c.oomAlerted = true
+		c.notify(app, "Redis is out of memory (OOM): queue writes for "+app+" are being retried, nothing is lost")
 	}
 }
 
@@ -3539,7 +3565,7 @@ func (c *Consumer) takeApp(app string) bool {
 		return false
 	}
 	st.takeFails = 0
-	c.wroteOK()
+	c.wroteOK(app)
 	if moved == raw {
 		if !v.Valid() {
 			c.deadFromTake(st, moved, v)
@@ -3800,7 +3826,7 @@ func (c *Consumer) work(t task) {
 		enq, _ := time.Parse(time.RFC3339, t.env.EnqueuedAt)
 		r.res = c.cfg.Caller.Call(c.root, dispatch.Request{
 			App: t.app, Port: t.spec.Port, Job: t.env.Job, Timeout: t.spec.Timeout, RunID: runID,
-			Trigger: "queue", Attempt: t.env.Attempt, QueueID: t.env.ID, EnqueuedAt: enq, Payload: t.env.Payload,
+			Trigger: "queue", Attempt: t.env.Attempt, QueueID: t.env.ID, EnqueuedAt: enq, Payload: t.env.Payload, Now: t.env.Now,
 		})
 		r.ended = c.now()
 		if r.res.NoSecret {
@@ -4036,7 +4062,7 @@ func (c *Consumer) attempt(st *appState, w *write) outcome {
 		if err != nil {
 			return c.writeErr(st, w, "LREM", err)
 		}
-		c.wroteOK()
+		c.wroteOK(app)
 		return outLanded
 	case wRetry:
 		if err := c.typeCheck(app, "delayed"); err != nil {
@@ -4111,7 +4137,7 @@ func (c *Consumer) execBlock(st *appState, w *write, cmds []Cmd) outcome {
 		}
 	}
 	if first == nil {
-		c.wroteOK()
+		c.wroteOK(w.app)
 		return outLanded
 	}
 	if len(applied) > 0 {
@@ -4167,7 +4193,7 @@ func (c *Consumer) park(st *appState, w *write, cmd string, err error) outcome {
 		}
 	}
 	c.logf("parked app=%s command=%s err=%q item: %s", st.name, cmd, text(err.Error()), raw)
-	c.notify(fmt.Sprintf("app %s is parked: %s failed with %s. Its queue is not served until the key is repaired (inspect it as admin and restore a list or sorted set); other apps are unaffected", st.name, cmd, text(err.Error())))
+	c.notify(st.name, fmt.Sprintf("app %s is parked: %s failed with %s. Its queue is not served until the key is repaired (inspect it as admin and restore a list or sorted set); other apps are unaffected", st.name, cmd, text(err.Error())))
 	return outPark
 }
 
@@ -4179,7 +4205,7 @@ func (c *Consumer) unpark(st *appState, why string) {
 	st.recovered = false
 	st.nextTake = time.Time{}
 	c.logf("unparked app=%s why=%s", st.name, why)
-	c.notify(fmt.Sprintf("app %s is served again (%s)", st.name, why))
+	c.notify(st.name, fmt.Sprintf("app %s is served again (%s)", st.name, why))
 }
 
 // probeParked retries each parked app once per ProbeEvery: the oldest pending write, or a type check of its keys.
@@ -4442,10 +4468,44 @@ func ParseApp(dir string, b []byte) (*App, error) {
 	if n, ok := top["jobs"]; ok {
 		app.Jobs = v.jobs(n)
 	}
+	v.nameRules(top)
 	if len(v.problems) > 0 {
 		return nil, v.error()
 	}
 	return app, nil
+}
+
+// testInstanceSuffix and testInstanceOwner mirror platform/registry/validate-app-yaml.sh: a name ending in -test is the
+// throwaway test instance's identity, which only the root test tooling writes (its entry carries owner "platform");
+// a real app may not take it, because the runner and consumer suppress every alert for a *-test app.
+// maxBaseNameLen keeps name plus "-test" inside appRE (31 characters). TestNameRulesLockstep keeps these equal to the shell.
+const (
+	testInstanceSuffix = "-test"
+	testInstanceOwner  = "platform"
+	maxBaseNameLen     = 26
+)
+
+// nameRules applies the shell validator's -test and length rules (a failed name or owner rule is reported by scalarKey).
+func (v *validator) nameRules(top map[string]*yaml.Node) {
+	nn, ok := top["name"]
+	if !ok || nn.Kind != yaml.ScalarNode {
+		return
+	}
+	name := nn.Value
+	base := name
+	if strings.HasSuffix(name, testInstanceSuffix) {
+		owner := ""
+		if on, ok := top["owner"]; ok && on.Kind == yaml.ScalarNode {
+			owner = on.Value
+		}
+		if owner != testInstanceOwner { // fail closed: anything but the instance entry is refused
+			v.errf("name '%s': name ends in %s (reserved for test instances)", name, testInstanceSuffix)
+		}
+		base = strings.TrimSuffix(name, testInstanceSuffix)
+	}
+	if len(base) > maxBaseNameLen {
+		v.errf("name '%s': name over %d characters", name, maxBaseNameLen)
+	}
 }
 
 func (v *validator) error() error {
@@ -4877,6 +4937,7 @@ ingress-livetest
 ingress-livetest-sibling
 ingress-livetest-curl
 ingress-livetest-hostile
+platform-test-sink
 PLATFORM_PAYLOAD_EOF
 }
 # END-PAYLOAD platform/jobs/internal/registry/reserved-names.txt
@@ -4902,6 +4963,10 @@ type RunAlerter interface {
 
 // alertRun sends the alert for a failed scheduled run.
 func (s *Scheduler) alertRun(app, job, result, msg string) {
+	if queue.IsTestApp(app) {
+		s.logf("alert suppressed (test instance) %s", msg)
+		return
+	}
 	s.logf("alert %s", msg)
 	if a, ok := s.cfg.Notifier.(RunAlerter); ok {
 		a.Alert(app, job, result, msg)
@@ -5005,6 +5070,7 @@ import (
 	"github.com/gpropersi/apps/platform/jobs/internal/dispatch"
 	"github.com/gpropersi/apps/platform/jobs/internal/history"
 	"github.com/gpropersi/apps/platform/jobs/internal/logx"
+	"github.com/gpropersi/apps/platform/jobs/internal/queue"
 	"github.com/gpropersi/apps/platform/jobs/internal/registry"
 	"github.com/gpropersi/apps/platform/jobs/internal/window"
 )
@@ -5146,7 +5212,12 @@ func (s *Scheduler) now() time.Time { return s.cfg.Clock.Now() }
 
 func (s *Scheduler) logf(format string, a ...any) { s.cfg.Log.Printf(format, a...) }
 
-func (s *Scheduler) notify(msg string) {
+// notify logs and sends a state-change alert about app ("" for a host-wide alert). A test instance is only logged.
+func (s *Scheduler) notify(app, msg string) {
+	if queue.IsTestApp(app) {
+		s.logf("alert suppressed (test instance) %s", msg)
+		return
+	}
 	s.logf("alert %s", msg)
 	if s.cfg.Notifier != nil {
 		s.cfg.Notifier.Notify(msg)
@@ -5292,7 +5363,7 @@ func (s *Scheduler) windowDecision() (window.Window, error) {
 	if changed {
 		s.logf("state window_state=%s", state)
 		if alert != "" {
-			s.notify(alert)
+			s.notify("", alert)
 		}
 		s.flushJobs()
 		s.kick()
@@ -5380,18 +5451,19 @@ func (s *Scheduler) reload() {
 			removed++
 		}
 	}
-	var alerts []string
+	type appAlert struct{ app, msg string }
+	var alerts []appAlert
 	for dir, reason := range invalid {
 		if s.invalid[dir] != reason {
-			alerts = append(alerts, fmt.Sprintf("app %s is disabled, invalid config: %s", dir, reason))
+			alerts = append(alerts, appAlert{dir, fmt.Sprintf("app %s is disabled, invalid config: %s", dir, reason)})
 		}
 	}
 	for dir := range s.invalid {
 		if _, still := invalid[dir]; !still {
-			alerts = append(alerts, fmt.Sprintf("app %s config is valid again or the app was removed", dir))
+			alerts = append(alerts, appAlert{dir, fmt.Sprintf("app %s config is valid again or the app was removed", dir)})
 		}
 	}
-	sort.Strings(alerts)
+	sort.Slice(alerts, func(i, j int) bool { return alerts[i].msg < alerts[j].msg })
 	s.invalid, s.hash, s.loaded, s.persisted = invalid, h, true, nil
 	s.mu.Unlock()
 
@@ -5402,7 +5474,7 @@ func (s *Scheduler) reload() {
 		s.cfg.Status.SetConfig("ok")
 	}
 	for _, a := range alerts {
-		s.notify(a)
+		s.notify(a.app, a.msg)
 	}
 	s.saveState()
 	s.flushJobs()
@@ -5640,7 +5712,7 @@ func (s *Scheduler) setNoSecret(k jobKey, now bool) {
 	}
 	s.mu.Unlock()
 	if alert != "" {
-		s.notify(alert)
+		s.notify(k.app, alert)
 	}
 }
 
@@ -5921,211 +5993,7 @@ PLATFORM_PAYLOAD_EOF
 }
 # END-PAYLOAD platform/jobs/internal/window/window.go
 
-# BEGIN-PAYLOAD platform/jobs/Dockerfile.testapp
-payload_Dockerfile_testapp() {
-  cat <<'PLATFORM_PAYLOAD_EOF'
-# Jobs test app image (testapp-up only; never part of the runner image). A package in the same module as the runner, but
-# it imports only the standard library, so only go.mod and go.sum are needed beside it. Same digest pins as the
-# runner Dockerfile; the builder tag must equal platform/jobs/GO_VERSION.
-FROM golang:1.26.0@sha256:fb612b7831d53a89cbc0aaa7855b69ad7b0caf603715860cf538df854d047b84 AS build
-ARG VERSION=dev
-ENV GOTOOLCHAIN=local
-WORKDIR /src
-COPY go.mod go.sum ./
-COPY testapp/testapp_handler.go testapp/testapp_main.go ./testapp/
-RUN CGO_ENABLED=0 go build -trimpath -ldflags "-s -w -X main.version=${VERSION}" -o /testapp ./testapp
-
-FROM gcr.io/distroless/static-debian12:nonroot@sha256:afa5c872c891853ca7fcf1f12c3edb23f7eeef36189728842dd51042ff57f7ab
-COPY --from=build /testapp /testapp
-USER 65532:65532
-ENTRYPOINT ["/testapp"]
-PLATFORM_PAYLOAD_EOF
-}
-# END-PAYLOAD platform/jobs/Dockerfile.testapp
-
-# BEGIN-PAYLOAD platform/jobs/testapp/testapp_main.go
-payload_testapp_main_go() {
-  cat <<'PLATFORM_PAYLOAD_EOF'
-package main
-
-import (
-	"log"
-	"net/http"
-	"os"
-	"time"
-)
-
-func main() {
-	h, err := newHandlerFromEnv(os.Getenv)
-	if err != nil {
-		log.Fatalf("testapp: cannot start: %v", err)
-	}
-	addr := os.Getenv("LISTEN_ADDR")
-	if addr == "" {
-		addr = ":8080"
-	}
-	srv := &http.Server{Addr: addr, Handler: h, ReadHeaderTimeout: 10 * time.Second}
-	log.Printf("testapp: listening on %s", addr)
-	log.Fatal(srv.ListenAndServe())
-}
-PLATFORM_PAYLOAD_EOF
-}
-# END-PAYLOAD platform/jobs/testapp/testapp_main.go
-
-# BEGIN-PAYLOAD platform/jobs/testapp/testapp_handler.go
-payload_testapp_handler_go() {
-  cat <<'PLATFORM_PAYLOAD_EOF'
-// Command testapp is a minimal app that implements the full jobs CONTRACT for the runner's tests. It uses only the
-// standard library and never imports runner packages, so it stays an independent check of the contract.
-package main
-
-import (
-	"crypto/subtle"
-	"encoding/json"
-	"io"
-	"log"
-	"net/http"
-	"os"
-	"strings"
-	"sync"
-)
-
-// DefaultDeclared is the job list used when JOBS_DECLARED is unset: ok-job always succeeds and always-fail always
-// answers 503 (a retryable failure). testapp-up writes the same list into the app.yaml it registers.
-const DefaultDeclared = "ok-job,always-fail"
-
-const (
-	jobPrefix   = "/_jobs/"
-	maxBodySize = 1 << 20
-	failingJob  = "always-fail"
-)
-
-// jobRequest is the POST body (CONTRACT v1). Nullable fields are kept as raw values: the testapp only validates
-// the ones it needs.
-type jobRequest struct {
-	V        int             `json:"v"`
-	RunID    string          `json:"run_id"`
-	Job      string          `json:"job"`
-	Trigger  string          `json:"trigger"`
-	Attempt  int             `json:"attempt"`
-	QueueID  *string         `json:"queue_id"`
-	Payload  json.RawMessage `json:"payload"`
-	Enqueued *string         `json:"enqueued_at"`
-}
-
-// handler serves POST /_jobs/<name>.
-type handler struct {
-	secret   string
-	declared map[string]bool
-	logf     func(format string, a ...any)
-
-	mu   sync.Mutex
-	done map[string]bool // idempotency keys of calls that succeeded
-}
-
-// newHandler returns the CONTRACT handler for a secret and a comma-separated declared job list.
-func newHandler(secret, declared string, logf func(string, ...any)) *handler {
-	d := map[string]bool{}
-	for _, n := range strings.Split(declared, ",") {
-		if n = strings.TrimSpace(n); n != "" {
-			d[n] = true
-		}
-	}
-	return &handler{secret: secret, declared: d, logf: logf, done: map[string]bool{}}
-}
-
-// newHandlerFromEnv reads JOBS_SECRET_FILE and JOBS_DECLARED. A missing or empty secret is an error (fail closed).
-func newHandlerFromEnv(getenv func(string) string) (*handler, error) {
-	path := getenv("JOBS_SECRET_FILE")
-	b, err := os.ReadFile(path)
-	if err != nil {
-		return nil, err
-	}
-	secret := strings.TrimSpace(string(b))
-	if secret == "" {
-		return nil, io.ErrUnexpectedEOF
-	}
-	declared := getenv("JOBS_DECLARED")
-	if declared == "" {
-		declared = DefaultDeclared
-	}
-	return newHandler(secret, declared, log.Printf), nil
-}
-
-func (h *handler) authorized(r *http.Request) bool {
-	got := r.Header.Get("Authorization")
-	want := "Bearer " + h.secret
-	return subtle.ConstantTimeCompare([]byte(got), []byte(want)) == 1
-}
-
-func (h *handler) reply(w http.ResponseWriter, r *http.Request, job string, status int, why string) {
-	h.logf("call job=%q status=%d run_id=%q why=%q", clip(job), status, clip(r.Header.Get("X-Platform-Run-Id")), why)
-	// The body is a fixed plain-text reason and never echoes a request value; the headers keep a browser from
-	// sniffing it as HTML.
-	w.Header().Set("Content-Type", "text/plain; charset=utf-8")
-	w.Header().Set("X-Content-Type-Options", "nosniff")
-	w.WriteHeader(status)
-	_, _ = io.WriteString(w, why+"\n")
-}
-
-// ServeHTTP checks in this order: method (405), bearer (401), declared job (404), body (400), idempotency (200),
-// always-fail (503), then success (200).
-func (h *handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
-	job := strings.TrimPrefix(r.URL.Path, jobPrefix)
-	if !strings.HasPrefix(r.URL.Path, jobPrefix) || job == "" || strings.Contains(job, "/") {
-		h.reply(w, r, job, http.StatusNotFound, "not found")
-		return
-	}
-	if r.Method != http.MethodPost {
-		h.reply(w, r, job, http.StatusMethodNotAllowed, "method not allowed")
-		return
-	}
-	if !h.authorized(r) {
-		h.reply(w, r, job, http.StatusUnauthorized, "unauthorized")
-		return
-	}
-	if !h.declared[job] {
-		h.reply(w, r, job, http.StatusNotFound, "job not declared")
-		return
-	}
-	var req jobRequest
-	body, err := io.ReadAll(io.LimitReader(r.Body, maxBodySize))
-	if err != nil || json.Unmarshal(body, &req) != nil || req.V != 1 || req.RunID == "" || req.Job != job || req.Attempt < 1 {
-		h.reply(w, r, job, http.StatusBadRequest, "bad request body")
-		return
-	}
-	key := req.RunID
-	if req.QueueID != nil && *req.QueueID != "" {
-		key = *req.QueueID
-	}
-	if job == failingJob {
-		h.reply(w, r, job, http.StatusServiceUnavailable, "always-fail")
-		return
-	}
-	h.mu.Lock()
-	repeat := h.done[key]
-	h.done[key] = true
-	h.mu.Unlock()
-	if repeat {
-		h.reply(w, r, job, http.StatusOK, "already done")
-		return
-	}
-	h.reply(w, r, job, http.StatusOK, "ok")
-}
-
-// clip bounds an untrusted value before it is logged (callers print it with %q, which escapes newlines).
-func clip(s string) string {
-	const max = 80
-	if len(s) > max {
-		return s[:max]
-	}
-	return s
-}
-PLATFORM_PAYLOAD_EOF
-}
-# END-PAYLOAD platform/jobs/testapp/testapp_handler.go
-
-# runner_inputs: "<path under platform/jobs> <payload function>" for every group 1 BUILD INPUT (compose.yaml is applied by
+# runner_inputs: "<path under platform/jobs> <payload function>" for every BUILD INPUT (compose.yaml is applied by
 # `compose up`, not built into the image, so it is not here). The image tag is a hash of exactly these files.
 runner_inputs() {
   cat <<'LIST'
@@ -6162,15 +6030,6 @@ internal/window/window.go payload_window_go
 LIST
 }
 
-# testapp_inputs: group 2 (the test app's own files). Its build also needs group 1's go.mod and go.sum.
-testapp_inputs() {
-  cat <<'LIST'
-Dockerfile.testapp payload_Dockerfile_testapp
-testapp/testapp_main.go payload_testapp_main_go
-testapp/testapp_handler.go payload_testapp_handler_go
-LIST
-}
-
 # write_inputs <dir> <list function> [<list function>...]: write each listed payload under <dir>/<path>.
 write_inputs() {
   local dir="$1" lister path fn
@@ -6186,17 +6045,6 @@ write_inputs() {
 # source_hash <dir>: a short hash of every file below <dir> (names and contents, sorted).
 source_hash() {
   ( cd -- "$1" && find . -type f -print0 | sort -z | xargs -0 sha256sum ) | sha256sum | cut -c1-16
-}
-
-# testapp_hash <dir>: the hash of group 2 plus group 1's go.mod and go.sum (the files the test app image build uses).
-testapp_hash() {
-  local d="$1/hash-testapp"
-  rm -rf -- "$d"
-  mkdir -p -- "$d"
-  write_inputs "$d" testapp_inputs
-  payload_go_mod > "$d/go.mod"
-  payload_go_sum > "$d/go.sum"
-  source_hash "$d"
 }
 
 # builder_ref: the pinned builder image reference (golang:<tag>@sha256:...) read from the embedded Dockerfile.
@@ -6608,7 +6456,6 @@ prepare_sources() {
   mkdir -p "$TMP/build"
   write_inputs "$TMP/build" runner_inputs
   RUNNER_TAG="$(source_hash "$TMP/build")"
-  TESTAPP_TAG="$(testapp_hash "$TMP")"
 }
 
 # ---- install ----
@@ -6899,151 +6746,13 @@ do_report() {
   fi
 }
 
-# ---- testapp-up / testapp-down (explicit only: install, status and verify never touch the test app) ----
-
-# testapp_yaml: the registry file of the test app. Its jobs are generated from TESTAPP_JOBS, the same list as the
-# JOBS_DECLARED env var of its container, so the two cannot drift.
-testapp_yaml() {
-  local j
-  printf 'schema_version: 1\nname: %s\nowner: platform\npurpose: Jobs runner test app (testapp-up only, removed by testapp-down)\n' "$TESTAPP_APP"
-  printf 'template: go-htmx\nmemory_cap: 32m\nport: 8080\njobs:\n'
-  for j in $TESTAPP_JOBS; do
-    printf '  - name: %s\n    timeout: 30s\n' "$j"
-    # only ok-job is scheduled, so the scheduled trigger can be seen end to end; always-fail is for queued retries
-    [ "$j" != "$TESTAPP_SCHEDULED_JOB" ] || printf '    schedule: "%s"\n' "$TESTAPP_SCHEDULE"
-  done
-}
-
-# testapp_declared: the comma-separated job list for JOBS_DECLARED.
-testapp_declared() {
-  local j out=""
-  for j in $TESTAPP_JOBS; do out+="${out:+,}$j"; done
-  printf '%s' "$out"
-}
-
-chk_testapp_secret() {
-  local f="$JOB_SECRETS_DIR/$TESTAPP_APP/jobs-secret"
-  priv test -f "$f" || echo "the $TESTAPP_APP job secret is missing: $f (run \`platform new-db $TESTAPP_APP\` as the deploy user first)"
-}
-
-# testapp_label: the platform.app label value of the container named $TESTAPP (empty when none or absent).
-testapp_label() { dk inspect --format '{{index .Config.Labels "platform.app"}}' "$TESTAPP" 2>/dev/null || true; }
-
-# chk_testapp_owner: a container that holds our name but not our label is somebody else's; never replace or remove it.
-chk_testapp_owner() {
-  if dk inspect --format '{{.State.Status}}' "$TESTAPP" >/dev/null 2>&1 && [ "$(testapp_label)" != "$TESTAPP_APP" ]; then
-    echo "a container named $TESTAPP exists without the platform.app=$TESTAPP_APP label: it is not the test app, so it is left alone (remove it by hand if it is stale)"
-  fi
-}
-
-chk_registry_root() {
-  priv test -d "$REGISTRY_DIR" || echo "the registry root $REGISTRY_DIR is missing (run \`make host-jobs HOST=<alias> ARGS=install\` first)"
-}
-
-# shellcheck disable=SC2016 # the {{ }} docker templates are literal on purpose
-do_testapp_up() {
-  local problems line have_image=0 uid gid cur_img cur_state cur_env cur_nets state reg_dir="$REGISTRY_DIR/$TESTAPP_APP" declared secret
-  require_privilege
-  prepare_sources
-  image_present "$TESTAPP_IMAGE_REPO:$TESTAPP_TAG" && have_image=1
-  problems="$(chk_deploy_user; chk_network; chk_registry_root; chk_testapp_secret; chk_path_kind "registry root" "$REGISTRY_DIR"; chk_testapp_owner)"
-  if [ "$have_image" -eq 0 ]; then
-    problems+=$'\n'"$(chk_disk)"
-    mkdir -p "$TMP/tbuild"
-    write_inputs "$TMP/tbuild" testapp_inputs
-    payload_go_mod > "$TMP/tbuild/go.mod"
-    payload_go_sum > "$TMP/tbuild/go.sum"
-    problems+=$'\n'"$(chk_build_network "$(builder_ref)" "$TMP/tbuild")"
-  fi
-  problems="$(grep -v '^$' <<<"$problems" || true)"
-  if [ -n "$problems" ]; then
-    while IFS= read -r line; do err "install-jobs: $line"; done <<<"$problems"
-    die "testapp-up preconditions failed; nothing was installed (only the read-only checks, the builder image pull and the module check ran)"
-  fi
-  uid="$(deploy_uid)"
-  gid="$(deploy_gid)"
-  declared="$(testapp_declared)"
-  secret="$JOB_SECRETS_DIR/$TESTAPP_APP/jobs-secret"
-
-  if [ "$have_image" -eq 1 ]; then
-    info "already: image $TESTAPP_IMAGE_REPO:$TESTAPP_TAG"
-  else
-    build_image "$TESTAPP_IMAGE_REPO:$TESTAPP_TAG" "$TMP/tbuild" Dockerfile.testapp
-  fi
-  ensure_dir "$reg_dir" "$uid" "$gid" 755
-  testapp_yaml > "$TMP/app.yaml"
-  place_file "$TMP/app.yaml" "$reg_dir/app.yaml" 644
-
-  cur_img="$(dk inspect --format '{{.Config.Image}}' "$TESTAPP" 2>/dev/null || true)"
-  cur_state="$(dk inspect --format '{{.State.Status}}' "$TESTAPP" 2>/dev/null || true)"
-  cur_env="$(dk inspect --format '{{range .Config.Env}}{{.}}{{"\n"}}{{end}}' "$TESTAPP" 2>/dev/null || true)"
-  cur_nets="$(dk inspect --format '{{range $k, $v := .NetworkSettings.Networks}}{{$k}}{{"\n"}}{{end}}' "$TESTAPP" 2>/dev/null || true)"
-  state=new
-  if [ -n "$cur_img" ]; then
-    if [ "$cur_state" = "running" ] && [ "$cur_img" = "$TESTAPP_IMAGE_REPO:$TESTAPP_TAG" ] && grep -qxF "JOBS_DECLARED=$declared" <<<"$cur_env" \
-      && [ "$(testapp_label)" = "$TESTAPP_APP" ] && [ "$cur_nets" = "$NETWORK" ]; then
-      state=current
-    else
-      state=stale
-    fi
-  fi
-  case "$state" in
-    current) info "already: $TESTAPP running" ;;
-    *)
-      [ "$state" != stale ] || dk rm -f "$TESTAPP" >/dev/null
-      dk run -d --name "$TESTAPP" --label "platform.app=$TESTAPP_APP" --network "$NETWORK" --network-alias "$TESTAPP_APP" \
-        --user "$RUNNER_UID:$RUNNER_UID" --group-add "$JOBS_GID" --cap-drop ALL --security-opt no-new-privileges:true \
-        --read-only --tmpfs /tmp --memory 32m --restart unless-stopped \
-        -e JOBS_SECRET_FILE=/run/jobs-secret -e "JOBS_DECLARED=$declared" -e LISTEN_ADDR=:8080 \
-        -v "$secret:/run/jobs-secret:ro" "$TESTAPP_IMAGE_REPO:$TESTAPP_TAG" >/dev/null || die "docker run of $TESTAPP failed"
-      if [ "$state" = stale ]; then info "changed: $TESTAPP recreated"; else info "changed: $TESTAPP started"; fi
-      CHANGED=1
-      ;;
-  esac
-  if [ "$CHANGED" -eq 1 ]; then info "install-jobs: testapp-up done (alias $TESTAPP_APP, jobs: $declared)"; fi
-}
-
-do_testapp_down() {
-  local reg_dir="$REGISTRY_DIR/$TESTAPP_APP" img found=0
-  require_privilege
-  if dk inspect --format '{{.State.Status}}' "$TESTAPP" >/dev/null 2>&1; then
-    [ "$(testapp_label)" = "$TESTAPP_APP" ] || die "a container named $TESTAPP exists without the platform.app=$TESTAPP_APP label: it is not the test app, so it is not removed (nothing was changed)"
-    dk rm -f "$TESTAPP" >/dev/null || die "cannot remove $TESTAPP"
-    info "changed: removed container $TESTAPP"
-    CHANGED=1
-  else
-    info "already: no container $TESTAPP"
-  fi
-  if priv test -e "$reg_dir/app.yaml" || priv test -L "$reg_dir/app.yaml"; then
-    priv rm -f -- "$reg_dir/app.yaml"
-    priv rmdir -- "$reg_dir" 2>/dev/null || true
-    info "changed: removed $reg_dir/app.yaml"
-    CHANGED=1
-  else
-    info "already: no $reg_dir/app.yaml"
-  fi
-  while IFS= read -r img; do
-    [ -n "$img" ] || continue
-    found=1
-    dk rmi "$img" >/dev/null || die "cannot remove image $img"
-    info "changed: removed image $img"
-    CHANGED=1
-  done < <(dk images --format '{{.Repository}}:{{.Tag}}' "$TESTAPP_IMAGE_REPO" 2>/dev/null || true)
-  if [ "$found" -eq 0 ]; then info "already: no $TESTAPP_IMAGE_REPO image"; fi
-  if [ "$CHANGED" -eq 1 ]; then
-    info "install-jobs: testapp-down done. The $TESTAPP_APP job secret and Redis user are left in place; remove them by hand if wanted:"
-    info "  sudo rm -rf $JOB_SECRETS_DIR/$TESTAPP_APP"
-    info "  (Redis) ACL DELUSER $TESTAPP_APP, then ACL SAVE, as admin"
-  fi
-}
-
 # ---- main ----
 
 main() {
   local cmd="install" host=""
   while [ "$#" -gt 0 ]; do
     case "$1" in
-      install | status | verify | testapp-up | testapp-down) cmd="$1"; shift ;;
+      install | status | verify) cmd="$1"; shift ;;
       --host) { [ "$#" -ge 2 ] && [ -n "$2" ]; } || die "missing value for --host" 2; host="$2"; shift 2 ;;
       -h | --help) awk 'NR == 1 { next } /^#/ { print; next } { exit }' "${BASH_SOURCE[0]}"; exit 0 ;;
       *) die "unknown argument: $1" 2 ;;
@@ -7062,8 +6771,6 @@ main() {
   case "$cmd" in
     install) do_install ;;
     status | verify) do_report "$cmd" ;;
-    testapp-up) do_testapp_up ;;
-    testapp-down) do_testapp_down ;;
   esac
 }
 

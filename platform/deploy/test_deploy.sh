@@ -213,6 +213,7 @@ case "$sub" in
       *Architecture*) if [ -f "$S/image_arch" ]; then cat "$S/image_arch"; else echo amd64; fi ;;
       *Config.User*) if [ -f "$S/image_user" ]; then cat "$S/image_user"; else echo 1000; fi ;;
       *Labels*) if [ -f "$S/image_labels" ]; then cat "$S/image_labels"; fi ;;
+      *Config.Env*) if [ -f "$S/image_env" ]; then cat "$S/image_env"; else echo PATH=/usr/bin; fi ;;
       *ExposedPorts*) if [ -f "$S/image_ports" ]; then cat "$S/image_ports"; else echo 8080/tcp; fi ;;
       *) echo "unexpected image inspect format: $fmt" >&2; exit 9 ;;
     esac
@@ -468,7 +469,7 @@ want+=" -e PLATFORM_DOMAIN=$DOMAIN -e APP_HOSTNAME=alpha $REF1"
 expect_eq "the docker run argv is exactly the fixed contract" "$argv" "$want"
 expect_eq "exactly one --label" "$(grep -cx -- '--label' "$STATE/run.argv")" "1"
 expect_eq "the run image argument is the last argv entry" "$(tail -n 1 "$STATE/run.argv")" "$REF1"
-expect_eq "inspect used the run image argument (the resolved reference), 5 times (4 inspect checks + the cleanup keep set)" "$(grep -cxF -- "$REF1" "$STATE/image_refs")" "5"
+expect_eq "inspect used the run image argument (the resolved reference), 6 times (5 inspect checks + the cleanup keep set)" "$(grep -cxF -- "$REF1" "$STATE/image_refs")" "6"
 expect_eq "the tag was only used to resolve the digest" "$(grep -cxF -- "ghcr.io/gpropersi/apps/alpha:v1" "$STATE/image_refs")" "1"
 expect_calls_lacks "no password value in any argv" "$DBPW"
 expect_calls_lacks "the run argv has no --log-driver" "--log-driver"
@@ -536,6 +537,7 @@ s_pulltimeout() { echo 2 >"$STATE/pull_sleep"; XENV=(DEPLOY_PULL_TIMEOUT=1); }
 s_arch() { echo arm64 >"$STATE/image_arch"; }
 s_traefik() { printf 'traefik.enable\n' >"$STATE/image_labels"; }
 s_traefik_upper() { printf 'Traefik.http.routers.x.rule\n' >"$STATE/image_labels"; }
+s_testenv() { printf 'PATH=/usr/bin\nPLATFORM_TEST_INSTANCE=1\n' >"$STATE/image_env"; }
 s_platformlabel() { printf 'org.example.ok\nplatform.app\n' >"$STATE/image_labels"; }
 s_twoports() { printf '8080/tcp\n9090/tcp\n' >"$STATE/image_ports"; }
 s_noports() { : >"$STATE/image_ports"; }
@@ -559,6 +561,25 @@ refuse "an app.yaml with another app's name" validate s_wrongname
 expect_no_docker "a wrong name"
 refuse "an app.yaml with an unknown key" validate s_unknownkey "bogus"
 expect_no_docker "an unknown key"
+# The -test suffix is reserved for test instances and a name is capped at 26 characters: refused in validate, before docker.
+for CASE_NAME in foo-test abcdefghijklmnopqrstuvwxyza; do
+  snap_load
+  deploy_app "$CASE_NAME" v9
+  expect_rc "app $CASE_NAME is refused" 1
+  expect_out_has "app $CASE_NAME: names the phase" "phase 'validate' failed"
+  expect_out_has "app $CASE_NAME: names the reason" "name "
+  expect_no_docker "app $CASE_NAME"
+done
+expect_out_has "an over-long name is refused for its length" "name over 26 characters"
+snap_load
+deploy_app foo-test v9
+expect_out_has "a -test name is refused for the reserved suffix" "name ends in -test (reserved for test instances)"
+# A live test instance's registry entry never blocks a real deploy.
+snap_load
+mkdir -p "$W/reg/alpha-test"
+printf 'schema_version: 1\nname: alpha-test\nowner: tester\npurpose: Test instance\ntemplate: flask\nmemory_cap: 64m\nport: 8080\n' >"$W/reg/alpha-test/app.yaml"
+deploy_app alpha v9
+expect_rc "alpha deploys while an alpha-test registry entry exists" 0
 refuse "a missing secrets dir" preflight s_nosecrets "platform new-db alpha"
 refuse "a missing job-secrets dir" preflight s_nojobsecrets "platform new-db alpha"
 refuse "a missing platform network" preflight s_nonet
@@ -615,6 +636,7 @@ refuse "the wrong architecture" inspect s_arch
 refuse "a traefik label" inspect s_traefik "traefik.enable"
 refuse "a traefik label in another case" inspect s_traefik_upper
 refuse "a platform label" inspect s_platformlabel "platform.app"
+refuse "an image setting PLATFORM_TEST_INSTANCE" inspect s_testenv "the image sets PLATFORM_TEST_INSTANCE"
 refuse "two exposed ports" inspect s_twoports
 refuse "no exposed port" inspect s_noports "nothing"
 refuse "the wrong exposed port" inspect s_wrongport

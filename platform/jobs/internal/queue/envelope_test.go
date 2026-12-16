@@ -77,6 +77,39 @@ func TestRawSummaryOmitsPayload(t *testing.T) {
 	}
 }
 
+func envNow(now string) string {
+	return strings.Replace(env("j", "01"), `"payload"`, `"now":"`+now+`","payload"`, 1)
+}
+
+func TestEnvelopeNow(t *testing.T) {
+	const at = "2026-12-15T15:00:00Z"
+	v := Validate(envNow(at), declaredJ)
+	if !v.Valid() || v.Env.Now != at {
+		t.Fatalf("now not read: %+v", v)
+	}
+	if v := Validate(env("j", "01"), declaredJ); !v.Valid() || v.Env.Now != "" {
+		t.Fatalf("absent now must stay empty: %+v", v)
+	}
+	for _, bad := range []string{"yesterday", "2026-12-15T15:00:00+01:00", "2026-12-15T15:00:00-00:00", "2026-12-15", ""} {
+		got := Validate(envNow(bad), declaredJ)
+		if got.Valid() || got.Reason != ReasonInvalid || got.Detail != "now is not RFC3339 UTC" {
+			t.Errorf("now %q: want invalid_envelope with the now detail, got %+v", bad, got)
+		}
+	}
+	if got := Validate(strings.Replace(env("j", "01"), `"payload"`, `"now":5,"payload"`, 1), declaredJ); got.Valid() || got.Detail != "now is not RFC3339 UTC" {
+		t.Errorf("a non-string now must be invalid: %+v", got)
+	}
+	// Encode/Decode round trip keeps now; an envelope without it encodes without the key.
+	out := v.Env.Encode(2, "boom")
+	if v2 := Validate(out, declaredJ); !v2.Valid() || v2.Env.Now != at {
+		t.Fatalf("round trip lost now: %s -> %+v", out, v2)
+	}
+	plain := Validate(env("j", "01"), declaredJ)
+	if out := plain.Env.Encode(2, ""); strings.Contains(out, `"now"`) {
+		t.Fatalf("an envelope without now must encode without the key: %s", out)
+	}
+}
+
 func TestEnvelopeEncodeKeepsPayload(t *testing.T) {
 	v := Validate(env("j", "01"), declaredJ)
 	out := v.Env.Encode(2, "boom")

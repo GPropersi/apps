@@ -63,6 +63,12 @@ EOF
 mkstub chown <<'EOF'
 exit 0
 EOF
+# id stub: new-db.sh reads the real uid only (never an env override), so the tests answer `id -u` with their own
+# NEW_DB_EUID knob (default non-root); the script itself never reads that variable.
+mkstub id <<'EOF'
+[ "$1" = "-u" ] || exit 2
+printf '%s\n' "${NEW_DB_EUID:-1000}"
+EOF
 export REAL_CHMOD
 mkstub chmod <<'EOF'
 exec "$REAL_CHMOD" "$@"
@@ -280,6 +286,56 @@ expect_rc "a valid name succeeds" 0
 if [ "$(docker_calls)" -gt 0 ]; then _pass; else _fail "a valid name makes docker calls"; fi
 if [ -n "$(secret_files)" ]; then _pass; else _fail "a valid name writes secret files"; fi
 
+# ---- the -test suffix and --test-instance ----
+tflag_refuse() { # label expected-rc env-euid args...
+  local label="$1" erc="$2" euid="$3"
+  shift 3
+  fresh
+  NEW_DB_EUID="$euid" nd "$@"
+  expect_rc "refused: $label" "$erc"
+  expect_eq "refused, no docker call: $label" "$(docker_calls)" "0"
+  expect_eq "refused, no file written: $label" "$(find "$SECRETS" "$JOBS" -mindepth 1 | wc -l)" "0"
+  expect_calls_lacks "refused, no chown: $label" "chown"
+}
+tflag_refuse "a -test name without the flag" 1 0 foo-test
+expect_out_has "the -test refusal names the reserved suffix" "ends in -test"
+tflag_refuse "the flag with a non-test name" 1 0 foo --test-instance
+tflag_refuse "the flag as non-root" 1 1000 foo-test --test-instance
+expect_out_has "the non-root refusal says root only" "only as root"
+tflag_refuse "an unknown second argument" 2 0 foo-test --nope
+tflag_refuse "three arguments" 2 0 foo-test --test-instance extra
+
+fresh
+NEW_DB_EUID=0 nd foo-test --test-instance
+expect_rc "foo-test --test-instance as root provisions" 0
+expect_eq "the test instance's secrets dir is chowned to deploy" "$(grep -c '^chown deploy -- '"$SECRETS/foo-test"'$' "$CALL_LOG")" "1"
+expect_eq "the test instance's job-secrets dir is chowned to deploy" "$(grep -c '^chown deploy -- '"$JOBS/foo-test"'$' "$CALL_LOG")" "1"
+expect_calls_lacks "chown never touches the group" "chown deploy:"
+log="$(cat "$STATE/stdin.log")"
+expect_out_has_text "$log" 'CREATE ROLE "foo_test" LOGIN' "role foo_test is created"
+expect_out_has_text "$log" 'CREATE DATABASE "foo_test" OWNER "foo_test"' "database foo_test is created"
+expect_out_has_text "$log" 'ACL SETUSER foo-test on' "Redis user foo-test is created"
+expect_out_has_text "$log" 'resetkeys ~foo-test:*' "Redis user foo-test is limited to ~foo-test:*"
+t_reset_calls
+NEW_DB_EUID=0 nd foo-test --test-instance
+expect_rc "a re-run over the existing dirs converges" 0
+expect_eq "a re-run chowns the existing secrets dir again" "$(grep -c '^chown deploy -- '"$SECRETS/foo-test"'$' "$CALL_LOG")" "1"
+expect_eq "a re-run chowns the existing job-secrets dir again" "$(grep -c '^chown deploy -- '"$JOBS/foo-test"'$' "$CALL_LOG")" "1"
+fresh
+mkdir -p "$SECRETS/foo-test" "$JOBS/foo-test"
+NEW_DB_EUID=0 nd foo-test --test-instance
+expect_rc "pre-existing dirs are taken over" 0
+expect_eq "pre-existing secrets dir is chowned before files are written" "$(grep -c '^chown deploy -- '"$SECRETS/foo-test"'$' "$CALL_LOG")" "1"
+fresh
+nd foo
+expect_rc "a normal name still provisions" 0
+expect_calls_lacks "a normal run never chowns" "chown"
+
+# a 26-character name plus -test still fits APP_RE
+fresh
+NEW_DB_EUID=0 nd "a$(printf 'b%.0s' $(seq 1 25))-test" --test-instance
+expect_rc "a 26-character base with -test is accepted" 0
+
 # the reserved-names list: absent, a directory, empty of entries, unreadable
 list_case() { # label setup
   fresh
@@ -348,7 +404,7 @@ expect_eq "db-password mode" "$(/usr/bin/stat -c '%a' "$SECRETS/myapp/db-passwor
 expect_eq "redis-password mode" "$(/usr/bin/stat -c '%a' "$SECRETS/myapp/redis-password")" "440"
 expect_eq "the app directory is 2750 (setgid inherited from the root)" "$(/usr/bin/stat -c '%a' "$SECRETS/myapp")" "2750"
 expect_eq "the files own the group of the setgid root" "$(/usr/bin/stat -c '%g' "$SECRETS/myapp/db-password")" "$(/usr/bin/stat -c '%g' "$SECRETS")"
-expect_eq "the files are owned by the caller" "$(/usr/bin/stat -c '%u' "$SECRETS/myapp/db-password")" "$(id -u)"
+expect_eq "the files are owned by the caller" "$(/usr/bin/stat -c '%u' "$SECRETS/myapp/db-password")" "$(/usr/bin/id -u)"
 expect_eq "no temp file is left in the app directory" "$(count_named "$SECRETS/myapp" '.tmp*')" "0"
 expect_calls_lacks "no chgrp is ever issued" "chgrp"
 expect_calls_lacks "no chown is ever issued" "chown"

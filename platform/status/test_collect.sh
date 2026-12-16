@@ -189,6 +189,19 @@ if grep -A8 'redis-cli$' "$here/../data/compose.yaml" | sed -E 's/^ *- //' | tr 
 if grep -qF health_path "$here/../registry/README.md"; then _pass; else _fail "the registry README documents health_path"; fi
 if grep -qF platform-data-redis "$here/../data/README.md"; then _pass; else _fail "the data README names the Redis container"; fi
 
+# ---- 1b. a throwaway test instance is never reported ----
+
+reset_world
+base_services
+add_app foo -
+add_app foo-test -
+add_ctr app-foo running none "$(mkid f)" "$IP_A"
+add_ctr app-foo-test running none "$(mkid g)" "$IP_B"
+collect
+expect_rc "a registry with a -test entry exits 0" 0
+expect_eq "apps.tsv holds only foo (the -test entry is skipped)" "$(cut -f1 "$OUT/apps.tsv" | tr '\n' ' ')" "foo "
+expect_eq "app_count counts only foo" "$(hfield 6)" "1"
+
 # ---- 2. docker_health encoding ----
 
 reset_world

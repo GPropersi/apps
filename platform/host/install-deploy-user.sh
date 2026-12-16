@@ -42,7 +42,7 @@ export LC_ALL=C
 # sshd, useradd and friends live in /usr/sbin, which a non-root ssh user's PATH lacks
 export PATH="$PATH:/usr/sbin:/sbin"
 
-readonly INSTALLER_STAMP=2cd584b310745fea
+readonly INSTALLER_STAMP=6ad683b90f28d227
 readonly DEPLOY_USER="deploy"
 readonly DISPATCHER_PATH="/usr/local/bin/platform"
 readonly WRAPPER_PATH="/usr/local/bin/platform-login"
@@ -983,6 +983,17 @@ inspect_image() {
     esac
   done <<<"$labels"
 
+  # PLATFORM_TEST_INSTANCE is the marker only the root-run test tooling sets on a container; an image may not carry it.
+  # shellcheck disable=SC2016 # a Go template, not a shell expansion
+  try_phase "$EXEC_TIMEOUT" inspect "" docker image inspect --format '{{range .Config.Env}}{{println .}}{{end}}' "$REF"
+  [ "$PHASE_RC" -eq 0 ] || fail inspect "cannot read the image environment"
+  while IFS= read -r k; do
+    case "$k" in
+      PLATFORM_TEST_INSTANCE=*) fail inspect "the image sets PLATFORM_TEST_INSTANCE" ;;
+      *) ;;
+    esac
+  done <<<"$PHASE_OUT"
+
   # shellcheck disable=SC2016 # a Go template, not a shell expansion
   try_phase "$EXEC_TIMEOUT" inspect "" docker image inspect --format '{{range $p, $v := .Config.ExposedPorts}}{{println $p}}{{end}}' "$REF"
   [ "$PHASE_RC" -eq 0 ] || fail inspect "cannot read the image exposed ports"
@@ -1657,6 +1668,13 @@ check_name() {
   if grep -qxF -- "$name" <<< "$reserved"; then
     err "name '$name' is reserved"
   fi
+  # <app>-test is the throwaway test instance's identity, created only by the root-run test tooling; a real app's name
+  # is capped so that name plus "-test" always fits APP_RE (31 characters).
+  case "$name" in
+    *-test) err "name '$name': name ends in -test (reserved for test instances)" ;;
+    *) ;;
+  esac
+  [ "${#name}" -le 26 ] || err "name '$name': name over 26 characters"
   pg="${name//-/_}"
   case "$pg" in
     pg_* | postgres | template0 | template1 | public)
@@ -2132,6 +2150,7 @@ ingress-livetest
 ingress-livetest-sibling
 ingress-livetest-curl
 ingress-livetest-hostile
+platform-test-sink
 PLATFORM_PAYLOAD_EOF
 }
 # END-PAYLOAD platform/registry/reserved-names.txt

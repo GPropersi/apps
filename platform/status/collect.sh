@@ -285,6 +285,7 @@ main() {
       [ ! -L "${dir%/}" ] || continue # a symlinked app directory is refused, as the registry README requires
       app="$(basename "$dir")"
       [[ "$app" =~ $APP_RE ]] || continue
+      [[ "$app" != *-test ]] || continue # a throwaway test instance is never an app on the status page (no "is down" alert)
       APPS+=("$app")
     done
     app_count="${#APPS[@]}"

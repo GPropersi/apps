@@ -102,7 +102,7 @@ done
 
 # Mocked files: prose, comments, near-misses and indented comments pass.
 new_root
-put platform/x/test_mock.sh "$hdr# runs $d and $g in a comment\n  # $g indented comment\necho \"check-go tests: 1 passed\"\necho main.go testapp/x\necho \"the docker info page\"\ndocker information\n"
+put platform/x/test_mock.sh "$hdr# runs $d and $g in a comment\n  # $g indented comment\necho \"check-go tests: 1 passed\"\necho main.go internal/x\necho \"the docker info page\"\ndocker information\n"
 run_check
 expect_pass "a mocked file mentioning the words passes"
 

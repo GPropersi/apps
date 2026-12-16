@@ -44,7 +44,11 @@ func fnvOffset(s string) time.Duration {
 }
 
 func appYAML(name string, jobs ...string) string {
-	s := fmt.Sprintf("schema_version: 1\nname: %s\nowner: family\npurpose: test app\ntemplate: flask\nmemory_cap: 64m\nport: 8080\n", name)
+	owner := "family"
+	if strings.HasSuffix(name, "-test") {
+		owner = "platform" // the test instance's registry entry; a real app may not take a -test name
+	}
+	s := fmt.Sprintf("schema_version: 1\nname: %s\nowner: %s\npurpose: test app\ntemplate: flask\nmemory_cap: 64m\nport: 8080\n", name, owner)
 	if len(jobs) > 0 {
 		s += "jobs:\n" + strings.Join(jobs, "")
 	}

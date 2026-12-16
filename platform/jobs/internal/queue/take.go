@@ -96,7 +96,7 @@ func (c *Consumer) takeApp(app string) bool {
 		return false
 	}
 	st.takeFails = 0
-	c.wroteOK()
+	c.wroteOK(app)
 	if moved == raw {
 		if !v.Valid() {
 			c.deadFromTake(st, moved, v)

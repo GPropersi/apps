@@ -202,6 +202,20 @@ if [ -e "$HELPER_ARGS" ]; then _fail "an invalid app never reaches the helper"; 
 run_copy "new-db myapp extra"
 expect_rc "new-db with an extra argument is rejected before the helper" 2
 if [ -e "$HELPER_ARGS" ]; then _fail "an extra argument never reaches the helper"; else _pass; fi
+rm -f "$HELPER_ARGS"
+run_copy "new-db myapp --test-instance"
+expect_rc "new-db with the --test-instance flag is rejected before the helper" 2
+if [ -e "$HELPER_ARGS" ]; then _fail "the --test-instance flag never reaches the helper"; else _pass; fi
+
+# The dispatcher can never create a test instance: with the REAL new-db.sh as the helper, a -test name is refused and
+# no docker or psql call is made.
+printf '#!/usr/bin/env bash\nexec bash "%s" "$@"\n' "$here/../data/new-db.sh" > "$HELPER"
+chmod 755 "$HELPER"
+t_reset_calls
+run_copy "new-db birthdays-test"
+expect_rc "new-db birthdays-test is refused by the real helper" 1
+expect_out_has "new-db birthdays-test names the reserved suffix" "ends in -test"
+expect_eq "new-db birthdays-test makes no docker call" "$(t_calls)" ""
 
 # notifs-key hands over to its installed helper: the app name only as argv, stdin passed through, environment scrubbed.
 rm -f "$NK_HELPER" "$NK_REC"

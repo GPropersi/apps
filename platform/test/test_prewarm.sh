@@ -37,7 +37,7 @@ htmx_dir="$here/../../templates/go-htmx"
 fapi_dir="$here/../../templates/fastapi-react"
 flask_dir="$here/../../templates/flask"
 # A stage alias (FROM py-base AS deps) is never an image.
-grep -h '^FROM ' "$jobs_dir/Dockerfile" "$jobs_dir/Dockerfile.testapp" "$tmpl_dir/Dockerfile" "$htmx_dir/Dockerfile" "$fapi_dir/Dockerfile" "$flask_dir/Dockerfile" | awk '$2 != "web" && $2 != "py-base" {print $2}' >> "$expected"
+grep -h '^FROM ' "$jobs_dir/Dockerfile" "$tmpl_dir/Dockerfile" "$htmx_dir/Dockerfile" "$fapi_dir/Dockerfile" "$flask_dir/Dockerfile" | awk '$2 != "web" && $2 != "py-base" {print $2}' >> "$expected"
 LC_ALL=C sort -u -o "$expected" "$expected"
 # The template's node and sqlc images are in the set (its FROM web is a stage alias, never an image).
 if grep -q '^node:' "$expected" && grep -q '^sqlc/sqlc:' "$expected"; then _pass; else _fail "the template's node and sqlc images are in the expected set" "got: $(cat "$expected")"; fi
@@ -51,7 +51,7 @@ cp -- "$here/run.sh" "$here/prewarm.sh" "$S/platform/test/"
 cp -- "$here/../lib/yaml-subset.sh" "$S/platform/lib/"
 cp -- "$data_dir/compose.yaml" "$S/platform/data/"
 cp -- "$ingress_dir/compose.yaml" "$S/platform/ingress/"
-cp -- "$jobs_dir/compose.yaml" "$jobs_dir/Dockerfile" "$jobs_dir/Dockerfile.testapp" "$jobs_dir/go-env.sh" "$jobs_dir/GO_VERSION" "$S/platform/jobs/"
+cp -- "$jobs_dir/compose.yaml" "$jobs_dir/Dockerfile" "$jobs_dir/go-env.sh" "$jobs_dir/GO_VERSION" "$S/platform/jobs/"
 mkdir -p "$S/templates/go-react"
 cp -- "$tmpl_dir/Dockerfile" "$S/templates/go-react/"
 mkdir -p "$S/templates/go-htmx"
@@ -136,7 +136,6 @@ expect_rc "an unknown target exits 0" 0
 
 # Dockerfile FROM forms: a --platform flag is skipped, an alias is remembered, a later FROM of that alias and scratch are not images.
 printf '%s\n' 'FROM --platform=linux/amd64 fixture-base:1 AS build' 'RUN true' 'FROM build' 'FROM scratch' > "$S/platform/jobs/Dockerfile"
-printf '%s\n' 'FROM fixture-base:1' > "$S/platform/jobs/Dockerfile.testapp"
 t_reset_calls
 run_cmd "${ENVU[@]}" bash "$S/platform/test/prewarm.sh" images
 expect_rc "prewarm exits 0 with the alias fixture Dockerfile" 0
@@ -145,7 +144,7 @@ expect_eq "the image is pulled exactly once" "$(pulled | grep -cxF 'fixture-base
 expect_calls_lacks "a FROM of an earlier alias is not pulled" "docker pull build"
 expect_calls_lacks "FROM scratch is not pulled" "docker pull scratch"
 expect_calls_lacks "the --platform flag is not taken as the image" "docker pull --platform"
-cp -- "$jobs_dir/Dockerfile" "$jobs_dir/Dockerfile.testapp" "$S/platform/jobs/"
+cp -- "$jobs_dir/Dockerfile" "$S/platform/jobs/"
 
 # --- run.sh with the real prewarm.sh: failures never stop the run ---
 clear_tests

@@ -69,7 +69,7 @@ if [ "${INSTALL_STATUS_TESTING:-}" != "1" ]; then
 fi
 
 # shellcheck disable=SC2034 # maintained by make embed; this installer writes no stamp file (see the header)
-readonly INSTALLER_STAMP=5b17944ed1a640b2
+readonly INSTALLER_STAMP=0226336b1dc3d63c
 readonly JOBS_GID=64324
 readonly PAGE_UID=65532
 readonly PROJECT="platform-status"
@@ -4785,6 +4785,7 @@ main() {
       [ ! -L "${dir%/}" ] || continue # a symlinked app directory is refused, as the registry README requires
       app="$(basename "$dir")"
       [[ "$app" =~ $APP_RE ]] || continue
+      [[ "$app" != *-test ]] || continue # a throwaway test instance is never an app on the status page (no "is down" alert)
       APPS+=("$app")
     done
     app_count="${#APPS[@]}"

@@ -145,6 +145,11 @@ directory; the group comes from the setgid secrets root, so no `chgrp` runs).
 - Every idempotent statement is re-applied on each run, so a drifted connection limit or Redis rule is repaired.
 - Names are checked before any docker call: the app-name pattern, the installed `reserved-names.txt` (a missing list
   fails closed), and the Postgres identifier rule (no `pg_` prefix; not `postgres`, `template0`, `template1`, `public`).
+- A name ending `-test` is refused unless the run carries `--test-instance` (`new-db.sh <app>-test --test-instance`). The
+  flag is honoured only as root (the root-run test tooling), is refused with any name not ending `-test`, and can never
+  come through the dispatcher, which forwards exactly one word. With it, the app's secrets and job-secrets dirs
+  (created or already present) are chowned to `deploy` (user only, group kept) before any file is written, so `rm-db.sh`
+  can remove them; files written by that run stay root-owned inside. A normal run changes no ownership.
 - Each phase logs its start, end, rc and duration to stderr and to `logger -t platform`; error text is masked.
 
 ## Removing an app

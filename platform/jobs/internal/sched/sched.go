@@ -23,6 +23,7 @@ import (
 	"github.com/gpropersi/apps/platform/jobs/internal/dispatch"
 	"github.com/gpropersi/apps/platform/jobs/internal/history"
 	"github.com/gpropersi/apps/platform/jobs/internal/logx"
+	"github.com/gpropersi/apps/platform/jobs/internal/queue"
 	"github.com/gpropersi/apps/platform/jobs/internal/registry"
 	"github.com/gpropersi/apps/platform/jobs/internal/window"
 )
@@ -164,7 +165,12 @@ func (s *Scheduler) now() time.Time { return s.cfg.Clock.Now() }
 
 func (s *Scheduler) logf(format string, a ...any) { s.cfg.Log.Printf(format, a...) }
 
-func (s *Scheduler) notify(msg string) {
+// notify logs and sends a state-change alert about app ("" for a host-wide alert). A test instance is only logged.
+func (s *Scheduler) notify(app, msg string) {
+	if queue.IsTestApp(app) {
+		s.logf("alert suppressed (test instance) %s", msg)
+		return
+	}
 	s.logf("alert %s", msg)
 	if s.cfg.Notifier != nil {
 		s.cfg.Notifier.Notify(msg)
@@ -310,7 +316,7 @@ func (s *Scheduler) windowDecision() (window.Window, error) {
 	if changed {
 		s.logf("state window_state=%s", state)
 		if alert != "" {
-			s.notify(alert)
+			s.notify("", alert)
 		}
 		s.flushJobs()
 		s.kick()
@@ -398,18 +404,19 @@ func (s *Scheduler) reload() {
 			removed++
 		}
 	}
-	var alerts []string
+	type appAlert struct{ app, msg string }
+	var alerts []appAlert
 	for dir, reason := range invalid {
 		if s.invalid[dir] != reason {
-			alerts = append(alerts, fmt.Sprintf("app %s is disabled, invalid config: %s", dir, reason))
+			alerts = append(alerts, appAlert{dir, fmt.Sprintf("app %s is disabled, invalid config: %s", dir, reason)})
 		}
 	}
 	for dir := range s.invalid {
 		if _, still := invalid[dir]; !still {
-			alerts = append(alerts, fmt.Sprintf("app %s config is valid again or the app was removed", dir))
+			alerts = append(alerts, appAlert{dir, fmt.Sprintf("app %s config is valid again or the app was removed", dir)})
 		}
 	}
-	sort.Strings(alerts)
+	sort.Slice(alerts, func(i, j int) bool { return alerts[i].msg < alerts[j].msg })
 	s.invalid, s.hash, s.loaded, s.persisted = invalid, h, true, nil
 	s.mu.Unlock()
 
@@ -420,7 +427,7 @@ func (s *Scheduler) reload() {
 		s.cfg.Status.SetConfig("ok")
 	}
 	for _, a := range alerts {
-		s.notify(a)
+		s.notify(a.app, a.msg)
 	}
 	s.saveState()
 	s.flushJobs()
@@ -658,7 +665,7 @@ func (s *Scheduler) setNoSecret(k jobKey, now bool) {
 	}
 	s.mu.Unlock()
 	if alert != "" {
-		s.notify(alert)
+		s.notify(k.app, alert)
 	}
 }
 

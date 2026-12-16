@@ -68,6 +68,7 @@ type Request struct {
 	QueueID      string          // "" for a scheduled run
 	EnqueuedAt   time.Time       // zero for a scheduled run
 	Payload      json.RawMessage // nil or empty means null
+	Now          string          // test-instance instant (RFC3339 UTC Z), "" for none; never set on scheduled runs
 }
 
 // Result is the outcome of one call.
@@ -115,6 +116,7 @@ type body struct {
 	QueueID      *string         `json:"queue_id"`
 	EnqueuedAt   *string         `json:"enqueued_at"`
 	Payload      json.RawMessage `json:"payload"`
+	Now          *string         `json:"now,omitempty"`
 }
 
 func optTime(t time.Time) *string {
@@ -172,7 +174,7 @@ func (d *Dispatcher) Call(parent context.Context, r Request) Result {
 	buf, err := json.Marshal(body{
 		V: 1, RunID: r.RunID, Job: r.Job, Trigger: r.Trigger, Attempt: r.Attempt,
 		ScheduledFor: optTime(r.ScheduledFor), QueueID: strPtr(r.QueueID), EnqueuedAt: optTime(r.EnqueuedAt),
-		Payload: payload,
+		Payload: payload, Now: strPtr(r.Now),
 	})
 	if err != nil { // an invalid payload cannot be fixed by retrying
 		return Result{Class: ClassPermanent, Err: mask.Text("request body: " + err.Error())}

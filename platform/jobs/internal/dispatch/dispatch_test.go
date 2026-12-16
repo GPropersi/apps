@@ -101,6 +101,41 @@ func TestQueuedRequestCarriesQueueFields(t *testing.T) {
 	}
 }
 
+func TestNowIsSentOnlyWhenSet(t *testing.T) {
+	var mu sync.Mutex
+	var raw []byte
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		b, _ := io.ReadAll(r.Body)
+		mu.Lock()
+		raw = b
+		mu.Unlock()
+	}))
+	defer srv.Close()
+	d := newDispatcher(t, srv, clock.NewFake(time.Now()))
+	r := baseReq()
+	r.Trigger, r.ScheduledFor = "queue", time.Time{}
+	r.QueueID, r.EnqueuedAt = "q1", time.Date(2026, 1, 1, 1, 2, 3, 0, time.UTC)
+	r.Now = "2026-12-15T15:00:00Z"
+	if res := d.Call(context.Background(), r); res.Class != ClassOK {
+		t.Fatalf("result = %+v", res)
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if !strings.Contains(string(raw), `"now":"2026-12-15T15:00:00Z"`) {
+		t.Fatalf("body lacks now: %s", raw)
+	}
+	r.Now = ""
+	mu.Unlock()
+	res := d.Call(context.Background(), r)
+	mu.Lock()
+	if res.Class != ClassOK {
+		t.Fatalf("result = %+v", res)
+	}
+	if strings.Contains(string(raw), `"now"`) {
+		t.Fatalf("body must have no now key when unset: %s", raw)
+	}
+}
+
 func TestClassification(t *testing.T) {
 	cases := map[int]Class{
 		200: ClassOK, 201: ClassOK, 204: ClassOK, 299: ClassOK,

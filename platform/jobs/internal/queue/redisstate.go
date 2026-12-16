@@ -66,11 +66,11 @@ func (c *Consumer) setRedis(state, why string) {
 	c.logf("redis state=%s prev=%s why=%q", state, prev, why)
 	switch state {
 	case "down":
-		c.notify("Redis is unreachable, queued jobs are paused (scheduled jobs keep running): " + text(why))
+		c.notify("", "Redis is unreachable, queued jobs are paused (scheduled jobs keep running): "+text(why))
 	case "invalid":
-		c.notify("Redis rejected the runner user (NOPERM or WRONGPASS), queued jobs are paused (scheduled jobs keep running): " + text(why))
+		c.notify("", "Redis rejected the runner user (NOPERM or WRONGPASS), queued jobs are paused (scheduled jobs keep running): "+text(why))
 	case "ok":
-		c.notify("Redis is reachable again, queued jobs resume")
+		c.notify("", "Redis is reachable again, queued jobs resume")
 	}
 }
 
@@ -111,20 +111,29 @@ func (c *Consumer) markOK() {
 }
 
 // wroteOK clears an OOM condition. Only a write command that Redis accepted proves it again takes writes; reads
-// succeed under OOM and must not end it.
-func (c *Consumer) wroteOK() {
+// succeed under OOM and must not end it. A test instance's write is ignored: its writes can succeed while a real
+// app's still fail, and the recovery alert must not fire then.
+func (c *Consumer) wroteOK(app string) {
+	if IsTestApp(app) {
+		return
+	}
 	if c.oomActive {
 		c.oomActive = false
-		c.notify("Redis accepts writes again after an OOM rejection")
+		if c.oomAlerted {
+			c.oomAlerted = false
+			c.notify("", "Redis accepts writes again after an OOM rejection")
+		}
 	}
 }
 
 // noteOOM alerts once per state change and logs every backoff cycle.
 func (c *Consumer) noteOOM(app, cmd string, attempt int, next time.Duration) {
 	c.logf("OOM app=%s command=%s attempt=%d next_delay=%s", app, cmd, attempt, next)
-	if !c.oomActive {
-		c.oomActive = true
-		c.notify("Redis is out of memory (OOM): queue writes for " + app + " are being retried, nothing is lost")
+	c.oomActive = true
+	// A test instance's OOM is never alerted, and must not mask a real app's OOM in the same episode.
+	if !c.oomAlerted && !IsTestApp(app) {
+		c.oomAlerted = true
+		c.notify(app, "Redis is out of memory (OOM): queue writes for "+app+" are being retried, nothing is lost")
 	}
 }
 
