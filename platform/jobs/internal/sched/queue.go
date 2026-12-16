@@ -16,6 +16,10 @@ type RunAlerter interface {
 
 // alertRun sends the alert for a failed scheduled run.
 func (s *Scheduler) alertRun(app, job, result, msg string) {
+	if queue.IsTestApp(app) {
+		s.logf("alert suppressed (test instance) %s", msg)
+		return
+	}
 	s.logf("alert %s", msg)
 	if a, ok := s.cfg.Notifier.(RunAlerter); ok {
 		a.Alert(app, job, result, msg)

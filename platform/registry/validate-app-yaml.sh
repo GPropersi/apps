@@ -181,6 +181,13 @@ check_name() {
   if grep -qxF -- "$name" <<< "$reserved"; then
     err "name '$name' is reserved"
   fi
+  # <app>-test is the throwaway test instance's identity, created only by the root-run test tooling; a real app's name
+  # is capped so that name plus "-test" always fits APP_RE (31 characters).
+  case "$name" in
+    *-test) err "name '$name': name ends in -test (reserved for test instances)" ;;
+    *) ;;
+  esac
+  [ "${#name}" -le 26 ] || err "name '$name': name over 26 characters"
   pg="${name//-/_}"
   case "$pg" in
     pg_* | postgres | template0 | template1 | public)

@@ -75,7 +75,7 @@ export LC_ALL=C
 # groupadd, getent and friends live in /usr/sbin, which a non-root ssh user's PATH lacks
 export PATH="$PATH:/usr/sbin:/sbin"
 
-readonly INSTALLER_STAMP=9e007d6438fe5796
+readonly INSTALLER_STAMP=5c974f55ce45fedf
 # The dedicated token group. Fixed, chosen without knowledge of the host's group database; it must equal the numeric
 # group_add of the supervisor connectors in compose.yaml (the test suite compares the two).
 readonly TOKEN_GID=64321
@@ -478,6 +478,7 @@ ingress-livetest
 ingress-livetest-sibling
 ingress-livetest-curl
 ingress-livetest-hostile
+platform-test-sink
 PLATFORM_PAYLOAD_EOF
 }
 # END-PAYLOAD platform/registry/reserved-names.txt

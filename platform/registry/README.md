@@ -21,7 +21,7 @@ The file is written in the small YAML subset read by `platform/lib/yaml-subset.s
 | Key | Required | Rule |
 |---|---|---|
 | `schema_version` | yes | Exactly `1`, unquoted. A newer version fails closed. |
-| `name` | yes | `^[a-z][a-z0-9-]{1,30}$`, equal to the parent directory name (the file must be a regular file, a symlinked `app.yaml` is refused), not in `reserved-names.txt`. Its Postgres identifier (`-` becomes `_`) must not start with `pg_` or equal `postgres`, `template0`, `template1` or `public`. |
+| `name` | yes | `^[a-z][a-z0-9-]{1,30}$`, equal to the parent directory name (the file must be a regular file, a symlinked `app.yaml` is refused), not in `reserved-names.txt`, at most 26 characters (`name over 26 characters`) so `<name>-test` always fits, and not ending in `-test` (`name ends in -test (reserved for test instances)`: `<app>-test` is the throwaway test instance's identity, created only by the root-run test tooling). Its Postgres identifier (`-` becomes `_`) must not start with `pg_` or equal `postgres`, `template0`, `template1` or `public`. |
 | `owner` | yes | A short handle, `^[a-z][a-z0-9-]{1,30}$`. Never an email address (the repo is public). |
 | `purpose` | yes | One line, not blank or only whitespace, at most 120 characters. |
 | `template` | yes | One of `go-react`, `go-htmx`, `fastapi-react`, `flask`, `node-hono`. |

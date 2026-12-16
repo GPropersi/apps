@@ -804,7 +804,7 @@ phase_pg_list() {
   local f="$WORK/dblist" rc=0 line shown
   if ! prepare_staging; then PHASE_MSG="cannot prepare the staging dir"; return 1; fi
   timed_io pg-list 60 - "$f" docker exec "$PG_CONTAINER" psql -X -U postgres -d postgres -At -v ON_ERROR_STOP=1 \
-    -c "SELECT datname FROM pg_database WHERE NOT datistemplate AND datname <> 'postgres' ORDER BY 1" || rc=$?
+    -c "SELECT datname FROM pg_database WHERE NOT datistemplate AND datname <> 'postgres' AND datname NOT LIKE '%\_test' ORDER BY 1" || rc=$?
   if [ "$rc" -ne 0 ]; then return "$rc"; fi
   DBS=()
   while IFS= read -r line || [ -n "$line" ]; do
@@ -995,7 +995,8 @@ phase_restic_backup() {
   restic_timed restic-backup 3600 backup --json --host platform --tag platform --tag "$RUN_MODE" \
     --exclude "$STAGING/**/.*.lock" --exclude "$STAGING/**/.tmp.*" \
     --exclude "$SECRETS_ROOT/**/.*.lock" --exclude "$SECRETS_ROOT/**/.tmp.*" \
-    --exclude "$JOB_SECRETS_ROOT/**/.*.lock" --exclude "$JOB_SECRETS_ROOT/**/.tmp.*" "$STAGING" "$SECRETS_ROOT" "$JOB_SECRETS_ROOT" ${extra[@]+"${extra[@]}"} "$PG_ADMIN_FILE" "$REDIS_ADMIN_FILE" ${APP_VOLUME_PATHS[@]+"${APP_VOLUME_PATHS[@]}"} || rc=$?
+    --exclude "$JOB_SECRETS_ROOT/**/.*.lock" --exclude "$JOB_SECRETS_ROOT/**/.tmp.*" \
+    --exclude "$SECRETS_ROOT/*-test" --exclude "$JOB_SECRETS_ROOT/*-test" "$STAGING" "$SECRETS_ROOT" "$JOB_SECRETS_ROOT" ${extra[@]+"${extra[@]}"} "$PG_ADMIN_FILE" "$REDIS_ADMIN_FILE" ${APP_VOLUME_PATHS[@]+"${APP_VOLUME_PATHS[@]}"} || rc=$?
   if [ "$rc" -ne 0 ] && [ "$rc" -ne 3 ]; then return "$rc"; fi
   while IFS= read -r line || [ -n "$line" ]; do
     if [[ "$line" =~ $sum_re ]] && [[ "$line" =~ $id_re ]]; then sid="${BASH_REMATCH[1]}"; fi

@@ -572,6 +572,53 @@ func assertNoSecretAnywhere(t *testing.T, e *env) {
 	}
 }
 
+// A scheduled or catch-up body never carries `now`, checked on the bytes the app receives.
+func TestScheduledAndCatchUpBodiesHaveNoNowKey(t *testing.T) {
+	for _, c := range []struct {
+		name, trigger string
+		start         time.Time
+		schedule      string
+		catchUp       bool
+	}{
+		{"schedule", "schedule", laTime(6, 59, 0), "0 7 * * *", false},
+		{"catch_up", "catch_up", laTime(3, 9, 0), "10 3 * * *", true},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			var mu sync.Mutex
+			var bodies []string
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				b, _ := io.ReadAll(r.Body)
+				mu.Lock()
+				bodies = append(bodies, string(b))
+				mu.Unlock()
+			}))
+			defer srv.Close()
+			secrets := t.TempDir()
+			writeSecret(t, secrets, "aa", testSecret)
+			e := newEnv(t, c.start, goodWindow, oneJob(c.schedule, "30m", c.catchUp))
+			realDispatcher(e, srv, secrets)
+			e.run()
+			off := fnvOffset("aa/j")
+			if c.catchUp {
+				e.advTo(laTime(3, 10, 0).Add(off))
+				e.waitRun("aa", "j", "skipped_window")
+				e.advTo(laTime(5, 0, 0).Add(off))
+			} else {
+				e.advTo(laTime(7, 0, 0).Add(off))
+			}
+			e.waitRun("aa", "j", "ok")
+			mu.Lock()
+			defer mu.Unlock()
+			if len(bodies) != 1 || !strings.Contains(bodies[0], `"trigger":"`+c.trigger+`"`) {
+				t.Fatalf("bodies = %q", bodies)
+			}
+			if strings.Contains(bodies[0], `"now"`) {
+				t.Fatalf("a %s body must not carry now: %s", c.trigger, bodies[0])
+			}
+		})
+	}
+}
+
 func TestMissingSecretSkipsDisablesAndAlertsOncePerChange(t *testing.T) {
 	var hits atomic.Int32
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { hits.Add(1) }))

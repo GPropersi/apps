@@ -106,6 +106,8 @@ refuse "missing old" 1 "unknown app 'nope'" nope fresh
 refuse "existing new" 1 "apps/beta/ already exists" alpha beta
 refuse "new equals old" 1 "equals OLD" alpha alpha
 refuse "reserved name" 1 "reserved" alpha redis
+refuse "reserved -test suffix" 1 "name ends in -test (reserved for test instances)" alpha fresh-test
+refuse "27-character name" 1 "name over 26 characters" alpha abcdefghijklmnopqrstuvwxyza
 refuse "invalid name (uppercase)" 1 "must match" alpha Fresh
 refuse "invalid name (underscore)" 1 "must match" alpha fresh_name
 refuse "invalid name (path)" 1 "must match" alpha ../x

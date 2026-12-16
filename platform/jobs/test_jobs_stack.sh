@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Static checks for the jobs runner image and compose service (compose.yaml, Dockerfile, Dockerfile.testapp,
+# Static checks for the jobs runner image and compose service (compose.yaml, Dockerfile,
 # GO_VERSION). Offline and fast: no docker. Each security property has a mutation case: a mutated copy of the tree must
 # fail with a named reason, and the unmutated tree must pass.
 #
@@ -24,9 +24,9 @@ rw_mounts="/var/lib/platform/jobs-status /var/lib/platform/jobs-state"
 REASONS=()
 r() { REASONS+=("$*"); }
 
-# check_dockerfile <file> <label> <runner|testapp>: base images pinned by digest, builder tag tied to GO_VERSION.
+# check_dockerfile <file> <label>: base images pinned by digest, builder tag tied to GO_VERSION.
 check_dockerfile() {
-  local file="$1" label="$2" kind="$3" dir gov line n_from=0 builder_tag src
+  local file="$1" label="$2" dir gov line n_from=0 builder_tag src
   dir="$(dirname "$file")"
   if [ ! -s "$file" ]; then r "$label: file is missing"; return; fi
   gov="$(tr -d '[:space:]' < "$dir/GO_VERSION" 2>/dev/null)"
@@ -50,26 +50,17 @@ check_dockerfile() {
   grep -qxE 'ARG VERSION(=.*)?' "$file" || r "$label: ARG VERSION is required"
   grep -qF -- '-X main.version=${VERSION}' "$file" || r "$label: the version must be set with -X main.version=\${VERSION}"
   grep -qE '^COPY --from=build ' "$file" || r "$label: the final stage must copy the binary from the build stage"
-  # Every COPY source must exist; the runner Dockerfile never copies a directory or '.', and never anything testapp.
+  # Every COPY source must exist; the runner Dockerfile never copies a directory or '.'.
   while IFS= read -r line; do
     [[ "$line" == COPY\ --from=* ]] && continue
     while IFS= read -r src; do
       [ -e "$dir/$src" ] || r "$label: COPY source '$src' does not exist (the COPY list and the files drifted)"
-      if [ "$kind" = runner ]; then
-        [[ "$src" == */ || "$src" == . || -d "$dir/$src" ]] && r "$label: COPY must name files, not the directory '$src'"
-        [[ "$src" == *testapp* ]] && r "$label: the runner COPY list must not name testapp ($src)"
-      fi
+      [[ "$src" == */ || "$src" == . || -d "$dir/$src" ]] && r "$label: COPY must name files, not the directory '$src'"
     done < <(awk '{ for (i = 2; i < NF; i++) if ($i !~ /^--/) print $i }' <<<"$line")
   done < <(grep -E '^COPY[[:space:]]' "$file")
-  if [ "$kind" = runner ]; then
-    grep -qxF 'ENTRYPOINT ["/runner"]' "$file" || r "$label: ENTRYPOINT must be [\"/runner\"]"
-    grep -qxF 'CMD ["runner"]' "$file" || r "$label: CMD must be [\"runner\"]"
-    grep -qF './cmd/runner' "$file" || r "$label: the build target must be ./cmd/runner"
-    grep -q 'testapp' "$file" && r "$label: mentions testapp (it must stay out of the runner image build)"
-  else
-    grep -qxF 'ENTRYPOINT ["/testapp"]' "$file" || r "$label: ENTRYPOINT must be [\"/testapp\"]"
-    grep -qF './testapp' "$file" || r "$label: the build target must be ./testapp"
-  fi
+  grep -qxF 'ENTRYPOINT ["/runner"]' "$file" || r "$label: ENTRYPOINT must be [\"/runner\"]"
+  grep -qxF 'CMD ["runner"]' "$file" || r "$label: CMD must be [\"runner\"]"
+  grep -qF './cmd/runner' "$file" || r "$label: the build target must be ./cmd/runner"
 }
 
 # run_checks <dir>: fill REASONS (empty means the tree passes).
@@ -143,8 +134,7 @@ run_checks() {
   done
 
   # -- Dockerfiles
-  check_dockerfile "$dir/Dockerfile" "Dockerfile" runner
-  check_dockerfile "$dir/Dockerfile.testapp" "Dockerfile.testapp" testapp
+  check_dockerfile "$dir/Dockerfile" "Dockerfile"
 }
 
 # ---- mutation helpers (same awk helper as test_data_stack.sh) ----
@@ -177,7 +167,7 @@ m_edit() {
 
 mutn=0
 # mutate <label> <expected reason substring> <file> <svc|-> <ind|-> <mode> <regex> [text]
-# file: compose, dockerfile, testapp (Dockerfile.testapp) or goversion.
+# file: compose, dockerfile or goversion.
 mutate() {
   local label="$1" wantr="$2" which="$3" svc="$4" ind="$5" mode="$6" re="$7" text="${8:-}" dir target hit=0 r_ changed=0
   mutn=$((mutn + 1))
@@ -186,7 +176,6 @@ mutate() {
   case "$which" in
     compose) target="$dir/compose.yaml" ;;
     dockerfile) target="$dir/Dockerfile" ;;
-    testapp) target="$dir/Dockerfile.testapp" ;;
     goversion) target="$dir/GO_VERSION" ;;
   esac
   cp "$target" "$T_TMP/before-mut"
@@ -261,7 +250,7 @@ mutate "network ipam" "ipam is not allowed" compose - - after '^    external: tr
 mutate "a third service" "service set is not exactly" compose - - before '^networks:' '  extra:\n    image: docker.io/library/busybox:1.37.0\n'
 mutate "compose leaves the YAML subset" "outside the YAML subset" compose runner 2 replace '^    cap_drop:' '    cap_drop: [ALL]'
 
-# ---- mutation cases: Dockerfile and Dockerfile.testapp ----
+# ---- mutation cases: Dockerfile ----
 
 mutate "non-digest base image" "base image is not a pinned" dockerfile - - sub '@sha256:[0-9a-f]+' ''
 mutate "non-digest final image" "base image is not a pinned" dockerfile - - sub 'nonroot@sha256:[0-9a-f]+' 'nonroot'
@@ -274,12 +263,6 @@ mutate "runner without CGO_ENABLED=0" "CGO_ENABLED=0 is required" dockerfile - -
 mutate "runner without -trimpath" "-trimpath is required" dockerfile - - sub '-trimpath' '-v'
 mutate "runner without the version arg" "ARG VERSION is required" dockerfile - - delete '^ARG VERSION'
 mutate "runner copies the whole context" "COPY must name files, not the directory" dockerfile - - after '^COPY go.mod' 'COPY . .'
-mutate "runner copies testapp" "must not name testapp" dockerfile - - after '^COPY go.mod' 'COPY testapp/testapp_main.go ./testapp/'
 mutate "runner COPY names a missing file" "does not exist" dockerfile - - after '^COPY go.mod' 'COPY internal/nonexistent.go ./internal/'
-mutate "testapp non-digest base image" "Dockerfile.testapp: base image is not a pinned" testapp - - sub '@sha256:[0-9a-f]+' ''
-mutate "testapp builder tag differs from GO_VERSION" "Dockerfile.testapp: builder golang:1.25.0 differs" testapp - - sub 'golang:[0-9.]+@' 'golang:1.25.0@'
-mutate "testapp final image not distroless" "Dockerfile.testapp: base image is not a pinned" testapp - - sub 'gcr\.io/distroless/static-debian12:nonroot' 'docker.io/library/alpine:3.20'
-mutate "testapp COPY names a missing file" "Dockerfile.testapp: COPY source 'testapp/missing.go' does not exist" testapp - - after '^COPY go.mod' 'COPY testapp/missing.go ./testapp/'
-mutate "testapp root user" "Dockerfile.testapp: USER must be 65532:65532" testapp - - replace '^USER ' 'USER 0:0'
 
 t_finish

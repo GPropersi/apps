@@ -3,6 +3,7 @@ package queue
 import (
 	"context"
 	"sort"
+	"strings"
 	"sync"
 	"time"
 
@@ -135,6 +136,7 @@ type Consumer struct {
 	redisFails int
 	redisNext  time.Time
 	oomActive  bool
+	oomAlerted bool // an OOM alert was sent for a real app, so the recovery alert follows
 
 	// Test-only hooks. They are nil in production (New leaves them nil; TestHookNilInProduction asserts it).
 	afterPeek  func(app string) // between the peek and the LMOVE
@@ -308,8 +310,15 @@ func (c *Consumer) newID() string { return c.cfg.NewRunID() }
 // text masks and caps an error for a record or an alert.
 func text(s string) string { return mask.Text(s) }
 
-// notify logs and sends a state-change alert.
-func (c *Consumer) notify(msg string) {
+// IsTestApp reports whether a registry app name is a throwaway test instance (`<app>-test`); its alerts are never sent.
+func IsTestApp(app string) bool { return strings.HasSuffix(app, "-test") }
+
+// notify logs and sends a state-change alert about app ("" for a host-wide alert). A test instance is only logged.
+func (c *Consumer) notify(app, msg string) {
+	if IsTestApp(app) {
+		c.logf("alert suppressed (test instance) %s", msg)
+		return
+	}
 	c.logf("alert %s", msg)
 	if c.cfg.Notifier != nil {
 		c.cfg.Notifier.Notify(msg)
@@ -318,6 +327,10 @@ func (c *Consumer) notify(msg string) {
 
 // alertRun sends a run alert, collapsed per (app, job, result) when the notifier supports it.
 func (c *Consumer) alertRun(app, job, result, msg string) {
+	if IsTestApp(app) {
+		c.logf("alert suppressed (test instance) %s", msg)
+		return
+	}
 	c.logf("alert %s", msg)
 	if c.cfg.Notifier == nil {
 		return

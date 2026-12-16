@@ -23,7 +23,7 @@ never dropping a job silently:
 2. **Build the envelope** (JSON, UTF-8):
 
    ```
-   {"v":1,"id":"<26-char ULID>","job":"<job name>","payload":<any JSON value or null>,"enqueued_at":"<RFC3339 UTC Z>"}
+   {"v":1,"id":"<26-char ULID>","job":"<job name>","payload":<any JSON value or null>,"enqueued_at":"<RFC3339 UTC Z>"[,"now":"<RFC3339 UTC Z>"]}
    ```
 
    `id` is a new ULID per call. `payload` is any JSON value; omit nothing (use `null` for no payload).
@@ -32,6 +32,13 @@ never dropping a job silently:
 4. **Refuse a full queue:** if `LLEN <app>:jobs:queue` is 1000 or more, return an error and write nothing.
 5. **`LPUSH <app>:jobs:queue <envelope>`.** Redis errors (`OOM`, `NOPERM`, connection failures) MUST reach the caller
    unchanged in meaning.
+
+The envelope may also carry an optional `"now":"<RFC3339 UTC Z>"` (a pretend current time), omitted when absent
+(`null` is not accepted). Apps do not write it in production; the platform's test tooling and a test instance's own
+enqueuer may. The runner copies it unchanged to the POST body, including on retries. A `now` that is not RFC3339 UTC
+with a `Z` suffix makes the envelope `invalid_envelope`. This is strict for every app, real apps included (it is not
+relaxed to log-and-drop for non-test apps): a malformed `now` parks the job as malformed, so an enqueuer must write
+exactly `YYYY-MM-DDTHH:MM:SS[.fraction]Z` or omit the field.
 
 The runner adds `"attempt":<int >= 1>` and `"last_error":"<masked, at most 300 chars>"` when it re-queues an
 envelope. Apps never write these fields.
@@ -74,10 +81,15 @@ the `platform` network.
 - Body:
 
   ```
-  {"v":1,"run_id":"<ULID>","job":"<name>","trigger":"schedule|catch_up|queue","attempt":<int>,"scheduled_for":"<RFC3339 Z>|null","queue_id":"<id>|null","enqueued_at":"<RFC3339 Z>|null","payload":<JSON|null>}
+  {"v":1,"run_id":"<ULID>","job":"<name>","trigger":"schedule|catch_up|queue","attempt":<int>,"scheduled_for":"<RFC3339 Z>|null","queue_id":"<id>|null","enqueued_at":"<RFC3339 Z>|null","payload":<JSON|null>[,"now":"<RFC3339 Z>"]}
   ```
 
   For a queued run `queue_id` is the envelope `id` and `payload` its payload; for a scheduled run both are `null`.
+
+  The body may also hold an optional `"now":"<RFC3339 UTC Z>"`, omitted when absent and never sent on `schedule` or
+  `catch_up` runs. It is the envelope's `now`, copied unchanged (also on retries). Only a platform-started test
+  instance may use it (as the job's clock); any other receiver ignores it. Receivers MUST tolerate both its absence
+  and unknown body fields.
 - The client deadline is the job's `timeout` from `app.yaml`. The runner reads at most 4096 bytes of the response
   body, and uses them as the error text on failure (masked, at most 300 characters).
 
@@ -168,7 +180,8 @@ a JSON object:
 - `invalid_envelope`: an unknown `v`, a missing field (the `payload` key must be present, use `null`), invalid JSON
   or a non-object, an `id` that is not exactly 26 characters of `[0-9A-Za-z]`, a `job` not matching
   `^[a-z][a-z0-9_-]{0,62}$`, an `enqueued_at` that is not an RFC3339 string, an `attempt` that is present but not an
-  integer of 1 or more, a `last_error` that is not a string, or an envelope over 65536 bytes.
+  integer of 1 or more, a `last_error` that is not a string, a `now` that is not an RFC3339 UTC
+  (`Z`) string, or an envelope over 65536 bytes.
 - `undeclared_job`: the `job` is not declared in the app's registry entry.
 - `overflow`: the delayed set was full.
 

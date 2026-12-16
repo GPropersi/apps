@@ -9,7 +9,7 @@
 # apps/*/test_*.sh and templates/*/test_*.sh (comment lines ignored):
 #   1. a file with a real-Docker or Go probe must carry a marker. The probes are `docker info` and `go test` (a whole
 #      word) at command position: line start, or after `!` `||` `&&` `;` `|` `(` `{` `$(` `then` `else` `do` `if`
-#      `elif` `while` `until`. Prose such as `check-go tests:` or `main.go testapp/` does not match;
+#      `elif` `while` `until`. Prose such as `check-go tests:` or `main.go internal/` does not match;
 #   2. a `# test-class:` line whose value is not exactly `docker` or `heavy` fails;
 #   3. more than one marker in the first 10 lines fails;
 #   4. any `# test-class:` line after line 10 fails (run.sh would never see it).

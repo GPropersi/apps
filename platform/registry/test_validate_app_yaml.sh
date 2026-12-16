@@ -73,6 +73,13 @@ mutate "pg_ prefix mapping" "refused Postgres identifier" 's/^name: chores/name:
 mutate "template0 mapping" "refused Postgres identifier" 's/^name: chores/name: template0/' template0
 mutate "public mapping" "refused Postgres identifier" 's/^name: chores/name: public/' public
 mutate "bad name shape" "must match" 's/^name: chores/name: Chores/' Chores
+mutate "reserved -test suffix" "name ends in -test (reserved for test instances)" 's/^name: chores/name: foo-test/' foo-test
+mutate "name of 27 characters" "name over 26 characters" 's/^name: chores/name: abcdefghijklmnopqrstuvwxyza/' abcdefghijklmnopqrstuvwxyza
+n26="abcdefghijklmnopqrstuvwxyz"
+mkdir -p "$cases/$n26"
+sed -e "s/^name: chores/name: $n26/" "$example" > "$cases/$n26/app.yaml"
+run_cmd "$validator" "$cases/$n26/app.yaml"
+expect_rc "a 26-character name is accepted" 0
 mutate "template outside the enum" "template 'rust' is not one of" 's/^template: go-react/template: rust/'
 mutate "memory_cap too large" "must be between 16m and 512m" 's/^memory_cap: 64m/memory_cap: 600m/'
 mutate "memory_cap too small" "must be between 16m and 512m" 's/^memory_cap: 64m/memory_cap: 8m/'

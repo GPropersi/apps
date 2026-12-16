@@ -1,6 +1,7 @@
 package registry
 
 import (
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -421,6 +422,52 @@ func TestReservedNamesLockstep(t *testing.T) {
 func TestLoadMissingRootIsAnError(t *testing.T) {
 	if _, err := Load(filepath.Join(t.TempDir(), "nope")); err == nil {
 		t.Fatal("an unreadable registry root must be an error")
+	}
+}
+
+// A real app may not take a -test name (the consumer suppresses every alert for *-test); only the test instance entry
+// (owner platform) may, and a base name is capped at 26 characters so name plus -test fits the name pattern.
+func TestTestSuffixAndLengthRules(t *testing.T) {
+	named := func(name, owner string) string {
+		s := strings.Replace(base, "name: chores", "name: "+name, 1)
+		return strings.Replace(s, "owner: family", "owner: "+owner, 1)
+	}
+	long26 := "a" + strings.Repeat("b", 25)
+	long27 := "a" + strings.Repeat("b", 26)
+	cases := []struct {
+		label, name, owner string
+		ok                 bool
+	}{
+		{"a real app ending in -test is refused", "foo-test", "family", false},
+		{"the test instance entry (owner platform) is accepted", "foo-test", "platform", true},
+		{"a 26-character real name is accepted", long26, "family", true},
+		{"a 27-character real name is refused", long27, "family", false},
+		{"a 26-character base plus -test is accepted", long26 + "-test", "platform", true},
+		{"a 27-character base plus -test is refused", long27 + "-test", "platform", false},
+		{"a name containing -test mid-name is accepted", "my-test-app", "family", true},
+	}
+	for _, c := range cases {
+		_, err := ParseApp(c.name, []byte(named(c.name, c.owner)))
+		if (err == nil) != c.ok {
+			t.Errorf("%s: err=%v", c.label, err)
+		}
+	}
+}
+
+// The Go loader mirrors the shell validator's -test and 26-character rules; this keeps the two in lock step.
+func TestNameRulesLockstep(t *testing.T) {
+	b, err := os.ReadFile("../../../registry/validate-app-yaml.sh")
+	if err != nil {
+		t.Fatal(err)
+	}
+	sh := string(b)
+	for _, want := range []string{
+		"*" + testInstanceSuffix + ")",
+		fmt.Sprintf("-le %d ]", maxBaseNameLen),
+	} {
+		if !strings.Contains(sh, want) {
+			t.Errorf("validate-app-yaml.sh no longer contains %q; update registry.go and this test together", want)
+		}
 	}
 }
 

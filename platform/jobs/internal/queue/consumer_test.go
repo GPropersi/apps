@@ -304,6 +304,58 @@ func TestRetrySchedule503(t *testing.T) {
 	}
 }
 
+func TestQueuedNowReachesTheRequestAndSurvivesRetry(t *testing.T) {
+	const at = "2026-12-15T15:00:00Z"
+	h := newHarness(t)
+	h.caller.fn = retryable(503)
+	h.put("a1", strings.Replace(env("j", "1"), `"payload"`, `"now":"`+at+`","payload"`, 1))
+	h.settle(func() bool { return len(h.reg.results()) == 1 && len(h.proc("a1")) == 0 })
+	h.caller.mu.Lock()
+	reqs := append([]dispatch.Request(nil), h.caller.reqs...)
+	h.caller.mu.Unlock()
+	if len(reqs) != 1 || reqs[0].Now != at {
+		t.Fatalf("request now = %+v", reqs)
+	}
+	z := h.st.zset("a1:jobs:delayed")
+	if len(z) != 1 {
+		t.Fatalf("delayed = %v", z)
+	}
+	for member := range z {
+		if v := Validate(member, declaredJ); !v.Valid() || v.Env.Now != at {
+			t.Fatalf("the retry envelope lost now: %s", member)
+		}
+	}
+}
+
+func TestQueuedWithoutNowSendsNone(t *testing.T) {
+	h := newHarness(t)
+	h.caller.fn = func(dispatch.Request) dispatch.Result {
+		return dispatch.Result{Class: dispatch.ClassOK, HTTPStatus: 200}
+	}
+	h.put("a1", env("j", "1"))
+	h.settle(func() bool { return len(h.reg.results()) == 1 && len(h.proc("a1")) == 0 })
+	h.caller.mu.Lock()
+	defer h.caller.mu.Unlock()
+	if len(h.caller.reqs) != 1 || h.caller.reqs[0].Now != "" {
+		t.Fatalf("requests = %+v", h.caller.reqs)
+	}
+}
+
+func TestBadNowIsDeadLetteredWithoutACall(t *testing.T) {
+	h := newHarness(t)
+	h.put("a1", strings.Replace(env("j", "1"), `"payload"`, `"now":"yesterday","payload"`, 1))
+	h.settle(func() bool { return len(h.dead("a1")) == 1 })
+	r := h.deadRecord("a1", 0)
+	if r.Reason != ReasonInvalid || r.LastError != "now is not RFC3339 UTC" {
+		t.Fatalf("dead record = %+v", r)
+	}
+	h.caller.mu.Lock()
+	defer h.caller.mu.Unlock()
+	if len(h.caller.reqs) != 0 {
+		t.Fatalf("a bad now must not reach the app: %+v", h.caller.reqs)
+	}
+}
+
 func TestOutcomeMapping(t *testing.T) {
 	cases := []struct {
 		name   string

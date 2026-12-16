@@ -565,6 +565,17 @@ inspect_image() {
     esac
   done <<<"$labels"
 
+  # PLATFORM_TEST_INSTANCE is the marker only the root-run test tooling sets on a container; an image may not carry it.
+  # shellcheck disable=SC2016 # a Go template, not a shell expansion
+  try_phase "$EXEC_TIMEOUT" inspect "" docker image inspect --format '{{range .Config.Env}}{{println .}}{{end}}' "$REF"
+  [ "$PHASE_RC" -eq 0 ] || fail inspect "cannot read the image environment"
+  while IFS= read -r k; do
+    case "$k" in
+      PLATFORM_TEST_INSTANCE=*) fail inspect "the image sets PLATFORM_TEST_INSTANCE" ;;
+      *) ;;
+    esac
+  done <<<"$PHASE_OUT"
+
   # shellcheck disable=SC2016 # a Go template, not a shell expansion
   try_phase "$EXEC_TIMEOUT" inspect "" docker image inspect --format '{{range $p, $v := .Config.ExposedPorts}}{{println $p}}{{end}}' "$REF"
   [ "$PHASE_RC" -eq 0 ] || fail inspect "cannot read the image exposed ports"

@@ -26,3 +26,4 @@ ingress-livetest
 ingress-livetest-sibling
 ingress-livetest-curl
 ingress-livetest-hostile
+platform-test-sink

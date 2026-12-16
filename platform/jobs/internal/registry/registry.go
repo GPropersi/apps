@@ -201,10 +201,44 @@ func ParseApp(dir string, b []byte) (*App, error) {
 	if n, ok := top["jobs"]; ok {
 		app.Jobs = v.jobs(n)
 	}
+	v.nameRules(top)
 	if len(v.problems) > 0 {
 		return nil, v.error()
 	}
 	return app, nil
+}
+
+// testInstanceSuffix and testInstanceOwner mirror platform/registry/validate-app-yaml.sh: a name ending in -test is the
+// throwaway test instance's identity, which only the root test tooling writes (its entry carries owner "platform");
+// a real app may not take it, because the runner and consumer suppress every alert for a *-test app.
+// maxBaseNameLen keeps name plus "-test" inside appRE (31 characters). TestNameRulesLockstep keeps these equal to the shell.
+const (
+	testInstanceSuffix = "-test"
+	testInstanceOwner  = "platform"
+	maxBaseNameLen     = 26
+)
+
+// nameRules applies the shell validator's -test and length rules (a failed name or owner rule is reported by scalarKey).
+func (v *validator) nameRules(top map[string]*yaml.Node) {
+	nn, ok := top["name"]
+	if !ok || nn.Kind != yaml.ScalarNode {
+		return
+	}
+	name := nn.Value
+	base := name
+	if strings.HasSuffix(name, testInstanceSuffix) {
+		owner := ""
+		if on, ok := top["owner"]; ok && on.Kind == yaml.ScalarNode {
+			owner = on.Value
+		}
+		if owner != testInstanceOwner { // fail closed: anything but the instance entry is refused
+			v.errf("name '%s': name ends in %s (reserved for test instances)", name, testInstanceSuffix)
+		}
+		base = strings.TrimSuffix(name, testInstanceSuffix)
+	}
+	if len(base) > maxBaseNameLen {
+		v.errf("name '%s': name over %d characters", name, maxBaseNameLen)
+	}
 }
 
 func (v *validator) error() error {

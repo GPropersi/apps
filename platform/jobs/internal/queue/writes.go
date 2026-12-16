@@ -111,7 +111,7 @@ func (c *Consumer) work(t task) {
 		enq, _ := time.Parse(time.RFC3339, t.env.EnqueuedAt)
 		r.res = c.cfg.Caller.Call(c.root, dispatch.Request{
 			App: t.app, Port: t.spec.Port, Job: t.env.Job, Timeout: t.spec.Timeout, RunID: runID,
-			Trigger: "queue", Attempt: t.env.Attempt, QueueID: t.env.ID, EnqueuedAt: enq, Payload: t.env.Payload,
+			Trigger: "queue", Attempt: t.env.Attempt, QueueID: t.env.ID, EnqueuedAt: enq, Payload: t.env.Payload, Now: t.env.Now,
 		})
 		r.ended = c.now()
 		if r.res.NoSecret {
@@ -347,7 +347,7 @@ func (c *Consumer) attempt(st *appState, w *write) outcome {
 		if err != nil {
 			return c.writeErr(st, w, "LREM", err)
 		}
-		c.wroteOK()
+		c.wroteOK(app)
 		return outLanded
 	case wRetry:
 		if err := c.typeCheck(app, "delayed"); err != nil {
@@ -422,7 +422,7 @@ func (c *Consumer) execBlock(st *appState, w *write, cmds []Cmd) outcome {
 		}
 	}
 	if first == nil {
-		c.wroteOK()
+		c.wroteOK(w.app)
 		return outLanded
 	}
 	if len(applied) > 0 {
@@ -478,7 +478,7 @@ func (c *Consumer) park(st *appState, w *write, cmd string, err error) outcome {
 		}
 	}
 	c.logf("parked app=%s command=%s err=%q item: %s", st.name, cmd, text(err.Error()), raw)
-	c.notify(fmt.Sprintf("app %s is parked: %s failed with %s. Its queue is not served until the key is repaired (inspect it as admin and restore a list or sorted set); other apps are unaffected", st.name, cmd, text(err.Error())))
+	c.notify(st.name, fmt.Sprintf("app %s is parked: %s failed with %s. Its queue is not served until the key is repaired (inspect it as admin and restore a list or sorted set); other apps are unaffected", st.name, cmd, text(err.Error())))
 	return outPark
 }
 
@@ -490,7 +490,7 @@ func (c *Consumer) unpark(st *appState, why string) {
 	st.recovered = false
 	st.nextTake = time.Time{}
 	c.logf("unparked app=%s why=%s", st.name, why)
-	c.notify(fmt.Sprintf("app %s is served again (%s)", st.name, why))
+	c.notify(st.name, fmt.Sprintf("app %s is served again (%s)", st.name, why))
 }
 
 // probeParked retries each parked app once per ProbeEvery: the oldest pending write, or a type check of its keys.

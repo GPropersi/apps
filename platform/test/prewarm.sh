@@ -53,7 +53,7 @@ image_refs() {
     fi
     awk -F'\t' '$1 ~ /^services\/[^\/]+\/image$/ { print $2 }' "$flat"
   done
-  for df in "$root/platform/jobs/Dockerfile" "$root/platform/jobs/Dockerfile.testapp" "$root/templates/go-react/Dockerfile" "$root/templates/go-htmx/Dockerfile" "$root/templates/fastapi-react/Dockerfile" "$root/templates/flask/Dockerfile"; do
+  for df in "$root/platform/jobs/Dockerfile" "$root/templates/go-react/Dockerfile" "$root/templates/go-htmx/Dockerfile" "$root/templates/fastapi-react/Dockerfile" "$root/templates/flask/Dockerfile"; do
     [ -f "$df" ] || continue
     # FROM [--platform=x] <ref> [AS <alias>]; a later FROM that names an earlier alias is not an image.
     awk '

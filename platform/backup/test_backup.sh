@@ -188,7 +188,12 @@ case "$1" in
   *) exit 0 ;;
 esac
 case "$all" in
-  *" psql "*) inject pg-list; cat "$CASE_DIR/dblist"; exit 0 ;;
+  *" psql "*)
+    inject pg-list
+    # the fake honours the query's test-database filter, so the case below proves the SQL carries it
+    if [[ "$all" == *"NOT LIKE '%\\_test'"* ]]; then grep -v '_test$' "$CASE_DIR/dblist" || true; else cat "$CASE_DIR/dblist"; fi
+    exit 0
+    ;;
   *" pg_dumpall "*) inject pg-globals; echo '-- globals'; exit 0 ;;
   *" pg_dump "*)
     db=""
@@ -1132,7 +1137,7 @@ expect_lt "order: pg_dumpall before the first pg_dump" "$l_all" "$l_d1"
 expect_lt "order: every pg_dump before restic backup" "$l_d2" "$l_rb"
 expect_lt "order: pg_dumpall before restic backup" "$l_all" "$l_rb"
 rl="$(grep -F 'restic backup' "$CALL_LOG")"
-for want in "$C/secrets" "$C/job-secrets" "$C/jobs-redis.pw" "$C/pg.pw" "$C/redis.pw" "$C/root/staging" "--exclude $C/secrets/**/.*.lock" "--exclude $C/secrets/**/.tmp.*" "--exclude $C/job-secrets/**/.*.lock" "--exclude $C/job-secrets/**/.tmp.*" "--exclude $C/root/staging/**/.*.lock" "--host platform" "--tag platform --tag nightly" "--json"; do
+for want in "$C/secrets" "$C/job-secrets" "$C/jobs-redis.pw" "$C/pg.pw" "$C/redis.pw" "$C/root/staging" "--exclude $C/secrets/**/.*.lock" "--exclude $C/secrets/**/.tmp.*" "--exclude $C/job-secrets/**/.*.lock" "--exclude $C/job-secrets/**/.tmp.*" "--exclude $C/root/staging/**/.*.lock" "--exclude $C/secrets/*-test" "--exclude $C/job-secrets/*-test" "--host platform" "--tag platform --tag nightly" "--json"; do
   expect_text_has "restic backup argv has: $want" "$rl" "$want"
 done
 expect_text_lacks "lock/temp excludes are anchored to the platform roots (a bare basename pattern would drop app volume files)" "$rl" "--exclude .*.lock"
@@ -1227,6 +1232,14 @@ expect_out_has "zero databases logged" "state databases=0"
 expect_calls_has "zero databases: pg_dumpall still ran" "pg_dumpall"
 expect_calls_lacks "zero databases: no pg_dump" "pg_dump -U"
 expect_text_has "zero databases: count in the notify" "$(payload)" "databases 0"
+
+# 13c2. A throwaway test instance's database (<app>_test) is never dumped
+new_case
+printf 'foo\nfoo_test\n' > "$C/dblist"
+run_real 'main nightly'
+expect_rc "databases foo and foo_test: run ok" 0
+expect_calls_has "foo_test: positive control, foo was dumped" "pg_dump -U postgres -Fc -d foo"
+expect_calls_lacks "foo_test: the test database is never dumped" "foo_test"
 
 # 13d. Each phase failure: rc 1 and rc 124, exit 1, failed_phase, one failure notify, no later destructive phase
 # row: <fail key> <failed_phase> <a call that must NOT appear>

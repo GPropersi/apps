@@ -16,7 +16,6 @@ installer (`platform/host/install-jobs.sh`, `make host-jobs`). The app-side cont
 | `cmd/runner/` | the binary: `runner` mode (default) wires scheduler, queue consumer, status goroutine and the hub notifier (used as both alerter and notifier); `healthcheck` mode exits 0 only when `runner.tsv` `heartbeat_at` is under 60s old |
 | `Dockerfile` | multi-stage build, builder and final image pinned by digest (`GO_VERSION` is the builder tag), `CGO_ENABLED=0`, user `65532:65532`; the `COPY` list names the runner files explicitly |
 | `compose.yaml` | project `platform-jobs`, container `platform-jobs-runner`, unlabelled, on `platform` only, read-only root, `mem_limit 48m` |
-| `testapp/`, `Dockerfile.testapp` | a throwaway app implementing the `/_jobs` handler, started only by `install-jobs.sh testapp-up` |
 | `test_go.sh`, `test_jobs_live.sh`, `test_jobs_stack.sh` | Go unit tests, real-Redis test, compose and Dockerfile policy test |
 
 ## Host paths and the file you create
@@ -72,14 +71,13 @@ than 120s, a labelled container, a missing backup directory mount, inputs newer 
 mount), `redis_state=invalid`, `window_state=invalid`, and a missing, empty or not six-field `runner.tsv`; it only WARNs
 on `redis_state=down` and `config_state=invalid`. The usual repair for any FAIL is `install`.
 
-## Test app
+## Live acceptance check
 
-`make host-jobs HOST=<alias> ARGS=testapp-up` (needs `platform new-db jobstest` first) builds the throwaway test app,
-registers `jobstest` (a registry `app.yaml` generated from the same job list as the container's `JOBS_DECLARED`, with
-`ok-job` scheduled `*/2 * * * *` so the scheduled trigger shows up within minutes; `always-fail` is queue-only) and
-starts it on the `platform` network with the `platform.app=jobstest` label. `ARGS=testapp-down` removes the container,
-the registry file and the image, and prints the commands to remove the secret and Redis user by hand. Neither runs from
-`install`, `verify` or `status`. A container named `platform-jobs-testapp` without that label is never replaced or removed.
+The runner is checked live against a throwaway copy of a real app, not a fixed test app:
+`make host-test HOST=<alias> ARGS="up birthdays"` starts `birthdays-test` (no schedules, recording notifs sink, 2 h
+reaper), `make host-test HOST=<alias> ARGS="job-run birthdays <job>"` queues one run through the real runner queue
+(optionally `--at <instant>`), and the claude verb `job-runs birthdays-test` reads the run history. `ARGS=down` removes
+the instance.
 
 ## Admin notes
 

@@ -78,6 +78,8 @@ type Envelope struct {
 	EnqueuedAt string          `json:"enqueued_at"`
 	Attempt    int             `json:"attempt,omitempty"`
 	LastError  string          `json:"last_error,omitempty"`
+	// Now is the optional instant a platform test instance should treat as the current time (RFC3339 UTC Z).
+	Now string `json:"now,omitempty"`
 }
 
 // Verdict is the result of Validate.
@@ -152,11 +154,28 @@ func Validate(raw string, declared func(job string) bool) Verdict {
 			return v
 		}
 	}
+	if raw, ok := fields["now"]; ok {
+		var n string
+		if err := json.Unmarshal(raw, &n); err != nil || !validNow(n) {
+			v.Detail = "now is not RFC3339 UTC"
+			return v
+		}
+		e.Now = n
+	}
 	if declared == nil || !declared(e.Job) {
 		v.Reason, v.Detail = ReasonUndeclare, "job "+e.Job+" is not declared in app.yaml"
 		return v
 	}
 	return Verdict{Env: &e, ID: e.ID, Job: e.Job}
+}
+
+// validNow reports whether s is an RFC3339 instant written in UTC with the Z suffix.
+func validNow(s string) bool {
+	if !strings.HasSuffix(s, "Z") {
+		return false
+	}
+	_, err := time.Parse(time.RFC3339, s)
+	return err == nil
 }
 
 // Encode renders the envelope for re-queueing with the given attempt and masked last_error. The payload bytes are

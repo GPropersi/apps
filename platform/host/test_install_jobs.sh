@@ -206,7 +206,6 @@ case "$sub" in
     rm -f "$S/cimg_$1" "$S/state_$1" "$S/labels_$1" "$S/networks_$1" "$S/mounts_$1" "$S/env_$1"
     exit 0 ;;
   rmi)
-    echo "$1" >> "$S/rmi_log"
     grep -vxF -- "$1" "$S/images" > "$S/images.n" || true
     mv "$S/images.n" "$S/images"
     exit 0 ;;
@@ -224,7 +223,6 @@ case "$sub" in
         st="$(cat "$S/state_$name" 2>/dev/null || echo "running|healthy")"
         if [[ "$fmt" == *Health* ]]; then echo "$st"; else echo "${st%%|*}"; fi ;;
       *Config.Image*) cat "$S/cimg_$name" 2>/dev/null ;;
-      *'index .Config.Labels'*) if grep -qx 'platform.app' "$S/labels_$name" 2>/dev/null; then echo jobstest; fi ;;
       *Labels*) cat "$S/labels_$name" 2>/dev/null ;;
       *Networks*) cat "$S/networks_$name" 2>/dev/null ;;
       *Mounts*) cat "$S/mounts_$name" 2>/dev/null ;;
@@ -272,10 +270,9 @@ RUNNER_PW='fixture-runner-redis-pw-0003'
 RUNNER_HASH="$(printf '%s' "$RUNNER_PW" | sha256sum | cut -d ' ' -f 1)"
 KEYVAL='dak_fixture-hub-key-not-real-0000000000000000000'
 RUNC=platform-jobs-runner
-TESTC=platform-jobs-testapp
 PGC=platform-data-postgres
 RDC=platform-data-redis
-export RUNC TESTC PGC RDC
+export RUNC PGC RDC
 ACL_BASE=$'user admin on sanitize-payload #fixturehash ~* &* +@all\nuser default off sanitize-payload resetchannels -@all\nuser health on nopass sanitize-payload resetchannels -@all +ping'
 RUNNER_REST='~*:jobs:* resetchannels -@all +@list +@sortedset +@string +@keyspace +@transaction +@connection -@dangerous -@scripting -@pubsub -scan -randomkey -dbsize'
 NOW=1800000000
@@ -325,19 +322,18 @@ only_already() { # label
   if [ -n "$out" ] && [ -z "$extra" ]; then _pass; else _fail "$1" "non-already lines: $extra"; fi
 }
 
-# tags <script>: "<runner tag> <testapp tag>" computed from that script's embedded payloads.
+# tags <script>: the runner tag computed from that script's embedded payloads.
 tags() {
   INSTALL_JOBS_SOURCE_ONLY=1 bash -c '
     . "$1"
     d="$(mktemp -d)"
     mkdir "$d/b"
     write_inputs "$d/b" runner_inputs
-    printf "%s %s\n" "$(source_hash "$d/b")" "$(testapp_hash "$d")"
+    printf "%s\n" "$(source_hash "$d/b")"
     rm -rf "$d"
   ' bash "$1"
 }
 runner_tag_of() { local t; t="$(tags "$1")"; printf '%s' "${t%% *}"; }
-testapp_tag_of() { local t; t="$(tags "$1")"; printf '%s' "${t##* }"; }
 
 # mutate <script> <payload path under platform/jobs> <out>: the script with one extra line in that payload.
 mutate() {
@@ -373,20 +369,14 @@ expect_rc "malformed INSTALL_JOBS_NETWORK" 2
 ins --help
 expect_rc "--help succeeds" 0
 expect_out_has "--help shows the usage line" "Usage: install-jobs.sh"
-expect_out_has "--help lists testapp-up" "testapp-up"
 expect_out_lacks "--help stops before the code" "set -euo"
 INSTALL_JOBS_SUDO=nosudo ins install
 expect_rc "no usable privilege" 1
 expect_out_has "privilege failure is explained" "no usable privilege"
-for m in testapp-up testapp-down; do
-  t_reset_calls
-  INSTALL_JOBS_SUDO=nosudo ins "$m"
-  expect_rc "$m without privilege fails" 1
-done
 t_reset_calls
-ins --host alias testapp-up
+ins --host alias verify
 expect_rc "--host streams over ssh" 0
-expect_calls_has "ssh runs bash -s with the mode" "ssh -o BatchMode=yes -- alias bash -s -- testapp-up"
+expect_calls_has "ssh runs bash -s with the mode" "ssh -o BatchMode=yes -- alias bash -s -- verify"
 if cmp -s "$STATE/ssh_stdin" "$script"; then _pass; else _fail "the script itself is streamed to ssh"; fi
 if grep -q 'BUILD_TIMEOUT:-1200' "$script"; then _pass; else _fail "the image build is bounded at 20 minutes"; fi
 if grep -q 'HEALTH_TIMEOUT:-90' "$script"; then _pass; else _fail "the health wait is 90s"; fi
@@ -401,10 +391,10 @@ sed 's/-dbsize/-dbsize +flushall/' "$script" > "$T_TMP/mut-rule.sh"
 c="$(grep '^readonly RUNNER_ACL_RULE=' "$T_TMP/mut-rule.sh")"
 if [ "$c" != "$b" ]; then _pass; else _fail "a changed RUNNER_ACL_RULE would be caught by the comparison"; fi
 
-listed="$(INSTALL_JOBS_SOURCE_ONLY=1 bash -c '. "$1"; { runner_inputs; testapp_inputs; } | sed "s|^|platform/jobs/|; s| .*||"' bash "$script" | sort)"
+listed="$(INSTALL_JOBS_SOURCE_ONLY=1 bash -c '. "$1"; runner_inputs | sed "s|^|platform/jobs/|; s| .*||"' bash "$script" | sort)"
 embedded="$(grep '^# BEGIN-PAYLOAD platform/jobs/' "$script" | sed 's/^# BEGIN-PAYLOAD //' | grep -vx 'platform/jobs/compose.yaml' | sort)"
 expect_eq "every embedded jobs payload (except compose.yaml) is a listed build input" "$listed" "$embedded"
-srcs="$( (cd "$repo_jobs/../.." && find platform/jobs -type f \( -name '*.go' ! -name '*_test.go' -o -name go.mod -o -name go.sum -o -name Dockerfile -o -name Dockerfile.testapp -o -name reserved-names.txt \) | sort) )"
+srcs="$( (cd "$repo_jobs/../.." && find platform/jobs -type f \( -name '*.go' ! -name '*_test.go' -o -name go.mod -o -name go.sum -o -name Dockerfile -o -name reserved-names.txt \) | sort) )"
 expect_eq "every non-test Go source, go.mod, go.sum, Dockerfile and reserved-names.txt is embedded" "$srcs" "$embedded"
 embed_has_compose="$(grep -c '^# BEGIN-PAYLOAD platform/jobs/compose.yaml$' "$script")"
 expect_eq "compose.yaml is embedded" "$embed_has_compose" "1"
@@ -815,27 +805,12 @@ expect_calls_lacks "nothing was built before the admin login problem" "docker bu
 # ---- 8. per-file hash cases ----
 
 base_runner="$(runner_tag_of "$script")"
-base_testapp="$(testapp_tag_of "$script")"
-if [ -n "$base_runner" ] && [ "$base_runner" != "$base_testapp" ]; then _pass; else _fail "both tags are computed and differ"; fi
 while read -r path _; do
   mutate "$script" "$path" "$T_TMP/mut.sh"
   expect_eq "the runner tag changes when $path changes" "$([ "$(runner_tag_of "$T_TMP/mut.sh")" != "$base_runner" ] && echo changed || echo same)" "changed"
 done < <(INSTALL_JOBS_SOURCE_ONLY=1 bash -c '. "$1"; runner_inputs' bash "$script")
-for path in testapp/testapp_main.go testapp/testapp_handler.go Dockerfile.testapp compose.yaml; do
-  mutate "$script" "$path" "$T_TMP/mut.sh"
-  expect_eq "the runner tag does not change when $path changes" "$(runner_tag_of "$T_TMP/mut.sh")" "$base_runner"
-done
-for path in testapp/testapp_main.go testapp/testapp_handler.go Dockerfile.testapp go.mod go.sum; do
-  mutate "$script" "$path" "$T_TMP/mut.sh"
-  expect_eq "the testapp tag changes when $path changes" "$([ "$(testapp_tag_of "$T_TMP/mut.sh")" != "$base_testapp" ] && echo changed || echo same)" "changed"
-done
-mutate "$script" internal/queue/take.go "$T_TMP/mut.sh"
-expect_eq "a runner-only edit does not change the testapp tag" "$(testapp_tag_of "$T_TMP/mut.sh")" "$base_testapp"
-mutate "$script" Dockerfile "$T_TMP/mut.sh"
-expect_eq "a runner Dockerfile edit does not change the testapp tag" "$(testapp_tag_of "$T_TMP/mut.sh")" "$base_testapp"
-# a go.mod edit rebuilds both images
-mutate "$script" go.mod "$T_TMP/mut.sh"
-expect_eq "a go.mod edit changes both tags" "$([ "$(runner_tag_of "$T_TMP/mut.sh")" != "$base_runner" ] && [ "$(testapp_tag_of "$T_TMP/mut.sh")" != "$base_testapp" ] && echo both || echo no)" "both"
+mutate "$script" compose.yaml "$T_TMP/mut.sh"
+expect_eq "the runner tag does not change when compose.yaml changes" "$(runner_tag_of "$T_TMP/mut.sh")" "$base_runner"
 
 # a source change on the host rebuilds: install with a mutated script builds a new tag and recreates
 fresh
@@ -985,117 +960,15 @@ rm -f "$STAMP_PATH" "$STAMP_PATH.real"
 rm -rf "$STAMP_DIR"
 verify_case "a missing stamps directory fails verify" 1 "stamps directory missing"
 
-# ---- 10. the test app: explicit modes only ----
+# ---- 10. the removed test-app mode stays removed (hard cutover, no compat shim) ----
 
+# the retired verb names are built from two halves so this file stays free of the retired word itself
+retired="test""app"
 fresh
-ins install
-TTAG="$(testapp_tag_of "$script")"
-t_reset_calls
-ins verify
-ins status
-ins install
-expect_calls_lacks "install, verify and status never touch the testapp container" "$TESTC"
-expect_calls_lacks "install, verify and status never touch the jobstest alias" "jobstest"
-if [ ! -e "$(REG)/jobstest" ]; then _pass; else _fail "install never writes the testapp registry file"; fi
-
-ins testapp-up
-expect_rc "testapp-up without the job secret" 1
-expect_out_has "the missing job secret is explained" "platform new-db jobstest"
-expect_calls_lacks "nothing built without the secret" "docker build"
-
-mkdir -p "$R/var/lib/platform/job-secrets/jobstest"
-printf '%s' 'abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMN' > "$R/var/lib/platform/job-secrets/jobstest/jobs-secret"
-touch "$STATE/pull_fail"
-ins testapp-up
-expect_rc "testapp-up with the registry unreachable and no image" 1
-expect_out_has "the build network is checked for the testapp too" "cannot pull the pinned builder image"
-rm -f "$STATE/pull_fail"
-t_reset_calls
-ins testapp-up
-expect_rc "testapp-up" 0
-expect_calls_has "the testapp image is built from the hash of group 2 plus go.mod and go.sum" "-t platform-jobs-testapp:$TTAG"
-expect_calls_has "the testapp is built from its own Dockerfile" "Dockerfile.testapp"
-expect_calls_lacks "testapp-up never touches the runner container or image" "$RUNC"
-expect_eq "the testapp container carries exactly the platform.app=jobstest label" "$(cat "$STATE/labels_$TESTC")" "platform.app"
-if grep -qxF 'platform.app=jobstest' "$STATE/run_args"; then _pass; else _fail "the run command labels the container platform.app=jobstest"; fi
-if grep -qxF 'jobstest' "$STATE/run_args"; then _pass; else _fail "the run command sets the alias jobstest"; fi
-if grep -qxF 'platform' "$STATE/run_args"; then _pass; else _fail "the testapp joins the platform network"; fi
-if grep -qxF 'platform-jobs-testapp:'"$TTAG" "$STATE/run_args"; then _pass; else _fail "the container uses the hash-tagged image"; fi
-yaml="$(REG)/jobstest/app.yaml"
-expect_file "the registry file is written" "$yaml"
-expect_eq "app.yaml is 0644" "$(stat -c '%a' "$yaml")" "644"
-validate_out="$("$here/../registry/validate-app-yaml.sh" "$yaml" 2>&1)"
-validate_rc=$?
-expect_eq "app.yaml passes validate-app-yaml.sh" "$validate_rc $validate_out" "0 "
-for k in schema_version name owner purpose template memory_cap port; do
-  if grep -q "^$k:" "$yaml"; then _pass; else _fail "app.yaml has the required key $k"; fi
-done
-yaml_jobs="$(sed -n 's/^  - name: //p' "$yaml" | paste -sd, -)"
-expect_eq "ok-job carries the every-2-minutes schedule" "$(grep -c '^    schedule: "\*/2 \* \* \* \*"$' "$yaml")" "1"
-expect_eq "the schedule sits under ok-job and always-fail stays queue-only" "$(sed -n '/name: ok-job/,/name: always-fail/p' "$yaml" | grep -c schedule)" "1"
-expect_eq "always-fail has no schedule of its own" "$(sed -n '/name: always-fail/,$p' "$yaml" | grep -c schedule)" "0"
-env_jobs="$(sed -n 's/^JOBS_DECLARED=//p' "$STATE/env_$TESTC")"
-expect_eq "the JOBS_DECLARED env var equals the jobs of the written app.yaml" "$env_jobs" "$yaml_jobs"
-default_jobs="$(sed -n 's/^const DefaultDeclared = "\(.*\)"$/\1/p' "$repo_jobs/testapp/testapp_handler.go")"
-expect_eq "the declared jobs equal the testapp's DefaultDeclared" "$env_jobs" "$default_jobs"
-if grep -qxF 'JOBS_SECRET_FILE=/run/jobs-secret' "$STATE/env_$TESTC"; then _pass; else _fail "the secret file env var is set"; fi
-if grep -qF 'abcdefghijklmnop' "$CALL_LOG" "$STATE/run_args" "$STATE/env_$TESTC"; then _fail "the job secret value stays out of every argv and env"; else _pass; fi
-
-t_reset_calls
-ins testapp-up
-expect_rc "second testapp-up" 0
-only_already "a repeated testapp-up prints only already:"
-expect_calls_lacks "no rebuild on a repeat" "docker build"
-expect_calls_lacks "no run on a repeat" "docker run -d"
-
-t_reset_calls
-touch "$STATE/rm_log"
-ins verify
-ins status
-ins install
-expect_calls_lacks "install, verify and status leave a running testapp alone" "$TESTC"
-if [ "$(wc -l < "$STATE/rm_log")" -eq 0 ]; then _pass; else _fail "no container was removed"; fi
-
-# a container that holds the testapp's name without its label is somebody else's: never replaced, never removed
-: > "$STATE/labels_$TESTC"
-: > "$STATE/rm_log"
-t_reset_calls
-ins testapp-up
-expect_rc "testapp-up refuses a foreign container of that name" 1
-expect_out_has "the foreign container is named as not the test app" "without the platform.app=jobstest label"
-ins testapp-down
-expect_rc "testapp-down refuses a foreign container of that name" 1
-expect_out_has "testapp-down explains the refusal" "is not removed"
-if [ "$(wc -l < "$STATE/rm_log")" -eq 0 ]; then _pass; else _fail "the foreign container was removed"; fi
-printf 'platform.app\n' > "$STATE/labels_$TESTC"
-
-# a testapp that drifted off the platform network is recreated
-printf 'other\n' > "$STATE/networks_$TESTC"
-ins testapp-up
-expect_rc "testapp-up over a testapp on the wrong network" 0
-expect_out_has "a network-drifted testapp is recreated" "changed: $TESTC recreated"
-
-# a stale testapp (wrong declared list) is recreated
-printf 'JOBS_DECLARED=other\n' > "$STATE/env_$TESTC"
-ins testapp-up
-expect_rc "testapp-up over a stale container" 0
-expect_out_has "a stale testapp is recreated" "changed: $TESTC recreated"
-
-: > "$STATE/rm_log"
-: > "$STATE/rmi_log"
-t_reset_calls
-ins testapp-down
-expect_rc "testapp-down" 0
-expect_eq "testapp-down removed exactly the testapp container" "$(cat "$STATE/rm_log")" "$TESTC"
-expect_eq "testapp-down removed exactly the testapp image" "$(cat "$STATE/rmi_log")" "platform-jobs-testapp:$TTAG"
-if [ ! -e "$yaml" ]; then _pass; else _fail "testapp-down removes the registry file"; fi
-if grep -qxF "platform-jobs-runner:$RTAG" "$STATE/images" && [ -f "$STATE/cimg_$RUNC" ]; then _pass; else _fail "testapp-down leaves the runner image and container"; fi
-if [ -f "$R/var/lib/platform/job-secrets/jobstest/jobs-secret" ]; then _pass; else _fail "testapp-down leaves the job secret"; fi
-expect_out_has "testapp-down prints the by-hand removal commands" "ACL DELUSER jobstest"
-t_reset_calls
-ins testapp-down
-expect_rc "second testapp-down" 0
-only_already "a repeated testapp-down prints only already:"
-expect_calls_lacks "nothing is removed on a repeat" "docker rm"
+ins "$retired-up"
+expect_rc "the retired up verb is an unknown argument" 2
+ins "$retired-down"
+expect_rc "the retired down verb is an unknown argument" 2
+if grep -q "$retired" "$script"; then _fail "the installer no longer mentions the retired test app"; else _pass; fi
 
 t_finish

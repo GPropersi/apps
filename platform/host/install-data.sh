@@ -69,7 +69,7 @@ export LC_ALL=C
 # groupadd, getent and friends live in /usr/sbin, which a non-root ssh user's PATH lacks
 export PATH="$PATH:/usr/sbin:/sbin"
 
-readonly INSTALLER_STAMP=efeef3688184db30
+readonly INSTALLER_STAMP=f5b4b6a45699b69b
 # Fixed, chosen without knowledge of the host's group database. ADMIN_GID must equal the numeric group_add of both
 # services in compose.yaml (the stack test compares them); SECRETS_GID is the app-secrets group named in data/README.md.
 readonly ADMIN_GID=64322
@@ -415,6 +415,7 @@ ingress-livetest
 ingress-livetest-sibling
 ingress-livetest-curl
 ingress-livetest-hostile
+platform-test-sink
 PLATFORM_PAYLOAD_EOF
 }
 # END-PAYLOAD platform/registry/reserved-names.txt
@@ -427,7 +428,10 @@ payload_new_db_sh() {
 # host-side secret files. Installed by install-data.sh to /opt/platform/data/new-db.sh (root:root 0755) and run by the
 # `platform new-db <app>` dispatcher as the deploy user (Docker access, no sudo).
 #
-# Usage: new-db.sh <app>
+# Usage: new-db.sh <app> [--test-instance]
+#   --test-instance: root only (EUID 0, the test tooling; the dispatcher passes exactly one word so it can never carry
+#   it). A name ending -test requires it, and it is refused with any other name. A test instance's secrets and
+#   job-secrets dirs are chowned to deploy (user only, group kept) before any file is written into them.
 # Exit: 0 done | 1 refused or failed (the phase is named; nothing half-written) | 2 usage error
 #
 # What it does, in this order (each phase refuses before changing anything):
@@ -491,6 +495,7 @@ EXEC_TIMEOUT="${NEW_DB_EXEC_TIMEOUT:-30}"
 # shellcheck disable=SC2016 # expanded by the shell inside the container
 readonly REDIS_ADMIN_SNIPPET='f="$1"; shift; pw="$(cat "$f"; printf x)"; pw="${pw%x}"; nl="$(printf "\nx")"; nl="${nl%x}"; case "$pw" in *"$nl") pw="${pw%"$nl"}" ;; esac; REDISCLI_AUTH="$pw" exec redis-cli --user admin --no-auth-warning "$@"'
 
+TEST_INSTANCE=0
 APP=""
 PGROLE=""
 DB_PW=""
@@ -587,6 +592,18 @@ redis_phase() {
 validate_name() {
   local line reserved=""
   [[ "$APP" =~ $APP_RE ]] || die "invalid app name (want $APP_RE)" 1
+  case "$APP" in
+    *-test)
+      [ "$TEST_INSTANCE" -eq 1 ] || die "the name '$APP' ends in -test (reserved for test instances)" 1
+      ;;
+    *)
+      [ "$TEST_INSTANCE" -eq 0 ] || die "--test-instance needs a name ending in -test" 1
+      ;;
+  esac
+  # The real uid only: no environment variable can stand in for it (the tests answer a stubbed `id`).
+  if [ "$TEST_INSTANCE" -eq 1 ] && [ "$(id -u)" != "0" ]; then
+    die "--test-instance is honoured only as root" 1
+  fi
   if [ ! -r "$RESERVED_FILE" ] || [ ! -f "$RESERVED_FILE" ]; then
     die "the reserved-names list is missing or unreadable ($RESERVED_FILE): run \`make host-data HOST=<alias> ARGS=install\`" 1
   fi
@@ -744,6 +761,14 @@ ensure_appdir() {
   else
     info "already: $APPDIR/"
   fi
+  own_for_deploy "$APPDIR"
+}
+
+# own_for_deploy <dir>: a test instance's dir belongs to deploy (user only, the setgid group is kept) so the deploy user
+# can remove it with rm-db.sh. Files written by this root run stay root-owned inside it.
+own_for_deploy() {
+  [ "$TEST_INSTANCE" -eq 1 ] || return 0
+  chown deploy -- "$1" || die "cannot chown $1 to deploy" 1
 }
 
 ensure_jobdir() {
@@ -756,6 +781,7 @@ ensure_jobdir() {
   else
     info "already: $JOBDIR/"
   fi
+  own_for_deploy "$JOBDIR"
 }
 
 # apply_jobs: the per-app job secret in its own root (group 64324), never rotated.
@@ -823,8 +849,12 @@ apply_redis() {
 }
 
 main() {
-  [ "$#" -eq 1 ] || { err "usage: new-db.sh <app>"; exit 2; }
+  [ "$#" -ge 1 ] && [ "$#" -le 2 ] || { err "usage: new-db.sh <app> [--test-instance]"; exit 2; }
   APP="$1"
+  if [ "$#" -eq 2 ]; then
+    [ "$2" = "--test-instance" ] || { err "usage: new-db.sh <app> [--test-instance]"; exit 2; }
+    TEST_INSTANCE=1
+  fi
   [[ "$LOCK_WAIT" =~ ^[0-9]+$ ]] || { err "new-db: NEW_DB_LOCK_WAIT must be a whole number of seconds"; exit 2; }
   [[ "$EXEC_TIMEOUT" =~ ^[0-9]+$ ]] || { err "new-db: NEW_DB_EXEC_TIMEOUT must be a whole number of seconds"; exit 2; }
 
