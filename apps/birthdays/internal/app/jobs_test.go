@@ -49,7 +49,7 @@ func TestDeclaredJobsMatchTheHandlers(t *testing.T) {
 func TestAppYAMLDeclaresTheReminderContract(t *testing.T) {
 	y := string(appYAMLForTest)
 	for _, want := range []string{
-		"notifs: true", "memory_cap: 64m",
+		"notifs: true", "memory_cap: 40m",
 		"name: reminder-scan", `schedule: "0 * * * *"`, "timeout: 55s", "catch_up: true",
 		"name: send-reminder", "timeout: 45s",
 	} {

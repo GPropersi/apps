@@ -37,6 +37,6 @@ FROM gcr.io/distroless/static-debian12:nonroot@sha256:afa5c872c891853ca7fcf1f12c
 COPY --from=build /server /server
 USER 65532:65532
 EXPOSE 8080
-# About 80% of app.yaml memory_cap (64m).
-ENV GOMEMLIMIT=51MiB
+# About 80% of app.yaml memory_cap (40m).
+ENV GOMEMLIMIT=32MiB
 ENTRYPOINT ["/server"]
