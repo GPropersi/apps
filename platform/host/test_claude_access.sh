@@ -6,7 +6,8 @@
 # echo helper that prints every argv word, SUDO a fake sudo that logs and runs the rest after -n. Stubs docker/systemctl
 # and a shell-ish tool log to the shared call log; on every reject the log (minus logger) must be empty.
 # SC2016: payloads are single-quoted on purpose (they must not expand). SC1091: lib.sh is sourced by relative path.
-# shellcheck disable=SC1091,SC2016
+# SC2154: out is set by run_cmd in lib.sh.
+# shellcheck disable=SC1091,SC2016,SC2154
 set -uo pipefail
 
 here="$(cd "$(dirname "$0")" && pwd)"
@@ -335,6 +336,120 @@ chmod +x "$fail_helper"
 fail_wrapper="$(make_copy wrapper-fail "$fail_helper")"
 run_cmd env SSH_ORIGINAL_COMMAND="restart myapp" "$fail_wrapper" -c "$fail_wrapper"
 expect_rc "the helper's exit code is passed through" 1
+
+# --- test-call: accepted forms (6 and 8 words) and the reject table with the exact reason per row ---
+TC_USAGE='usage: test-call <app> <METHOD> <path> --as <user> [--body <fixture>]'
+ok_case "HELPER[test-call][birthdays][GET][/api/me][--as][alice] argc=6" "test-call birthdays GET /api/me --as alice"
+ok_case "HELPER[test-call][birthdays][PATCH][/api/settings][--as][alice][--body][settings-send-hour-15] argc=8" "test-call birthdays PATCH /api/settings --as alice --body settings-send-hour-15"
+ok_case "HELPER[test-call][birthdays][DELETE][/][--as][bob] argc=6" "test-call birthdays DELETE / --as bob"
+ok_case "HELPER[test-call][birthdays][POST][/api/birthdays/a.b_c~d-e][--as][carol][--body][x] argc=8" "test-call birthdays POST /api/birthdays/a.b_c~d-e --as carol --body x"
+
+MARK="ZQXMARKER7731"
+# tc_reject <label> <reason> <command>: exit 2, exact reason, one logger line, empty call log, marker absent everywhere,
+# the fixed test-call usage line last on stderr, no `rejected reason=` text on stderr.
+tc_reject() {
+  local label="$1" reason="$2" cmd="$3" gate="${4:-}" blen
+  # the wrapper counts bytes (LC_ALL=C)
+  blen="$(export LC_ALL=C; printf '%s' "${#cmd}")"
+  t_reset_calls
+  run_cmd env SSH_ORIGINAL_COMMAND="$cmd" "$wrapper" -c "$wrapper"
+  expect_rc "test-call reject: $label" 2
+  expect_calls_has "test-call reject reason $reason: $label" "logger -t platform-claude rejected reason=$reason len=$blen"
+  expect_eq "test-call reject logs one line: $label" "$(logger_lines | wc -l)" "1"
+  expect_eq "test-call reject empty sudo/docker call log: $label" "$(calls_without_logger)" ""
+  expect_out_lacks "test-call reject no dispatch: $label" "HELPER"
+  expect_out_lacks "test-call reject marker absent from output: $label" "$MARK"
+  expect_eq "test-call reject marker absent from logger argv: $label" "$(logger_lines | grep -c "$MARK")" "0"
+  # the general gates (newline, too-long, non-canonical) fire before the verb is known, so they print the generic usage only
+  if [ -z "$gate" ]; then
+    expect_eq "test-call reject ends with the fixed usage line: $label" "${out##*$'\n'}" "$TC_USAGE"
+  else
+    expect_eq "gate reject prints no test-call usage line: $label" "$(grep -cxF "$TC_USAGE" <<<"$out")" "0"
+  fi
+  expect_out_lacks "test-call reject prints no reason text: $label" "rejected reason="
+  expect_out_lacks "test-call reject prints no len: $label" "len="
+}
+tc_reject "4 words" arg-count "test-call birthdays GET /api/me"
+tc_reject "5 words" arg-count "test-call birthdays GET /api/me --as"
+tc_reject "7 words" arg-count "test-call birthdays GET /api/me --as alice --body"
+tc_reject "9 words" arg-count "test-call birthdays PATCH /api/settings --as alice --body fx extra"
+tc_reject "no arguments" arg-count "test-call"
+tc_reject "--as twice" bad-flag "test-call birthdays GET /api/me --as alice --as bob"
+tc_reject "--body before --as" bad-flag "test-call birthdays POST /api/x --body fx --as alice"
+tc_reject "--data flag" bad-flag "test-call birthdays POST /api/x --data alice"
+tc_reject "--url flag" bad-flag "test-call birthdays POST /api/x --url alice"
+tc_reject "-o flag" bad-flag "test-call birthdays POST /api/x -o alice"
+tc_reject "-H flag in body position" bad-flag "test-call birthdays POST /api/x --as alice -H fx"
+tc_reject "--data in body position" bad-flag "test-call birthdays POST /api/x --as alice --data fx"
+tc_reject "--body twice (10 words)" arg-count "test-call birthdays POST /api/x --as alice --body fx --body fy"
+tc_reject "-test app" bad-app "test-call birthdays-test GET /api/me --as alice"
+tc_reject "uppercase app" bad-app "test-call Birthdays GET /api/me --as alice"
+tc_reject "app of 27 characters" bad-app "test-call a$(printf 'b%.0s' $(seq 1 26)) GET /api/me --as alice"
+tc_reject "metacharacter app" bad-app "test-call b;$MARK GET /api/me --as alice"
+tc_reject "lowercase method" bad-method "test-call birthdays get /api/me --as alice"
+tc_reject "TRACE" bad-method "test-call birthdays TRACE /api/me --as alice"
+tc_reject "GET,POST" bad-method "test-call birthdays GET,POST /api/me --as alice"
+tc_reject "metacharacter method" bad-method "test-call birthdays GET\$($MARK) /api/me --as alice"
+tc_reject "path with a semicolon" bad-path "test-call birthdays GET /api;$MARK --as alice"
+tc_reject "path with command substitution" bad-path "test-call birthdays GET /\$($MARK) --as alice"
+tc_reject "path with backticks" bad-path "test-call birthdays GET /\`$MARK\` --as alice"
+tc_reject "path ../x" bad-path "test-call birthdays GET ../$MARK --as alice"
+tc_reject "path /../x" bad-path "test-call birthdays GET /api/../$MARK --as alice"
+tc_reject "path /./_jobs/x" bad-path "test-call birthdays GET /./_jobs/$MARK --as alice"
+tc_reject "path /api/." bad-path "test-call birthdays GET /api/. --as alice"
+tc_reject "path /." bad-path "test-call birthdays GET /. --as alice"
+tc_reject "path with //" bad-path "test-call birthdays GET /api//$MARK --as alice"
+tc_reject "path /_jobs" bad-path "test-call birthdays GET /_jobs --as alice"
+tc_reject "path /_jobs/x" bad-path "test-call birthdays POST /_jobs/$MARK --as alice"
+tc_reject "path /_JOBS" bad-path "test-call birthdays GET /_JOBS --as alice"
+tc_reject "path /_Jobs/x" bad-path "test-call birthdays POST /_Jobs/$MARK --as alice"
+tc_reject "path with a query" bad-path "test-call birthdays GET /api/me?$MARK=1 --as alice"
+tc_reject "path with percent" bad-path "test-call birthdays GET /api/%2e%2e/$MARK --as alice"
+tc_reject "path with colon" bad-path "test-call birthdays GET /api:$MARK --as alice"
+tc_reject "path with at" bad-path "test-call birthdays GET /api@$MARK --as alice"
+tc_reject "path with a leading dash" bad-path "test-call birthdays GET -$MARK --as alice"
+tc_reject "path with a tab" bad-path "test-call birthdays GET /api/$(printf '\t')$MARK --as alice"
+tc_reject "path with unicode" bad-path "test-call birthdays GET /api/é$MARK --as alice"
+tc_reject "over-long path (256-byte line passes the length gate)" bad-path "test-call birthdays GET /$(printf 'a%.0s' $(seq 1 220)) --as alice"
+tc_reject "full email in --as" bad-user "test-call birthdays GET /api/me --as alice@example.test"
+tc_reject "foreign email in --as" bad-user "test-call birthdays GET /api/me --as alice@gmail.com"
+tc_reject "uppercase user" bad-user "test-call birthdays GET /api/me --as ALICE"
+tc_reject "metacharacter user" bad-user "test-call birthdays GET /api/me --as a;$MARK"
+tc_reject "user with a leading dash" bad-user "test-call birthdays GET /api/me --as -$MARK"
+tc_reject "user of 17 characters" bad-user "test-call birthdays GET /api/me --as a$(printf 'b%.0s' $(seq 1 16))"
+tc_reject "fixture ../x" bad-fixture "test-call birthdays POST /api/x --as alice --body ../$MARK"
+tc_reject "fixture a.json" bad-fixture "test-call birthdays POST /api/x --as alice --body a.json"
+tc_reject "fixture with a leading dash" bad-fixture "test-call birthdays POST /api/x --as alice --body -$MARK"
+tc_reject "--body with GET" bad-body "test-call birthdays GET /api/me --as alice --body fx"
+# coincident faults follow the Grammar precedence
+tc_reject "--body with GET plus a bad fixture" bad-fixture "test-call birthdays GET /api/me --as alice --body ../$MARK"
+tc_reject "bad app beats bad method" bad-app "test-call B TRACE /api/me --as alice"
+tc_reject "bad flag beats bad app" bad-flag "test-call B GET /api/me --use alice"
+tc_reject "bad path beats bad user" bad-path "test-call birthdays GET /a;b --as ALICE"
+# boundary: exactly 256 bytes is inside the length gate, 257 is too-long
+line256="test-call birthdays GET /$(printf 'a%.0s' $(seq 1 220)) --as alice"
+pad=$((256 - ${#line256}))
+tc_reject "256-byte line rejects on its path, not its length" bad-path "test-call birthdays GET /$(printf 'a%.0s' $(seq 1 $((220 + pad)))) --as alice"
+tc_reject "257-byte line is too long" too-long "test-call birthdays GET /$(printf 'a%.0s' $(seq 1 $((221 + pad)))) --as alice" gate
+tc_reject "CR in the command" newline "test-call birthdays GET /api/me --as alice"$'\r'"$MARK" gate
+tc_reject "LF in the command" newline "test-call birthdays GET /api/me --as alice"$'\n'"$MARK" gate
+tc_reject "non-canonical double space" non-canonical "test-call birthdays  GET /api/me --as alice" gate
+# the spoof shape: a marker path with an inherited valid SSH_ORIGINAL_COMMAND still dispatches only the validated env
+t_reset_calls
+run_cmd env SSH_ORIGINAL_COMMAND="test-call birthdays GET /api/me --as alice" "$wrapper" -c "$wrapper"
+expect_out_has "test-call spoof row dispatches SSH_ORIGINAL_COMMAND only" "HELPER[test-call][birthdays][GET][/api/me][--as][alice] argc=6"
+# a UTF-8 caller locale changes nothing
+t_reset_calls
+run_cmd env LC_ALL=en_US.UTF-8 LANG=en_US.UTF-8 SSH_ORIGINAL_COMMAND="test-call birthdays GET /api/é$MARK --as alice" "$wrapper" -c "$wrapper"
+expect_rc "test-call reject under a UTF-8 caller locale" 2
+expect_calls_has "test-call reject reason under a UTF-8 caller locale" "rejected reason=bad-path len="
+expect_out_lacks "test-call marker absent under a UTF-8 caller locale" "$MARK"
+expect_eq "test-call logger argv marker-free under a UTF-8 caller locale" "$(logger_lines | grep -c "$MARK")" "0"
+# a reject of any other verb never prints the test-call usage line
+t_reset_calls
+run_cmd env SSH_ORIGINAL_COMMAND="restart" "$wrapper" -c "$wrapper"
+expect_eq "another verb's reject ends with the generic usage, not the test-call line" "$(grep -cxF "$TC_USAGE" <<<"$out")" "0"
+# regex parity with the helper and test-instance.sh is asserted in test_claude_helper.sh
 
 # --- The tracked file pins the locale and defines its paths once ---
 if grep -qxF 'export LC_ALL=C' "$source_script"; then _pass; else _fail "claude-access exports LC_ALL=C"; fi
