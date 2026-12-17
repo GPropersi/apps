@@ -65,6 +65,8 @@ dry_case "jobs, ARGS unset" host-jobs install-jobs.sh
 dry_case "jobs with ARGS" host-jobs install-jobs.sh ARGS='verify'
 dry_case "status, ARGS unset" host-status install-status.sh
 dry_case "status with ARGS" host-status install-status.sh ARGS='verify'
+dry_case "admin, ARGS unset" host-admin install-admin.sh
+dry_case "admin with ARGS" host-admin install-admin.sh ARGS='install'
 dry_case "backup, ARGS unset" host-backup install-backup.sh
 dry_case "backup with ARGS" host-backup install-backup.sh ARGS='verify'
 # make -n leaves the shell expansion of ARGS unexpanded, so the real recipes run here against stub scripts in a
@@ -73,7 +75,7 @@ stub_tree="$T_TMP/stub-tree"
 rm -rf "$stub_tree"
 mkdir -p "$stub_tree/platform/host"
 cp -- "$root/Makefile" "$stub_tree/Makefile"
-for stub in install-deploy-user.sh install-claude-access.sh install-ingress.sh install-data.sh install-jobs.sh install-status.sh install-backup.sh verify-egress.sh verify-ingress.sh write-access-env.sh; do
+for stub in install-deploy-user.sh install-claude-access.sh install-ingress.sh install-data.sh install-jobs.sh install-status.sh install-admin.sh install-backup.sh verify-egress.sh verify-ingress.sh write-access-env.sh; do
   printf '#!/usr/bin/env bash\nprintf "%%s\\n" "$*" > "$STUB_ARGV"\n' > "$stub_tree/platform/host/$stub"
   chmod +x "$stub_tree/platform/host/$stub"
 done
@@ -121,6 +123,11 @@ expect_rc "stub run: status, ARGS unset" 0
 expect_eq "ARGS unset: status defaults to status" "$(cat "$stub_argv")" "status --host alias"
 stub_run host-status 'install'
 expect_eq "ARGS set: status receives ARGS then --host" "$(cat "$stub_argv")" "install --host alias"
+stub_run host-admin
+expect_rc "stub run: admin, ARGS unset" 0
+expect_eq "ARGS unset: admin defaults to status" "$(cat "$stub_argv")" "status --host alias"
+stub_run host-admin 'install'
+expect_eq "ARGS set: admin receives ARGS then --host" "$(cat "$stub_argv")" "install --host alias"
 stub_run host-backup
 expect_rc "stub run: backup, ARGS unset" 0
 expect_eq "ARGS unset: backup defaults to status" "$(cat "$stub_argv")" "status --host alias"
