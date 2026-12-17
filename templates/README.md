@@ -11,18 +11,30 @@ helpers byte for byte.
 server with server-rendered pages (Jinja and htmx, no node build). Both run under a pinned CPython from a committed
 `uv.lock`, ship the same starter page, and share the `appplatform/` helper package byte for byte. Each has its own README.
 
+`node-hono/` is the TypeScript counterpart: a Hono server on Node 24 serving the same Vite + React page as `go-react`, with
+the same notes, background task, member search and phone notifications. Its `appplatform/` helper package ports the
+Python one module for module. See its own README.
+
+| Template | Server | Page | Helper package |
+|---|---|---|---|
+| `go-react` (default) | Go (chi) | Vite + React | `internal/platform/` |
+| `go-htmx` | Go (chi, templ) | server-rendered, htmx | `internal/platform/` |
+| `fastapi-react` | Python (FastAPI) | Vite + React | `appplatform/` |
+| `flask` | Python (Flask) | server-rendered, htmx | `appplatform/` |
+| `node-hono` | Node 24 (Hono) | Vite + React | `appplatform/` |
+
 ## Scaffolding an app
 
 ```
-make app-new NAME=<name> PURPOSE="<one line>" [TEMPLATE=go-react|go-htmx|fastapi-react|flask] [OWNER=gpropersi]
+make app-new NAME=<name> PURPOSE="<one line>" [TEMPLATE=go-react|go-htmx|fastapi-react|flask|node-hono] [OWNER=gpropersi]
 ```
 
 `platform/scaffold/app-new.sh` is offline (no network, ssh or `platform new-db` call; CI's first deploy creates the
 database). It validates the name with the registry validator (name rule, `reserved-names.txt`, Postgres identifier rule),
 refuses an existing `apps/<name>/` or a name already declared by another `app.yaml`, copies the template into a temp
-directory under `apps/`, replaces the template's placeholder app name (`tmplgoreact`, `tmplgohtmx`, `tmplfastapireact` or
-`tmplflask`), writes `owner` and `purpose` into `app.yaml`, and runs `validate-app-yaml.sh`, `check-apps.sh`,
-`check-template-copies.sh` and `check-python.sh` against a throwaway scratch git work tree
+directory under `apps/`, replaces the template's placeholder app name (`tmplgoreact`, `tmplgohtmx`, `tmplfastapireact`,
+`tmplflask` or `tmplnodehono`), writes `owner` and `purpose` into `app.yaml`, and runs `validate-app-yaml.sh`, `check-apps.sh`,
+`check-template-copies.sh`, `check-python.sh` and `check-node.sh` against a throwaway scratch git work tree
 (those lints read tracked files only). Only if all pass does it rename the directory into `apps/<name>/`; any failure
 leaves `apps/` exactly as it was. `git add` the new directory before `make lint`, which reads tracked files.
 
@@ -35,7 +47,9 @@ Python templates: `pyproject.toml` and the root package of `uv.lock` take the PE
 `-`, `_`, `.` as one `-`), which is what `uv lock --check` compares, so the name `py--demo` is `py-demo` there and
 `py--demo` everywhere else. The scaffold never copies a `.venv` or `__pycache__`. `make app-rename` reads the template
 from the old `app.yaml` and rewrites the same two names (and the fastapi-react web names); a template it does not know is
-refused before anything is staged.
+refused before anything is staged. For node-hono it rewrites the `package.json` name, both lockfiles' top-level and
+`packages[""]` names (and nothing else in them), the web package names, `web/src/appName.ts`, `web/index.html` and the
+heading literal of `web/src/App.test.tsx`.
 
 ## Files a new app rewrites
 
@@ -132,7 +146,17 @@ the directory into the others. `check-python.sh` (run by `make lint`) requires e
 aliases that equal fastapi-react's. `make app-lock TEMPLATE=<name>` (or `APP=<name>`, exactly one; needs docker and
 network) regenerates `uv.lock` with the pinned uv image against the pinned interpreter.
 
-The go-react, go-htmx, fastapi-react and flask templates support `access` absent or `family` only (they validate one
+The Node helper package is `templates/node-hono/appplatform/` (its `testdata/pki` included), the single source for every
+node-hono app's `appplatform/`; `check-template-copies.sh` fails when an app's copy differs, and the template's `web/src/`
+must equal go-react's file for file (except `appName.ts`). To change a helper, edit the template and copy the directory
+over each node-hono app's (`rm -r apps/<name>/appplatform && cp -R templates/node-hono/appplatform apps/<name>/appplatform`).
+`check-node.sh` (run by `make lint`) requires exact dependency pins, a committed `lockfileVersion` 3 lock beside each
+`package.json`, and a digest-pinned Node base image equal to go-react's `web` stage. `make app-lock TEMPLATE=node-hono`
+(or `APP=<name>`; needs docker and network) regenerates `package-lock.json` in the root and in `web/` with the pinned
+Node image. The image tests (`test_image.sh`) hand the app container a throwaway CA through `NODE_EXTRA_CA_CERTS`, so the
+JWKS fetch trusts it; set that variable the same way for any local run that must reach a service with a private CA.
+
+The go-react, go-htmx, fastapi-react, flask and node-hono templates support `access` absent or `family` only (they validate one
 shared Access audience); `check-apps.sh` refuses `access: public` and `access: restricted` for an app of any of them.
 
 `make app-sqlc APP=<name>` (or `TEMPLATE=<name>`) regenerates an app's or template's sqlc Go code with the pinned

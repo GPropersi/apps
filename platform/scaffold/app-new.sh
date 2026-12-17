@@ -3,7 +3,7 @@
 # call, and no git against the real repository (git runs only inside a throwaway scratch work tree).
 #
 #   platform/scaffold/app-new.sh NAME --purpose "<one line>" [--template T] [--owner O] [--display-name D]
-#   make app-new NAME=<name> PURPOSE="<one line>" [TEMPLATE=go-react|go-htmx|fastapi-react|flask] [OWNER=gpropersi] [DISPLAY_NAME="<text>"]
+#   make app-new NAME=<name> PURPOSE="<one line>" [TEMPLATE=go-react|go-htmx|fastapi-react|flask|node-hono] [OWNER=gpropersi] [DISPLAY_NAME="<text>"]
 #
 # Every new app gets a permanent random `notifs_id` (10 characters, ^[a-z][a-z0-9]{9}$, regenerated on a collision with
 # any existing app's id) whether or not it will use notifications, and a `display_name` (default: NAME).
@@ -19,11 +19,12 @@
 #      template's pyproject.toml and uv.lock root package carry the PEP 503 normalised name), write owner and purpose
 #      into app.yaml, and check that no placeholder is left;
 #   4. build a scratch git work tree (outside the repo) holding only the new app and the template, `git add` it, and run
-#      validate-app-yaml.sh, check-apps.sh, check-template-copies.sh and check-python.sh against it (those read only
-#      tracked files, so an untracked scaffold would pass vacuously; check-python.sh skips a tree with no pyproject.toml,
-#      so Go scaffolds are unaffected). The source-of-truth template of the scaffolded template's family
-#      is copied in too (go-react for go-*, fastapi-react for fastapi-react and flask; any other template is refused):
-#      it holds the helper package that check-template-copies.sh compares against;
+#      validate-app-yaml.sh, check-apps.sh, check-template-copies.sh, check-python.sh and check-node.sh against it (those
+#      read only tracked files, so an untracked scaffold would pass vacuously; check-python.sh and check-node.sh skip a
+#      tree with no pyproject.toml or package.json, so Go scaffolds are unaffected). The source-of-truth template of the
+#      scaffolded template's family is copied in too (go-react for go-*, fastapi-react for fastapi-react and flask,
+#      node-hono for itself plus go-react for its web pair; any other template is refused): it holds the helper package
+#      that check-template-copies.sh compares against;
 #   5. rename the temp dir to apps/<name>/.
 set -uo pipefail
 
@@ -60,7 +61,7 @@ while [ $# -gt 0 ]; do
     --owner) [ $# -ge 2 ] || usage; owner="$2"; shift 2 ;;
     --purpose) [ $# -ge 2 ] || usage; purpose="$2"; have_purpose=1; shift 2 ;;
     --display-name) [ $# -ge 2 ] || usage; display_name="$2"; shift 2 ;;
-    -h | --help) sed -n '2,31p' "$0"; exit 0 ;;
+    -h | --help) sed -n '2,32p' "$0"; exit 0 ;;
     -*) echo "app-new: unknown argument: $1" >&2; usage ;;
     *) [ -z "$name" ] || usage; name="$1"; shift ;;
   esac
@@ -201,7 +202,7 @@ tmpapp="$(mktemp -d "$apps/.app-new.XXXXXX")" || die "cannot create a temp direc
 
 # copy_tree <src> <dest>: the template without build output or installed packages.
 copy_tree() {
-  tar -C "$1" --exclude=node_modules --exclude=./web/dist --exclude=.git --exclude=.venv --exclude=__pycache__ -cf - . | tar -C "$2" -xf -
+  tar -C "$1" --exclude=node_modules --exclude=./web/dist --exclude=./dist --exclude=./.dev --exclude=.git --exclude=.venv --exclude=__pycache__ -cf - . | tar -C "$2" -xf -
 }
 copy_tree "$templates/$template" "$tmpapp" || die "copying templates/$template failed"
 if links="$(find "$tmpapp" -type l)" && [ -n "$links" ]; then
@@ -256,6 +257,20 @@ fi
 if left="$(find "$tmpapp" -iname "*${left_re//.\?/*}*")" && [ -n "$left" ]; then
   die "refused: a path still carries the placeholder '$placeholder': ${left//"$tmpapp"\//}"
 fi
+# Node templates: both lockfiles carry the project name at the top level and under packages[""]; every one must have
+# been rewritten (the app's name, and <name>-web for the web project).
+if [ -f "$tmpapp/package.json" ]; then
+  command -v jq > /dev/null 2>&1 || die "jq is required to check a Node scaffold's lockfiles"
+  for lk in package-lock.json web/package-lock.json; do
+    [ -f "$tmpapp/$lk" ] || die "refused: $lk is missing from the Node scaffold"
+    want="$name"
+    [ "$lk" = "package-lock.json" ] || want="$name-web"
+    if ! lk_names="$(jq -er '[.name, .packages[""].name] | map(select(. != null)) | join(" ")' "$tmpapp/$lk" 2> /dev/null)"; then
+      die "refused: $lk is not valid JSON with a packages[\"\"] entry"
+    fi
+    [ "$lk_names" = "$want $want" ] || die "refused: $lk names are '$lk_names', want '$want $want' (top level and packages[\"\"])"
+  done
+fi
 
 # ---- 4. the same checks `make lint` runs, on a scratch git work tree ----
 scratch="$(mktemp -d)" || die "cannot create a scratch directory"
@@ -268,8 +283,15 @@ copy_tree "$templates/$template" "$scratch/templates/$template" || die "copying 
 case "$template" in
   go-*) family_src="go-react" ;;
   fastapi-react | flask) family_src="fastapi-react" ;;
-  *) die "refused: template '$template' belongs to no known helper family (go-*, fastapi-react, flask), so its helper copy cannot be checked" ;;
+  node-hono) family_src="node-hono" ;;
+  *) die "refused: template '$template' belongs to no known helper family (go-*, fastapi-react, flask, node-hono), so its helper copy cannot be checked" ;;
 esac
+# node-hono's web/src pair is compared against go-react's, so a node-hono scaffold's scratch tree carries go-react too.
+if [ "$template" = "node-hono" ]; then
+  [ -d "$templates/go-react" ] || die "refused: templates/go-react is missing, so node-hono's web/src pair has no source to be compared against"
+  mkdir -p "$scratch/templates/go-react" || die "cannot create the scratch tree"
+  copy_tree "$templates/go-react" "$scratch/templates/go-react" || die "copying templates/go-react into the scratch tree failed"
+fi
 if [ "$template" != "$family_src" ] && [ -d "$templates/$family_src" ]; then
   mkdir -p "$scratch/templates/$family_src" || die "cannot create the scratch tree"
   copy_tree "$templates/$family_src" "$scratch/templates/$family_src" || die "copying templates/$family_src into the scratch tree failed"
@@ -291,6 +313,7 @@ run_check "app.yaml" "$here/../registry/validate-app-yaml.sh" "$scratch/apps/$na
 run_check "per-app contract" "$here/../lint/check-apps.sh" --root "$scratch"
 run_check "helper copies" "$here/../lint/check-template-copies.sh" --root "$scratch"
 run_check "check-python" "$here/../lint/check-python.sh" --root "$scratch"
+run_check "node pins" "$here/../lint/check-node.sh" --root "$scratch"
 [ "$problems" -eq 0 ] || die "nothing was created (apps/ is unchanged)"
 
 # ---- 5. rename into place ----

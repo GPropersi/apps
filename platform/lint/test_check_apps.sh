@@ -164,18 +164,18 @@ expect_fail "go-htmx app with access public" "^apps/hx/app\\.yaml: access 'publi
 new_root; add_app hx "$good"; printf 'name: hx\ntemplate: go-htmx\naccess: family\n' > "$root/apps/hx/app.yaml"; git -C "$root" add -A; run_check
 expect_pass "go-htmx app with access family passes"
 
-for pytpl in fastapi-react flask; do
-  new_root; add_app py "$good"; printf 'name: py\ntemplate: %s\naccess: public\n' "$pytpl" > "$root/apps/py/app.yaml"; git -C "$root" add -A; run_check
-  expect_fail "$pytpl app with access public" "^apps/py/app\\.yaml: access 'public' is not supported by template $pytpl"
+for webtpl in fastapi-react flask node-hono; do
+  new_root; add_app py "$good"; printf 'name: py\ntemplate: %s\naccess: public\n' "$webtpl" > "$root/apps/py/app.yaml"; git -C "$root" add -A; run_check
+  expect_fail "$webtpl app with access public" "^apps/py/app\\.yaml: access 'public' is not supported by template $webtpl"
 
-  new_root; add_app py "$good"; printf 'name: py\ntemplate: %s\naccess: restricted\n' "$pytpl" > "$root/apps/py/app.yaml"; git -C "$root" add -A; run_check
-  expect_fail "$pytpl app with access restricted" "^apps/py/app\\.yaml: access 'restricted' is not supported by template $pytpl"
+  new_root; add_app py "$good"; printf 'name: py\ntemplate: %s\naccess: restricted\n' "$webtpl" > "$root/apps/py/app.yaml"; git -C "$root" add -A; run_check
+  expect_fail "$webtpl app with access restricted" "^apps/py/app\\.yaml: access 'restricted' is not supported by template $webtpl"
 
-  new_root; add_app py "$good"; printf 'name: py\ntemplate: %s\naccess: family\n' "$pytpl" > "$root/apps/py/app.yaml"; git -C "$root" add -A; run_check
-  expect_pass "$pytpl app with access family passes"
+  new_root; add_app py "$good"; printf 'name: py\ntemplate: %s\naccess: family\n' "$webtpl" > "$root/apps/py/app.yaml"; git -C "$root" add -A; run_check
+  expect_pass "$webtpl app with access family passes"
 
-  new_root; add_app py "$good"; printf 'name: py\ntemplate: %s\n' "$pytpl" > "$root/apps/py/app.yaml"; git -C "$root" add -A; run_check
-  expect_pass "$pytpl app with no access key passes"
+  new_root; add_app py "$good"; printf 'name: py\ntemplate: %s\n' "$webtpl" > "$root/apps/py/app.yaml"; git -C "$root" add -A; run_check
+  expect_pass "$webtpl app with no access key passes"
 done
 
 # CLI behaviour.
@@ -191,6 +191,14 @@ stale_files=("$repo_root/README.md" "$repo_root/CLAUDE.md" "$repo_root/Makefile"
 while IFS= read -r f; do stale_files+=("$f"); done < <(find "$repo_root/platform" -type f \( -name '*.md' -o -name '*.sh' \) -not -name 'test_check_apps.sh')
 rc=0; out="$(grep -nE 'go-react(\\)?\|go-htmx\]' "${stale_files[@]}" 2>&1)" || rc=$?
 if [ "$rc" -eq 1 ]; then passed=$((passed + 1)); else failed=$((failed + 1)); echo "FAIL: stale two-name template list 'go-react|go-htmx]' remains (grep rc=$rc)"; echo "$out"; fi
+
+rc=0; out="$(grep -nE 'fastapi-react(\\)?\|flask\]' "${stale_files[@]}" 2>&1)" || rc=$?
+if [ "$rc" -eq 1 ]; then passed=$((passed + 1)); else failed=$((failed + 1)); echo "FAIL: stale four-name template list without node-hono 'fastapi-react|flask]' remains (grep rc=$rc)"; echo "$out"; fi
+
+for f in README.md CLAUDE.md Makefile templates/README.md; do
+  if grep -q 'node-hono' "$repo_root/$f" 2>/dev/null; then passed=$((passed + 1)); else failed=$((failed + 1)); echo "FAIL: $f does not mention node-hono"; fi
+done
+if grep -q 'all five templates' "$repo_root/Makefile" 2>/dev/null; then passed=$((passed + 1)); else failed=$((failed + 1)); echo "FAIL: Makefile lint help lost 'all five templates'"; fi
 
 echo "check-apps tests: $passed passed, $failed failed"
 [ "$failed" -eq 0 ]

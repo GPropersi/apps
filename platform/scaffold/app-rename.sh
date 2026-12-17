@@ -11,6 +11,8 @@
 # `apps/OLD` and `APP=OLD` references in test scripts and docs, and the `apps/OLD/...` keys of platform/lint/hygiene-allow.txt.
 # The template is read from the old app.yaml (an unknown one is refused before anything is staged); for fastapi-react and
 # flask the pyproject.toml project name and the uv.lock root package are rewritten in their PEP 503 normalised form.
+# For node-hono the package.json name, the lock's top-level and packages[""] names, the web package and its lock, and the
+# heading literal of web/src/App.test.tsx are rewritten (a dependency entry sharing the old name stays as it is).
 # Only these name shapes are rewritten: the same word used as a domain term (a table, a UI label, prose) is left alone.
 #
 # Hostname, in two stages: the deploy gate refuses NEW while OLD is still registered and claims OLD's address, so NEW never
@@ -157,7 +159,7 @@ old_template="${old_template#[\"\']}"
 old_template="${old_template%[\"\']}"
 # Fail closed: only templates whose name shapes are known are renamed (an unknown one could leave the old name behind).
 case "$old_template" in
-  go-react | go-htmx | fastapi-react | flask) ;;
+  go-react | go-htmx | fastapi-react | flask | node-hono) ;;
   *) die "refused: apps/$old/app.yaml declares template '$old_template', which app-rename does not know how to rename (nothing was changed)" ;;
 esac
 old_notifs_id="$(ys_get "$old_flat" notifs_id)"
@@ -195,7 +197,7 @@ exprs=(
 )
 # fastapi-react's App.test.tsx asserts the page heading (APP_NAME) as a literal; it follows the name.
 case "$old_template" in
-  fastapi-react) exprs+=(-e "s#(toHaveTextContent\\(\")$old(\"\\))#\\1$new\\2#g") ;;
+  fastapi-react | node-hono) exprs+=(-e "s#(toHaveTextContent\\(\")$old(\"\\))#\\1$new\\2#g") ;;
   *) ;;
 esac
 
@@ -253,6 +255,35 @@ case "$old_template" in
         { buf[++n] = $0; if ($0 == "source = { virtual = \".\" }") root = 1 }
         END { if (ENVIRON["KIND"] == "uv.lock") flush(); exit (hit == 1) ? 0 : 1 }' "$f" > "$f.rn" \
         || die "refused: $rel of apps/$old does not hold exactly one project/root name \"$old_py\" (nothing was changed)"
+      if cmp -s -- "$f" "$f.rn"; then
+        rm -f -- "$f.rn"
+      else
+        chmod "$(stat -c %a -- "$f")" -- "$f.rn" || die "chmod of the staged $rel failed"
+        mv -f -- "$f.rn" "$f" || die "staging $rel failed"
+        case " ${changed[*]-} " in *" $rel "*) ;; *) changed+=("$rel") ;; esac
+      fi
+    done
+    ;;
+  *) ;;
+esac
+
+# ---- node-hono: the root package name (package.json and the lock's top-level and packages[""] names) ----
+# The web names ("<old>-web", in web/package.json and its lock) are already rewritten by the shared expressions. Only the
+# exact name lines are touched: a dependency that shares the old name (an entry under "node_modules/...") stays as it is.
+case "$old_template" in
+  node-hono)
+    for rel in package.json package-lock.json; do
+      f="$work/stage/$new/$rel"
+      [ -f "$f" ] || die "refused: apps/$old has no $rel (a node-hono app carries one)"
+      OLD_N="$old" NEW_N="$new" KIND="$rel" awk '
+        BEGIN { want = (ENVIRON["KIND"] == "package.json") ? 1 : 2 }
+        $0 == "  \"name\": \"" ENVIRON["OLD_N"] "\"," && !top { print "  \"name\": \"" ENVIRON["NEW_N"] "\","; top = 1; hit++; next }
+        $0 == "    \"\": {" { inroot = 1 }
+        inroot && $0 == "      \"name\": \"" ENVIRON["OLD_N"] "\"," { print "      \"name\": \"" ENVIRON["NEW_N"] "\","; inroot = 0; hit++; next }
+        $0 ~ /^    "[^"]+": \{/ && $0 != "    \"\": {" { inroot = 0 }
+        { print }
+        END { exit (hit == want) ? 0 : 1 }' "$f" > "$f.rn" \
+        || die "refused: $rel of apps/$old does not hold exactly the expected root name \"$old\" (nothing was changed)"
       if cmp -s -- "$f" "$f.rn"; then
         rm -f -- "$f.rn"
       else

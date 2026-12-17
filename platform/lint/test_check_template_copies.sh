@@ -139,14 +139,15 @@ expect_pass "an app without the Combobox is not flagged"
 # (the template's own name) and App.test.tsx (equal after the name is swapped back). Skipped when either side is untracked.
 web_tpl="templates/go-react/web/src"
 web_copy="templates/fastapi-react/web/src"
+web_own="tmpl""fastapireact"
 add_web_pair() {
   mkdir -p "$root/$web_tpl" "$root/$web_copy"
   printf 'export const A = 1;\n' > "$root/$web_tpl/Combobox.tsx"
   printf 'expect(h1).toHaveTextContent("tmpl''goreact");\n' > "$root/$web_tpl/App.test.tsx"
   printf 'export const APP_NAME = "tmpl''goreact";\n' > "$root/$web_tpl/appName.ts"
   cp "$root/$web_tpl/Combobox.tsx" "$root/$web_copy/Combobox.tsx"
-  printf 'expect(h1).toHaveTextContent("tmpl''fastapireact");\n' > "$root/$web_copy/App.test.tsx"
-  printf 'export const APP_NAME = "tmpl''fastapireact";\n' > "$root/$web_copy/appName.ts"
+  printf 'expect(h1).toHaveTextContent("%s");\n' "$web_own" > "$root/$web_copy/App.test.tsx"
+  printf 'export const APP_NAME = "%s";\n' "$web_own" > "$root/$web_copy/appName.ts"
 }
 new_root; add_web_pair; track; run_check
 expect_pass "an identical web pair passes (appName.ts and the swapped App.test.tsx differ by design)"
@@ -186,6 +187,45 @@ expect_pass "only the copy side tracked passes"
 
 new_root; add_web_pair; run_check
 expect_pass "an untracked web pair is not read (skips, never fails)"
+
+# The node-hono web pair: the same rules, with its own name swapped back in App.test.tsx. Both pairs sit in one tree, so a
+# drift in one never hides behind the other, and the fastapi-react pair keeps passing beside it.
+web_copy="templates/node-hono/web/src"
+web_own="tmpl""nodehono"
+new_root; add_web_pair; track; run_check
+expect_pass "an identical node-hono web pair passes (appName.ts and the swapped App.test.tsx differ by design)"
+
+new_root; add_web_pair; printf 'x' >> "$root/$web_copy/Combobox.tsx"; track; run_check
+expect_fail "a one-byte edit to a node-hono web/src file" "^$web_copy: differs from $web_tpl: Combobox\\.tsx\\(differs\\)"
+
+new_root; add_web_pair; printf 'x' >> "$root/$web_copy/App.test.tsx"; track; run_check
+expect_fail "a one-byte edit to the node-hono swapped App.test.tsx" "^$web_copy: .*App\\.test\\.tsx\\(differs\\)"
+
+new_root; add_web_pair; rm "$root/$web_copy/appName.ts"; track; run_check
+expect_fail "a node-hono copy without appName.ts" "^$web_copy: .*appName\\.ts\\(missing\\)"
+
+new_root; add_web_pair; printf 'x' > "$root/$web_copy/extra.ts"; track; run_check
+expect_fail "an extra file in the node-hono copy" "^$web_copy: .*extra\\.ts\\(extra\\)"
+
+new_root; add_web_pair; track; git -C "$root" rm -r -q -f --cached "$web_copy"; run_check
+expect_pass "node-hono: only the source side tracked passes"
+
+new_root; add_web_pair; run_check
+expect_pass "node-hono: an untracked pair is not read (skips, never fails)"
+
+# Both copies in one tree: fastapi-react's own name must not satisfy node-hono's swap (and the reverse).
+new_root; add_web_pair; web_copy="templates/fastapi-react/web/src"; web_own="tmpl""fastapireact"; add_web_pair; track; run_check
+expect_pass "both web pairs together pass"
+
+web_copy="templates/node-hono/web/src"; web_own="tmpl""nodehono"
+new_root; add_web_pair; printf 'expect(h1).toHaveTextContent("tmpl''fastapireact");\n' > "$root/$web_copy/App.test.tsx"; track; run_check
+expect_fail "a node-hono App.test.tsx that names fastapi-react's template is not equal after the swap" "^templates/node-hono/web/src: .*App\\.test\\.tsx\\(differs\\)"
+
+new_root; add_web_pair; web_copy="templates/fastapi-react/web/src"; web_own="tmpl""fastapireact"; add_web_pair; printf 'x' >> "$root/$web_copy/Combobox.tsx"; track; run_check
+expect_fail "a drifted fastapi-react copy is still caught beside a clean node-hono one" "^templates/fastapi-react/web/src: differs from $web_tpl: Combobox\\.tsx\\(differs\\)"
+
+web_copy="templates/fastapi-react/web/src"
+web_own="tmpl""fastapireact"
 
 # The status page's Access check copy (platform/status/internal/platform/access.go): identical passes, drift or a missing
 # copy fails, and a tree without the status module passes.
@@ -422,14 +462,92 @@ expect_pass "goldens: only the source side tracked (a Go scaffold's scratch tree
 add_golden_pair; track; git -C "$root" rm -r -q -f --cached templates/go-htmx; run_check
 expect_pass "goldens: only the copy side tracked passes"
 
+# The Node family: templates/node-hono/appplatform (testdata/pki included) is the source of truth for every node-hono
+# app's appplatform/. Byte, exec-bit and symlink drift fail and name both paths; families key on `template:`.
+nd_src="templates/node-hono/appplatform"
+new_nd_root() {
+  new_root
+  mkdir -p "$root/$nd_src/tests" "$root/$nd_src/testdata/pki"
+  printf 'export const A = 1;\n' > "$root/$nd_src/a.ts"
+  printf 'export const B = 2;\n' > "$root/$nd_src/tests/b.test.ts"
+  printf 'x\n' > "$root/$nd_src/testdata/notifs-app-ids.txt"
+  printf 'cert\n' > "$root/$nd_src/testdata/pki/leaf.crt"
+}
+add_nd_app() { # <name> [template]
+  mkdir -p "$root/apps/$1"
+  printf 'name: %s\ntemplate: %s\n' "$1" "${2:-node-hono}" > "$root/apps/$1/app.yaml"
+  cp -R "$root/$nd_src" "$root/apps/$1/appplatform"
+}
+
+new_nd_root; add_nd_app one; add_nd_app two; track; run_check
+expect_pass "identical Node app copies pass"
+
+new_nd_root; add_nd_app one; printf 'x' >> "$root/apps/one/appplatform/a.ts"; track; run_check
+expect_fail "a one-byte edit in a Node app's helper names both paths" "^apps/one/appplatform: differs from $nd_src: a\\.ts\\(differs\\) .*cp -R"
+
+new_nd_root; add_nd_app one; printf 'x' >> "$root/apps/one/appplatform/testdata/pki/leaf.crt"; track; run_check
+expect_fail "a one-byte edit to a Node app's pki/leaf.crt names both paths" "^apps/one/appplatform: differs from $nd_src: testdata/pki/leaf\\.crt\\(differs\\)"
+
+new_nd_root; add_nd_app one; chmod +x "$root/apps/one/appplatform/a.ts"; track; run_check
+expect_fail "an exec-bit change in a Node app's helper" "^apps/one/appplatform: differs from $nd_src: a\\.ts\\(differs\\)"
+
+new_nd_root; add_nd_app one; rm "$root/apps/one/appplatform/a.ts"; ln -s "../../../$nd_src/a.ts" "$root/apps/one/appplatform/a.ts"; track; run_check
+expect_fail "a symlink swap in a Node app's helper" "^apps/one/appplatform: differs from $nd_src: a\\.ts\\(differs\\)"
+
+new_nd_root; add_nd_app one; rm "$root/apps/one/appplatform/tests/b.test.ts"; track; run_check
+expect_fail "a missing Node helper file" "tests/b\\.test\\.ts\\(missing\\)"
+
+new_nd_root; add_nd_app one; printf 'x' > "$root/apps/one/appplatform/extra.ts"; track; run_check
+expect_fail "an extra Node helper file" "extra\\.ts\\(extra\\)"
+
+new_nd_root; add_nd_app one; rm -r "$root/apps/one/appplatform"; track; run_check
+expect_fail "a node-hono app with no appplatform/" "^apps/one/appplatform: missing: a node-hono app carries a copy of $nd_src"
+
+new_nd_root; add_nd_app one; track; git -C "$root" rm -r -q -f "$nd_src"; run_check
+expect_fail "a node-hono app with no source to compare against" "^apps/one: declares template node-hono but $nd_src has no tracked files"
+
+new_nd_root; printf 'const x = "tmpl''nodehono";\n' >> "$root/$nd_src/a.ts"; track; run_check
+expect_fail "the node-hono placeholder in the Node source" "^$nd_src/a\\.ts: names the placeholder app 'tmplnodehono'"
+
+new_nd_root; track; run_check
+expect_pass "only the Node source tracked (no Node apps) passes"
+
+new_nd_root; add_nd_app one go-react; rm -r "$root/apps/one/appplatform"; track; run_check
+expect_fail "a Go app is not compared against the Node helper (only its own go-react helper is missing)" "^apps/one/internal/platform: missing"
+if grep -q 'appplatform' <<< "$out"; then failed=$((failed + 1)); echo "FAIL: a Go app was compared against the Node helper"; echo "$out"; else passed=$((passed + 1)); fi
+
+# A Node app is never compared against the Python helper, and a Python app never against the Node helper.
+new_nd_root; add_nd_app one; mkdir -p "$root/$py_src"; printf 'A = 1\n' > "$root/$py_src/a.py"; track; run_check
+expect_pass "a Node app is not compared against the Python helper"
+
+new_py_root; mkdir -p "$root/$nd_src"; printf 'export const A = 1;\n' > "$root/$nd_src/a.ts"; add_py_app pyone fastapi-react; track; run_check
+expect_pass "a Python app is not compared against the Node helper"
+
+new_nd_root; add_nd_app one; track; git -C "$root" rm -r -q -f --cached apps/one/appplatform; run_check
+expect_fail "an untracked Node copy is not read (fails, never passes vacuously)" "^apps/one/appplatform: missing"
+
+# The notifs app-id fixture of templates/node-hono equals go-react's (templates only).
+new_nd_root; mkdir -p "$root/$nid_src"; printf 'x\n' > "$root/$nid_src/notifs-app-ids.txt"; track; run_check
+expect_pass "identical Node notifs-app-ids.txt passes"
+
+new_nd_root; mkdir -p "$root/$nid_src"; printf 'y\n' > "$root/$nid_src/notifs-app-ids.txt"; track; run_check
+expect_fail "go-react's notifs-app-ids.txt differs from node-hono's" "^$nd_src/testdata: differs from $nid_src: notifs-app-ids\\.txt\\(differs\\)"
+
+new_nd_root; mkdir -p "$root/$nid_src"; printf 'x\n' > "$root/$nid_src/notifs-app-ids.txt"; chmod +x "$root/$nd_src/testdata/notifs-app-ids.txt"; track; run_check
+expect_fail "an exec-bit change in node-hono's notifs-app-ids.txt" "notifs-app-ids\\.txt\\(differs\\)"
+
+new_nd_root; mkdir -p "$root/$nid_src"; printf 'y\n' > "$root/$nid_src/notifs-app-ids.txt"; track; git -C "$root" rm -r -q -f --cached "$nid_src"; run_check
+expect_pass "node notifs ids: only the copy side tracked passes"
+
 # The real repo: every template source the skip rules rely on is tracked, so a silent skip can never hide a deleted source.
 repo_root="$(git -C "$here" rev-parse --show-toplevel)"
 for src in templates/fastapi-react/appplatform/__init__.py templates/flask/appplatform/__init__.py \
   templates/go-react/internal/platform/testdata/notifs-app-ids.txt templates/fastapi-react/appplatform/testdata/notifs-app-ids.txt \
   templates/go-htmx/internal/app/static/htmx.min.js templates/go-htmx/internal/app/static/app.js templates/go-htmx/internal/app/static/app.css \
   templates/go-htmx/test/app_js.test.mjs templates/flask/test/app_js.test.mjs templates/flask/app/static/app.js templates/flask/app/static/htmx.min.js templates/flask/app/static/app.css \
-  templates/flask/appplatform/testdata/notifs-app-ids.txt \
-  templates/go-react/web/src/App.test.tsx templates/fastapi-react/web/src/App.test.tsx \
+  templates/flask/appplatform/testdata/notifs-app-ids.txt templates/node-hono/appplatform/testdata/notifs-app-ids.txt \
+  templates/node-hono/appplatform/access.ts templates/node-hono/appplatform/testdata/pki/leaf.crt templates/node-hono/appplatform/testdata/pki/leaf.key \
+  templates/go-react/web/src/App.test.tsx templates/fastapi-react/web/src/App.test.tsx templates/node-hono/web/src/App.test.tsx \
   templates/go-htmx/internal/app/testdata/golden/inputs.json templates/flask/app/tests/golden/inputs.json \
   platform/access/internal/platform/access.go platform/status/internal/platform/access.go; do
   if [ -n "$(git -C "$repo_root" ls-files -- "$src")" ]; then passed=$((passed + 1)); else failed=$((failed + 1)); echo "FAIL: real repo: $src is not tracked"; fi

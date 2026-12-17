@@ -29,7 +29,7 @@ mkdir -p "$S/platform/scaffold" "$S/platform/registry" "$S/platform/lib" "$S/pla
 cp -- "$root/platform/scaffold/app-new.sh" "$S/platform/scaffold/"
 cp -- "$root/platform/registry/validate-app-yaml.sh" "$root/platform/registry/reserved-names.txt" "$S/platform/registry/"
 cp -- "$root/platform/lib/yaml-subset.sh" "$S/platform/lib/"
-cp -- "$root/platform/lint/check-apps.sh" "$root/platform/lint/check-template-copies.sh" "$root/platform/lint/check-python.sh" "$S/platform/lint/"
+cp -- "$root/platform/lint/check-apps.sh" "$root/platform/lint/check-template-copies.sh" "$root/platform/lint/check-python.sh" "$root/platform/lint/check-node.sh" "$S/platform/lint/"
 cp -- "$root/Makefile" "$S/Makefile"
 tar -C "$root/templates/go-react" --exclude=node_modules --exclude=./web/dist -cf - . | tar -C "$S/templates/go-react" -xf -
 mkdir -p "$S/templates/go-htmx"
@@ -37,6 +37,8 @@ tar -C "$root/templates/go-htmx" -cf - . | tar -C "$S/templates/go-htmx" -xf -
 mkdir -p "$S/templates/fastapi-react" "$S/templates/flask"
 tar -C "$root/templates/fastapi-react" --exclude=node_modules --exclude=./web/dist -cf - . | tar -C "$S/templates/fastapi-react" -xf -
 tar -C "$root/templates/flask" -cf - . | tar -C "$S/templates/flask" -xf -
+mkdir -p "$S/templates/node-hono"
+tar -C "$root/templates/node-hono" --exclude=node_modules --exclude=./web/dist --exclude=./dist -cf - . | tar -C "$S/templates/node-hono" -xf -
 echo "apps" > "$S/apps/README.md"
 app_new="$S/platform/scaffold/app-new.sh"
 tpl="$S/templates/go-react"
@@ -359,6 +361,75 @@ expect_rc "flask notifs: true scaffold" 0
 expect_eq "flask notifs: true keeps the flag" "$(sed -n 's/^notifs: //p' "$S/apps/pynotifs/app.yaml")" "true"
 rm -r "$S/apps/pynotifs"
 cp -- "$T_TMP/flask-app.yaml.orig" "$S/templates/flask/app.yaml"
+
+# ---- node-hono: its own helper-family source, with go-react copied in for the web pair ----
+nh_ph="tmpl""nodehono"
+# Build output and installed packages planted in the scratch template must never reach the scaffold (the copy excludes).
+mkdir -p "$S/templates/node-hono/dist" "$S/templates/node-hono/node_modules/x" "$S/templates/node-hono/web/node_modules/x" "$S/templates/node-hono/web/dist"
+printf 'x\n' > "$S/templates/node-hono/dist/x.js"
+printf 'x\n' > "$S/templates/node-hono/node_modules/x/i.js"
+printf 'x\n' > "$S/templates/node-hono/web/node_modules/x/i.js"
+printf 'x\n' > "$S/templates/node-hono/web/dist/x.js"
+run_cmd "$app_new" nodeapp --template node-hono --purpose "Node" --display-name "Display nodeapp"
+expect_rc "node-hono: scaffolded (every check, check-node included, passed)" 0
+d="$S/apps/nodeapp"
+expect_eq "node-hono: template kept" "$(sed -n 's/^template: //p' "$d/app.yaml")" "node-hono"
+expect_eq "node-hono: no placeholder in content" "$(grep -rIl -- "$nh_ph" "$d" | tr '\n' ' ')" ""
+expect_eq "node-hono: no placeholder in any case or spacing" "$(grep -rilE 'tmpl.?node.?hono' "$d" | tr '\n' ' ')" ""
+expect_eq "node-hono: no placeholder in paths" "$(find "$d" -iname '*tmpl*node*hono*' | tr '\n' ' ')" ""
+expect_eq "node-hono: package.json name" "$(sed -n 's/^  "name": //p' "$d/package.json")" '"nodeapp",'
+expect_eq "node-hono: web package.json name" "$(sed -n 's/^  "name": //p' "$d/web/package.json")" '"nodeapp-web",'
+expect_eq "node-hono: lock names (top level and packages[\"\"])" "$(jq -r '[.name, .packages[""].name] | join(" ")' "$d/package-lock.json")" "nodeapp nodeapp"
+expect_eq "node-hono: web lock names (top level and packages[\"\"])" "$(jq -r '[.name, .packages[""].name] | join(" ")' "$d/web/package-lock.json")" "nodeapp-web nodeapp-web"
+expect_eq "node-hono: APP_NAME" "$(sed -n 's/^export const APP_NAME = //p' "$d/web/src/appName.ts")" '"nodeapp";'
+expect_eq "node-hono: page title" "$(sed -n 's#.*<title>\(.*\)</title>.*#\1#p' "$d/web/index.html")" "nodeapp"
+if cmp -s -- "$d/Dockerfile" "$S/templates/node-hono/Dockerfile"; then _pass; else _fail "node-hono: Dockerfile copied unchanged"; fi
+expect_eq "node-hono: helper package byte-identical to the template's" "$(diff -r "$S/templates/node-hono/appplatform" "$d/appplatform" | wc -l | tr -d ' ')" "0"
+expect_file "node-hono: the test TLS leaf key is scaffolded" "$d/appplatform/testdata/pki/leaf.key"
+expect_eq "node-hono: the real .gitignore keeps a scaffolded app's leaf.key (negation)" "$("$real_git" -C "$root" check-ignore -q --no-index -- apps/nodeapp/appplatform/testdata/pki/leaf.key; echo $?)" "1"
+expect_eq "node-hono: the real .gitignore keeps the template's leaf.key (negation)" "$("$real_git" -C "$root" check-ignore -q --no-index -- templates/node-hono/appplatform/testdata/pki/leaf.key; echo $?)" "1"
+expect_eq "node-hono: the real .gitignore still ignores another .key" "$("$real_git" -C "$root" check-ignore -q --no-index -- apps/nodeapp/appplatform/testdata/pki/other.key; echo $?)" "0"
+expect_eq "node-hono: no node_modules or dist copied" "$(find "$d" \( -name node_modules -o -name dist \) | tr '\n' ' ')" ""
+expect_eq "node-hono: notifs_id generated" "$(grep -c '^notifs_id: [a-z][a-z0-9]\{9\}$' "$d/app.yaml")" "1"
+rm -r "$d"
+rm -rf "$S/templates/node-hono/dist" "$S/templates/node-hono/node_modules" "$S/templates/node-hono/web/node_modules" "$S/templates/node-hono/web/dist"
+
+# A stale placeholder name in the template's web lock is refused (the lock names are checked at the top level and under
+# packages[""], and the whole-tree placeholder scan also trips), with apps/ unchanged.
+cp -- "$S/templates/node-hono/web/package-lock.json" "$T_TMP/node-weblock.orig"
+sed -i '0,/"name": "tmpl''nodehono-web"/s//"name": "tmplnodehonoXweb"/' "$S/templates/node-hono/web/package-lock.json"
+refuse "a wrong web lock name" 1 "web/package-lock.json" nodebadlock --template node-hono --purpose "x"
+cp -- "$T_TMP/node-weblock.orig" "$S/templates/node-hono/web/package-lock.json"
+
+# A missing lock is refused.
+mv -- "$S/templates/node-hono/web/package-lock.json" "$T_TMP/node-weblock.away"
+refuse "a missing web lock" 1 "web/package-lock.json" nodenolock --template node-hono --purpose "x"
+mv -- "$T_TMP/node-weblock.away" "$S/templates/node-hono/web/package-lock.json"
+
+# notifs: true keeps the flag and still passes the static lints.
+cp -- "$S/templates/node-hono/app.yaml" "$T_TMP/node-app.yaml.orig"
+printf '\nnotifs: true\n' >> "$S/templates/node-hono/app.yaml"
+run_cmd "$app_new" nodenotifs --template node-hono --purpose "Notifs on"
+expect_rc "node-hono notifs: true scaffold" 0
+expect_eq "node-hono notifs: true keeps the flag" "$(sed -n 's/^notifs: //p' "$S/apps/nodenotifs/app.yaml")" "true"
+rm -r "$S/apps/nodenotifs"
+cp -- "$T_TMP/node-app.yaml.orig" "$S/templates/node-hono/app.yaml"
+
+# A caret pin in the template is refused by check-node, naming it, with apps/ unchanged.
+cp -- "$S/templates/node-hono/package.json" "$T_TMP/node-package.orig"
+sed -i 's/"hono": "5\.0\.3"/"hono": "^5.0.3"/' "$S/templates/node-hono/package.json"
+refuse "a caret pin in the node-hono template" 1 "(node pins)" nodeloose --template node-hono --purpose "x"
+expect_out_has "a caret pin in the node-hono template: the finding names the key" "dependencies.hono '^5.0.3'"
+cp -- "$T_TMP/node-package.orig" "$S/templates/node-hono/package.json"
+
+# The web pair compares against go-react: without templates/go-react the scaffold fails naming the missing source.
+mv -- "$S/templates/go-react" "$S/templates-go-react.away"
+run_cmd "$app_new" nodenoreact --template node-hono --purpose "x"
+mv -- "$S/templates-go-react.away" "$S/templates/go-react"
+expect_rc "node-hono without templates/go-react: refused" 1
+expect_out_has "node-hono without templates/go-react: names the missing source" "templates/go-react is missing"
+expect_eq "node-hono without templates/go-react: no app created" "$(ls -d "$S/apps/nodenoreact" 2> /dev/null | wc -l | tr -d ' ')" "0"
+expect_eq "node-hono cases: no temp leftovers" "$(leftovers)" ""
 
 # ---- a synthetic template (go-fixture, scratch copy only) proves the scaffold is template-generic ----
 fx="$S/templates/go-fixture"

@@ -13,15 +13,20 @@
 #   2. the template's helper directory must not contain the placeholder app name.
 # Also, for go-react apps only, the member picker web/src/Combobox.tsx and Combobox.test.tsx, when both the template and
 # the app track them, must be byte-identical.
-# Template to template: every file under templates/fastapi-react/web/src/ must match go-react's (same file set, same
-# index entries), except appName.ts (it carries the template name) and App.test.tsx, which names the template once and
-# must match after that name is swapped back. Skipped silently when either side has no tracked files there.
+# Template to template: every file under templates/fastapi-react/web/src/ and templates/node-hono/web/src/ must match
+# go-react's (same file set, same index entries), except appName.ts (it carries the template name) and App.test.tsx,
+# which names the template once and must match after that name is swapped back. Each pair is skipped silently when
+# either side has no tracked files there.
 # Python family: templates/fastapi-react/appplatform is the source of truth for templates/flask/appplatform and every
 # apps/*/appplatform whose app.yaml declares `template: fastapi-react` or `template: flask` (same rules, a missing source
 # fails only when such an app or a tracked flask copy needs it). Template to template, skipped silently when either side
 # has no tracked files: the flask static files and test/app_js.test.mjs equal go-htmx's, and the notifs-app-ids.txt
 # fixture of both Python templates equals go-react's, and flask's app/tests/golden (the fragment goldens and inputs.json)
 # equals go-htmx's internal/app/testdata/golden.
+# Node family: templates/node-hono/appplatform (testdata/pki included) is the source of truth for every
+# apps/*/appplatform whose app.yaml declares `template: node-hono`; it never names tmplnodehono, its
+# testdata/notifs-app-ids.txt equals go-react's (templates only), and a Node app with no appplatform/ fails. A missing
+# source fails only when such an app is tracked. Families key on `template:`, never on the directory name.
 # Compares git index entries (mode and blob hash), so a symlink or an executable-bit difference is drift too. Reads only
 # git-tracked files, so a file that is not `git add`ed is not seen. With no go-react app the lint passes trivially.
 set -uo pipefail
@@ -30,7 +35,7 @@ root=""
 while [ $# -gt 0 ]; do
   case "$1" in
     --root) [ $# -ge 2 ] || { echo "missing value for --root" >&2; exit 2; }; root="$2"; shift 2 ;;
-    -h | --help) sed -n '2,26p' "$0"; exit 0 ;;
+    -h | --help) sed -n '2,31p' "$0"; exit 0 ;;
     *) echo "unknown argument: $1" >&2; exit 2 ;;
   esac
 done
@@ -161,22 +166,24 @@ if grep -qE '^platform/access/(cmd/admin-portal/main\.go|internal/platform/)' <<
   fi
 fi
 
-# 5. templates/fastapi-react/web/src/ equals go-react's, file for file. appName.ts is the template's own name file;
-# App.test.tsx names the template once, so it is compared after swapping the fastapi-react name back to go-react's.
+# 5. templates/fastapi-react/web/src/ and templates/node-hono/web/src/ each equal go-react's, file for file. appName.ts is
+# the template's own name file; App.test.tsx names the template once, so it is compared after swapping that template's
+# name back to go-react's. Each pair is skipped silently when either side has no tracked files.
 web_src_tpl="templates/go-react/web/src"
-web_src_copy="templates/fastapi-react/web/src"
-web_own_name="tmpl""fastapireact"
 web_src_files="$(files_under "$web_src_tpl")"
-web_copy_files="$(files_under "$web_src_copy")"
-if [ -n "$web_src_files" ] && [ -n "$web_copy_files" ]; then
+for web_pair in "fastapi-react:tmpl""fastapireact" "node-hono:tmpl""nodehono"; do
+  web_src_copy="templates/${web_pair%%:*}/web/src"
+  web_own_name="${web_pair#*:}"
+  web_copy_files="$(files_under "$web_src_copy")"
+  [ -n "$web_src_files" ] && [ -n "$web_copy_files" ] || continue
   web_differ=""
   while IFS= read -r f; do
     [ "$f" = appName.ts ] && continue
     if ! grep -qxF -- "$f" <<< "$web_copy_files"; then
       web_differ="$web_differ $f(missing)"
     elif [ "$f" = App.test.tsx ]; then
-      want="$(git -C "$root" show ":$web_src_tpl/$f" | git hash-object --stdin)"
-      got="$(git -C "$root" show ":$web_src_copy/$f" | sed "s/$web_own_name/$placeholder/g" | git hash-object --stdin)"
+      want="$(git -C "$root" show ":$web_src_tpl/$f" | git -C "$root" hash-object --stdin)"
+      got="$(git -C "$root" show ":$web_src_copy/$f" | sed "s/$web_own_name/$placeholder/g" | git -C "$root" hash-object --stdin)"
       want_mode="$(entry "$web_src_tpl" "$f" | cut -d' ' -f1)"
       got_mode="$(entry "$web_src_copy" "$f" | cut -d' ' -f1)"
       if [ "$want" != "$got" ] || [ "$want_mode" != "$got_mode" ]; then web_differ="$web_differ $f(differs)"; fi
@@ -192,7 +199,7 @@ if [ -n "$web_src_files" ] && [ -n "$web_copy_files" ]; then
   if [ -n "$web_differ" ]; then
     problem "$web_src_copy" "differs from $web_src_tpl:$web_differ (copy the go-react file over it: cp $web_src_tpl/<file> $web_src_copy/<file>)"
   fi
-fi
+done
 
 # 6. the Python helper family. templates/fastapi-react/appplatform is the source of truth; templates/flask/appplatform
 # (when tracked) and every apps/*/appplatform whose app.yaml says `template: fastapi-react` or `template: flask` must
@@ -266,6 +273,41 @@ template_pair templates/go-htmx/test templates/flask/test "copy the go-htmx file
 notifs_fix="copy the go-react file over it: cp templates/go-react/internal/platform/testdata/notifs-app-ids.txt <template>/appplatform/testdata/"
 template_pair templates/go-react/internal/platform/testdata templates/fastapi-react/appplatform/testdata "$notifs_fix" notifs-app-ids.txt
 template_pair templates/go-react/internal/platform/testdata templates/flask/appplatform/testdata "$notifs_fix" notifs-app-ids.txt
+template_pair templates/go-react/internal/platform/testdata templates/node-hono/appplatform/testdata "$notifs_fix" notifs-app-ids.txt
+
+# 9b. the Node helper family. templates/node-hono/appplatform (testdata/pki included) is the source of truth for every
+# apps/*/appplatform whose app.yaml says `template: node-hono`, compared by index entry (mode and blob). Families key on
+# the app.yaml `template:`, never on the directory name, so a Node app is never compared against the Python helper nor a
+# Python app against the Node one. A missing source is reported only when such an app is tracked.
+node_helper="templates/node-hono/appplatform"
+node_files="$(files_under "$node_helper")"
+node_fix="copy the node-hono directory over the stale one: rm -r apps/<name>/appplatform && cp -R $node_helper apps/<name>/appplatform"
+node_ph="tmpl""nodehono"
+node_apps=""
+while IFS= read -r yaml; do
+  [ -n "$yaml" ] || continue
+  case "$yaml" in apps/*/app.yaml) ;; *) continue ;; esac
+  dir="${yaml%/app.yaml}"
+  case "${dir#apps/}" in */*) continue ;; *) ;; esac
+  [ "$(top_value "$yaml" template)" = "node-hono" ] && node_apps="$node_apps$dir"$'\n'
+done <<< "$tracked"
+if [ -n "$node_files" ]; then
+  # the helper package is copied unchanged into every app, so it never names the template's placeholder
+  while IFS= read -r f; do
+    if [[ "$f" == *"$node_ph"* ]] || grep -qa -- "$node_ph" "$root/$node_helper/$f"; then
+      problem "$node_helper/$f" "names the placeholder app '$node_ph' (the helper package is copied into every app unchanged)"
+    fi
+  done <<< "$node_files"
+  while IFS= read -r dir; do
+    [ -n "$dir" ] || continue
+    compare_to "$node_helper" "$node_files" "$node_fix" "$dir/appplatform" "node-hono app" || true
+  done <<< "$node_apps"
+else
+  while IFS= read -r dir; do
+    [ -n "$dir" ] || continue
+    problem "$dir" "declares template node-hono but $node_helper has no tracked files to compare against"
+  done <<< "$node_apps"
+fi
 
 # 9. the golden fragment fixtures (the HTML renders of go-htmx's templ views and their input table) are flask's, byte for
 # byte (templates only). The file list is the union of both sides' tracked files, so an extra file on either side is drift.

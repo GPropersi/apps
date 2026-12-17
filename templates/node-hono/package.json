@@ -1,0 +1,29 @@
+{
+  "name": "tmplnodehono",
+  "private": true,
+  "version": "0.0.0",
+  "type": "module",
+  "engines": {
+    "node": "24.21.0"
+  },
+  "scripts": {
+    "build": "tsc -p tsconfig.build.json",
+    "typecheck": "tsc --noEmit -p tsconfig.json",
+    "test": "vitest run",
+    "test:live": "vitest run -c vitest.live.config.ts"
+  },
+  "dependencies": {
+    "@hono/node-server": "2.1.12",
+    "hono": "5.0.3",
+    "ioredis": "6.2.0",
+    "jose": "6.3.1",
+    "pg": "8.23.1",
+    "yaml": "2.9.1"
+  },
+  "devDependencies": {
+    "@types/node": "24.19.5",
+    "@types/pg": "8.23.1",
+    "typescript": "7.0.2",
+    "vitest": "5.1.0"
+  }
+}
