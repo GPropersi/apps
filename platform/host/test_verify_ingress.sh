@@ -88,6 +88,43 @@ run_v "$script" --domain "$DOMAIN"
 second="$(grep -oE 'ingress-verify-[0-9]+' "$CALL_LOG" | head -n 1)"
 expect_eq "two runs pick different random names" "$([ "$first" != "$second" ] && echo yes || echo no)" "yes"
 
+# ---- the admin hostname is probed too, and must be gated by itself ----
+set_fixture default gated
+rm -f "$FIX/admin.$DOMAIN"
+run_v "$script" --domain "$DOMAIN"
+expect_rc "all gated (random name and admin) passes" 0
+expect_calls_has "the admin host is requested" "https://admin.$DOMAIN/"
+expect_out_has "the admin PASS wording" "admin.$DOMAIN is behind Cloudflare Access (a challenge proves gated only; the portal's aud check proves it is the admin app)"
+
+set_fixture "admin.$DOMAIN" open
+run_v "$script" --domain "$DOMAIN"
+expect_rc "admin open with the random name gated fails" 1
+expect_out_has "the open admin host is named" "admin.$DOMAIN answered 200 WITHOUT an Access challenge"
+
+set_fixture "admin.$DOMAIN" unreachable
+run_v "$script" --domain "$DOMAIN"
+expect_rc "admin unreachable fails" 1
+expect_out_has "the unreachable admin host is named" "could not reach https://admin.$DOMAIN"
+
+set_fixture "admin.$DOMAIN" err500
+run_v "$script" --domain "$DOMAIN"
+expect_rc "admin 500 fails" 1
+expect_out_has "admin 500 is unconfirmed" "could not confirm Cloudflare Access on admin.$DOMAIN"
+
+printf 'HTTP/2 503 \r\ncontent-length: 0\r\n\r\n' > "$FIX/admin.$DOMAIN"
+run_v "$script" --domain "$DOMAIN"
+expect_rc "admin 503 (route removed, the post-rollback state) fails by design" 1
+expect_out_has "admin 503 is unconfirmed" "could not confirm Cloudflare Access on admin.$DOMAIN"
+expect_out_has "admin 503 names its status" "HTTP 503"
+
+set_fixture default open
+set_fixture "admin.$DOMAIN" gated
+run_v "$script" --domain "$DOMAIN"
+expect_rc "admin gated with the random name open fails" 1
+expect_out_has "the open random name is reported" "WITHOUT an Access challenge"
+rm -f "$FIX/admin.$DOMAIN"
+set_fixture default gated
+
 # ---- the domain comes from --domain or PLATFORM_DOMAIN, never a default ----
 t_reset_calls
 run_cmd env -u PLATFORM_DOMAIN bash "$script"

@@ -2,7 +2,8 @@
 # verify-ingress.sh: client-side, fail-closed check that the public wildcard sits behind Cloudflare Access.
 #
 # It requests a random, unused name under the domain the way a stranger would and passes only when the Access login
-# wall is positively seen (access_gate_check rc 0). Anything else fails: open (1), unreachable (2) and unconfirmed (3)
+# wall is positively seen (access_gate_check rc 0). It then checks admin.<domain> the same way (gated only, so a removed
+# admin route, which answers 503, fails as unconfirmed). Anything else fails: open (1), unreachable (2) and unconfirmed (3)
 # each print a distinct message. The check is the shared one, vendored below byte-identically from the stronghold's
 # .claude/scripts/lib/access-gate.sh; this file's path must be registered in `access_gate_copies` there (a post-merge
 # stronghold follow-up: register `apps/platform/host/verify-ingress.sh` in `access_gate_copies`).
@@ -96,6 +97,19 @@ assert_gated() {
   esac
 }
 
+# assert_admin_gated <hostname>: same classification as assert_gated, with admin-specific PASS wording. A removed route
+# (the post-rollback state) answers 503 and fails as unconfirmed, by design.
+assert_admin_gated() {
+  local h="$1" rc=0
+  access_gate_check "$h" || rc=$?
+  case "$rc" in
+    0) pass "$h is behind Cloudflare Access (a challenge proves gated only; the portal's aud check proves it is the admin app)" ;;
+    1) fail "$h answered 200 WITHOUT an Access challenge: it is exposed unauthenticated. Repair the wildcard Access application and its Allow policy" ;;
+    2) fail "could not reach https://$h: the wildcard DNS record, tunnel route or Access application is not live yet" ;;
+    *) fail "could not confirm Cloudflare Access on $h (unexpected response: HTTP ${ACCESS_GATE_CODE:-?}). Check the Access application and policy in the Zero Trust dashboard" ;;
+  esac
+}
+
 # assert_open <hostname>: a deliberate public exception; only rc 1 passes.
 assert_open() {
   local h="$1" rc=0
@@ -138,6 +152,7 @@ main() {
   printf 'verify-ingress: public check of the wildcard under %s%s\n' "$domain" "$label"
 
   assert_gated "ingress-verify-${RANDOM}${RANDOM}.${domain}"
+  assert_admin_gated "admin.${domain}"
   for h in ${expect_open[@]+"${expect_open[@]}"}; do assert_open "$h"; done
 
   if [ -n "$probe_jobs" ]; then
