@@ -27,6 +27,7 @@ lint: ## Public-repo hygiene, embedded-payload drift check, app.yaml registry va
 	@platform/registry/validate-tracked.sh
 	@platform/lint/check-apps.sh
 	@platform/lint/check-notifs-ids.sh
+	@platform/lint/check-call-fixtures.sh
 	@platform/lint/check-test-classes.sh
 	@platform/lint/check-workflows.sh
 	@platform/lint/check-template-copies.sh

@@ -221,6 +221,101 @@ run_cmd env -u ARGS make -s -C "$stub_tree" host-test HOST=alias
 expect_rc "host-test with no ARGS is a usage error" 2
 expect_eq "host-test with no ARGS makes no ssh call" "$(t_calls)" ""
 
+run_cmd env ARGS='put-call birthdays settings-restore' make -s -C "$stub_tree" host-test HOST=alias
+expect_rc "host-test put-call is not an ARGS verb (usage error)" 2
+expect_eq "host-test put-call makes no ssh call" "$(t_calls)" ""
+
+# host-test up: a scratch git tree holds the real host-test.sh and fixture checker plus the three real birthdays fixtures;
+# docker, ssh and the installer are stubbed (own PATH dir) so the exact ssh sequence can be asserted.
+up_tree="$T_TMP/up-tree"
+up_bin="$T_TMP/up-bin"
+rm -rf "$up_tree" "$up_bin"
+mkdir -p "$up_bin" "$up_tree/platform/host" "$up_tree/platform/lint" "$up_tree/platform/testinstance/sink" \
+  "$up_tree/platform/testinstance/fakeaccess" "$up_tree/apps/birthdays/testdata/calls"
+cp -- "$root/platform/host/host-test.sh" "$up_tree/platform/host/host-test.sh"
+cp -- "$root/platform/lint/check-call-fixtures.sh" "$up_tree/platform/lint/check-call-fixtures.sh"
+printf '#!/usr/bin/env bash\nprintf "install-stub %%s\\n" "$*" >> "$CALL_LOG"\n' > "$up_tree/platform/host/install-test-instance.sh"
+chmod +x "$up_tree/platform/host/install-test-instance.sh"
+printf 'name: birthdays\n' > "$up_tree/apps/birthdays/app.yaml"
+printf 'FROM scratch\n' > "$up_tree/apps/birthdays/Dockerfile"
+printf 'FROM scratch\n' > "$up_tree/platform/testinstance/sink/Dockerfile"
+printf 'FROM scratch\n' > "$up_tree/platform/testinstance/fakeaccess/Dockerfile"
+cp -- "$root"/apps/birthdays/testdata/calls/*.json "$up_tree/apps/birthdays/testdata/calls/"
+up_id="sha256:$(printf 'a%.0s' {1..64})"
+cat > "$up_bin/docker" <<'EOF'
+#!/usr/bin/env bash
+printf 'docker' >> "$CALL_LOG"
+for a in "$@"; do printf ' %s' "$a" >> "$CALL_LOG"; done
+printf '\n' >> "$CALL_LOG"
+if [ "$1 $2" = "image inspect" ]; then printf '%s\n' "$UP_ID"; fi
+exit 0
+EOF
+cat > "$up_bin/ssh" <<'EOF'
+#!/usr/bin/env bash
+printf 'ssh' >> "$CALL_LOG"
+for a in "$@"; do printf ' %s' "$a" >> "$CALL_LOG"; done
+printf '\n' >> "$CALL_LOG"
+case " $* " in
+  *" put-call "*) printf 'stdin-sum %s\n' "$(sha256sum | cut -d' ' -f1)" >> "$CALL_LOG" ;;
+  *) cat > /dev/null ;;
+esac
+case " $* " in
+  *" image inspect "*) printf '%s\n' "$UP_ID" ;;
+  *" put-call "*) if [ -n "${SSH_FAIL_NAME:-}" ] && [[ " $* " == *" $SSH_FAIL_NAME "* ]]; then echo "remote refused" >&2; exit 1; fi ;;
+esac
+exit 0
+EOF
+chmod +x "$up_bin/docker" "$up_bin/ssh"
+git -C "$up_tree" init -q -b main
+git -C "$up_tree" add -A
+git -C "$up_tree" -c user.name=t -c user.email=t@example.test commit -q -m base
+up_sha="$(git -C "$up_tree" rev-parse HEAD)"
+HT="$up_tree/platform/host/host-test.sh"
+ssh_pre="ssh -o BatchMode=yes -- alias sudo -n /opt/platform/test-instance/test-instance.sh"
+up_run() { run_cmd env PATH="$up_bin:$PATH" UP_ID="$up_id" "$@" bash "$HT" --host alias up birthdays; }
+
+t_reset_calls
+up_run
+expect_rc "host-test up with the three birthdays fixtures succeeds" 0
+expect_eq "up runs the installed up, then one put-call per fixture in name order, and no down" \
+  "$(grep -E "test-instance.sh (up|put-call|down)" "$CALL_LOG")" \
+  "$ssh_pre up birthdays --image $up_id --sink-image $up_id --access-image $up_id --ref $up_sha
+$ssh_pre put-call birthdays date-labelled
+$ssh_pre put-call birthdays settings-restore
+$ssh_pre put-call birthdays settings-send-hour-15"
+want_sums=""
+for n in date-labelled settings-restore settings-send-hour-15; do
+  want_sums="$want_sums$(printf 'stdin-sum %s\n' "$(sha256sum < "$up_tree/apps/birthdays/testdata/calls/$n.json" | cut -d' ' -f1)")"$'\n'
+done
+expect_eq "each put-call receives its own fixture body on stdin" "$(grep '^stdin-sum ' "$CALL_LOG")"$'\n' "$want_sums"
+expect_eq "the ssh calls are exactly probe, up and three put-calls (no load, no down, no other verb)" "$(grep -c '^ssh ' "$CALL_LOG")" "5"
+expect_eq "the installer runs once, before the first build" "$(grep -n -E '^(install-stub|docker build)' "$CALL_LOG" | head -n 1 | sed 's/^[0-9]*://')" "install-stub install --host alias"
+
+# a failing second put-call stops up: non-zero, the fixture is named, no later fixture, no down
+t_reset_calls
+up_run SSH_FAIL_NAME=settings-restore
+if [ "$rc" -ne 0 ]; then _pass; else _fail "a failing put-call makes up exit non-zero" "rc=0"; fi
+expect_out_has "the failing fixture is named" "shipping call fixture 'settings-restore' failed"
+expect_out_has "the instance is reported still up" "still up"
+expect_calls_has "the first fixture was shipped" "put-call birthdays date-labelled"
+expect_calls_has "the failing fixture was attempted" "put-call birthdays settings-restore"
+expect_calls_lacks "no later fixture is shipped" "put-call birthdays settings-send-hour-15"
+expect_calls_lacks "no down runs after a failed put-call" "test-instance.sh down"
+
+# an invalid fixture stops up before any ssh, install or build, naming the file
+printf '{"send_hour":' > "$up_tree/apps/birthdays/testdata/calls/settings-restore.json"
+t_reset_calls
+up_run
+expect_rc "an invalid-JSON fixture stops up" 1
+expect_out_has "the invalid fixture is named" "settings-restore.json"
+expect_eq "no ssh, install or build ran for an invalid fixture" "$(t_calls)" ""
+{ printf '{"a":"'; head -c 4100 /dev/zero | tr '\0' 'x'; printf '"}'; } > "$up_tree/apps/birthdays/testdata/calls/settings-restore.json"
+up_run
+expect_rc "an oversize fixture stops up" 1
+expect_out_has "the oversize fixture is named" "settings-restore.json"
+expect_eq "no ssh, install or build ran for an oversize fixture" "$(t_calls)" ""
+git -C "$up_tree" checkout -q -- apps/birthdays/testdata/calls/settings-restore.json
+
 # make test on scratch trees: a failing test fails the run, a passing tree passes, an empty tree is an error.
 scratch_make() {
   local dir="$1"
