@@ -1,0 +1,59 @@
+# Platform admin portal: one container (platform-admin:<source hash>, built on the host by install-admin.sh) on the
+# `platform` network only. It publishes no port; the only way to the page is the Traefik route (admin-route.yml.tmpl)
+# behind the Access gate. It carries no `platform.app` label (platform infrastructure, not an app).
+#
+# Host-side inputs (never written here, validated by install-admin.sh). Every mount is a DIRECTORY, never a single
+# file: the installer replaces files by temp file + rename, and a single-file bind mount would keep the old inode.
+# - /etc/platform/admin-portal holds the portal's copy of admin-access.env (root:64325 0640), read-only.
+# - /etc/platform/access-token holds the Cloudflare API token and group.env (root:64325 0750, files 0640), read-only,
+#   read through group_add 64325 (the only extra group). The portal reads it once at startup, so the installer
+#   recreates the container when the token or group.env changes.
+# - /var/lib/platform/access is the access state dir (root:64325 2770). It is read-write NOW so that Step 6 (the
+#   mutations) needs no compose change; the portal image has no mutation code until then.
+#
+# Rules this file keeps (platform/access/test_admin_stack.sh enforces them):
+# - It stays inside the small YAML subset (block style only) so the tests can read it without a YAML library.
+# - Nothing in `environment:` is secret; every secret is a mounted file. GOMEMLIMIT is about 75% of mem_limit.
+name: platform-admin
+
+services:
+  platform-admin:
+    image: platform-admin:${ADMIN_TAG:?ADMIN_TAG must be set}
+    pull_policy: never
+    container_name: platform-admin
+    command:
+      - serve
+    environment:
+      GOMEMLIMIT: 36MiB
+      PLATFORM_DOMAIN: ${PLATFORM_DOMAIN:?PLATFORM_DOMAIN must be set}
+    volumes:
+      - /etc/platform/admin-portal:/etc/platform/admin-portal:ro
+      - /etc/platform/access-token:/etc/platform/access-token:ro
+      - /var/lib/platform/access:/var/lib/platform/access
+    tmpfs:
+      - /tmp
+    user: "65532:65532"
+    group_add:
+      - "64325"
+    networks:
+      - platform
+    restart: unless-stopped
+    mem_limit: 48m
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    read_only: true
+    healthcheck:
+      test:
+        - CMD
+        - /admin-portal
+        - healthcheck
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 30s
+
+networks:
+  platform:
+    external: true

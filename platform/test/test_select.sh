@@ -92,7 +92,7 @@ case_sel "another platform/test file selects test, host, lint, scaffold and stat
   platform/host/test_host.sh platform/lint/test_lint.sh platform/scaffold/test_scaffold.sh
 case_sel "CLAUDE.md selects host" "CLAUDE.md" platform/host/test_host.sh
 case_sel "platform/lib row" "platform/lib/l.sh" platform/registry/test_registry.sh platform/data/test_data.sh platform/host/test_host.sh \
-  platform/backup/test_backup.sh platform/jobs/test_jobs.sh platform/scaffold/test_scaffold.sh platform/ingress/test_ingress.sh platform/deploy/test_deploy.sh platform/test/test_t.sh platform/ci/test_ci.sh platform/status/test_status.sh "${APPS[@]}"
+  platform/backup/test_backup.sh platform/jobs/test_jobs.sh platform/scaffold/test_scaffold.sh platform/ingress/test_ingress.sh platform/deploy/test_deploy.sh platform/test/test_t.sh platform/ci/test_ci.sh platform/status/test_status.sh platform/access/test_access.sh "${APPS[@]}"
 case_sel "platform/registry row" "platform/registry/r.txt" platform/registry/test_registry.sh platform/data/test_data.sh \
   platform/host/test_host.sh platform/backup/test_backup.sh platform/jobs/test_jobs.sh platform/scaffold/test_scaffold.sh platform/lint/test_lint.sh \
   platform/deploy/test_deploy.sh platform/status/test_status.sh platform/test/test_t.sh "${APPS[@]}"
@@ -101,7 +101,7 @@ case_sel "platform/data row" "platform/data/d.txt" platform/data/test_data.sh pl
   platform/status/test_status.sh platform/test/test_t.sh "${APPS[@]}"
 case_sel "the registry and data READMEs select only the status tests (above the README none row)" \
   "platform/registry/README.md platform/data/README.md" platform/status/test_status.sh
-case_sel "platform/status row: status, host and lint" "platform/status/s.txt" platform/status/test_status.sh platform/host/test_host.sh platform/lint/test_lint.sh
+case_sel "platform/status row: status, host and lint" "platform/status/s.txt" platform/status/test_status.sh platform/host/test_host.sh platform/lint/test_lint.sh platform/access/test_access.sh
 case_sel "platform/deploy row: deploy, host, lint and data (the removal tests run in data), no apps" "platform/deploy/d.txt" \
   platform/data/test_data.sh platform/deploy/test_deploy.sh platform/scaffold/test_scaffold.sh platform/host/test_host.sh platform/lint/test_lint.sh
 case_sel "platform/ci row: ci only" "platform/ci/c.txt" platform/ci/test_ci.sh
