@@ -458,8 +458,8 @@ rm -r "$S/apps/py-aa"
 
 # An unknown template is refused before anything is staged; so is a Python app that lost its lock.
 mkapp zz
-sed -i 's/^template: .*/template: node-hono/' "$S/apps/zz/app.yaml"
-refuse "a registered template app-rename has no rules for" 1 "declares template 'node-hono'" zz zz2
+sed -i 's/^template: .*/template: nosuchtemplate/' "$S/apps/zz/app.yaml"
+refuse "an unknown template" 1 "template 'nosuchtemplate' is not one of" zz zz2
 mkapp nolock
 sed -i 's/^template: .*/template: flask/' "$S/apps/nolock/app.yaml"
 printf '[project]\nname = "nolock"\n' > "$S/apps/nolock/pyproject.toml"
@@ -470,6 +470,58 @@ printf '[project]\nname = "something-else"\n' > "$S/apps/badname/pyproject.toml"
 printf 'version = 1\n' > "$S/apps/badname/uv.lock"
 refuse "a flask app whose project name is not the app's" 1 "does not hold exactly one project/root name" badname badname2
 rm -r "$S/apps/zz" "$S/apps/nolock" "$S/apps/badname"
+
+# ---- node-hono ----
+# Seeded from the real template the way app-new.sh does (the placeholder becomes the name), then renamed. No docker.
+nh_ph="tmpl""nodehono"
+mkdir -p "$S/templates/node-hono" "$S/apps/nodeold"
+tar -C "$root/templates/node-hono" --exclude=node_modules --exclude=./web/dist --exclude=./dist -cf - . | tar -C "$S/templates/node-hono" -xf -
+tar -C "$root/templates/node-hono" --exclude=node_modules --exclude=./web/dist --exclude=./dist -cf - . | tar -C "$S/apps/nodeold" -xf -
+while IFS= read -r -d '' f; do sed -i "s#$nh_ph#nodeold#g" "$f"; done < <(grep -rIlZ -- "$nh_ph" "$S/apps/nodeold")
+sed -i 's/^display_name: .*/display_name: Seeded Display/' "$S/apps/nodeold/app.yaml"
+# A dependency entry sharing the old name must stay as it is.
+jq '.packages["node_modules/nodeold"] = {"version": "1.0.0"}' "$S/apps/nodeold/package-lock.json" > "$T_TMP/nl.json"
+cp -- "$T_TMP/nl.json" "$S/apps/nodeold/package-lock.json"
+cp -- "$S/apps/nodeold/package-lock.json" "$T_TMP/lock-root.before"
+cp -- "$S/apps/nodeold/web/package-lock.json" "$T_TMP/lock-web.before"
+"$real_git" -C "$S" add -A
+nh_id_before="$(flat nodeold notifs_id)"
+run_cmd "$rename" nodeold nodenew
+expect_rc "node-hono app renames" 0
+nd="$S/apps/nodenew"
+expect_eq "node-hono: the directory moved" "$(test -d "$S/apps/nodeold" && echo present || echo gone)" "gone"
+expect_eq "node-hono: no old-name literal outside previous_names (dependency entry aside)" "$(py_left "$nd" 'nodeold' 'nodeold' | grep -v 'package-lock.json:[0-9]*:    "node_modules/nodeold"' | tr '\n' ' ')" ""
+expect_eq "node-hono: the old name is in previous_names" "$(sed -n '/^previous_names:/,/^[a-z]/p' "$nd/app.yaml" | grep -c '^  - nodeold$')" "1"
+expect_eq "node-hono: notifs_id kept" "$(flat nodenew notifs_id)" "$nh_id_before"
+expect_eq "node-hono: display name untouched" "$(flat nodenew display_name)" "Seeded Display"
+expect_eq "node-hono: package.json name" "$(sed -n 's/^  "name": //p' "$nd/package.json")" '"nodenew",'
+expect_eq "node-hono: web package.json name" "$(sed -n 's/^  "name": //p' "$nd/web/package.json")" '"nodenew-web",'
+expect_eq "node-hono: APP_NAME" "$(sed -n 's/^export const APP_NAME = //p' "$nd/web/src/appName.ts")" '"nodenew";'
+expect_eq "node-hono: page title" "$(sed -n 's#.*<title>\(.*\)</title>.*#\1#p' "$nd/web/index.html")" "nodenew"
+expect_eq "node-hono: the test's heading literal follows the name" "$(grep -c 'toHaveTextContent("nodenew")' "$nd/web/src/App.test.tsx")" "1"
+# Both locks parse as JSON, hold the new names in exactly the two name fields, and differ from the old lock nowhere else.
+expect_eq "node-hono: lock names (top level and packages[\"\"])" "$(jq -r '[.name, .packages[""].name] | join(" ")' "$nd/package-lock.json")" "nodenew nodenew"
+expect_eq "node-hono: web lock names (top level and packages[\"\"])" "$(jq -r '[.name, .packages[""].name] | join(" ")' "$nd/web/package-lock.json")" "nodenew-web nodenew-web"
+expect_eq "node-hono: the lock differs only in its two name fields" "$(jq -S 'del(.name, .packages[""].name)' "$nd/package-lock.json" | md5sum)" "$(jq -S 'del(.name, .packages[""].name)' "$T_TMP/lock-root.before" | md5sum)"
+expect_eq "node-hono: the web lock differs only in its two name fields" "$(jq -S 'del(.name, .packages[""].name)' "$nd/web/package-lock.json" | md5sum)" "$(jq -S 'del(.name, .packages[""].name)' "$T_TMP/lock-web.before" | md5sum)"
+expect_eq "node-hono: the lock's line diff is exactly two lines" "$(diff "$T_TMP/lock-root.before" "$nd/package-lock.json" | grep -c '^>')" "2"
+expect_eq "node-hono: the web lock's line diff is exactly two lines" "$(diff "$T_TMP/lock-web.before" "$nd/web/package-lock.json" | grep -c '^>')" "2"
+expect_eq "node-hono: the dependency entry sharing the old name is untouched" "$(jq -r '.packages | has("node_modules/nodeold")' "$nd/package-lock.json")" "true"
+# The renamed tree passes the Node pin lint and the helper-copy lint (a scratch root holding the templates and this app).
+N="$T_TMP/nroot"
+mkdir -p "$N/platform/lint" "$N/templates/go-react" "$N/templates/node-hono" "$N/apps/nodenew"
+cp -- "$root/platform/lint/check-node.sh" "$root/platform/lint/check-template-copies.sh" "$N/platform/lint/"
+tar -C "$S/templates/go-react" -cf - . | tar -C "$N/templates/go-react" -xf -
+tar -C "$S/templates/node-hono" -cf - . | tar -C "$N/templates/node-hono" -xf -
+tar -C "$nd" -cf - . | tar -C "$N/apps/nodenew" -xf -
+"$real_git" -C "$N" init -q
+"$real_git" -C "$N" add -A
+run_cmd "$N/platform/lint/check-node.sh" --root "$N"
+expect_rc "node-hono: check-node.sh passes on the renamed tree" 0
+run_cmd "$N/platform/lint/check-template-copies.sh" --root "$N"
+expect_rc "node-hono: check-template-copies.sh passes on the renamed tree" 0
+rm -rf "$N" "$S/apps/nodenew" "$S/templates/node-hono"
+"$real_git" -C "$S" add -A
 
 # ---- offline, to the end ----
 for tool in ssh curl wget nc docker platform scp rsync; do
