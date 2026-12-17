@@ -8,7 +8,7 @@
 # PYTHONDONTWRITEBYTECODE=1, a precompiled .pyc for every .py under /app and /venv, no devserver.py, tests or
 # ACCESS_DEV_EMAIL under /app, and the schedule zone; the container answers /healthz within deploy's 60 s window and
 # never logs a query string; `GET /` is 401 without a JWT and 200 text/html with the app's display name for a valid one
-# (a fake Access certs server, see test/fakeaccess, signs it: the image trusts its throwaway CA through SSL_CERT_FILE);
+# (a fake Access certs server, see platform/testinstance/fakeaccess, signs it: the image trusts its throwaway CA through SSL_CERT_FILE);
 # /static/htmx.min.js is served behind Access with `Cache-Control: no-cache` and an ETag (a matching If-None-Match is
 # 304); the htmx CSP is exact; a form POST /notes is 401 without a JWT, 403 cross-origin or with neither Origin nor
 # Sec-Fetch-Site (and writes no row) and 303 same-origin; /_jobs is 401 without credentials and runs the job once per
@@ -16,7 +16,7 @@
 # holds at most 2 connections; the live pytest suite (-m live) passes against that Redis with none skipped; a
 # `notifs: true` image is healthy and serves GET /notify; and the container exits non-zero when ACCESS_AUD is unset.
 #
-# fakeaccess is a Go program with no go.mod: it is built in docker with the pinned golang image whose reference is read
+# fakeaccess (platform/testinstance/fakeaccess) is built in docker with the pinned golang image whose reference is read
 # from the `build` stage of platform/jobs/Dockerfile (one pin), so no host Go is needed.
 #
 # Needs docker; without a usable docker daemon it skips with a loud notice and exits 0. REQUIRE_DOCKER=1 turns a skip
@@ -214,16 +214,18 @@ sql_search="$(shipped_sql _SEARCH_MEMBERS)"
 [[ "$sql_record" == INSERT\ INTO\ members* ]] && [[ "$sql_search" == SELECT\ email\ FROM\ members* ]] || { echo "FAIL: cannot read the members SQL from the image"; echo "$sql_record"; echo "$sql_search"; exit 1; }
 
 # ---- the fake Cloudflare Access binary, built in the pinned golang image (no host Go) ----
-# The sources are stdlib only and there is no go.mod, so no module download is needed; HOME and GOCACHE point at /tmp
-# because the build runs as the invoking user, not root.
+# The shared module is platform/testinstance/fakeaccess: its binary is stdlib only, so the build needs no module
+# download (the go.mod requires serve its verifier test only); HOME and GOCACHE point at /tmp because the build runs as
+# the invoking user, not root.
 
 mkdir -p "$T_TMP/fa-src" "$T_TMP/fa-out"
-cp "$here/test/fakeaccess/main.go" "$T_TMP/fa-src/main.go"
+fa_mod="$platform_dir/testinstance/fakeaccess"
+cp "$fa_mod/go.mod" "$fa_mod/go.sum" "$fa_mod/main.go" "$fa_mod/fakeaccess.go" "$T_TMP/fa-src/"
 chmod 755 "$T_TMP/fa-out"
 if ! docker run --rm --name "$rid-gobuild" --network none --memory 1g --memory-swap 1g --pids-limit 512 --user "$(id -u):$(id -g)" \
   -e HOME=/tmp -e GOCACHE=/tmp/gocache -e CGO_ENABLED=0 -e GOTOOLCHAIN=local \
-  -v "$T_TMP/fa-src:/src:ro" -v "$T_TMP/fa-out:/out" -w /src "$goimg" go build -trimpath -o /out/fakeaccess main.go > "$T_TMP/fake-build.txt" 2>&1; then
-  echo "FAIL: building test/fakeaccess in $goimg"; cat "$T_TMP/fake-build.txt"; exit 1
+  -v "$T_TMP/fa-src:/src:ro" -v "$T_TMP/fa-out:/out" -w /src "$goimg" go build -trimpath -o /out/fakeaccess . > "$T_TMP/fake-build.txt" 2>&1; then
+  echo "FAIL: building platform/testinstance/fakeaccess in $goimg"; cat "$T_TMP/fake-build.txt"; exit 1
 fi
 [ -x "$T_TMP/fa-out/fakeaccess" ] || { echo "FAIL: the fakeaccess build produced no binary"; exit 1; }
 cp "$T_TMP/fa-out/fakeaccess" "$T_TMP/fakeaccess"
@@ -304,7 +306,7 @@ mkdir -p "$sec/fake" "$sec/ca"
 chmod 755 "$sec" "$sec/fake" "$sec/ca"
 docker run -d --name "$FAKEC" --network "$NET" --network-alias "$team_domain" --user "$(id -u):$(id -g)" \
   -v "$T_TMP/fakeaccess:/fakeaccess:ro" -v "$sec/fake:/out" --entrypoint /fakeaccess "$pgimg" \
-  -team "$team_domain" -aud "$fake_aud" -email "$viewer_email" -out /out > /dev/null || { echo "FAIL: fakeaccess start"; exit 1; }
+  standalone -team "$team_domain" -aud "$fake_aud" -email "$viewer_email" -out /out > /dev/null || { echo "FAIL: fakeaccess start"; exit 1; }
 ready=0
 for _ in $(seq 1 30); do
   if [ -s "$sec/fake/ca.pem" ] && [ -s "$sec/fake/jwt" ]; then ready=1; break; fi

@@ -1,0 +1,2 @@
+# test_go.sh copies the template's access.go here for the verifier test and removes it on exit.
+/internal/

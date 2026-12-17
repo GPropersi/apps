@@ -164,6 +164,16 @@ expect_fail "sink toolchain line differs" "^FAIL go.mod toolchain line mismatch:
 new_root; add_module platform/testinstance/sink; printf 'package main\n\nfunc   main( ) {  }\n' > "$root/platform/testinstance/sink/main.go"; run_check
 expect_fail "unformatted sink file" "^FAIL gofmt: main\\.go is not formatted .*\\(in platform/testinstance/sink\\)"
 
+# platform/testinstance/fakeaccess is covered the same way.
+new_root; add_module platform/testinstance/fakeaccess; run_check
+expect_pass "a clean platform/testinstance/fakeaccess module passes"
+
+new_root; add_module platform/testinstance/fakeaccess; sed -i "s/^toolchain go.*/toolchain go9.9.9/" "$root/platform/testinstance/fakeaccess/go.mod"; run_check
+expect_fail "fakeaccess toolchain line differs" "^FAIL go.mod toolchain line mismatch: .*go9\\.9\\.9 \\(in platform/testinstance/fakeaccess\\)"
+
+new_root; add_module platform/testinstance/fakeaccess; printf 'package main\n\nfunc   main( ) {  }\n' > "$root/platform/testinstance/fakeaccess/main.go"; run_check
+expect_fail "unformatted fakeaccess file" "^FAIL gofmt: main\\.go is not formatted .*\\(in platform/testinstance/fakeaccess\\)"
+
 # The golang builder of a template or app Dockerfile equals platform/jobs/Dockerfile's.
 jobs_ref="golang:1.26.0@sha256:$(printf 'a%.0s' $(seq 64))"
 other_ref="golang:1.26.0@sha256:$(printf 'b%.0s' $(seq 64))"
@@ -199,6 +209,11 @@ new_root; add_module platform/testinstance/sink
 printf 'FROM %s AS build\n' "$jobs_ref" > "$root/platform/jobs/Dockerfile"
 set_dockerfile platform/testinstance/sink "$other_ref"; run_check
 expect_fail "a sink builder digest differs" "^FAIL golang builder mismatch: platform/testinstance/sink/Dockerfile has golang:1\\.26\\.0@sha256:b+, platform/jobs/Dockerfile has golang:1\\.26\\.0@sha256:a+"
+
+new_root; add_module platform/testinstance/fakeaccess
+printf 'FROM %s AS build\n' "$jobs_ref" > "$root/platform/jobs/Dockerfile"
+set_dockerfile platform/testinstance/fakeaccess "$other_ref"; run_check
+expect_fail "a fakeaccess builder digest differs" "^FAIL golang builder mismatch: platform/testinstance/fakeaccess/Dockerfile has golang:1\\.26\\.0@sha256:b+, "
 
 new_root; add_module templates/t1
 printf 'FROM %s AS build\n' "$jobs_ref" > "$root/platform/jobs/Dockerfile"
