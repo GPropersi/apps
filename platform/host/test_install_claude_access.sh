@@ -189,6 +189,7 @@ if [ "$claude" -eq 1 ]; then
       exit 1 ;;
     job-runs) exit 0 ;;
     test-sink) exit 2 ;;
+    test-call) [ "${words[2]}" = "TRACE" ] && exit 2; exit 1 ;;
     id) [ ! -f "$STATE/id_ok" ] || exit 0; exit 2 ;;
     *) exit 2 ;;
   esac
@@ -338,8 +339,9 @@ expect_out_has "validated message" "validated: sudoers fragment"
 expect_out_has "the install command is printed" "sudo install -m 0440 -o root -g root /dev/stdin /etc/sudoers.d/platform-claude"
 if [ -e "$(root $SUDOERS_PATH)" ]; then _fail "the script does not install the sudoers fragment"; else _pass; fi
 frag="$(printf '%s\n' "$out" | sed -n "/<<'SUDOERS_EOF'\$/,/^SUDOERS_EOF\$/p" | sed '1d;$d')"
-expect_eq "fragment has exactly one non-comment line" "$(printf '%s\n' "$frag" | grep -vc '^#')" "1"
-frag_rule="$(printf '%s\n' "$frag" | grep -v '^#')"
+expect_eq "fragment has exactly two non-comment lines (env_reset and the one command)" "$(printf '%s\n' "$frag" | grep -vc '^#')" "2"
+expect_eq "fragment pins env_reset for the claude user" "$(printf '%s\n' "$frag" | grep -c '^Defaults:claude env_reset$')" "1"
+frag_rule="$(printf '%s\n' "$frag" | grep -v '^#' | grep -v '^Defaults:')"
 expect_eq "fragment is exactly one literal command" "$frag_rule" "claude ALL=(root) NOPASSWD: /usr/local/lib/platform/claude-helper"
 cmd_part="${frag_rule#*NOPASSWD: }"
 if [[ "$cmd_part" =~ ^/[A-Za-z0-9/._-]+$ ]]; then _pass; else _fail "the command part is one literal path" "$cmd_part"; fi
@@ -919,6 +921,8 @@ expect_calls_has "claude restart of an unlabelled name is probed" "-- pi-test re
 expect_calls_has "an arbitrary command is probed" "-- pi-test id"
 expect_calls_has "claude job-runs is run" "-- pi-test job-runs platform-livetest"
 expect_calls_has "claude test-sink of an instance name is probed" "-- pi-test test-sink platform-livetest-test"
+expect_calls_has "claude test-call with a bad method is probed" "-- pi-test test-call platform-livetest TRACE /api/me --as alice"
+expect_calls_has "claude test-call without an instance is probed" "-- pi-test test-call platform-livetest GET /api/me --as alice"
 expect_eq "the private key is never forwarded as content" "$(grep -c 'not a real key' "$CALL_LOG")" "0"
 
 # negative: a claude command that does not behave as expected fails the run, and the container is still removed

@@ -30,9 +30,11 @@ Design and phases live in the stronghold: `~/code/plans/stronghold/open/app-host
   `platform/backup/RUNBOOK.md` "Moving to a new server".
 - Every change reaches `main` through a PR with the `ci` check green; reviewer `GPropersi`.
 - Layout, test instance: `platform/host/test-instance.sh` is the root-only host lifecycle of the one throwaway `<app>-test`
-  instance (`up`, `down`, `status`, `reap`), placed by `platform/host/install-test-instance.sh` with a 5-minute reaper timer
+  instance (`up`, `down`, `status`, `reap`, `put-call`), placed by `platform/host/install-test-instance.sh` with a 5-minute reaper timer
   (`platform-test-reap.{service,timer}`); the recording notifs sink image lives in `platform/testinstance/sink/`. It is never
   reachable through `platform` or `platform-login`. Contract: the script's header and `platform/host/README.md`.
+  The `claude` identity's one acting verb on it is `test-call <app> <METHOD> <path> --as <user> [--body <fixture>]`
+  (`claude-access.sh` wrapper, `claude-helper.sh` root helper, then `test-instance.sh call`).
 - Pin every dependency, image and action to an exact version (actions to a full commit SHA).
 - Tests never assert directly on DOM nodes or node lists (fake or real): a failing `assert.deepEqual` prints the whole
   cyclic parent/document graph (~10 GB) and OOM-kills the host. Compare short strings, lengths or `a === b`
