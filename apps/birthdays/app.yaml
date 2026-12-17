@@ -3,7 +3,7 @@ name: birthdays
 owner: gpropersi
 purpose: Family birthday list with reminders
 template: go-react
-memory_cap: 64m
+memory_cap: 40m
 port: 8080
 health_path: /healthz
 notifs: true
