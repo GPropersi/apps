@@ -273,7 +273,9 @@ expect_eq "state file mode is 0600" "$(stat -c %a "$ST/state")" "600"
 expect_file "registry entry exists" "$REG/birthdays-test/app.yaml"
 reg="$(cat "$REG/birthdays-test/app.yaml" 2>/dev/null)"
 expect_out_has_text "$reg" "name: birthdays-test" "registry entry carries the -test name"
-expect_out_has_text "$reg" "memory_cap: 64m" "registry entry keeps memory_cap"
+want_cap="$(grep -m1 '^memory_cap: ' "$YAML_SRC")"
+[ -n "$want_cap" ] || _fail "cannot read memory_cap from $YAML_SRC"
+expect_out_has_text "$reg" "$want_cap" "registry entry keeps memory_cap"
 expect_out_has_text "$reg" "name: reminder-scan" "registry entry keeps the jobs"
 for k in schedule catch_up notifs_id hostname display_name; do
   if grep -q "$k" <<<"$reg"; then _fail "registry entry still has $k"; else _pass; fi
