@@ -55,7 +55,7 @@ export LC_ALL=C
 # getent and friends live in /usr/sbin, which a non-root ssh user's PATH lacks
 export PATH="$PATH:/usr/sbin:/sbin"
 
-readonly INSTALLER_STAMP=6a606daaa1705a66
+readonly INSTALLER_STAMP=9cc344827413714b
 readonly JOBS_GID=64324
 readonly RUNNER_UID=65532
 readonly PROJECT="platform-jobs"
@@ -4938,6 +4938,7 @@ ingress-livetest-sibling
 ingress-livetest-curl
 ingress-livetest-hostile
 platform-test-sink
+platform-test-access
 PLATFORM_PAYLOAD_EOF
 }
 # END-PAYLOAD platform/jobs/internal/registry/reserved-names.txt

@@ -42,7 +42,7 @@ export LC_ALL=C
 # sshd, useradd and friends live in /usr/sbin, which a non-root ssh user's PATH lacks
 export PATH="$PATH:/usr/sbin:/sbin"
 
-readonly INSTALLER_STAMP=6ad683b90f28d227
+readonly INSTALLER_STAMP=f5a8f0beaeceab86
 readonly DEPLOY_USER="deploy"
 readonly DISPATCHER_PATH="/usr/local/bin/platform"
 readonly WRAPPER_PATH="/usr/local/bin/platform-login"
@@ -2151,6 +2151,7 @@ ingress-livetest-sibling
 ingress-livetest-curl
 ingress-livetest-hostile
 platform-test-sink
+platform-test-access
 PLATFORM_PAYLOAD_EOF
 }
 # END-PAYLOAD platform/registry/reserved-names.txt

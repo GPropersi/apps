@@ -31,6 +31,21 @@ exit 0
 EOF
 chmod +x "$STUB_BIN/systemctl"
 t_stub ssh 0
+# docker stub: `image inspect` answers from a state file, `pull` creates it (or fails while pull-fail exists); all logged.
+cat >"$STUB_BIN/docker" <<'EOF'
+#!/usr/bin/env bash
+printf 'docker' >>"$CALL_LOG"
+for a in "$@"; do printf ' %s' "$a" >>"$CALL_LOG"; done
+printf '\n' >>"$CALL_LOG"
+case "$1 $2" in
+  "image inspect") if [ -e "$T_TMP/curl-image" ]; then echo "sha256:abc"; exit 0; fi; exit 1 ;;
+esac
+case "$1" in
+  pull) if [ -e "$T_TMP/pull-fail" ]; then echo "pull denied" >&2; exit 1; fi; : >"$T_TMP/curl-image" ;;
+esac
+exit 0
+EOF
+chmod +x "$STUB_BIN/docker"
 for t in docker flock timeout logger; do command -v "$t" >/dev/null 2>&1 || t_stub "$t" 0; done
 export T_TMP
 
@@ -58,9 +73,27 @@ expect_calls_has "systemd is reloaded" "systemctl daemon-reload"
 expect_calls_has "the timer is enabled now" "systemctl enable --now platform-test-reap.timer"
 expect_out_has "install reports installed" "install-test-instance: installed"
 
+# the roster and the caller image
+ROSTER="$ROOTD/etc/platform/test-users"
+CURL_PIN="docker.io/curlimages/curl:8.23.0@sha256:11e64e28c5f58c8d93ee95fcf22ac055f48b0bc440e0ce7d8013bbb5ad6aa8ac"
+expect_out_has "the roster is reported created" "changed: $ROSTER"
+expect_eq "an absent roster is created with exactly alice, bob and carol" "$(cat "$ROSTER")" $'alice\nbob\ncarol'
+expect_eq "the roster is 0644" "$(stat -c %a "$ROSTER")" "644"
+expect_calls_has "the missing caller image is pulled by digest" "docker pull $CURL_PIN"
+expect_out_has "the pull is reported" "changed: $CURL_PIN"
+install_curl="$(sed -n 's/^readonly CURL_IMAGE="\(.*\)"$/\1/p' "$INSTALLER" | head -n 1)"
+ingress_curl="$(sed -n 's/^readonly CURL_IMAGE="\(.*\)"$/\1/p' "$here/install-ingress.sh")"
+expect_eq "the curl image literal matches install-ingress.sh" "$install_curl" "$ingress_curl"
+expect_eq "the curl image literal is the pinned one" "$install_curl" "$CURL_PIN"
+runtime_curl="$(sed -n 's/^readonly CURL_IMAGE="\(.*\)"$/\1/p' "$here/test-instance.sh")"
+expect_eq "the curl image literal matches test-instance.sh" "$runtime_curl" "$ingress_curl"
+
 t_reset_calls
 run_cmd inst install
 expect_rc "a second install succeeds" 0
+expect_calls_lacks "a present caller image is not pulled again" "docker pull"
+expect_out_has "the present image is reported already" "already: $CURL_PIN"
+expect_out_has "the existing roster is reported already" "already: $ROSTER"
 expect_out_has "a second install is already installed" "already installed"
 expect_out_lacks "a second install changes nothing" "changed:"
 expect_calls_lacks "a second install does not reload systemd" "daemon-reload"
@@ -203,5 +236,79 @@ guard_case "state dir is a file" var/lib/platform/test-instance file
 guard_case "script is a directory" opt/platform/test-instance/test-instance.sh dir
 guard_case "service is a directory" etc/systemd/system/platform-test-reap.service dir
 guard_case "timer is a directory" etc/systemd/system/platform-test-reap.timer dir
+
+# roster states: an existing valid roster is never rewritten; an unsafe one is refused with a named reason and not modified
+rm -rf "$ROOTD"
+mkdir -p "$ROOTD/etc/platform"
+printf 'dave\n# note\n\nerin\n' >"$ROSTER"
+chmod 644 "$ROSTER"
+cp -- "$ROSTER" "$T_TMP/roster.before"
+run_cmd inst install
+expect_rc "install with an existing valid roster succeeds" 0
+expect_eq "an existing valid roster is left byte-identical" "$(cmp -s "$ROSTER" "$T_TMP/roster.before" && echo same)" "same"
+expect_out_has "the existing roster is reported already" "already: $ROSTER"
+expect_out_lacks "the existing roster is not reported changed" "changed: $ROSTER"
+
+chmod 664 "$ROSTER"
+t_reset_calls
+run_cmd inst install
+expect_rc "a group-writable roster is refused" 1
+expect_out_has "the group-writable roster is named" "test-user roster is group or world writable"
+expect_eq "the refused roster keeps its mode" "$(stat -c %a "$ROSTER")" "664"
+expect_eq "the refused roster keeps its content" "$(cmp -s "$ROSTER" "$T_TMP/roster.before" && echo same)" "same"
+expect_calls_lacks "a refused roster leaves systemd untouched" "systemctl"
+chmod 646 "$ROSTER"
+run_cmd inst install
+expect_rc "a world-writable roster is refused" 1
+chmod 644 "$ROSTER"
+
+rm -f "$ROSTER"
+printf 'victim\n' >"$T_TMP/roster.target"
+ln -s "$T_TMP/roster.target" "$ROSTER"
+run_cmd inst install
+expect_rc "a symlinked roster is refused" 1
+expect_out_has "the symlinked roster is named" "test-user roster is a symlink"
+expect_eq "the symlink target is untouched" "$(cat "$T_TMP/roster.target")" "victim"
+rm -f "$ROSTER"
+
+mkdir "$ROSTER"
+run_cmd inst install
+expect_rc "a roster that is a directory is refused" 1
+expect_out_has "the non-regular roster is named" "test-user roster is not a regular file"
+rmdir "$ROSTER"
+
+printf 'dave\n' >"$ROSTER"
+chmod 644 "$ROSTER"
+run_cmd env INSTALL_TEST_INSTANCE_TESTING=1 "INSTALL_TEST_INSTANCE_ROOT=$ROOTD" INSTALL_TEST_INSTANCE_SUDO= \
+  INSTALL_TEST_INSTANCE_OWNER=nobody:nogroup bash "$INSTALLER" install
+expect_rc "a roster not owned by the expected owner is refused" 1
+expect_out_has "the wrong owner is named" "test-user roster is not owned by nobody"
+expect_eq "the wrong-owner roster is unchanged" "$(cat "$ROSTER")" "dave"
+
+# the caller image: a failed pull fails install with a named reason
+rm -rf "$ROOTD"
+rm -f "$T_TMP/curl-image"
+: >"$T_TMP/pull-fail"
+t_reset_calls
+run_cmd inst install
+expect_rc "a failing pull fails install" 1
+expect_out_has "the failed pull is named" "cannot pull the caller image"
+expect_calls_has "the pull ran under the pinned digest" "docker pull $CURL_PIN"
+rm -f "$T_TMP/pull-fail"
+run_cmd inst install
+expect_rc "install succeeds once the pull works" 0
+run_cmd inst verify
+expect_rc "verify passes with the roster and the image" 0
+expect_out_has "verify reports the roster" "the test-user roster exists"
+expect_out_has "verify reports the image" "the caller image is present"
+rm -f "$T_TMP/curl-image"
+run_cmd inst verify
+expect_rc "verify fails when the caller image is gone" 1
+expect_out_has "verify names the missing image" "the caller image is missing"
+run_cmd inst install
+rm -f "$ROOTD/etc/platform/test-users"
+run_cmd inst verify
+expect_rc "verify fails when the roster is gone" 1
+expect_out_has "verify names the missing roster" "the test-user roster is missing"
 
 t_finish
