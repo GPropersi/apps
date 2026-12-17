@@ -176,6 +176,60 @@ new_repo; seed="8.8.8"".8"; add_file "$repo" a.txt "$seed"
 printf 'a.txt ipv4\n' > "$repo/allow.txt"; run_check
 expect_pass "allowlist excuses ipv4"
 
+# The narrow glob exception for the node-hono test-only TLS leaf key.
+leaf="appplatform/testdata/pki/leaf.key"
+pkbody="-----BEGIN PRIV""ATE KEY-----"
+
+new_repo; add_file "$repo" "templates/node-hono/$leaf" "$pkbody"; run_check
+expect_pass "template leaf.key passes (private-key and tracked-key-file)"
+
+new_repo; add_file "$repo" "templates/other/$leaf" "$pkbody"; run_check
+expect_fail "same file under another template fails" private-key "$pkbody"
+
+new_repo; add_file "$repo" "templates/other/$leaf" "$pkbody"; run_check
+expect_fail "same file under another template fails the key-file rule" tracked-key-file "$pkbody"
+
+new_repo; add_file "$repo" "templates/node-hono/$leaf" "$pkbody"; add_file "$repo" "templates/node-hono/appplatform/testdata/pki/second.key" "$pkbody"; run_check
+expect_fail "a second private key next to it fails" private-key "$pkbody"
+
+new_repo; add_file "$repo" "templates/node-hono/$leaf" "$pkbody"; add_file "$repo" "templates/node-hono/appplatform/testdata/pki/second.key" "$pkbody"; run_check
+expect_fail "a second key file next to it fails" tracked-key-file "$pkbody"
+
+new_repo; add_file "$repo" "apps/foo/app.yaml" "template: node-hono"; add_file "$repo" "apps/foo/$leaf" "$pkbody"; run_check
+expect_pass "a node-hono app's leaf.key passes (both classes)"
+
+new_repo; add_file "$repo" "apps/foo/app.yaml" "template: node-hono"; add_file "$repo" "apps/foo/other/$leaf" "$pkbody"; run_check
+expect_fail "a nested path under a node-hono app fails (private-key)" private-key "$pkbody"
+
+new_repo; add_file "$repo" "apps/foo/app.yaml" "template: node-hono"; add_file "$repo" "apps/foo/other/$leaf" "$pkbody"; run_check
+expect_fail "a nested path under a node-hono app fails (tracked-key-file)" tracked-key-file "$pkbody"
+
+new_repo; add_file "$repo" "apps/foo/app.yaml" "template: go-react"; add_file "$repo" "apps/foo/$leaf" "$pkbody"; run_check
+expect_fail "an app with another template fails" private-key "$pkbody"
+
+new_repo; add_file "$repo" "apps/foo/$leaf" "$pkbody"; run_check
+expect_fail "an app without app.yaml fails" tracked-key-file "$pkbody"
+
+new_repo; seed="https://discord"".com/api/webhooks/1"; add_file "$repo" "templates/node-hono/$leaf" "$pkbody"$'\n'"$seed"; run_check
+expect_fail "a non-key rule hit in the allowed file still fails" webhook-url "$seed"
+
+new_repo; add_file "$repo" "templates/node-hono/$leaf" "$pkbody"$'\n'"1.2.3"".4"; run_check
+expect_fail "an ipv4 hit in the allowed file still fails" ipv4 "1.2.3"".4"
+
+# The repo .gitignore lets the allowed leaf.key be committed and still ignores every other *.key.
+new_repo; cp "$here/../../.gitignore" "$repo/.gitignore"
+ignored() { git -C "$repo" check-ignore -q -- "$1"; }
+if ! ignored "templates/node-hono/$leaf" && ! ignored "apps/foo/$leaf"; then
+  passed=$((passed + 1))
+else
+  failed=$((failed + 1)); echo "FAIL: .gitignore still ignores the allowed leaf.key"
+fi
+if ignored "templates/node-hono/appplatform/testdata/pki/second.key" && ignored "templates/other/$leaf" && ignored "apps/foo/other/$leaf"; then
+  passed=$((passed + 1))
+else
+  failed=$((failed + 1)); echo "FAIL: .gitignore no longer ignores other *.key files"
+fi
+
 # CLI behavior: argument handling and the default allowlist path.
 run_raw() {
   rc=0

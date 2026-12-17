@@ -9,7 +9,7 @@ from pathlib import Path
 
 PKG = Path(__file__).resolve().parent.parent
 FORBIDDEN_MODULES = {"fastapi", "starlette", "flask", "jinja2", "app"}
-PLACEHOLDER_RE = re.compile("tmpl" + r".?(go.?react|go.?htmx|fastapi.?react|flask)")
+PLACEHOLDER_RE = re.compile("tmpl" + r".?(go.?react|go.?htmx|fastapi.?react|flask|node.?hono)")
 DEV_NEEDLE = "ACCESS_" + "DEV_EMAIL"
 
 
