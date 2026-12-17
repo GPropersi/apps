@@ -14,9 +14,12 @@ t_init
 
 repo="$T_TMP/repo"
 rm -rf "$repo"
-mkdir -p "$repo/platform/host" "$repo/platform/testinstance/sink" "$repo/apps/foo"
+mkdir -p "$repo/platform/host" "$repo/platform/testinstance/sink" "$repo/platform/testinstance/fakeaccess" "$repo/apps/foo"
 cp -- "$here/host-test.sh" "$here/install-test-instance.sh" "$repo/platform/host/"
+mkdir -p "$repo/platform/lint"
+cp -- "$here/../lint/check-call-fixtures.sh" "$repo/platform/lint/"
 printf 'FROM scratch\n' >"$repo/platform/testinstance/sink/Dockerfile"
+printf 'FROM scratch\n' >"$repo/platform/testinstance/fakeaccess/Dockerfile"
 printf 'FROM scratch\n' >"$repo/apps/foo/Dockerfile"
 printf 'name: foo\n' >"$repo/apps/foo/app.yaml"
 git -C "$repo" init -q
@@ -51,7 +54,11 @@ cat >"$STUB_BIN/docker" <<'EOF'
 #!/usr/bin/env bash
 printf 'docker %s\n' "$*" >>"$CALL_LOG"
 case "$1" in
-  build) [ ! -f "$T_TMP/build-fail" ] || exit 1 ;;
+  build)
+    [ ! -f "$T_TMP/build-fail" ] || exit 1
+    # an edit made while the (minutes-long) build runs
+    [ ! -f "$T_TMP/corrupt-fixture" ] || printf '{not json' >"$(cat "$T_TMP/corrupt-fixture")"
+    ;;
   image) printf 'sha256:%s\n' "$(printf '%s' "$5" | sha256sum | cut -c1-64)" ;;
   save) printf 'tarball-%s\n' "$2" ;;
 esac
@@ -127,11 +134,15 @@ ht --host alias up foo
 expect_rc "a clean up succeeds" 0
 APP_ID="$(id_of "platform-test/foo:$SHORT")"
 SINK_ID="$(id_of "platform-test/sink:$SHORT")"
-expect_eq "the ssh sequence is install, probe, load, load, up" "$(ssh_lines)" "$SSH bash -s -- install
-$SSH sudo -n docker image inspect --format '{{.Id}}' $APP_ID $SINK_ID
+ACCESS_ID="$(id_of "platform-test/access:$SHORT")"
+expect_eq "the ssh sequence is install, probe, load x3, up" "$(ssh_lines)" "$SSH bash -s -- install
+$SSH sudo -n docker image inspect --format '{{.Id}}' $APP_ID $SINK_ID $ACCESS_ID
 $SSH sudo -n docker load
 $SSH sudo -n docker load
-$SSH sudo -n $HS up foo --image $APP_ID --sink-image $SINK_ID --ref $SHA"
+$SSH sudo -n docker load
+$SSH sudo -n $HS up foo --image $APP_ID --sink-image $SINK_ID --access-image $ACCESS_ID --ref $SHA"
+expect_calls_has "the access image is built from the fakeaccess Dockerfile" "-t platform-test/access:$SHORT $repo/platform/testinstance/fakeaccess"
+expect_calls_has "the access image is saved" "docker save platform-test/access:$SHORT"
 expect_calls_has "the app image is built for arm64 from its Dockerfile" "docker build --platform linux/arm64 -f $repo/apps/foo/Dockerfile -t platform-test/foo:$SHORT $repo/apps/foo"
 expect_calls_has "the sink image is built from the sink Dockerfile" "-t platform-test/sink:$SHORT $repo/platform/testinstance/sink"
 expect_calls_has "the app image is saved" "docker save platform-test/foo:$SHORT"
@@ -144,19 +155,20 @@ if [ "$l_install" -lt "$l_probe" ] && [ "$l_probe" -lt "$l_up" ]; then _pass; el
 
 # ---- up: images the host already has are not re-shipped ----
 t_reset_calls
-printf '%s\n' "$APP_ID" >"$T_TMP/probe-out"
+printf '%s\n%s\n' "$APP_ID" "$ACCESS_ID" >"$T_TMP/probe-out"
 echo 1 >"$T_TMP/probe-rc"
 ht --host alias up foo
-expect_rc "up with one image present succeeds despite the probe's rc 1" 0
+expect_rc "up with images present succeeds despite the probe's rc 1" 0
 expect_eq "only the missing image is loaded" "$(grep -c 'docker load' "$CALL_LOG")" "1"
 expect_calls_has "the sink is the one shipped" "docker save platform-test/sink:$SHORT"
 expect_calls_lacks "the present app image is not saved" "docker save platform-test/foo:$SHORT"
+expect_calls_lacks "the present access image is not saved" "docker save platform-test/access:$SHORT"
 t_reset_calls
-printf '%s\n%s\n' "$APP_ID" "$SINK_ID" >"$T_TMP/probe-out"
+printf '%s\n%s\n%s\n' "$APP_ID" "$SINK_ID" "$ACCESS_ID" >"$T_TMP/probe-out"
 echo 0 >"$T_TMP/probe-rc"
 ht --host alias up foo
-expect_rc "up with both images present succeeds" 0
-expect_eq "no image is loaded when the host has both" "$(grep -c 'docker load' "$CALL_LOG")" "0"
+expect_rc "up with all images present succeeds" 0
+expect_eq "no image is loaded when the host has all three" "$(grep -c 'docker load' "$CALL_LOG")" "0"
 expect_eq "the sequence is install, probe, up" "$(ssh_count)" "3"
 rm -f "$T_TMP/probe-out" "$T_TMP/probe-rc"
 
@@ -208,5 +220,18 @@ touch "$T_TMP/ssh-fail"
 ht --host alias status
 expect_rc "an ssh failure passes through as non-zero" 255
 rm -f "$T_TMP/ssh-fail"
+
+# ---- up: a fixture corrupted during the build is caught by the post-build recheck ----
+mkdir -p "$repo/apps/foo/testdata/calls"
+printf '{"a":1}\n' >"$repo/apps/foo/testdata/calls/body.json"
+git -C "$repo" add -A
+git -C "$repo" commit -q -m fixture
+printf '%s' "$repo/apps/foo/testdata/calls/body.json" >"$T_TMP/corrupt-fixture"
+t_reset_calls
+ht --host alias up foo
+expect_rc "a fixture corrupted during the build fails up" 1
+expect_out_has "the post-build recheck is named" "changed during the build"
+expect_calls_lacks "no put-call is shipped after the recheck fails" "put-call"
+rm -f "$T_TMP/corrupt-fixture"
 
 t_finish
