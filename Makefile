@@ -1,5 +1,5 @@
 .DEFAULT_GOAL := help
-.PHONY: help lint test test-changed test-app embed app-ls app-which app-sqlc app-lock app-templ app-new app-rehost app-rename host-app-ls host-deploy-user host-claude-access host-verify-egress host-ingress host-access-env host-access-user host-data host-jobs host-status host-backup host-restore host-app-rm host-verify-ingress host-test
+.PHONY: help lint test test-changed test-app embed app-ls app-which app-sqlc app-lock app-templ app-new app-rehost app-rename host-app-ls host-deploy-user host-claude-access host-verify-egress host-ingress host-access-env host-access-user host-data host-jobs host-status host-admin host-backup host-restore host-app-rm host-verify-ingress host-test
 
 # Live-host targets (host-*) stream a script to the app host over SSH. HOST (an ssh alias) is required, with no
 # default alias; ARGS is passed to the script. They are for you to run, never inside a worktree.
@@ -93,6 +93,10 @@ host-test: ## LIVE: throwaway test instance of an app on HOST (HOST=<alias> ARGS
 host-status: ## LIVE: status page, alerter and collector installer (HOST=<alias> ARGS="install | verify"; default status)
 	@[ -n "$$HOST" ] || { echo 'usage: make host-status HOST=<ssh-alias> [ARGS="install | status | verify"]' >&2; exit 2; }
 	@platform/host/install-status.sh $${ARGS:-status} --host "$$HOST"
+
+host-admin: ## LIVE: admin portal installer (HOST=<alias> ARGS="install | status | verify"; default status)
+	@[ -n "$$HOST" ] || { echo 'usage: make host-admin HOST=<ssh-alias> [ARGS="install|status|verify"]' >&2; exit 2; }
+	@platform/host/install-admin.sh $${ARGS:-status} --host "$$HOST"
 
 host-backup: ## LIVE: nightly backup installer (HOST=<alias> ARGS="install | restore-only | verify | run-now | init-repo"; default status)
 	@[ -n "$$HOST" ] || { echo 'usage: make host-backup HOST=<ssh-alias> [ARGS="install | restore-only | status | verify | run-now | init-repo"]' >&2; exit 2; }
