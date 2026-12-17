@@ -7,7 +7,7 @@
 # Proves: the image has exactly one exposed port equal to app.yaml `port`, no labels, a numeric non-root user and no
 # `dev` build tag or dev-identity code; the container answers /healthz within deploy's 60 s window; `GET /` is 401
 # without a JWT and 200 text/html with the app's display name for a valid one (a fake Access certs server, see
-# test/fakeaccess, signs it: the image trusts its throwaway CA through SSL_CERT_FILE); /static/htmx.min.js is served;
+# platform/testinstance/fakeaccess, signs it: the image trusts its throwaway CA through SSL_CERT_FILE); /static/htmx.min.js is served;
 # the CSP header is exact; a form POST /notes is 401 without a JWT, 403 cross-origin (and writes no row) and 303
 # same-origin; /_jobs/add-note is 401 without credentials; the job runs once per queue_id; the app role holds at most 2
 # connections; the `-tags live` Go tests pass against that Redis; and the container exits non-zero when ACCESS_AUD is
@@ -223,13 +223,13 @@ viewer_email="img-viewer@t.test"
 # app container trusts only that CA (SSL_CERT_FILE, below). Nothing here ever leaves the docker network.
 
 mkdir -p "$sec/fake" "$sec/ca"
-if ! (cd "$here" && CGO_ENABLED=0 go build -trimpath -o "$T_TMP/fakeaccess" ./test/fakeaccess) > "$T_TMP/fake-build.txt" 2>&1; then
-  echo "FAIL: building test/fakeaccess"; cat "$T_TMP/fake-build.txt"; exit 1
+if ! (cd "$platform_dir/testinstance/fakeaccess" && CGO_ENABLED=0 go build -trimpath -o "$T_TMP/fakeaccess" .) > "$T_TMP/fake-build.txt" 2>&1; then
+  echo "FAIL: building platform/testinstance/fakeaccess"; cat "$T_TMP/fake-build.txt"; exit 1
 fi
 chmod 755 "$sec" "$sec/fake" "$sec/ca"
 docker run -d --name "$FAKEC" --network "$NET" --network-alias "$team_domain" --user "$(id -u):$(id -g)" \
   -v "$T_TMP/fakeaccess:/fakeaccess:ro" -v "$sec/fake:/out" --entrypoint /fakeaccess "$pgimg" \
-  -team "$team_domain" -aud "$fake_aud" -email "$viewer_email" -out /out > /dev/null || { echo "FAIL: fakeaccess start"; exit 1; }
+  standalone -team "$team_domain" -aud "$fake_aud" -email "$viewer_email" -out /out > /dev/null || { echo "FAIL: fakeaccess start"; exit 1; }
 ready=0
 for _ in $(seq 1 30); do
   if [ -s "$sec/fake/ca.pem" ] && [ -s "$sec/fake/jwt" ]; then ready=1; break; fi

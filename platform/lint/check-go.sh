@@ -4,20 +4,22 @@
 #
 #   platform/lint/check-go.sh [--root DIR]      DIR holds platform/jobs (default: the git top level)
 #
-# Modules covered: platform/jobs, platform/status, platform/access and platform/testinstance/sink (when present),
-# templates/*/go.mod and
-# apps/*/go.mod (the pin lives in platform/jobs/GO_VERSION).
+# Modules covered: platform/jobs, platform/status, platform/access, platform/testinstance/sink and
+# platform/testinstance/fakeaccess (when present), templates/*/go.mod and apps/*/go.mod (the pin lives in
+# platform/jobs/GO_VERSION).
 # Checks, in order:
 #   1. GOTOOLCHAIN=go<GO_VERSION> is exported, `go version` run inside platform/jobs equals GO_VERSION;
 #   then, for each module:
 #   2. go.mod's `toolchain` line equals go<GO_VERSION> (it is only a minimum under GOTOOLCHAIN=auto, so
 #      this equality is what keeps it honest);
 #   3. the pinned toolchain's gofmt lists no file in the module;
-#   3b. for a platform/status, platform/access, platform/testinstance/sink, template or app module with a Dockerfile, its golang builder (tag
-#      and digest) equals platform/jobs/Dockerfile's;
+#   3b. for a platform/status, platform/access, platform/testinstance/sink, platform/testinstance/fakeaccess, template
+#      or app module with a Dockerfile, its golang builder (tag and digest) equals platform/jobs/Dockerfile's;
 #   4. `go vet ./...` passes, plus `go vet -tags live ./...` for platform/jobs (the live-tagged files must compile
 #      and vet locally, not only in the Docker-gated CI step) and `go vet -tags dev ./...` for template and app
-#      modules (the dev-identity files must compile and vet too).
+#      modules (the dev-identity files must compile and vet too);
+#   5. every templates/*/test_image.sh that copies the fakeaccess sources (`cp "$fa_mod/..." ...`) lists exactly the
+#      package's non-test .go files plus go.mod and go.sum.
 # Does nothing (passes) when the root has no platform/jobs/go.mod.
 set -uo pipefail
 
@@ -111,11 +113,35 @@ if [ -f "$root/platform/testinstance/sink/go.mod" ]; then
   check_module "platform/testinstance/sink" ""
   count=$((count + 1))
 fi
+if [ -f "$root/platform/testinstance/fakeaccess/go.mod" ]; then
+  check_module "platform/testinstance/fakeaccess" ""
+  count=$((count + 1))
+fi
 for mod in "$root"/templates/*/go.mod "$root"/apps/*/go.mod; do
   [ -f "$mod" ] || continue
   rel="${mod#"$root"/}"
   check_module "$(dirname "$rel")" "dev"
   count=$((count + 1))
 done
+
+# Each template test_image.sh copies the shared fakeaccess sources by name into a docker build dir; a file added to the
+# package but missing from a copy list would only break at docker-test time, so the lists are compared here.
+fa_dir="$root/platform/testinstance/fakeaccess"
+if [ -f "$fa_dir/go.mod" ]; then
+  want_files="go.mod"$'\n'"go.sum"
+  for f in "$fa_dir"/*.go; do
+    case "$f" in *_test.go) ;; *) want_files="$want_files"$'\n'"${f##*/}" ;; esac
+  done
+  want_files="$(printf '%s\n' "$want_files" | sort)"
+  for ti in "$root"/templates/*/test_image.sh; do
+    [ -f "$ti" ] || continue
+    # shellcheck disable=SC2016 # the literal text $fa_mod is what is matched
+    cp_line="$(grep -E '^cp .*"\$fa_mod/' "$ti" | head -n 1)"
+    [ -n "$cp_line" ] || continue
+    # shellcheck disable=SC2016 # the literal text $fa_mod is what is matched
+    have_files="$(printf '%s\n' "$cp_line" | grep -oE '"\$fa_mod/[^"]+"' | sed -e 's#^"\$fa_mod/##' -e 's#"$##' | sort)"
+    [ "$have_files" = "$want_files" ] || fail "${ti#"$root"/} copies the fakeaccess files [${have_files//$'\n'/ }] but the package has [${want_files//$'\n'/ }]"
+  done
+fi
 
 echo "check-go: OK (go$want, $count module(s))"
