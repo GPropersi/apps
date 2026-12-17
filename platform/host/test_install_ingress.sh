@@ -1299,6 +1299,83 @@ status_route > "$R$INST/dynamic/status.yml"
 run_cmd "$T_TMP/no-status-tmpl.sh" verify
 expect_rc "verify fails closed when the embedded status template is missing" 1
 expect_out_has "the missing status template is reported" "cannot check status.yml: the embedded status route template is missing or empty"
+# The platform's own admin.yml: same exact-body rule against platform/access/admin-route.yml.tmpl
+admin_route() { sed 's/\${PLATFORM_DOMAIN}/'"${1:-example.test}"'/g' "$here/../access/admin-route.yml.tmpl"; }
+admin_embed="$(sed -n '/^# BEGIN-PAYLOAD platform\/access\/admin-route.yml.tmpl$/,/^# END-PAYLOAD platform\/access\/admin-route.yml.tmpl$/p' "$script" | sed -e '1,3d' -e '$d' | sed '$d' | sed '$d')"
+expect_eq "the embedded admin route payload equals the tracked template" "$([ "$admin_embed" = "$(cat "$here/../access/admin-route.yml.tmpl")" ] && echo same)" "same"
+installed
+admin_route > "$R$INST/dynamic/admin.yml"
+chmod 644 "$R$INST/dynamic/admin.yml"
+status_route > "$R$INST/dynamic/status.yml"
+chmod 644 "$R$INST/dynamic/status.yml"
+good_route demo > "$R$INST/dynamic/app-demo.yml"
+ins verify
+expect_rc "verify accepts the rendered admin route beside an app route and status.yml" 0
+expect_out_has "the admin route passes the dynamic-files check" "$STATUS_PASS"
+installed
+admin_route > "$R$INST/dynamic/admin.yml"
+chmod 644 "$R$INST/dynamic/admin.yml"
+printf 'admin.yml 1000:1000\n' > "$STATE/stat_override"
+ins verify
+expect_rc "verify fails on a deploy-owned admin route with the exact bytes" 1
+expect_out_has "the wrong-owner admin route is reported" "admin.yml owner/mode/type is '1000:1000 644 regular file'"
+rm -f "$STATE/stat_override"
+installed
+admin_route > "$T_TMP/admin-target.yml"
+ln -s "$T_TMP/admin-target.yml" "$R$INST/dynamic/admin.yml"
+ins verify
+expect_rc "verify fails on a symlinked admin route with the exact bytes" 1
+expect_out_has "the symlinked admin route is reported" "admin.yml owner/mode/type is"
+installed
+admin_route foreign.test > "$R$INST/dynamic/admin.yml"
+ins verify
+expect_rc "verify fails on an admin route for another domain" 1
+expect_out_has "the wrong-domain admin route is reported" "admin.yml is not the route platform install-admin renders"
+installed
+{ admin_route; printf '      priority: 99999\n'; } > "$R$INST/dynamic/admin.yml"
+ins verify
+expect_rc "verify fails on an admin route with an extra key" 1
+expect_out_has "the extra-key admin route is reported" "admin.yml is not the route platform install-admin renders"
+installed
+admin_route | sed 's#http://platform-admin:8080#http://evil:8080#' > "$R$INST/dynamic/admin.yml"
+ins verify
+expect_rc "verify fails on an admin route pointing at another service" 1
+installed
+: > "$R$INST/dynamic/admin.yml"
+ins verify
+expect_rc "verify fails on an empty admin route" 1
+installed
+admin_route > "$R$INST/dynamic/admin.yaml"
+ins verify
+expect_rc "verify fails on an admin route with another file name" 1
+expect_out_has "the other admin file name is an unexpected file" "unexpected file in the dynamic directory: 'admin.yaml'"
+installed
+admin_route > "$R$INST/dynamic/app-admin.yml"
+ins verify
+expect_rc "verify fails on app-admin.yml (admin is a reserved name)" 1
+expect_out_has "the app-admin route is reported" "app-admin.yml"
+installed
+admin_route > "$R$INST/dynamic/status.yml"
+chmod 644 "$R$INST/dynamic/status.yml"
+ins verify
+expect_rc "verify fails on the admin body in status.yml" 1
+expect_out_has "the admin body in status.yml is reported" "status.yml is not the route platform install-status renders"
+installed
+status_route > "$R$INST/dynamic/admin.yml"
+chmod 644 "$R$INST/dynamic/admin.yml"
+ins verify
+expect_rc "verify fails on the status body in admin.yml" 1
+expect_out_has "the status body in admin.yml is reported" "admin.yml is not the route platform install-admin renders"
+sed '/^# BEGIN-PAYLOAD platform\/access\/admin-route.yml.tmpl$/,/^# END-PAYLOAD platform\/access\/admin-route.yml.tmpl$/d' "$script" > "$T_TMP/no-admin-tmpl.sh"
+chmod +x "$T_TMP/no-admin-tmpl.sh"
+installed
+admin_route > "$R$INST/dynamic/admin.yml"
+run_cmd "$T_TMP/no-admin-tmpl.sh" verify
+expect_rc "verify fails closed when the embedded admin template is missing" 1
+expect_out_has "the missing admin template is reported" "cannot check admin.yml: the embedded admin route template is missing or empty"
+installed
+ins verify
+expect_rc "a dynamic directory without admin.yml (rollback) still verifies" 0
 installed
 good_route demo > "$R$INST/dynamic/app-demo.yml"
 printf '      priority: 99999\n' >> "$R$INST/dynamic/app-demo.yml"
