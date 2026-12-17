@@ -184,4 +184,108 @@ case "$got_no" in *"Permission denied"*) _pass ;; *) _fail "control: a container
 out="$(write_files)"
 expect_eq "a second up writes a different key" "$([ "$(cat "$sdir/notifs-key")" != "$first_key" ] && echo different)" "different"
 
+# ---- the fake Access issuer: init, place, serve over TLS ----
+# Builds platform/testinstance/fakeaccess, runs the script's own setup_access (init in a one-shot hardened container, then the
+# placement) and the sink-like sidecar, and proves the JWKS is served over TLS to a client that trusts only ca.pem. The files
+# are owned by the invoking user here (the real host chowns the sidecar dir to 65532), so the sidecar run below makes them
+# world-readable first; that is the one difference from the host.
+acc_img="tilive-$rid-access"
+acc_net="$rid-net"
+ACC_C="$rid-access-ctr"
+build_log="$T_TMP/access-build"
+if ! timeout 600 docker build -q -t "$acc_img" "$here/../testinstance/fakeaccess" >"$build_log" 2>&1; then
+  cat "$build_log"
+  skip "cannot build the fakeaccess image (offline or rate-limited)"
+fi
+acc_id="$(docker image inspect --format '{{.Id}}' "$acc_img")"
+docker network create "$acc_net" >/dev/null 2>&1 || { echo "FAIL: cannot create the throwaway network"; exit 1; }
+cleanup_access() {
+  docker rm -fv "$ACC_C" >/dev/null 2>&1
+  docker network rm "$acc_net" >/dev/null 2>&1
+  docker rmi "$acc_img" >/dev/null 2>&1
+}
+trap 'cleanup_access; cleanup' EXIT
+
+astate="$T_TMP/astate"
+mkdir -p "$astate" "$T_TMP/dkbin"
+# A docker wrapper for the init run only: the staging dir is owned by the invoking user here (the host chowns it to 65532), so
+# the one-shot init container runs as that user instead.
+real_docker="$(command -v docker)"
+# shellcheck disable=SC2016 # the wrapper's own source, expanded when it runs
+printf '#!/usr/bin/env bash\nargs=()\nfor a in "$@"; do [ "$a" != "65532:65532" ] || a="%s:%s"; args+=("$a"); done\nexec %s "${args[@]}"\n' "$ME_UID" "$ME_GID" "$real_docker" >"$T_TMP/dkbin/docker"
+chmod +x "$T_TMP/dkbin/docker"
+setup_out="$(
+  (
+    export TI_TESTING=1 TI_SOURCE_ONLY=1 "TI_STATE_DIR=$astate" "TI_ROOT_OWNER=$ME_UID:$ME_GID" "TI_SINK_OWNER=$ME_UID:$ME_GID"
+    . "$SCRIPT"
+    ERRF="$(mktemp)"
+    TMPD="$(mktemp -d)"
+    ACCESS_IMAGE="$acc_img"
+    ACC_TEAM="real-team.cloudflareaccess.com"
+    REAL_AUD="$(printf 'f%.0s' {1..64})"
+    PORT=8080
+    # The init container runs as 65532; the staging dir is chowned to TI_SINK_OWNER (the invoking user here), so open it up.
+    export PATH="$T_TMP/dkbin:$PATH"
+    setup_access
+    printf 'TEAM=%s\n' "$FAKE_TEAM"
+    rm -rf "$TMPD"
+  ) 2>&1
+)"
+rc=$?
+if [ "$rc" -ne 0 ]; then echo "$setup_out"; fi
+expect_eq "setup_access (init then place) exits 0" "$rc" "0"
+live_team="$(sed -n 's/^TEAM=//p' <<<"$setup_out")"
+expect_eq "the placed team matches the generated one" "$(cat "$astate/access/team" 2>/dev/null)" "$live_team"
+if [[ "$live_team" =~ ^ti-[0-9a-f]{12}\.cloudflareaccess\.com$ ]]; then _pass; else _fail "the live team is ti-<12 hex>.cloudflareaccess.com" "$live_team"; fi
+expect_eq "access/ is 0700" "$(stat -c %a "$astate/access")" "700"
+for f in jwt-key.pem team aud port; do expect_eq "access/$f mode" "$(stat -c %a "$astate/access/$f" 2>/dev/null)" "600"; done
+expect_eq "access-sidecar/ is 0500" "$(stat -c %a "$astate/access-sidecar")" "500"
+for f in tls.pem tls-key.pem jwks.json; do expect_eq "access-sidecar/$f mode" "$(stat -c %a "$astate/access-sidecar/$f" 2>/dev/null)" "400"; done
+expect_eq "ca.pem mode" "$(stat -c %a "$astate/access-ca/ca.pem" 2>/dev/null)" "644"
+expect_eq "calls/ exists and is empty" "$(find "$astate/calls" -mindepth 1 2>/dev/null | wc -l)" "0"
+expect_eq "access/port holds the port" "$(cat "$astate/access/port" 2>/dev/null)" "8080"
+if [ -f "$astate/access-sidecar/jwt-key.pem" ]; then _fail "the signing key is in the sidecar dir"; else _pass; fi
+
+# The sidecar: 65532, no capabilities, unprivileged port 443 through the sysctl, only the sidecar dir mounted.
+chmod 755 "$astate/access-sidecar"
+chmod 444 "$astate/access-sidecar"/*
+if docker run -d --name "$ACC_C" --network "$acc_net" --network-alias "$live_team" --cap-drop ALL --security-opt no-new-privileges:true \
+  --read-only --user 65532:65532 --memory 16m --memory-swap 16m --pids-limit 32 --restart no \
+  --sysctl net.ipv4.ip_unprivileged_port_start=443 -v "$astate/access-sidecar:/access:ro" "$acc_img" serve -dir /access -addr :443 \
+  >"$T_TMP/acc-run" 2>&1; then _pass; else cat "$T_TMP/acc-run"; _fail "the sidecar did not start as 65532 with cap-drop ALL"; fi
+acc_ip=""
+code=""
+for _ in $(seq 1 30); do
+  acc_ip="$(docker inspect --format "{{(index .NetworkSettings.Networks \"$acc_net\").IPAddress}}" "$ACC_C" 2>/dev/null)"
+  if [ -n "$acc_ip" ]; then
+    code="$(curl -s -o "$T_TMP/jwks.out" -w '%{http_code}' --max-time 3 --cacert "$astate/access-ca/ca.pem" --resolve "$live_team:443:$acc_ip" "https://$live_team/cdn-cgi/access/certs" 2>/dev/null)"
+    [ "$code" != 200 ] || break
+  fi
+  sleep 0.3
+done
+expect_eq "the sidecar serves the JWKS over TLS to a client trusting only ca.pem" "$code" "200"
+expect_eq "the served JWKS is jwks.json" "$(cmp -s "$T_TMP/jwks.out" "$astate/access-sidecar/jwks.json" && echo same)" "same"
+code_no="$(curl -s -o /dev/null -w '%{http_code}' --max-time 3 --resolve "$live_team:443:$acc_ip" "https://$live_team/cdn-cgi/access/certs" 2>/dev/null)"
+expect_eq "control: a client that does not trust ca.pem cannot connect" "$code_no" "000"
+expect_eq "the sidecar runs as 65532" "$(docker inspect --format '{{.Config.User}}' "$ACC_C" 2>/dev/null)" "65532:65532"
+
+# A generated team equal to the real one is refused (rand_hex forced to the real team's suffix).
+out="$(
+  (
+    export TI_TESTING=1 TI_SOURCE_ONLY=1 "TI_STATE_DIR=$T_TMP/astate2" "TI_ROOT_OWNER=$ME_UID:$ME_GID" "TI_SINK_OWNER=$ME_UID:$ME_GID"
+    . "$SCRIPT"
+    ERRF="$(mktemp)"
+    TMPD="$(mktemp -d)"
+    ACCESS_IMAGE="$acc_img"
+    # shellcheck disable=SC2329 # called by setup_access
+    rand_hex() { printf '%0*d' "$1" 0; }
+    ACC_TEAM="ti-000000000000.cloudflareaccess.com"
+    REAL_AUD="$(printf 'f%.0s' {1..64})"
+    setup_access
+  ) 2>&1
+)"
+rc=$?
+expect_eq "a fake team equal to the real one is refused" "$rc" "1"
+expect_out_has "the equal-team refusal is named" "equals the real one"
+
 t_finish

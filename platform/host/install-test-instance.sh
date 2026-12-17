@@ -8,6 +8,9 @@
 #                                                             5 minutes), then daemon-reload and `enable --now` of the timer
 #   /var/lib/platform/test-instance                           root:root 0755 (the state directory; the script keeps `state` and
 #                                                             `sink/` in it and the installer never writes them)
+#   /etc/platform/test-users                                  root:root 0644, the synthetic test-user roster (alice, bob, carol),
+#                                                             created when absent, never rewritten, refused when unsafe
+#   the pinned curl caller image (CURL_IMAGE) is pulled by digest when the host lacks it
 # The script is deliberately NOT reachable through `platform` or `platform-login`: a leaked CI credential can never create or
 # destroy a test instance. The installer writes no secret and starts no container.
 #
@@ -46,15 +49,20 @@ if [ "${INSTALL_TEST_INSTANCE_TESTING:-}" != "1" ]; then
 fi
 
 # shellcheck disable=SC2034 # maintained by make embed; this installer writes no stamp file (see the header)
-readonly INSTALLER_STAMP=db881701c76cd049
+readonly INSTALLER_STAMP=e9bf83cc4c81b323
 readonly TIMER_UNIT="platform-test-reap.timer"
 readonly SERVICE_UNIT="platform-test-reap.service"
+# The pinned caller image for `test-call` (the same literal as install-ingress.sh; a test keeps them in lockstep).
+readonly CURL_IMAGE="docker.io/curlimages/curl:8.23.0@sha256:11e64e28c5f58c8d93ee95fcf22ac055f48b0bc440e0ce7d8013bbb5ad6aa8ac"
+readonly PULL_TIMEOUT=300
 ROOT="${INSTALL_TEST_INSTANCE_ROOT:-}"
 OWNER="${INSTALL_TEST_INSTANCE_OWNER:-root:root}"
 INSTALL_DIR="$ROOT/opt/platform/test-instance"
 STATE_DIR="$ROOT/var/lib/platform/test-instance"
 UNIT_DIR="$ROOT/etc/systemd/system"
 SCRIPT_DEST="$INSTALL_DIR/test-instance.sh"
+CONF_DIR="$ROOT/etc/platform"
+ROSTER="$CONF_DIR/test-users"
 
 if [ -n "${INSTALL_TEST_INSTANCE_SUDO+set}" ]; then
   read -r -a SUDO <<<"$INSTALL_TEST_INSTANCE_SUDO"
@@ -103,20 +111,27 @@ payload_test_instance_sh() {
 # over ssh with sudo by `make host-test`, and by the platform-test-reap.timer (`reap`, no ssh). It is not reachable
 # through `platform` or `platform-login`, so a leaked CI credential can never create or destroy a test instance.
 #
-# Usage: test-instance.sh up <app> --image <id> --sink-image <id> --ref <ref>   (stdin: the app's tracked app.yaml)
+# Usage: test-instance.sh up <app> --image <id> --sink-image <id> --access-image <id> --ref <ref>   (stdin: app.yaml)
 #        test-instance.sh down [--app <app>]
 #        test-instance.sh status
 #        test-instance.sh job-run <app> <job> [--at <instant>]
+#        test-instance.sh put-call <app> <name>   (stdin: the body fixture; stored as calls/<name>.json for a phase=up <app>)
+#        test-instance.sh call <app> <METHOD> <path> <user> [<fixture>]   (mints a 2-minute token for a roster user and makes ONE
+#          request to <app>-test from a hardened curl container; stdout: "HTTP <code>" then the body; refusals and failures are
+#          one stderr line, `refused: ...` or `call failed: ...`)
 #        test-instance.sh reap
 # Exit: 0 ok | 1 refused or failed (the reason or the failed phase is named) | 2 usage error
 #
 # Host state (root:root 0755): /var/lib/platform/test-instance/{state,sink/}.
 #   state: root 0600, one key=value per line: app= (the BASE name), phase=starting|up, started=<epoch>, image=<app image
-#   id>, sink_image=<sink image id>, ref=<sha or sha-dirty>. It is the capacity and reaper record: its absence means no
+#   id>, sink_image=<sink image id>, access_image=<fake Access issuer image id>, ref=<sha or sha-dirty>. It is the capacity and reaper record: its absence means no
 #   instance. Every write is a temp file plus an atomic rename, so a lock-free reader never sees a torn file.
 #   sink/: owned by the sink uid, holds <app>-test.tsv, the recording notifs sink's record.
+#   access/ (root 0700: signing key, team, aud, port), access-sidecar/ (sidecar uid, TLS key and JWKS), access-ca/ (ca.pem) and
+#   calls/ (body fixtures): created by up for the fake Access issuer sidecar (platform-test-access) and removed by every teardown.
+#   The app trusts only that issuer (ACCESS_TEAM_DOMAIN=<ti-hex>.cloudflareaccess.com, a random ACCESS_AUD, SSL_CERT_FILE=ca.pem).
 # One shared classifier (read_state) decides absent | ok | garbled for every reader. Garbled is exactly: a missing key, an
-# unknown phase, a non-numeric started=, an image=/sink_image= that is not ^sha256:[0-9a-f]{64}$, a ref= that is not
+# unknown phase, a non-numeric started=, an image=/sink_image=/access_image= that is not ^sha256:[0-9a-f]{64}$, a ref= that is not
 # ^[0-9a-f]{7,40}(-dirty)?$, or an app= that is not a valid base name (APP_RE, at most 26 characters, not ending -test). A
 # garbled state is never trusted for teardown targets: reap, plain down and up refuse it with a named reason and
 # `run down --app <app>` and change nothing; only `down --app <app>` clears it. `status` reports it (exit 1).
@@ -150,7 +165,7 @@ payload_test_instance_sh() {
 # TI_VALIDATOR, TI_ACCESS_ENV, TI_CONNECTION_ENV, TI_ENV_UID, TI_AS_DEPLOY (default "runuser -u deploy --"), TI_DEPLOY_USER
 # (default deploy), TI_ROOT_OWNER (default root:root), TI_SINK_OWNER (default 65532:65532), TI_NETWORK, TI_ARCH (default
 # linux/arm64), TI_NOW (epoch), TI_EXEC_TIMEOUT, TI_NEWDB_TIMEOUT, TI_LOCK_WAIT, TI_REAP_LOCK_WAIT, TI_HEALTH_WAIT,
-# TI_NOPATH_WAIT, TI_POLL, TI_REDIS_CONTAINER, TI_REDIS_CTR_ADMIN_FILE, TI_SOURCE_ONLY=1 (define the
+# TI_NOPATH_WAIT, TI_POLL, TI_ROSTER, TI_CALL_LOCK_WAIT, TI_INSPECT_TIMEOUT, TI_MINT_TIMEOUT, TI_CALLER_TIMEOUT, TI_REDIS_CONTAINER, TI_REDIS_CTR_ADMIN_FILE, TI_SOURCE_ONLY=1 (define the
 # functions and return, for the live test).
 set -euo pipefail
 
@@ -184,10 +199,31 @@ readonly YAML_MAX=16384
 readonly SINK_NAME="platform-test-sink"
 readonly SINK_PORT=8080
 readonly SINK_MEM="32m"
+readonly ACCESS_NAME="platform-test-access"
+readonly ACCESS_PORT=443
+readonly ACCESS_MEM="16m"
+readonly CA_MOUNT="/run/platform/ca/ca.pem"
+readonly FIXTURE_RE='^[a-z][a-z0-9-]{0,31}$'
+readonly FIXTURE_MAX=4096
+readonly FIXTURE_COUNT_MAX=64
+readonly CURL_IMAGE="docker.io/curlimages/curl:8.23.0@sha256:11e64e28c5f58c8d93ee95fcf22ac055f48b0bc440e0ce7d8013bbb5ad6aa8ac"
+readonly METHOD_RE='^(GET|POST|PUT|PATCH|DELETE)$'
+readonly PATH_RE='^/[A-Za-z0-9._~/-]{0,99}$'
+readonly PATH_DOT_RE='/\.(/|$)'
+readonly USER_RE='^[a-z][a-z0-9-]{0,15}$'
+readonly PORT_RE='^[1-9][0-9]{0,4}$'
+readonly JWS_RE='^[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+$'
+readonly ROSTER_MAX=4096
+readonly KEY_MAX=16384
+readonly CALL_CAP=65793
 
 STATE_DIR="${TI_STATE_DIR:-/var/lib/platform/test-instance}"
 STATE="$STATE_DIR/state"
 SINK_DIR="$STATE_DIR/sink"
+ACCESS_DIR="$STATE_DIR/access"
+ACCESS_SIDECAR_DIR="$STATE_DIR/access-sidecar"
+ACCESS_CA_DIR="$STATE_DIR/access-ca"
+CALLS_DIR="$STATE_DIR/calls"
 LOCK_FILE="${TI_LOCK_FILE:-/run/lock/platform-test-instance.lock}"
 SECRETS_ROOT="${TI_SECRETS_ROOT:-/var/lib/platform/secrets}"
 JOB_SECRETS_ROOT="${TI_JOB_SECRETS_ROOT:-/var/lib/platform/job-secrets}"
@@ -213,6 +249,11 @@ NOPATH_WAIT="${TI_NOPATH_WAIT:-10}"
 POLL="${TI_POLL:-1}"
 REDIS="${TI_REDIS_CONTAINER:-platform-data-redis}"
 REDIS_CTR_ADMIN_FILE="${TI_REDIS_CTR_ADMIN_FILE:-/etc/platform/redis-admin.password}"
+ROSTER_FILE="${TI_ROSTER:-/etc/platform/test-users}"
+CALL_LOCK_WAIT="${TI_CALL_LOCK_WAIT:-10}"
+INSPECT_TIMEOUT="${TI_INSPECT_TIMEOUT:-10}"
+MINT_TIMEOUT="${TI_MINT_TIMEOUT:-15}"
+CALLER_TIMEOUT="${TI_CALLER_TIMEOUT:-30}"
 
 # Same snippet as new-db.sh and rm-db.sh (a test compares the copies): the admin password is read inside the container and
 # handed to redis-cli through REDISCLI_AUTH, never in an argv.
@@ -227,6 +268,9 @@ APP=""
 INST=""
 IMAGE=""
 SINK_IMAGE=""
+ACCESS_IMAGE=""
+FAKE_TEAM=""
+FAKE_AUD=""
 REF=""
 STARTED=""
 # the recorded state (read_state)
@@ -238,6 +282,7 @@ S_PHASE=""
 S_STARTED=""
 S_IMAGE=""
 S_SINK_IMAGE=""
+S_ACCESS_IMAGE=""
 S_REF=""
 # app.yaml facts
 MEMCAP=""
@@ -265,8 +310,18 @@ DEPLOY_RUN=()
 err() { printf '%s\n' "$1" >&2; }
 info() { printf '%s\n' "$1"; }
 
+CALL_MODE=0
+CLEANUP_NOTE=""
+call_app=""
+call_user=""
+ROSTER_USERS=()
+CALL_METHOD=""
+CALL_FIXTURE=""
+CALL_MS=0
+
 log() {
-  printf '%s test-instance %s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$*" >&2
+  # The call verb keeps stderr to its one refusal or failure line, so its log lines go to the logger only.
+  [ "$CALL_MODE" -eq 1 ] || printf '%s test-instance %s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$*" >&2
   logger -t platform -- "test-instance $*" 2>/dev/null || true
 }
 
@@ -301,6 +356,10 @@ cleanup() {
   return 0
 }
 trap cleanup EXIT
+# A signal ends the run through the EXIT trap too, so the staging dir (and the key copy in it) never outlives an interrupted up.
+trap 'exit 130' INT
+trap 'exit 143' TERM
+trap 'exit 129' HUP
 
 # ---- external calls ----
 
@@ -372,6 +431,7 @@ read_state() {
   S_STARTED=""
   S_IMAGE=""
   S_SINK_IMAGE=""
+  S_ACCESS_IMAGE=""
   S_REF=""
   if [ -L "$STATE" ]; then
     S_STATUS="garbled"
@@ -395,7 +455,7 @@ read_state() {
         return 0
       fi
       case "$key" in
-        app | phase | started | image | sink_image | ref) ;;
+        app | phase | started | image | sink_image | access_image | ref) ;;
         *) [ -n "$junk" ] || junk="unknown key $(safe "$key")" ;;
       esac
       kv[$key]="$val"
@@ -405,13 +465,14 @@ read_state() {
   done <"$STATE" || { S_REASON="the state file cannot be read"; return 0; }
   [ -z "${kv[app]+set}" ] || S_RAWAPP="$(safe "${kv[app]}")"
   if [ -n "$junk" ]; then S_REASON="$junk"; return 0; fi
-  for key in app phase started image sink_image ref; do
+  for key in app phase started image sink_image access_image ref; do
     if [ -z "${kv[$key]+set}" ]; then S_REASON="missing key $key"; return 0; fi
   done
   case "${kv[phase]}" in starting | up) ;; *) S_REASON="unknown phase '$(safe "${kv[phase]}")'"; return 0 ;; esac
   [[ "${kv[started]}" =~ ^(0|[1-9][0-9]{0,11})$ ]] || { S_REASON="started= is not an epoch number"; return 0; }
   [[ "${kv[image]}" =~ $ID_RE ]] || { S_REASON="image= is not a full sha256 image id"; return 0; }
   [[ "${kv[sink_image]}" =~ $ID_RE ]] || { S_REASON="sink_image= is not a full sha256 image id"; return 0; }
+  [[ "${kv[access_image]}" =~ $ID_RE ]] || { S_REASON="access_image= is not a full sha256 image id"; return 0; }
   [[ "${kv[ref]}" =~ $REF_RE ]] || { S_REASON="ref= is malformed"; return 0; }
   p="$(base_name_problem "${kv[app]}")"
   if [ -n "$p" ]; then S_REASON="app= is not a valid base name ($p)"; return 0; fi
@@ -421,6 +482,7 @@ read_state() {
   S_STARTED="${kv[started]}"
   S_IMAGE="${kv[image]}"
   S_SINK_IMAGE="${kv[sink_image]}"
+  S_ACCESS_IMAGE="${kv[access_image]}"
   S_REF="${kv[ref]}"
 }
 
@@ -457,7 +519,7 @@ write_state() {
   rm -f -- "$STATE_DIR"/.state.*
   (
     umask 077
-    printf 'app=%s\nphase=%s\nstarted=%s\nimage=%s\nsink_image=%s\nref=%s\n' "$APP" "$1" "$STARTED" "$IMAGE" "$SINK_IMAGE" "$REF" >"$tmp"
+    printf 'app=%s\nphase=%s\nstarted=%s\nimage=%s\nsink_image=%s\naccess_image=%s\nref=%s\n' "$APP" "$1" "$STARTED" "$IMAGE" "$SINK_IMAGE" "$ACCESS_IMAGE" "$REF" >"$tmp"
   ) || fail state "cannot write the state file"
   mv -f -- "$tmp" "$STATE" || fail state "cannot move the state file into place"
   log "state written phase=$1 app=$APP started=$STARTED"
@@ -525,7 +587,7 @@ remove_labelled() {
 remove_image() {
   local id="$1" label="$2"
   [ -n "$id" ] || return 0
-  if [ "$id" = "$3" ] || [ "$id" = "$4" ]; then
+  if [ "$id" = "$3" ] || [ "$id" = "$4" ] || [ "$id" = "${5:-}" ]; then
     log "image $label kept (the new up uses it)"
     info "kept: $label image"
     return 0
@@ -534,7 +596,17 @@ remove_image() {
   if [ "$PHASE_RC" -eq 0 ]; then info "removed: $label image"; else log "image $label not removed (in use or already gone); skipped"; fi
 }
 
-# teardown <base> <app image|""> <sink image|""> <keep app image|""> <keep sink image|"">: the full down for one base name.
+# rm_access_dirs: removes the four access/fixture dirs (the sidecar dir is read-only, so it is made writable first).
+rm_access_dirs() {
+  local d
+  for d in "$ACCESS_DIR" "$ACCESS_SIDECAR_DIR" "$ACCESS_CA_DIR" "$CALLS_DIR"; do
+    if [ -d "$d" ] && [ ! -L "$d" ]; then chmod -R u+rwX -- "$d" 2>/dev/null || true; fi
+    rm -rf -- "$d" || return 1
+  done
+}
+
+# teardown <base> <app image|""> <sink image|""> <access image|""> <keep app image|""> <keep sink image|""> <keep access
+# image|"">: the full down for one base name.
 teardown() {
   local inst="$1-test"
   log "teardown start instance=$inst"
@@ -542,13 +614,17 @@ teardown() {
   if [ "${#DEPLOY_RUN[@]}" -eq 0 ] && [ -n "$AS_DEPLOY" ]; then read -r -a DEPLOY_RUN <<<"$AS_DEPLOY"; fi
   remove_labelled "$inst" "app-$inst" "app-$inst-old"
   remove_labelled "$SINK_NAME" "$SINK_NAME"
+  remove_labelled "$ACCESS_NAME" "$ACCESS_NAME"
+  rm_access_dirs || fail teardown "cannot remove the access and fixture dirs under $STATE_DIR"
+  info "removed: access and fixture dirs"
   phase registry-rm "${DEPLOY_RUN[@]+"${DEPLOY_RUN[@]}"}" rm -rf -- "$REGISTRY_ROOT/$inst"
   info "removed: $REGISTRY_ROOT/$inst"
   # rm-db.sh is only ever called with the -test name (base_name_problem guarantees the base never ends -test).
   phase_t "$NEWDB_TIMEOUT" rm-db "" "$RM_DB" "$inst" --confirm "$inst" --stop
   info "removed: database, Redis user and keys, volumes and secrets of $inst"
-  remove_image "$2" app "$4" "$5"
-  remove_image "$3" sink "$4" "$5"
+  remove_image "$2" app "$5" "$6" "$7"
+  remove_image "$3" sink "$5" "$6" "$7"
+  remove_image "$4" access "$5" "$6" "$7"
   rm -f -- "$SINK_DIR/$inst.tsv"
   rm -f -- "$STATE"
   log "teardown end instance=$inst"
@@ -579,17 +655,17 @@ cmd_down() {
   case "$S_STATUS" in
     absent)
       if [ -z "$want" ]; then info "already: no test instance"; return 0; fi
-      teardown "$want" "" "" "" ""
+      teardown "$want" "" "" "" "" "" ""
       ;;
     ok)
       if [ -n "$want" ] && [ "$want" != "$S_APP" ]; then
         refuse "the recorded test instance is ${S_APP}-test, not ${want}-test; nothing was changed"
       fi
-      teardown "$S_APP" "$S_IMAGE" "$S_SINK_IMAGE" "" ""
+      teardown "$S_APP" "$S_IMAGE" "$S_SINK_IMAGE" "$S_ACCESS_IMAGE" "" "" ""
       ;;
     garbled)
       [ -n "$want" ] || refuse_garbled
-      teardown "$want" "" "" "" ""
+      teardown "$want" "" "" "" "" "" ""
       ;;
     *) refuse "unknown state classification '$S_STATUS'" ;;
   esac
@@ -620,7 +696,7 @@ cmd_reap() {
   # A started= in the future (a negative age) is never trusted: it counts as expired.
   if [ "$age" -ge 0 ] && [ "$age" -lt "$TTL" ]; then return 0; fi
   info "reap: ${S_APP}-test is ${age}s old (limit ${TTL}s); tearing it down"
-  teardown "$S_APP" "$S_IMAGE" "$S_SINK_IMAGE" "" ""
+  teardown "$S_APP" "$S_IMAGE" "$S_SINK_IMAGE" "$S_ACCESS_IMAGE" "" "" ""
 }
 
 # ---- status ----
@@ -842,11 +918,17 @@ check_host() {
 
 # check_leftovers: with no state, an instance container left behind blocks up (down --app <app> clears it).
 check_leftovers() {
-  local label
-  for label in "$INST" "$SINK_NAME"; do
+  local label d
+  for label in "$INST" "$SINK_NAME" "$ACCESS_NAME"; do
     try_phase "ctr-leftover-$label" docker ps -a --filter "label=platform.app=$label" --format '{{.Names}}'
     if [ "$PHASE_RC" -ne 0 ]; then prob "cannot list containers labelled platform.app=$label"
     elif [ -n "$PHASE_OUT" ]; then prob "a container labelled platform.app=$label exists with no state: run down --app $APP"; fi
+  done
+  for d in "$ACCESS_DIR" "$ACCESS_SIDECAR_DIR" "$ACCESS_CA_DIR" "$CALLS_DIR"; do
+    if [ -e "$d" ] || [ -L "$d" ]; then
+      prob "leftover test-instance files ($(basename "$d")); an admin must run down --app $APP"
+      break
+    fi
   done
 }
 
@@ -857,12 +939,13 @@ rand_alnum() { # <n>
   printf '%s' "$s"
 }
 
-rand_hex64() {
+rand_hex() { # <n>
   local s
-  s="$(LC_ALL=C tr -dc 'a-f0-9' </dev/urandom | head -c 64 || true)"
-  [ "${#s}" -eq 64 ] || fail secrets "cannot generate a random audience tag"
+  s="$(LC_ALL=C tr -dc 'a-f0-9' </dev/urandom | head -c "$1" || true)"
+  [ "${#s}" -eq "$1" ] || fail secrets "cannot generate a random hex string"
   printf '%s' "$s"
 }
+
 
 # write_fake_file <path> <value>: mode 0440, mktemp (O_EXCL) temp file in the target dir then rename, owned by deploy (user only; the group comes
 # from the setgid secrets dir). Never a copy of a real notifs file.
@@ -971,11 +1054,100 @@ start_sink() {
   wait_container "$SINK_NAME" "$SINK_PORT" /healthz sink-health
 }
 
+# place_file <src> <dest> <mode> <owner:group>: stage in the destination dir (same filesystem, so the final rename is atomic),
+# then rename into place; the source must be a regular file, never a symlink. Returns 1 on any failure.
+place_file() {
+  local tmp
+  { [ -f "$1" ] && [ ! -L "$1" ]; } || return 1
+  tmp="$(mktemp "${2%/*}/.tmp.${2##*/}.XXXXXX")" || return 1
+  cat -- "$1" >"$tmp" || { rm -f -- "$tmp"; return 1; }
+  chmod "$3" -- "$tmp" || { rm -f -- "$tmp"; return 1; }
+  chown -h "$4" -- "$tmp" || { rm -f -- "$tmp"; return 1; }
+  mv -f -T -- "$tmp" "$2" || { rm -f -- "$tmp"; return 1; }
+  return 0
+}
+
+# access_place: creates the four dirs and places the init output, the team, the audience tag and the port. Returns 1 on any
+# failure (the caller removes whatever was placed).
+access_place() {
+  local gen="$TMPD/access-init" f
+  mkdir -m 0700 -- "$ACCESS_DIR" "$ACCESS_SIDECAR_DIR" "$ACCESS_CA_DIR" "$CALLS_DIR" || return 1
+  chown "$ROOT_OWNER" -- "$ACCESS_DIR" "$ACCESS_CA_DIR" "$CALLS_DIR" || return 1
+  chown "$SINK_OWNER" -- "$ACCESS_SIDECAR_DIR" || return 1
+  chmod 0755 -- "$ACCESS_CA_DIR" "$CALLS_DIR" || return 1
+  printf '%s\n' "$FAKE_TEAM" >"$gen/team" || return 1
+  printf '%s\n' "$FAKE_AUD" >"$gen/aud" || return 1
+  printf '%s\n' "$PORT" >"$gen/port" || return 1
+  for f in jwt-key.pem team aud port; do
+    place_file "$gen/$f" "$ACCESS_DIR/$f" 0600 "$ROOT_OWNER" || return 1
+  done
+  for f in tls.pem tls-key.pem jwks.json; do
+    place_file "$gen/$f" "$ACCESS_SIDECAR_DIR/$f" 0400 "$SINK_OWNER" || return 1
+  done
+  place_file "$gen/ca.pem" "$ACCESS_CA_DIR/ca.pem" 0644 "$ROOT_OWNER" || return 1
+  chmod 0500 -- "$ACCESS_SIDECAR_DIR" || return 1
+}
+
+# setup_access: a fresh fake Access team and audience, the keys and certificates from a one-shot hardened `init`, and the
+# placed files. The signing key stays in $ACCESS_DIR and is mounted into no long-running container.
+setup_access() {
+  local gen="$TMPD/access-init"
+  FAKE_TEAM="ti-$(rand_hex 12).cloudflareaccess.com"
+  FAKE_AUD="$(rand_hex 64)"
+  [[ "$FAKE_TEAM" =~ $TEAM_RE ]] || fail access-init "the generated team is malformed"
+  [ "$FAKE_TEAM" != "$ACC_TEAM" ] || fail access-init "the generated team equals the real one"
+  [ "$FAKE_AUD" != "$REAL_AUD" ] || fail access-init "the generated ACCESS_AUD equals the real one"
+  mkdir -m 0700 -- "$gen" || fail access-init "cannot create $gen"
+  chown "$SINK_OWNER" -- "$gen" || fail access-init "cannot chown $gen"
+  phase access-init docker run --rm --pull never --network none --cap-drop ALL --security-opt no-new-privileges:true --read-only \
+    --user 65532:65532 --memory 32m --memory-swap 32m --pids-limit 16 -v "$gen:/out" "$ACCESS_IMAGE" init -team "$FAKE_TEAM" -out /out
+  log "phase=access-place start"
+  # The init output is read by root only after the staging dir is root-owned, so nothing the init container left behind can be
+  # swapped (a symlink, say) between the check and the copy.
+  chown -R "$ROOT_OWNER" -- "$gen" || fail access-place "cannot take ownership of $gen"
+  if ! access_place; then
+    rm_access_dirs || true
+    fail access-place "cannot place the access files"
+  fi
+  log "phase=access-place end rc=0"
+}
+
+start_access() {
+  local deadline ip code
+  phase access-run docker run -d --name "$ACCESS_NAME" --label "platform.app=$ACCESS_NAME" --network "$NETWORK" --network-alias "$FAKE_TEAM" \
+    --cap-drop ALL --security-opt no-new-privileges:true --read-only --user 65532:65532 --memory "$ACCESS_MEM" --memory-swap "$ACCESS_MEM" --pids-limit 32 \
+    --restart no --sysctl "net.ipv4.ip_unprivileged_port_start=$ACCESS_PORT" -v "$ACCESS_SIDECAR_DIR:/access:ro" \
+    "$ACCESS_IMAGE" serve -dir /access -addr ":$ACCESS_PORT"
+  deadline=$((SECONDS + HEALTH_WAIT))
+  while :; do
+    try_phase access-health docker inspect --format '{{.State.Status}}' "$ACCESS_NAME"
+    if [ "$PHASE_RC" -ne 0 ] || [ "$PHASE_OUT" != running ]; then
+      try_phase access-health-logs docker logs --tail 20 "$ACCESS_NAME"
+      log "phase=access-health container log: $(head -c 1500 "$ERRF" | tr -c '[:print:]' ' ')$(printf '%s' "$PHASE_OUT" | head -c 1500 | tr -c '[:print:]' ' ')"
+      fail access-health "the container $ACCESS_NAME is not running"
+    fi
+    try_phase access-health docker inspect --format "{{(index .NetworkSettings.Networks \"$NETWORK\").IPAddress}}" "$ACCESS_NAME"
+    ip=""
+    [ "$PHASE_RC" -ne 0 ] || ip="$PHASE_OUT"
+    if [[ "$ip" =~ ^[0-9.]+$ ]]; then
+      try_phase_t 10 access-health "" curl -g -s -o /dev/null -w '%{http_code}' --max-time 5 --cacert "$ACCESS_CA_DIR/ca.pem" \
+        --resolve "$FAKE_TEAM:$ACCESS_PORT:$ip" "https://$FAKE_TEAM/cdn-cgi/access/certs"
+      code="$PHASE_OUT"
+      if [ "$PHASE_RC" -eq 0 ] && [ "$code" = "200" ]; then return 0; fi
+      log "phase=access-health probe certs -> ${code:-no reply}"
+    fi
+    if [ "$SECONDS" -ge "$deadline" ]; then
+      try_phase access-health-logs docker logs --tail 20 "$ACCESS_NAME"
+      log "phase=access-health container log: $(head -c 1500 "$ERRF" | tr -c '[:print:]' ' ')$(printf '%s' "$PHASE_OUT" | head -c 1500 | tr -c '[:print:]' ' ')"
+      fail access-health "no 200 from https://$FAKE_TEAM/cdn-cgi/access/certs within ${HEALTH_WAIT}s"
+    fi
+    sleep "$POLL"
+  done
+}
+
 start_app() {
-  local aud i vol
+  local i vol
   local -a vols=()
-  aud="$(rand_hex64)" || fail app-run "cannot generate a random audience tag"
-  [ "$aud" != "$REAL_AUD" ] || fail app-run "the generated ACCESS_AUD equals the real one"
   for i in "${!VOL_NAMES[@]}"; do
     vol="app_${INST}_${VOL_NAMES[$i]}"
     phase volume-create docker volume create --label "platform.app=$INST" --label "platform.volume=${VOL_NAMES[$i]}" "$vol"
@@ -988,30 +1160,32 @@ start_app() {
     --memory "$MEMCAP" --memory-swap "$MEMCAP" --pids-limit 256 --restart no \
     -v "$SECRETS_ROOT/$INST:/run/platform/secrets:ro" -v "$JOB_SECRETS_ROOT/$INST:/run/platform/job-secrets:ro" \
     "${vols[@]+"${vols[@]}"}" \
+    -v "$ACCESS_CA_DIR/ca.pem:$CA_MOUNT:ro" -e "SSL_CERT_FILE=$CA_MOUNT" \
     -e "DB_HOST=$PG_HOST" -e "DB_PORT=$PG_PORT" -e "DB_NAME=${INST//-/_}" -e "DB_USER=${INST//-/_}" \
     -e "DB_PASSWORD_FILE=/run/platform/secrets/db-password" \
     -e "REDIS_HOST=$RD_HOST" -e "REDIS_PORT=$RD_PORT" -e "REDIS_USER=$INST" \
     -e "REDIS_PASSWORD_FILE=/run/platform/secrets/redis-password" -e "REDIS_KEY_PREFIX=$INST:" \
     -e "JOBS_SECRET_FILE=/run/platform/job-secrets/jobs-secret" \
-    -e "ACCESS_TEAM_DOMAIN=$ACC_TEAM" -e "ACCESS_AUD=$aud" -e "PLATFORM_TEST_INSTANCE=1" \
+    -e "ACCESS_TEAM_DOMAIN=$FAKE_TEAM" -e "ACCESS_AUD=$FAKE_AUD" -e "PLATFORM_TEST_INSTANCE=1" \
     "$IMAGE"
   wait_container "app-$INST" "$PORT" "$HEALTH_PATH" app-health
 }
 
 cmd_up() {
   local p
-  [ "$#" -ge 1 ] || { err "usage: test-instance.sh up <app> --image <id> --sink-image <id> --ref <ref>"; exit 2; }
+  [ "$#" -ge 1 ] || { err "usage: test-instance.sh up <app> --image <id> --sink-image <id> --access-image <id> --ref <ref>"; exit 2; }
   APP="$1"
   shift
   while [ "$#" -gt 0 ]; do
     case "$1" in
       --image) [ "$#" -ge 2 ] || { err "up: --image needs a value"; exit 2; }; IMAGE="$2"; shift 2 ;;
       --sink-image) [ "$#" -ge 2 ] || { err "up: --sink-image needs a value"; exit 2; }; SINK_IMAGE="$2"; shift 2 ;;
+      --access-image) [ "$#" -ge 2 ] || { err "up: --access-image needs a value"; exit 2; }; ACCESS_IMAGE="$2"; shift 2 ;;
       --ref) [ "$#" -ge 2 ] || { err "up: --ref needs a value"; exit 2; }; REF="$2"; shift 2 ;;
-      *) err "usage: test-instance.sh up <app> --image <id> --sink-image <id> --ref <ref>"; exit 2 ;;
+      *) err "usage: test-instance.sh up <app> --image <id> --sink-image <id> --access-image <id> --ref <ref>"; exit 2 ;;
     esac
   done
-  [ -n "$IMAGE" ] && [ -n "$SINK_IMAGE" ] && [ -n "$REF" ] || { err "usage: test-instance.sh up <app> --image <id> --sink-image <id> --ref <ref>"; exit 2; }
+  [ -n "$IMAGE" ] && [ -n "$SINK_IMAGE" ] && [ -n "$ACCESS_IMAGE" ] && [ -n "$REF" ] || { err "usage: test-instance.sh up <app> --image <id> --sink-image <id> --access-image <id> --ref <ref>"; exit 2; }
   TMPD="$(mktemp -d)"
   head -c $((YAML_MAX + 1)) >"$TMPD/stdin.yaml" || true
   take_lock "$LOCK_WAIT"
@@ -1025,6 +1199,7 @@ cmd_up() {
   [ -z "$p" ] || prob "app name '$(safe "$APP")': $p"
   [[ "$IMAGE" =~ $ID_RE ]] || prob "--image '$(safe "$IMAGE")' is not a full sha256 image id"
   [[ "$SINK_IMAGE" =~ $ID_RE ]] || prob "--sink-image '$(safe "$SINK_IMAGE")' is not a full sha256 image id"
+  [[ "$ACCESS_IMAGE" =~ $ID_RE ]] || prob "--access-image '$(safe "$ACCESS_IMAGE")' is not a full sha256 image id"
   [[ "$REF" =~ $REF_RE ]] || prob "--ref '$(safe "$REF")' is not a git sha (or sha-dirty)"
   if [ -z "$p" ]; then
     INST="$APP-test"
@@ -1037,6 +1212,7 @@ cmd_up() {
   if [ -n "$INST" ]; then
     if [[ "$IMAGE" =~ $ID_RE ]] && [[ "$PORT" =~ ^[1-9][0-9]{0,4}$ ]]; then check_image app "$IMAGE" "$PORT/tcp"; fi
     if [[ "$SINK_IMAGE" =~ $ID_RE ]]; then check_image sink "$SINK_IMAGE" "$SINK_PORT/tcp"; fi
+    if [[ "$ACCESS_IMAGE" =~ $ID_RE ]]; then check_image access "$ACCESS_IMAGE" "$ACCESS_PORT/tcp"; fi
   fi
   if [ "${#PROBLEMS[@]}" -gt 0 ]; then
     for p in "${PROBLEMS[@]}"; do err "test-instance: problem: $p"; done
@@ -1049,7 +1225,7 @@ cmd_up() {
   if [ "$S_STATUS" = "ok" ]; then
     if [ "$S_APP" != "$APP" ]; then refuse "${S_APP}-test is live (down first)"; fi
     log "replacing the live ${S_APP}-test (phase=$S_PHASE): full down, keeping the images of this up"
-    teardown "$S_APP" "$S_IMAGE" "$S_SINK_IMAGE" "$IMAGE" "$SINK_IMAGE"
+    teardown "$S_APP" "$S_IMAGE" "$S_SINK_IMAGE" "$S_ACCESS_IMAGE" "$IMAGE" "$SINK_IMAGE" "$ACCESS_IMAGE"
   fi
 
   # 3. state first (so a failed up is bounded by the same TTL and counted by the capacity rule), then the resources
@@ -1060,6 +1236,8 @@ cmd_up() {
   write_notifs_files
   write_registry
   start_sink
+  setup_access
+  start_access
   start_app
   write_state up
   info "up: $INST is running (ref $REF); it has no ingress and is reaped after ${TTL}s"
@@ -1156,8 +1334,298 @@ cmd_job_run() {
   info "queued: $id"
 }
 
+# cmd_put_call <app> <name>: stores the request-body fixture on stdin as calls/<name>.json (root 0644) for the live instance of
+# <app>. The calls/ dir is created by up and only gets files here. Every check runs before the write, and the write is a
+# stage-then-rename inside calls/.
+cmd_put_call() {
+  local app="${1:-}" name="${2:-}" p size clean n tmp
+  [ "$#" -eq 2 ] || { err "usage: test-instance.sh put-call <app> <name>   (body on stdin)"; exit 2; }
+  p="$(base_name_problem "$app")"
+  [ -z "$p" ] || refuse "app '$(safe "$app")': $p"
+  [[ "$name" =~ $FIXTURE_RE ]] || refuse "fixture name '$(safe "$name")' must match $FIXTURE_RE"
+  TMPD="$(mktemp -d)"
+  head -c "$((FIXTURE_MAX + 1))" >"$TMPD/body" || refuse "cannot read the fixture body from stdin"
+  size="$(stat -c %s -- "$TMPD/body")"
+  if [ "$size" -lt 1 ] || [ "$size" -gt "$FIXTURE_MAX" ]; then refuse "the fixture body must be 1-$FIXTURE_MAX bytes"; fi
+  clean="$(tr -d '\000' <"$TMPD/body" | wc -c)"
+  [ "$clean" -eq "$size" ] || refuse "the fixture body contains a NUL byte"
+  take_lock "$LOCK_WAIT"
+  read_state
+  log "state decided: $S_STATUS${S_REASON:+ ($S_REASON)} app=${S_APP:-${S_RAWAPP:-none}} phase=${S_PHASE:-none}"
+  [ "$S_STATUS" != "garbled" ] || refuse_garbled "$app"
+  if [ "$S_STATUS" != "ok" ] || [ "$S_APP" != "$app" ] || [ "$S_PHASE" != "up" ]; then
+    refuse "no live test instance for $app"
+  fi
+  if [ -L "$CALLS_DIR" ] || [ ! -d "$CALLS_DIR" ]; then refuse "the fixture dir is missing; run: down --app $app, then up"; fi
+  if [ ! -e "$CALLS_DIR/$name.json" ]; then
+    n="$(find "$CALLS_DIR" -mindepth 1 -maxdepth 1 -name '*.json' | wc -l)"
+    if [ "$n" -ge "$FIXTURE_COUNT_MAX" ]; then refuse "the instance already holds $FIXTURE_COUNT_MAX fixtures"; fi
+  fi
+  tmp="$CALLS_DIR/.put.$$"
+  STATE_TMP="$tmp"
+  (umask 022 && cp -- "$TMPD/body" "$tmp") || fail put-call "cannot stage the fixture"
+  chmod 0644 -- "$tmp" || fail put-call "cannot chmod the staged fixture"
+  chown "$ROOT_OWNER" -- "$tmp" || fail put-call "cannot chown the staged fixture"
+  mv -f -T -- "$tmp" "$CALLS_DIR/$name.json" || fail put-call "cannot move the fixture into place"
+  log "put-call app=$app name=$name bytes=$size"
+  info "stored: calls/$name.json"
+}
+
+# ---- call: one request to the live instance as a roster user ----
+
+# call_refuse <stderr text> <log reason> [<rc> [<err excerpt>]]: one call-refused line to the logger only, `refused: <text>` on
+# stderr, exit 1.
+call_refuse() {
+  local line="call-refused app=$call_app user=$call_user reason=$2"
+  [ -z "${3:-}" ] || line="$line rc=$3"
+  [ -z "${4:-}" ] || line="$line err=$4"
+  log "$line$CLEANUP_NOTE"
+  printf 'refused: %s\n' "$1" >&2
+  exit 1
+}
+
+# call_arg_refuse <text>: an argument-validation refusal (not logged by call; the wrapper and the helper log rejects).
+call_arg_refuse() {
+  printf 'refused: %s\n' "$1" >&2
+  exit 1
+}
+
+# call_owner_ok <path>: not a symlink, owned by root (ENV_UID and the root group), no group or world write bit.
+call_owner_ok() {
+  local meta u g m want_gid
+  [ ! -L "$1" ] || return 1
+  [ -e "$1" ] || return 1
+  meta="$(stat -c '%u %g %a' -- "$1" 2>/dev/null)" || return 1
+  read -r u g m <<<"$meta"
+  want_gid="${ROOT_OWNER#*:}"
+  [[ "$want_gid" =~ ^[0-9]+$ ]] || want_gid=0
+  [ "$u" = "$ENV_UID" ] || return 1
+  [ "$g" = "$want_gid" ] || return 1
+  [[ "$m" =~ ^[0-7]{3,4}$ ]] || return 1
+  m="${m: -3}"
+  [ $((${m:1:1} & 2)) -eq 0 ] && [ $((${m:2:1} & 2)) -eq 0 ]
+}
+
+# call_excerpt: the first 2000 printable bytes of $ERRF with JWS-shaped tokens, PEM armour and base64 lines redacted.
+call_excerpt() {
+  # Control bytes are dropped first (newlines kept) so none can split a secret and defeat a pattern; then PEM armour, whole
+  # base64 lines, long base64 runs and JWS-shaped tokens are redacted; only then is the text cut to 2000 bytes.
+  head -c 65536 "$ERRF" 2>/dev/null | tr -cd '\040-\176\n' | sed -E -e 's/^-----.*$/<redacted>/' -e 's/^[A-Za-z0-9+\/=]{8,}$/<redacted>/' \
+    -e 's/[A-Za-z0-9+\/=]{40,}/<redacted>/g' -e 's/[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+/<redacted>/g' | tr -d '\n' | head -c 2000
+}
+
+# call_roster: fills ROSTER_USERS from the roster; returns 1 (fail closed) on anything that is not a clean root-owned file in a
+# clean root-owned dir, or any line that is not blank, a comment or a valid user.
+call_roster() {
+  local dir="${ROSTER_FILE%/*}" line size
+  ROSTER_USERS=()
+  [ -d "$dir" ] && [ ! -L "$dir" ] && call_owner_ok "$dir" || return 1
+  [ -f "$ROSTER_FILE" ] && call_owner_ok "$ROSTER_FILE" || return 1
+  size="$(stat -c %s -- "$ROSTER_FILE" 2>/dev/null)" || return 1
+  [ "$size" -le "$ROSTER_MAX" ] || return 1
+  while IFS= read -r line || [ -n "$line" ]; do
+    case "$line" in '' | '#'*) continue ;; *) ;; esac
+    [[ "$line" =~ $USER_RE ]] || return 1
+    ROSTER_USERS+=("$line")
+  done <"$ROSTER_FILE"
+  return 0
+}
+
+# call_fixtures: prints the sorted names of the usable fixtures, space separated (no trailing space).
+call_fixtures() {
+  local f n size out="" count=0
+  if [ ! -d "$CALLS_DIR" ] || ! call_owner_ok "$CALLS_DIR"; then return 0; fi
+  shopt -s nullglob
+  for f in "$CALLS_DIR"/*.json; do
+    n="${f##*/}"
+    n="${n%.json}"
+    [[ "$n" =~ $FIXTURE_RE ]] || continue
+    if [ ! -f "$f" ] || ! call_owner_ok "$f"; then continue; fi
+    size="$(stat -c %s -- "$f" 2>/dev/null || echo 0)"
+    if [ "$size" -lt 1 ] || [ "$size" -gt "$FIXTURE_MAX" ]; then continue; fi
+    count=$((count + 1))
+    [ "$count" -le "$FIXTURE_COUNT_MAX" ] || break
+    out="$out${out:+ }$n"
+  done
+  shopt -u nullglob
+  printf '%s' "$out"
+}
+
+# call_cleanup_leftovers: removes any container still labelled platform.test-call=1 (the verb lock means at most this call's).
+# A failure is only noted for the verb's log line.
+call_cleanup_leftovers() {
+  local ids="" rc=0
+  local -a idv=()
+  ids="$(timeout "$EXEC_TIMEOUT" docker ps -aq --filter label=platform.test-call=1 2>"$ERRF")" || rc=$?
+  if [ "$rc" -ne 0 ]; then
+    CLEANUP_NOTE=" cleanup_rc=$rc"
+    return 0
+  fi
+  read -r -a idv <<<"$(tr '\n' ' ' <<<"$ids")" || true
+  [ "${#idv[@]}" -gt 0 ] || return 0
+  rc=0
+  timeout "$EXEC_TIMEOUT" docker rm -f "${idv[@]}" >/dev/null 2>"$ERRF" || rc=$?
+  [ "$rc" -eq 0 ] || CLEANUP_NOTE=" cleanup_rc=$rc"
+  return 0
+}
+
+# call_rc: the exit code a step wrote to $TMPD/rc (1 when the step never got to write it).
+call_rc() {
+  cat -- "$TMPD/rc" 2>/dev/null || echo 1
+}
+
+cmd_call() {
+  local app="${1:-}" method="${2:-}" path="${3:-}" user="${4:-}" fixture="${5:-}" p inst port team aud known u listed=0
+  local fxfile="" jwt="" irc=0 mrc=0 crc=0 excerpt="" cap size last code body_len ms start fxsize
+  local -a args=()
+  [ "$#" -eq 4 ] || [ "$#" -eq 5 ] || { err "usage: test-instance.sh call <app> <METHOD> <path> <user> [<fixture>]"; exit 2; }
+  CALL_MODE=1
+  call_app="$app"
+  call_user="$user"
+  # 1. every argument again (the helper validated them, this is the root-side check)
+  p="$(base_name_problem "$app")"
+  [ -z "$p" ] || call_arg_refuse "bad app"
+  [[ "$method" =~ $METHOD_RE ]] || call_arg_refuse "bad method"
+  [[ "$path" =~ $PATH_RE ]] || call_arg_refuse "bad path"
+  case "$path" in *..* | *//* | /_[Jj][Oo][Bb][Ss]*) call_arg_refuse "bad path" ;; *) ;; esac
+  [[ ! "$path" =~ $PATH_DOT_RE ]] || call_arg_refuse "bad path"
+  [[ "$user" =~ $USER_RE ]] || call_arg_refuse "bad user"
+  if [ "$#" -eq 5 ]; then
+    [[ "$fixture" =~ $FIXTURE_RE ]] || call_arg_refuse "bad fixture"
+    [ "$method" != "GET" ] || call_arg_refuse "bad body"
+  fi
+  inst="$app-test"
+  TMPD="$(mktemp -d)"
+  take_lock "$CALL_LOCK_WAIT" skip || call_refuse "busy" "busy"
+  # 2. state
+  read_state
+  if [ "$S_STATUS" = "garbled" ]; then
+    call_refuse "garbled state ($(printf '%s' "$S_REASON" | tr -c '[:print:]' ' ')); run: down --app $app" "garbled state"
+  fi
+  if [ "$S_STATUS" != "ok" ] || [ "$S_APP" != "$app" ] || [ "$S_PHASE" != "up" ]; then
+    call_refuse "no live test instance for $app" "no live test instance"
+  fi
+  # 3. roster and fixture
+  call_roster || call_refuse "bad roster" "bad roster"
+  for u in "${ROSTER_USERS[@]+"${ROSTER_USERS[@]}"}"; do
+    [ "$u" != "$user" ] || listed=1
+  done
+  if [ "$listed" -ne 1 ]; then
+    known="$(printf '%s\n' "${ROSTER_USERS[@]+"${ROSTER_USERS[@]}"}" | LC_ALL=C sort -u | tr '\n' ' ')"
+    known="${known% }"
+    call_refuse "no such test user; known:${known:+ $known}" "no such test user"
+  fi
+  if [ -n "$fixture" ]; then
+    fxfile="$CALLS_DIR/$fixture.json"
+    fxsize=0
+    if [ -d "$CALLS_DIR" ] && call_owner_ok "$CALLS_DIR" && [ -f "$fxfile" ] && call_owner_ok "$fxfile"; then
+      fxsize="$(stat -c %s -- "$fxfile" 2>/dev/null || echo 0)"
+    fi
+    if [ "$fxsize" -lt 1 ] || [ "$fxsize" -gt "$FIXTURE_MAX" ]; then
+      known="$(call_fixtures)"
+      call_refuse "no such fixture; known:${known:+ $known}" "no such fixture"
+    fi
+  fi
+  # 4. access files (pure reads, no docker)
+  if ! { call_owner_ok "$ACCESS_DIR" && [ -d "$ACCESS_DIR" ]; }; then call_refuse "bad access state" "bad access state"; fi
+  if [ -f "$ACCESS_DIR/port" ] && call_owner_ok "$ACCESS_DIR/port"; then
+    port="$(head -c 16 -- "$ACCESS_DIR/port" 2>/dev/null || true)"
+  else
+    port=""
+  fi
+  if ! [[ "$port" =~ $PORT_RE ]] || [ "$((10#$port))" -gt 65535 ]; then call_refuse "bad port" "bad port"; fi
+  team=""
+  aud=""
+  if [ -f "$ACCESS_DIR/team" ] && call_owner_ok "$ACCESS_DIR/team"; then team="$(head -c 256 -- "$ACCESS_DIR/team" 2>/dev/null || true)"; fi
+  if [ -f "$ACCESS_DIR/aud" ] && call_owner_ok "$ACCESS_DIR/aud"; then aud="$(head -c 256 -- "$ACCESS_DIR/aud" 2>/dev/null || true)"; fi
+  [[ "$team" =~ $TEAM_RE ]] || call_refuse "bad access state" "bad access state"
+  [[ "$aud" =~ $AUD_RE ]] || call_refuse "bad access state" "bad access state"
+  if ! { [ -f "$ACCESS_DIR/jwt-key.pem" ] && call_owner_ok "$ACCESS_DIR/jwt-key.pem"; }; then call_refuse "bad access state" "bad access state"; fi
+  size="$(stat -c %s -- "$ACCESS_DIR/jwt-key.pem" 2>/dev/null || echo 0)"
+  if [ "$size" -lt 1 ] || [ "$size" -gt "$KEY_MAX" ]; then call_refuse "bad access state" "bad access state"; fi
+  # 5. the instance must be running before any token is minted
+  jwt="$({ rc=0; timeout "$INSPECT_TIMEOUT" docker inspect --format '{{.State.Status}}' "app-$inst" 2>"$ERRF" || rc=$?; echo "$rc" >"$TMPD/rc"; } | head -c 64 || true)"
+  irc="$(call_rc)"
+  excerpt=""
+  [ "$irc" -eq 0 ] || excerpt="$(call_excerpt || true)"
+  if [ "$irc" -eq 124 ]; then call_refuse "inspect timed out" "inspect timed out" "$irc" "$excerpt"; fi
+  if [ "$irc" -ne 0 ]; then call_refuse "no live test instance for $app" "no live test instance" "$irc" "$excerpt"; fi
+  [ "$jwt" = "running" ] || call_refuse "no live test instance for $app" "no live test instance"
+  # 6. mint (the token lives in a shell variable only, never in a file)
+  jwt="$({ rc=0; timeout "$MINT_TIMEOUT" docker run --rm -i --pull never --network none --label platform.test-call=1 --read-only --cap-drop ALL \
+    --security-opt no-new-privileges:true --user 65532:65532 --memory 32m --memory-swap 32m --pids-limit 16 "$S_ACCESS_IMAGE" mint \
+    -team "$team" -aud "$aud" -email "$user@example.test" -ttl 120 <"$ACCESS_DIR/jwt-key.pem" 2>"$ERRF" || rc=$?; echo "$rc" >"$TMPD/rc"; } \
+    | head -c 4097 || true)"
+  mrc="$(call_rc)"
+  excerpt=""
+  [ "$mrc" -eq 0 ] || excerpt="$(call_excerpt || true)"
+  if [ "$mrc" -eq 124 ]; then
+    call_cleanup_leftovers
+    call_refuse "mint timed out" "mint timed out" "$mrc" "$excerpt"
+  fi
+  if [ "$mrc" -ne 0 ] || [ "${#jwt}" -gt 4096 ] || ! [[ "$jwt" =~ $JWS_RE ]]; then
+    call_refuse "mint failed" "mint failed" "$mrc" "$excerpt"
+  fi
+  # 7. the call: the token reaches curl on stdin only, through a process-substitution pipe (never a file, on any bash version)
+  args=(docker run --rm -i --pull never --network "$NETWORK" --label platform.test-call=1 --read-only --cap-drop ALL
+    --security-opt no-new-privileges:true --user 65532:65532 --memory 32m --memory-swap 32m --pids-limit 16)
+  [ -z "$fixture" ] || args+=(-v "$fxfile:/body.json:ro")
+  args+=("$CURL_IMAGE" -sS --proto "=http" --max-time 20 --max-filesize 65536 -o - -w '\nHTTP %{http_code}\n' -X "$method" -H @-)
+  [ "$method" = "GET" ] || args+=(-H 'Content-Type: application/json')
+  [ -z "$fixture" ] || args+=(--data-binary @/body.json)
+  args+=(-- "http://$inst:$port$path")
+  cap="$TMPD/capture"
+  start="$EPOCHREALTIME"
+  { rc=0; timeout "$CALLER_TIMEOUT" "${args[@]}" 2>"$ERRF" < <(printf '%s\n' "Cf-Access-Jwt-Assertion: $jwt") || rc=$?; echo "$rc" >"$TMPD/rc"; } \
+    | head -c "$CALL_CAP" >"$cap" || true
+  crc="$(call_rc)"
+  jwt=""
+  ms=$(((10#${EPOCHREALTIME//[.,]/} - 10#${start//[.,]/}) / 1000))
+  CALL_METHOD="$method"
+  CALL_FIXTURE="${fixture:-none}"
+  CALL_MS="$ms"
+  size="$(stat -c %s -- "$cap" 2>/dev/null || echo 0)"
+  excerpt=""
+  [ "$crc" -eq 0 ] || excerpt="$(call_excerpt || true)"
+  if [ "$crc" -eq 124 ] || [ "$size" -ge "$CALL_CAP" ]; then call_cleanup_leftovers; fi
+  # 8. output
+  if [ "$size" -ge "$CALL_CAP" ]; then
+    call_finish_fail "response too large" "$crc" "$excerpt"
+  fi
+  if [ "$crc" -ne 0 ]; then
+    case "$crc" in
+      28) call_finish_fail "timeout" "$crc" "$excerpt" ;;
+      7) call_finish_fail "app not reachable" "$crc" "$excerpt" ;;
+      6) call_finish_fail "no such app container" "$crc" "$excerpt" ;;
+      63) call_finish_fail "response too large" "$crc" "$excerpt" ;;
+      *) call_finish_fail "rc=$crc" "$crc" "$excerpt" ;;
+    esac
+  fi
+  last=""
+  [ "$size" -eq 0 ] || last="$(tail -n 1 -- "$cap")"
+  if ! [[ "$last" =~ ^HTTP\ [0-9]{3}$ ]] || [ "$last" = "HTTP 000" ]; then
+    call_finish_fail "no status line" "0" ""
+  fi
+  code="${last#HTTP }"
+  body_len=$((size - ${#last} - 2))
+  [ "$body_len" -ge 0 ] || body_len=0
+  log "call app=$app method=$method user=$user fixture=${fixture:-none} status=$code bytes=$body_len rc=0 dur_ms=$ms$CLEANUP_NOTE"
+  printf 'HTTP %s\n' "$code"
+  head -c "$body_len" -- "$cap"
+}
+
+# call_finish_fail <phrase> <rc> <err excerpt>: logs the verb's one line (status=000 bytes=0), prints the fixed phrase, exit 1.
+call_finish_fail() {
+  local line
+  line="call app=$call_app method=$CALL_METHOD user=$call_user fixture=$CALL_FIXTURE status=000 bytes=0 rc=$2 dur_ms=$CALL_MS"
+  [ -z "$3" ] || line="$line err=$3"
+  log "$line$CLEANUP_NOTE"
+  printf 'call failed: %s\n' "$1" >&2
+  exit 1
+}
+
 usage() {
-  err "usage: test-instance.sh up <app> --image <id> --sink-image <id> --ref <ref> | down [--app <app>] | status | job-run <app> <job> [--at <instant>] | reap"
+  err "usage: test-instance.sh up <app> --image <id> --sink-image <id> --access-image <id> --ref <ref> | down [--app <app>] | status | job-run <app> <job> [--at <instant>] | put-call <app> <name> | call <app> <METHOD> <path> <user> [<fixture>] | reap"
   exit 2
 }
 
@@ -1171,6 +1639,8 @@ main() {
     up) cmd_up "$@" ;;
     down) cmd_down "$@" ;;
     job-run) cmd_job_run "$@" ;;
+    put-call) cmd_put_call "$@" ;;
+    call) cmd_call "$@" ;;
     reap)
       [ "$#" -eq 0 ] || usage
       cmd_reap
@@ -1306,6 +1776,33 @@ chk_paths() {
   for p in "$SCRIPT_DEST" "$UNIT_DIR/$SERVICE_UNIT" "$UNIT_DIR/$TIMER_UNIT"; do
     chk_file_kind "$p"
   done
+  chk_roster
+}
+
+# chk_roster: an existing roster must be a root-owned regular non-symlink file without group or world write; its content is
+# never judged here (a bad roster makes every call refuse), and an absent one is fine (install creates it).
+chk_roster() {
+  local meta own mode
+  chk_path_kind "config directory" "$CONF_DIR"
+  if priv test -L "$ROSTER"; then
+    echo "the test-user roster is a symlink: $ROSTER (refusing to follow it)"
+    return 0
+  fi
+  priv test -e "$ROSTER" || return 0
+  if ! priv test -f "$ROSTER"; then
+    echo "the test-user roster is not a regular file: $ROSTER"
+    return 0
+  fi
+  meta="$(file_meta "$ROSTER")" || meta="unreadable"
+  own="${meta%%:*}"
+  mode="${meta##* }"
+  if [ "$own" != "${OWNER%%:*}" ]; then
+    echo "the test-user roster is not owned by ${OWNER%%:*}: $ROSTER"
+  elif ! [[ "$mode" =~ ^[0-7]{3,4}$ ]]; then
+    echo "the test-user roster has an unreadable mode: $ROSTER"
+  elif [ $((${mode: -2:1} & 2)) -ne 0 ] || [ $((${mode: -1} & 2)) -ne 0 ]; then
+    echo "the test-user roster is group or world writable: $ROSTER"
+  fi
 }
 
 chk_tools() {
@@ -1313,6 +1810,34 @@ chk_tools() {
   for t in docker flock timeout logger systemctl; do
     command -v "$t" >/dev/null 2>&1 || echo "required tool missing: $t"
   done
+}
+
+# ensure_roster: creates the roster with alice, bob and carol when absent; an existing one (already checked safe) is never
+# rewritten.
+ensure_roster() {
+  if priv test -e "$ROSTER"; then
+    info "already: $ROSTER"
+    return 0
+  fi
+  printf 'alice\nbob\ncarol\n' >"$TMP/test-users"
+  priv test -d "$CONF_DIR" || priv install -d -m 0755 -o "${OWNER%%:*}" -g "${OWNER##*:}" "$CONF_DIR"
+  priv install -m 0644 -o "${OWNER%%:*}" -g "${OWNER##*:}" -- "$TMP/test-users" "$ROSTER.new"
+  priv mv -f -T -- "$ROSTER.new" "$ROSTER"
+  info "changed: $ROSTER"
+  CHANGED=1
+}
+
+# ensure_curl_image: the pinned caller image is present, else pulled by digest under a timeout.
+ensure_curl_image() {
+  local rc=0
+  if priv docker image inspect --format '{{.Id}}' "$CURL_IMAGE" >/dev/null 2>&1; then
+    info "already: $CURL_IMAGE"
+    return 0
+  fi
+  priv timeout "$PULL_TIMEOUT" docker pull "$CURL_IMAGE" >/dev/null || rc=$?
+  [ "$rc" -eq 0 ] || die "cannot pull the caller image $CURL_IMAGE (rc $rc)"
+  info "changed: $CURL_IMAGE"
+  CHANGED=1
 }
 
 # ---- install ----
@@ -1339,6 +1864,8 @@ do_install() {
   [ "$PLACED" -eq 0 ] || UNITS_CHANGED=1
   place_file "$TMP/$TIMER_UNIT" "$UNIT_DIR/$TIMER_UNIT" 644
   [ "$PLACED" -eq 0 ] || UNITS_CHANGED=1
+  ensure_roster
+  ensure_curl_image
 
   if [ "$UNITS_CHANGED" -eq 1 ]; then
     sc daemon-reload
@@ -1405,6 +1932,8 @@ do_report() {
   fi
   if [ "$(sc is-enabled "$TIMER_UNIT" 2>/dev/null || true)" = "enabled" ]; then pass "$TIMER_UNIT is enabled"; else fail "$TIMER_UNIT is not enabled"; fi
   if [ "$(sc is-active "$TIMER_UNIT" 2>/dev/null || true)" = "active" ]; then pass "$TIMER_UNIT is active"; else fail "$TIMER_UNIT is not active"; fi
+  if priv test -f "$ROSTER" && ! priv test -L "$ROSTER"; then pass "the test-user roster exists"; else fail "the test-user roster is missing: $ROSTER (run install)"; fi
+  if priv docker image inspect --format '{{.Id}}' "$CURL_IMAGE" >/dev/null 2>&1; then pass "the caller image is present"; else fail "the caller image is missing: $CURL_IMAGE (run install)"; fi
   chk_sudoers
   if priv test -f "$STATE_DIR/state"; then warn "a test instance is recorded: run \`make host-test HOST=<alias> ARGS=status\`"; fi
   if [ "$mode" = "verify" ] && [ "$FAILURES" -gt 0 ]; then

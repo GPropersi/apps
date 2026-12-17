@@ -69,7 +69,7 @@ export LC_ALL=C
 # groupadd, getent and friends live in /usr/sbin, which a non-root ssh user's PATH lacks
 export PATH="$PATH:/usr/sbin:/sbin"
 
-readonly INSTALLER_STAMP=f5b4b6a45699b69b
+readonly INSTALLER_STAMP=70abaab5c5e4e8f2
 # Fixed, chosen without knowledge of the host's group database. ADMIN_GID must equal the numeric group_add of both
 # services in compose.yaml (the stack test compares them); SECRETS_GID is the app-secrets group named in data/README.md.
 readonly ADMIN_GID=64322
@@ -416,6 +416,7 @@ ingress-livetest-sibling
 ingress-livetest-curl
 ingress-livetest-hostile
 platform-test-sink
+platform-test-access
 PLATFORM_PAYLOAD_EOF
 }
 # END-PAYLOAD platform/registry/reserved-names.txt
