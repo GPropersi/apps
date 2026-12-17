@@ -20,6 +20,8 @@ OTHER="$(t_ip4 10 77 0 0)/16"
 GW="$(t_ip4 198 51 100 1)"
 GW_OUTSIDE="$(t_ip4 192 0 2 1)"
 LAN="$(t_ip4 192 0 2 50)"
+# the Cloudflare API probe tokens appended to every literal PROBE_OUT row, so each row keeps testing its own cause
+CF_OK_TOKENS=$'\nCFLOOKUP=ok\nCFAPI=open'
 DENY_FILE="$T_TMP/deny"
 ALLOW_FILE="$T_TMP/allow"
 CHAIN_FILE="$T_TMP/chain.txt"
@@ -129,7 +131,9 @@ mkdir -p "$T_TMP/snip-src"
 cat > "$T_TMP/snip-src/timeout" <<'EOF'
 #!/bin/bash
 echo "timeout $*" >> "$CALL_LOG"
-if [ "$5" = "$GW_ENV" ]; then rc="$NC_RC"; err="$NC_ERR"; else rc="$OTHER_RC"; err="$OTHER_ERR"; fi
+if [ "$5" = "$GW_ENV" ]; then rc="$NC_RC"; err="$NC_ERR"
+elif [ "$5" = "api.cloudflare.com" ]; then rc="$CF_RC"; err="$CF_ERR"
+else rc="$OTHER_RC"; err="$OTHER_ERR"; fi
 [ -z "$err" ] || echo "$err" >&2
 exit "$rc"
 EOF
@@ -140,6 +144,7 @@ EOF
 cat > "$T_TMP/snip-src/nslookup" <<'EOF'
 #!/bin/bash
 echo "nslookup $*" >> "$CALL_LOG"
+if [ "$1" = "api.cloudflare.com" ]; then exit "$CF_NSLOOKUP_RC"; fi
 exit "$NSLOOKUP_RC"
 EOF
 chmod +x "$T_TMP"/snip-src/*
@@ -203,8 +208,9 @@ reset() {
   export IPT_RC="" IPT_EMPTY="" IPT_WARN="" IPV6=false IPV6_NET=false LS_RC=0 NETS="aaa bbb"
   export INSPECT_RC=0 NETCREATE_RC=0 RUN_FAIL_NAME="" CONN_A=open SLEEP_SIG=""
   export REAL_SNIPPET="" ABSENT="" NC_RC=1 NC_ERR="" OTHER_RC=0 OTHER_ERR="" NSLOOKUP_RC=0
+  export CF_RC=0 CF_ERR="" CF_NSLOOKUP_RC=0
   export GW_ENV="$GW" LAN_ENV="$LAN" PORT_OUT="$LAN:49153"
-  export PROBE_OUT=$'TOOLS=ok\nLOOKUP=ok\nGATEWAY=blocked\nPUBLIC=open'
+  export PROBE_OUT=$'TOOLS=ok\nLOOKUP=ok\nGATEWAY=blocked\nPUBLIC=open'"$CF_OK_TOKENS"
 }
 
 run_v() { run_cmd bash "$script" "$@"; }
@@ -483,28 +489,53 @@ reset; run_v --probe
 expect_rc "probe passes" 0
 expect_out_has "probe reports the gateway blocked" "gateway port 443 blocked"
 expect_calls_has "probe creates the throwaway network" "docker network create platform-verify-egress-net"
+expect_out_has "probe reports the Cloudflare API host reachable" "Cloudflare API host reachable on 443"
 expect_calls_has "probe targets the discovered gateway on a non-53 port" "probe $GW 443 example.com"
+expect_calls_has "probe passes the Cloudflare API host" "probe $GW 443 example.com api.cloudflare.com"
 expect_calls_lacks "probe never uses port 53 for the gateway" "probe $GW 53"
 expect_calls_has "probe runs the bridge/bridge check" "--name platform-verify-egress-a --network platform-verify-egress-net"
 expect_calls_lacks "probe has no docker0 container" "platform-verify-egress-d0"
 expect_clean "probe pass"
+
+reset; export VERIFY_EGRESS_CF_API_HOST=cf.example.test; run_v --probe
+unset VERIFY_EGRESS_CF_API_HOST
+expect_calls_has "VERIFY_EGRESS_CF_API_HOST override reaches the probe argv" "probe $GW 443 example.com cf.example.test"
+expect_calls_lacks "VERIFY_EGRESS_CF_API_HOST override replaces the default host" "example.com api.cloudflare.com"
 
 probe_case() { # label want_rc probe_out
   reset; export PROBE_OUT="$3"; run_v --probe
   expect_rc "probe: $1" "$2"
   expect_clean "probe: $1"
 }
-probe_case "gateway refused" 1 $'TOOLS=ok\nLOOKUP=ok\nGATEWAY=refused\nPUBLIC=open'
-probe_case "gateway reachable" 1 $'TOOLS=ok\nLOOKUP=ok\nGATEWAY=open\nPUBLIC=open'
-probe_case "public connect blocked (an always-blocked probe must fail)" 1 $'TOOLS=ok\nLOOKUP=ok\nGATEWAY=blocked\nPUBLIC=blocked'
-probe_case "everything blocked" 1 $'TOOLS=ok\nLOOKUP=fail\nGATEWAY=blocked\nPUBLIC=blocked'
-probe_case "public connect refused" 1 $'TOOLS=ok\nLOOKUP=ok\nGATEWAY=blocked\nPUBLIC=refused'
-probe_case "lookup fails" 1 $'TOOLS=ok\nLOOKUP=fail\nGATEWAY=blocked\nPUBLIC=open'
-probe_case "gateway connect container error" 2 $'TOOLS=ok\nLOOKUP=ok\nGATEWAY=error\nPUBLIC=open'
-probe_case "public connect container error" 2 $'TOOLS=ok\nLOOKUP=ok\nGATEWAY=blocked\nPUBLIC=error'
+probe_case "gateway refused" 1 $'TOOLS=ok\nLOOKUP=ok\nGATEWAY=refused\nPUBLIC=open'"$CF_OK_TOKENS"
+probe_case "gateway reachable" 1 $'TOOLS=ok\nLOOKUP=ok\nGATEWAY=open\nPUBLIC=open'"$CF_OK_TOKENS"
+probe_case "public connect blocked (an always-blocked probe must fail)" 1 $'TOOLS=ok\nLOOKUP=ok\nGATEWAY=blocked\nPUBLIC=blocked'"$CF_OK_TOKENS"
+probe_case "everything blocked" 1 $'TOOLS=ok\nLOOKUP=fail\nGATEWAY=blocked\nPUBLIC=blocked'"$CF_OK_TOKENS"
+probe_case "public connect refused" 1 $'TOOLS=ok\nLOOKUP=ok\nGATEWAY=blocked\nPUBLIC=refused'"$CF_OK_TOKENS"
+probe_case "lookup fails" 1 $'TOOLS=ok\nLOOKUP=fail\nGATEWAY=blocked\nPUBLIC=open'"$CF_OK_TOKENS"
+probe_case "gateway connect container error" 2 $'TOOLS=ok\nLOOKUP=ok\nGATEWAY=error\nPUBLIC=open'"$CF_OK_TOKENS"
+probe_case "public connect container error" 2 $'TOOLS=ok\nLOOKUP=ok\nGATEWAY=blocked\nPUBLIC=error'"$CF_OK_TOKENS"
 probe_case "tool missing in the image" 2 'TOOLS=missing-nc'
 probe_case "no output from the container" 2 ''
-probe_case "gateway token missing" 2 $'TOOLS=ok\nLOOKUP=ok\nPUBLIC=open'
+probe_case "gateway token missing" 2 $'TOOLS=ok\nLOOKUP=ok\nPUBLIC=open'"$CF_OK_TOKENS"
+CF_BASE=$'TOOLS=ok\nLOOKUP=ok\nGATEWAY=blocked\nPUBLIC=open'
+probe_case "CFLOOKUP=fail" 1 "$CF_BASE"$'\nCFLOOKUP=fail\nCFAPI=open'
+expect_out_has "CF lookup failure wording" "container DNS lookup of the Cloudflare API host failed"
+probe_case "CFLOOKUP=fail with CFAPI=error" 1 "$CF_BASE"$'\nCFLOOKUP=fail\nCFAPI=error'
+expect_out_lacks "CFAPI ignored when CFLOOKUP=fail" "container/network error"
+probe_case "CFLOOKUP=fail with CFAPI missing" 1 "$CF_BASE"$'\nCFLOOKUP=fail'
+probe_case "CFAPI=blocked" 1 "$CF_BASE"$'\nCFLOOKUP=ok\nCFAPI=blocked'
+expect_out_has "CFAPI blocked wording" "Cloudflare API host on 443"
+probe_case "CFAPI=refused" 1 "$CF_BASE"$'\nCFLOOKUP=ok\nCFAPI=refused'
+probe_case "CFAPI=error" 2 "$CF_BASE"$'\nCFLOOKUP=ok\nCFAPI=error'
+expect_out_has "CFAPI error wording" "container/network error"
+probe_case "CFAPI token missing" 2 "$CF_BASE"$'\nCFLOOKUP=ok'
+expect_calls_lacks "CFAPI token missing skips the c2c probe" "--name platform-verify-egress-a"
+probe_case "CFLOOKUP token missing" 2 "$CF_BASE"$'\nCFAPI=open'
+expect_calls_lacks "CFLOOKUP token missing skips the c2c probe" "--name platform-verify-egress-a"
+probe_case "recorded gateway finding with CFAPI=error is not masked" 1 $'TOOLS=ok\nLOOKUP=ok\nGATEWAY=open\nPUBLIC=open\nCFLOOKUP=ok\nCFAPI=error'
+probe_case "recorded gateway finding with CFAPI missing is not masked" 1 $'TOOLS=ok\nLOOKUP=ok\nGATEWAY=open\nPUBLIC=open\nCFLOOKUP=ok'
+probe_case "recorded gateway finding with CFLOOKUP missing is not masked" 1 $'TOOLS=ok\nLOOKUP=ok\nGATEWAY=open\nPUBLIC=open\nCFAPI=open'
 
 reset; export RUN_FAIL_NAME=platform-verify-egress-probe; run_v --probe
 expect_rc "probe: container fails to start" 2
@@ -539,7 +570,7 @@ run_v --probe
 expect_rc "probe: gateway in deny and allow files" 0
 expect_calls_has "gateway in both files: probe port is not 53" "probe $GW 443"
 reset; printf '%s/32\n' "$GW" > "$ALLOW_FILE"; base_chain "$DENY" "$GW/32"; write_chain
-export PROBE_OUT=$'TOOLS=ok\nLOOKUP=ok\nGATEWAY=open\nPUBLIC=open'; run_v --probe
+export PROBE_OUT=$'TOOLS=ok\nLOOKUP=ok\nGATEWAY=open\nPUBLIC=open'"$CF_OK_TOKENS"; run_v --probe
 expect_rc "probe: gateway in both files but reachable still fails" 1
 
 # container-to-container
@@ -556,7 +587,7 @@ c2c_case "server container fails to start" 2 RUN_FAIL_NAME=platform-verify-egres
 c2c_case "bridge client container fails to start" 2 RUN_FAIL_NAME=platform-verify-egress-a
 
 # a wrong-rules finding already recorded is never masked by a later container error (exit 1, not 2)
-reset; export PROBE_OUT=$'TOOLS=ok\nLOOKUP=ok\nGATEWAY=open\nPUBLIC=open' CONN_A=error; run_v --probe
+reset; export PROBE_OUT=$'TOOLS=ok\nLOOKUP=ok\nGATEWAY=open\nPUBLIC=open'"$CF_OK_TOKENS" CONN_A=error; run_v --probe
 expect_rc "recorded failure plus a later container error exits 1" 1
 expect_out_has "masked-finding summary printed" "1 check(s) failed"
 expect_clean "recorded failure plus a later container error"
@@ -600,6 +631,16 @@ expect_out_has "public timed out is not success" "did not succeed"
 real_case "public silent rc 1" 1 OTHER_RC=1 OTHER_ERR=
 expect_out_has "public silent rc 1 is not success" "did not succeed"
 real_case "lookup fails" 1 NSLOOKUP_RC=1
+real_case "Cloudflare API connect timed out" 1 CF_RC=1 "CF_ERR=nc: timed out"
+real_case "Cloudflare API connect refused" 1 CF_RC=1 "CF_ERR=nc: Connection refused"
+real_case "Cloudflare API unexpected error" 2 CF_RC=1 "CF_ERR=nc: bad address"
+expect_out_has "CF unexpected error is a container error" "container/network error"
+real_case "Cloudflare API lookup fails" 1 CF_NSLOOKUP_RC=1
+real_case "Cloudflare API lookup fails and nc errors (CFAPI ignored)" 1 CF_NSLOOKUP_RC=1 CF_RC=1 "CF_ERR=nc: bad address"
+expect_out_has "CF lookup FAIL line present" "container DNS lookup of the Cloudflare API host failed"
+expect_out_lacks "CFAPI ignored when the CF lookup fails" "container/network error"
+expect_calls_has "snippet ran the CF lookup" "nslookup api.cloudflare.com"
+expect_calls_has "snippet connected to the CF host" "api.cloudflare.com 443"
 real_case "container-to-container refused is retried then fails" 1 OTHER_RC=1 "OTHER_ERR=nc: Connection refused"
 real_case "missing nc" 2 ABSENT=nc
 expect_out_has "missing nc named" "missing-nc"

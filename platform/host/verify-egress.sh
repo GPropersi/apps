@@ -17,6 +17,8 @@
 #                    blocked on a non-53 port (bounded timeout), a public lookup and connect must work, and two
 #                    containers on the same bridge must reach each other (the docker0 pair RETURNs are checked
 #                    statically only: default isolation separates docker0 from user bridges, so there is no probe).
+#                    It also checks that api.cloudflare.com resolves and accepts a TCP connect on 443 from a container
+#                    (the egress path only, not TLS or SNI), so the access portal's Cloudflare API calls can work.
 #   --probe-inbound  publish a disposable container port on the LAN address and watch the final DROP counter while
 #                    a LAN client (another machine) tries to connect; run once by you after install.
 #
@@ -33,7 +35,7 @@
 #
 # Test overrides (env, test-only): VERIFY_EGRESS_DENY_FILE, VERIFY_EGRESS_ALLOW_FILE, VERIFY_EGRESS_DOCKER (default
 # "sudo -n docker"), VERIFY_EGRESS_IPTABLES, VERIFY_EGRESS_IMAGE, VERIFY_EGRESS_PUBLIC_HOST, VERIFY_EGRESS_PROBE_PORT,
-# VERIFY_EGRESS_INBOUND_WAIT.
+# VERIFY_EGRESS_INBOUND_WAIT, VERIFY_EGRESS_CF_API_HOST (default api.cloudflare.com).
 set -euo pipefail
 
 export LC_ALL=C
@@ -45,6 +47,7 @@ ALLOW_FILE="${VERIFY_EGRESS_ALLOW_FILE:-/etc/platform/egress-allow.cidrs}"
 IMAGE="${VERIFY_EGRESS_IMAGE:-docker.io/library/busybox:1.37.0}"
 PUBLIC_HOST="${VERIFY_EGRESS_PUBLIC_HOST:-example.com}"
 PROBE_PORT="${VERIFY_EGRESS_PROBE_PORT:-443}"
+CF_API_HOST="${VERIFY_EGRESS_CF_API_HOST:-api.cloudflare.com}"
 INBOUND_WAIT="${VERIFY_EGRESS_INBOUND_WAIT:-30}"
 read -r -a DOCKER <<<"${VERIFY_EGRESS_DOCKER:-sudo -n docker}"
 
@@ -343,6 +346,8 @@ echo TOOLS=ok
 if nslookup "$3" >/dev/null 2>&1; then echo LOOKUP=ok; else echo LOOKUP=fail; fi
 echo "GATEWAY=$(conn "$1" "$2")"
 echo "PUBLIC=$(conn "$3" 443)"
+if nslookup "$4" >/dev/null 2>&1; then echo CFLOOKUP=ok; else echo CFLOOKUP=fail; fi
+echo "CFAPI=$(conn "$4" 443)"
 '
 # shellcheck disable=SC2016
 readonly CONNECT_SNIPPET="${CONN_FN}"'
@@ -374,7 +379,7 @@ default_gateway() {
 }
 
 run_probe() {
-  local gw cidr covered=0 out line tools="" lookup="" gwres="" pubres=""
+  local gw cidr covered=0 out line tools="" lookup="" gwres="" pubres="" cflookup="" cfres=""
   local ip_re='^([0-9]{1,3}\.){3}[0-9]{1,3}$'
   gw="$(default_gateway)"
   [ -n "$gw" ] || die2 "no LAN default gateway found in the host routing table: cannot probe"
@@ -389,7 +394,7 @@ run_probe() {
   remove_probe_resources
   "${DOCKER[@]}" network create "$NET" >/dev/null || die2 "cannot create the throwaway bridge network $NET"
 
-  out="$(docker_run --rm --name "$C_PROBE" --network "$NET" "$IMAGE" sh -c "$PROBE_SNIPPET" probe "$gw" "$PROBE_PORT" "$PUBLIC_HOST")" \
+  out="$(docker_run --rm --name "$C_PROBE" --network "$NET" "$IMAGE" sh -c "$PROBE_SNIPPET" probe "$gw" "$PROBE_PORT" "$PUBLIC_HOST" "$CF_API_HOST")" \
     || die2 "the probe container failed to run (image, tool or start error)"
   while IFS= read -r line; do
     case "$line" in
@@ -397,6 +402,8 @@ run_probe() {
       LOOKUP=*) lookup="${line#LOOKUP=}" ;;
       GATEWAY=*) gwres="${line#GATEWAY=}" ;;
       PUBLIC=*) pubres="${line#PUBLIC=}" ;;
+      CFLOOKUP=*) cflookup="${line#CFLOOKUP=}" ;;
+      CFAPI=*) cfres="${line#CFAPI=}" ;;
     esac
   done <<<"$out"
   [ "$tools" = "ok" ] || die2 "the probe image lacks a needed tool (${tools:-no output})"
@@ -410,6 +417,19 @@ run_probe() {
   esac
   if [ "$lookup" = "ok" ]; then pass "container DNS lookup of the public host works"; else fail "container DNS lookup of the public host failed"; fi
   if [ "$pubres" = "open" ]; then pass "public connect works"; else fail "public connect from a container did not succeed ($pubres)"; fi
+
+  # Cloudflare API host: validated only now, so a recorded finding above is never masked by a die2 (rc 2).
+  case "$cflookup" in ok | fail) ;; *) die2 "the Cloudflare API lookup result is missing or unrecognised (${cflookup:-no output})" ;; esac
+  if [ "$cflookup" = "fail" ]; then
+    # an unresolvable name makes conn print error, so CFAPI is ignored entirely here
+    fail "container DNS lookup of the Cloudflare API host failed ($CF_API_HOST)"
+  else
+    case "$cfres" in open | blocked | refused) ;; *) die2 "the Cloudflare API host connect failed with a container/network error (${cfres:-no output})" ;; esac
+    case "$cfres" in
+      open) pass "Cloudflare API host reachable on 443 ($CF_API_HOST)" ;;
+      *) fail "Cloudflare API host on 443 is not reachable from a container ($cfres): the egress rules are wrong and the access portal's Cloudflare calls would fail" ;;
+    esac
+  fi
 
   probe_container_to_container
 }
