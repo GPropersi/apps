@@ -36,20 +36,29 @@ while [ "$#" -gt 0 ] && [ "$1" != "--" ]; do shift; done
 shift
 shift
 cmd="$*"
-f="$HOSTDIR/access.env"
+# One file and meta per basename: access.env uses $HOSTDIR/access.env, meta, symlink; admin-access.env the same with
+# the .admin suffix on meta and symlink. The write call carries the name as its last argument.
+case "$cmd" in
+  *mktemp*) name="${cmd##* }" ;;
+  *admin-access.env*) name=admin-access.env ;;
+  *) name=access.env ;;
+esac
+f="$HOSTDIR/$name"
+if [ "$name" = admin-access.env ]; then sfx=.admin; else sfx=; fi
 case "$cmd" in
   *mktemp*)
     rc="${SSH_WRITE_RC:-0}"
     if [ "$rc" -ne 0 ]; then echo "remote write failed" >&2; exit "$rc"; fi
     if [ -n "${SSH_BAD_DIR:-}" ]; then echo "/etc/platform is group or world writable" >&2; exit 1; fi
+    case "$name" in access.env | admin-access.env) ;; *) echo "refused file name" >&2; exit 1 ;; esac
     cat > "$f"
     if [ -n "${SSH_WRITE_BAD_CONTENT:-}" ]; then printf 'garbage\n' > "$f"; fi
-    rm -f "$HOSTDIR/symlink"
+    rm -f "$HOSTDIR/symlink$sfx"
     touch "$HOSTDIR/written"
-    printf '%s' "${SSH_WRITE_META:-0:0:644}" > "$HOSTDIR/meta"
+    printf '%s' "${SSH_WRITE_META:-0:0:644}" > "$HOSTDIR/meta$sfx"
     ;;
-  *"test -L"*) if [ -e "$HOSTDIR/symlink" ]; then echo other; elif [ -e "$f" ]; then echo present; else echo absent; fi ;;
-  *"stat -c"*) [ -e "$f" ] || exit 1; cat "$HOSTDIR/meta" ;;
+  *"test -L"*) if [ -e "$HOSTDIR/symlink$sfx" ]; then echo other; elif [ -e "$f" ]; then echo present; else echo absent; fi ;;
+  *"stat -c"*) [ -e "$f" ] || exit 1; cat "$HOSTDIR/meta$sfx" ;;
   *"cat --"*)
     [ -e "$f" ] || exit 1
     if [ -n "${SSH_CAT_FAIL_AFTER_WRITE:-}" ] && [ -e "$HOSTDIR/written" ]; then echo "cat failed" >&2; exit 1; fi
@@ -71,11 +80,18 @@ if [ "$1" = repo ]; then
   printf '%s\n' "${GH_REPO:-example/apps}"
   exit 0
 fi
+if [ "$2" = list ]; then
+  if [ "${GH_LIST_RC:-0}" -ne 0 ]; then echo "HTTP 500: list failed ZQXD6" >&2; exit "$GH_LIST_RC"; fi
+  printf 'ACCESS_TEAM_DOMAIN\nACCESS_AUD\n'
+  if [ -n "${GH_ADMIN_AUD+x}" ]; then printf 'ACCESS_ADMIN_AUD\n'; fi
+  exit 0
+fi
 if [ "${GH_RC:-0}" -ne 0 ]; then echo "HTTP 404: Not Found ZQXD3" >&2; exit "$GH_RC"; fi
 if [ -n "${GH_FAIL_KEY:-}" ] && [ "$3" = "$GH_FAIL_KEY" ]; then echo "HTTP 404: Not Found ZQXD5" >&2; exit 1; fi
 case "$3" in
   ACCESS_TEAM_DOMAIN) printf '%s\n' "${GH_TEAM-}" ;;
   ACCESS_AUD) printf '%s\n' "${GH_AUD-}" ;;
+  ACCESS_ADMIN_AUD) printf '%s\n' "${GH_ADMIN_AUD-}" ;;
   *) exit 1 ;;
 esac
 STUB
@@ -90,13 +106,17 @@ seed_host() { # content [meta]
   printf '%s' "$1" > "$HOSTDIR/access.env"
   printf '%s' "${2:-0:0:644}" > "$HOSTDIR/meta"
 }
+seed_admin() { # content [meta]
+  printf '%s' "$1" > "$HOSTDIR/admin-access.env"
+  printf '%s' "${2:-0:0:644}" > "$HOSTDIR/meta.admin"
+}
 # run_w <env assignments...> -- <script args...>: the script with no ambient ACCESS_* or stub knobs.
 run_w() {
   local envs=()
   while [ "$#" -gt 0 ] && [ "$1" != "--" ]; do envs+=("$1"); shift; done
   shift
   t_reset_calls
-  run_cmd env -u ACCESS_TEAM_DOMAIN -u ACCESS_AUD -u SSH_FAIL -u SSH_WRITE_RC -u SSH_WRITE_META \
+  run_cmd env -u ACCESS_TEAM_DOMAIN -u ACCESS_AUD -u ACCESS_ADMIN_AUD -u GH_ADMIN_AUD -u GH_LIST_RC -u SSH_FAIL -u SSH_WRITE_RC -u SSH_WRITE_META \
     -u SSH_BAD_DIR -u SSH_WRITE_BAD_CONTENT -u SSH_CAT_FAIL_AFTER_WRITE -u GH_RC -u GH_REPO_RC -u GH_REPO -u GH_FAIL_KEY -u GH_TEAM -u GH_AUD \
     "${envs[@]}" bash "$script" "$@"
 }
@@ -355,10 +375,11 @@ chmod +x "$shim/chown" "$shim/mv" "$shim/stat"
 export SHIM_LOG="$T_TMP/real/shim.log"
 real_cmd="${REMOTE_WRITE//\/etc\/platform/$rdir}"
 # real_write <env assignments...>: runs the substituted script with WANT on stdin; output in $out, status in $rc.
+# The file name is REAL_NAME (default access.env), passed as the script's $1 like the real call does.
 real_write() {
   rm -f "$SHIM_LOG.chown" "$SHIM_LOG.mv"
   rc=0
-  out="$(printf '%s' "$WANT" | env -u CHOWN_FAIL -u DIR_STAT "$@" PATH="$shim:$PATH" bash -c "$real_cmd" 2>&1)" || rc=$?
+  out="$(printf '%s' "$WANT" | env -u CHOWN_FAIL -u DIR_STAT "$@" PATH="$shim:$PATH" bash -c "$real_cmd" _ "${REAL_NAME:-access.env}" 2>&1)" || rc=$?
 }
 real_leftovers() { find "$rdir" -name '.access.env.*' | wc -l | tr -d ' '; }
 
@@ -402,6 +423,149 @@ real_write DIR_STAT=1000:755
 expect_out_has "real script: the not-root-owned reason is shown" "not owned by root"
 real_write DIR_STAT=0:2755
 expect_rc "real script: a setgid 2755 root directory is accepted" 0
+
+# the second allowed name, and any other name is refused before anything is created
+REAL_NAME=admin-access.env
+real_write DIR_STAT=0:755
+expect_rc "real script: admin-access.env is written" 0
+expect_eq "real script: admin-access.env holds the streamed content" "$(cat "$rdir/admin-access.env")" "${WANT%$'\n'}"
+expect_eq "real script: admin-access.env is mode 0644" "$(stat -c %a "$rdir/admin-access.env")" "644"
+expect_out_has_text "$(cat "$SHIM_LOG.mv")" "$rdir/admin-access.env" "real script: the mv lands on admin-access.env"
+expect_eq "real script: admin-access.env leaves no temp file" "$(find "$rdir" -name '.admin-access.env.*' | wc -l | tr -d ' ')" "0"
+for bogus in other.env ../access.env access.env.bak; do
+  REAL_NAME="$bogus"
+  real_write DIR_STAT=0:755
+  expect_rc "real script: the name $bogus is refused" 1
+  expect_out_has "real script: the refusal of $bogus says so" "refused file name"
+  expect_eq "real script: the refused name $bogus creates no temp file" "$(find "$rdir" -type f -name '.*' | wc -l | tr -d ' ')" "0"
+done
+unset REAL_NAME
+
+# ---- admin-access.env: second file from ACCESS_ADMIN_AUD ----
+ADMIN_AUD="$(printf '2%.0s' {1..64})"
+WANT_ADMIN="$(printf 'ACCESS_TEAM_DOMAIN=%s\nACCESS_AUD=%s\n' "$TEAM" "$ADMIN_AUD")"
+reset_host
+run_w ACCESS_TEAM_DOMAIN="$TEAM" ACCESS_AUD="$AUD" ACCESS_ADMIN_AUD="$ADMIN_AUD" -- --host alias
+expect_rc "admin env: both files are written" 0
+expect_out_has "admin env: says wrote the admin file" "wrote: /etc/platform/admin-access.env on alias"
+expect_eq "admin env: the admin file holds exactly the two lines" "$(cat "$HOSTDIR/admin-access.env")" "${WANT_ADMIN%$'\n'}"
+expect_eq "admin env: the wildcard file still holds the wildcard aud" "$(cat "$HOSTDIR/access.env")" "${WANT%$'\n'}"
+expect_eq "admin env: admin owner and mode are root:root 0644" "$(cat "$HOSTDIR/meta.admin")" "0:0:644"
+expect_out_lacks "admin env: the admin aud is never printed" "$ADMIN_AUD"
+expect_calls_lacks "admin env: the admin aud is never on an ssh command line" "$ADMIN_AUD"
+expect_calls_lacks "admin env: gh is not called" "gh variable"
+expect_calls_has "admin env: the write passes the file name" "_ admin-access.env"
+run_w ACCESS_TEAM_DOMAIN="$TEAM" ACCESS_AUD="$AUD" ACCESS_ADMIN_AUD="$ADMIN_AUD" -- --host alias
+expect_rc "admin env rerun: succeeds" 0
+expect_out_has "admin env rerun: wildcard is already" "already: /etc/platform/access.env on alias"
+expect_out_has "admin env rerun: admin is already" "already: /etc/platform/admin-access.env on alias"
+expect_calls_lacks "admin env rerun: no write call" "mktemp"
+
+# unset: skip notice, only the wildcard file
+reset_host
+run_w ACCESS_TEAM_DOMAIN="$TEAM" ACCESS_AUD="$AUD" -- --host alias
+expect_rc "admin unset (env): rc 0" 0
+expect_out_has "admin unset (env): skip notice" "skipped: /etc/platform/admin-access.env (no ACCESS_ADMIN_AUD source; the wildcard file is unaffected)"
+expect_eq "admin unset (env): no admin file written" "$([ -e "$HOSTDIR/admin-access.env" ] && echo yes || echo no)" "no"
+reset_host
+run_w GH_TEAM="$TEAM" GH_AUD="$AUD" -- --host alias
+expect_rc "admin unset (github): rc 0" 0
+expect_out_has "admin unset (github): skip notice" "skipped: /etc/platform/admin-access.env"
+expect_calls_has "admin unset (github): the variable names are listed once" "gh variable list --env production --json name"
+expect_calls_lacks "admin unset (github): ACCESS_ADMIN_AUD is not read" "gh variable get ACCESS_ADMIN_AUD"
+# --check with no source never looks at the admin file, whatever the host holds
+reset_host
+seed_host "${WANT%$'\n'}"
+seed_admin "stale"
+run_w ACCESS_TEAM_DOMAIN="$TEAM" ACCESS_AUD="$AUD" -- --host alias --check
+expect_rc "admin unset --check: rc 0 even with a stale host admin file" 0
+expect_out_has "admin unset --check: skip notice" "skipped: /etc/platform/admin-access.env"
+expect_calls_lacks "admin unset --check: no ssh call mentions the admin file" "admin-access.env"
+
+# GitHub source
+reset_host
+run_w GH_TEAM="$TEAM" GH_AUD="$AUD" GH_ADMIN_AUD="$ADMIN_AUD" -- --host alias
+expect_rc "admin github: both files written" 0
+expect_eq "admin github: the admin file holds the GitHub admin aud" "$(cat "$HOSTDIR/admin-access.env")" "${WANT_ADMIN%$'\n'}"
+expect_calls_has "admin github: reads ACCESS_ADMIN_AUD from the environment" "gh variable get ACCESS_ADMIN_AUD --env production"
+run_w GH_LIST_RC=1 GH_TEAM="$TEAM" GH_AUD="$AUD" GH_ADMIN_AUD="$ADMIN_AUD" -- --host alias
+expect_rc "admin github: a failing list falls back to a direct get and succeeds" 0
+expect_calls_has "admin github: the fallback reads ACCESS_ADMIN_AUD directly" "gh variable get ACCESS_ADMIN_AUD --env production"
+expect_eq "admin github: the fallback writes the admin file" "$(cat "$HOSTDIR/admin-access.env")" "${WANT_ADMIN%$'\n'}"
+reset_host
+run_w GH_LIST_RC=1 GH_FAIL_KEY=ACCESS_ADMIN_AUD GH_TEAM="$TEAM" GH_AUD="$AUD" -- --host alias
+expect_rc "admin github: a failing list and a failing get is exit 2" 2
+expect_out_has "admin github: a failing list shows gh's error" "ZQXD6"
+expect_calls_lacks "admin github: a failing list and get makes no ssh call" "ssh"
+run_w GH_TEAM="$TEAM" GH_AUD="$AUD" GH_ADMIN_AUD="" -- --host alias
+expect_rc "admin github: a listed but empty ACCESS_ADMIN_AUD is exit 2" 2
+expect_out_has "admin github: the empty value is named" "is empty"
+expect_calls_lacks "admin github: an empty value makes no ssh call" "ssh"
+run_w GH_TEAM="$TEAM" GH_AUD="$AUD" GH_ADMIN_AUD="not-hex-VALUE9" -- --host alias
+expect_rc "admin github: a malformed ACCESS_ADMIN_AUD is exit 2" 2
+expect_out_lacks "admin github: the malformed value is not echoed" "VALUE9"
+expect_calls_lacks "admin github: a malformed value makes no ssh call" "ssh"
+run_w GH_FAIL_KEY=ACCESS_ADMIN_AUD GH_TEAM="$TEAM" GH_AUD="$AUD" GH_ADMIN_AUD="$ADMIN_AUD" -- --host alias
+expect_rc "admin github: a failing get is exit 2" 2
+expect_calls_lacks "admin github: a failing get makes no ssh call" "ssh"
+
+# refusals before any ssh call
+for bad in "$AUD" "not-hex-VALUE9" "$(printf 'A%.0s' {1..64})"; do
+  run_w ACCESS_TEAM_DOMAIN="$TEAM" ACCESS_AUD="$AUD" ACCESS_ADMIN_AUD="$bad" -- --host alias
+  expect_rc "admin refused: rc 2" 2
+  expect_calls_lacks "admin refused: no ssh call" "ssh"
+  expect_out_lacks "admin refused: the aud is not echoed" "VALUE9"
+done
+run_w ACCESS_TEAM_DOMAIN="$TEAM" ACCESS_AUD="$AUD" ACCESS_ADMIN_AUD="$AUD" -- --host alias
+expect_out_has "admin equal to wildcard: says they must differ" "must differ"
+run_w ACCESS_ADMIN_AUD="$ADMIN_AUD" -- --host alias
+expect_rc "admin without the wildcard pair: rc 2" 2
+expect_out_has "admin without the wildcard pair: says to set them together" "set ACCESS_ADMIN_AUD together with ACCESS_TEAM_DOMAIN and ACCESS_AUD"
+expect_calls_lacks "admin without the wildcard pair: no gh call" "gh"
+expect_calls_lacks "admin without the wildcard pair: no ssh call" "ssh"
+run_w GH_TEAM="$TEAM" GH_AUD="$AUD" GH_ADMIN_AUD="$AUD" -- --host alias
+expect_rc "admin github equal to wildcard: rc 2" 2
+expect_calls_lacks "admin github equal to wildcard: no ssh call" "ssh"
+
+# independence of --check and --force per file
+reset_host
+seed_host "${WANT%$'\n'}"
+seed_admin "$(printf 'ACCESS_TEAM_DOMAIN=%s\nACCESS_AUD=%s' "$TEAM" "$OTHER_AUD")"
+run_w ACCESS_TEAM_DOMAIN="$TEAM" ACCESS_AUD="$AUD" ACCESS_ADMIN_AUD="$ADMIN_AUD" -- --host alias --check
+expect_rc "admin differs --check: rc 1" 1
+expect_out_has "admin differs --check: names the admin file" "/etc/platform/admin-access.env on alias differs"
+expect_out_lacks "admin differs --check: the wildcard file is not flagged" "/etc/platform/access.env on alias differs"
+expect_calls_lacks "admin differs --check: never writes" "mktemp"
+run_w ACCESS_TEAM_DOMAIN="$TEAM" ACCESS_AUD="$AUD" ACCESS_ADMIN_AUD="$ADMIN_AUD" -- --host alias
+expect_rc "admin differs without --force: rc 1" 1
+expect_calls_lacks "admin differs without --force: no write" "mktemp"
+run_w ACCESS_TEAM_DOMAIN="$TEAM" ACCESS_AUD="$AUD" ACCESS_ADMIN_AUD="$ADMIN_AUD" -- --host alias --force
+expect_rc "admin differs --force: rc 0" 0
+expect_eq "admin differs --force: admin rewritten" "$(cat "$HOSTDIR/admin-access.env")" "${WANT_ADMIN%$'\n'}"
+expect_eq "admin differs --force: exactly one write call" "$(grep -c mktemp "$CALL_LOG")" "1"
+expect_calls_has "admin differs --force: the one write is for the admin file" "_ admin-access.env"
+expect_calls_lacks "admin differs --force: no write call for access.env" "_ access.env"
+reset_host
+seed_host "${WANT%$'\n'}"
+run_w ACCESS_TEAM_DOMAIN="$TEAM" ACCESS_AUD="$AUD" ACCESS_ADMIN_AUD="$ADMIN_AUD" -- --host alias --check
+expect_rc "admin missing --check: rc 1" 1
+expect_out_has "admin missing --check: names the admin file" "/etc/platform/admin-access.env is missing"
+
+# an admin-access.env symlink is state other: --check fails, no --force refuses, --force replaces
+reset_host
+seed_host "${WANT%$'\n'}"
+seed_admin "${WANT_ADMIN%$'\n'}"
+touch "$HOSTDIR/symlink.admin"
+run_w ACCESS_TEAM_DOMAIN="$TEAM" ACCESS_AUD="$AUD" ACCESS_ADMIN_AUD="$ADMIN_AUD" -- --host alias --check
+expect_rc "admin symlink --check: rc 1 even with the right content" 1
+expect_calls_lacks "admin symlink --check: never writes" "mktemp"
+run_w ACCESS_TEAM_DOMAIN="$TEAM" ACCESS_AUD="$AUD" ACCESS_ADMIN_AUD="$ADMIN_AUD" -- --host alias
+expect_rc "admin symlink without --force: refused" 1
+expect_out_has "admin symlink without --force: says --force" "--force"
+expect_calls_lacks "admin symlink without --force: no write" "mktemp"
+run_w ACCESS_TEAM_DOMAIN="$TEAM" ACCESS_AUD="$AUD" ACCESS_ADMIN_AUD="$ADMIN_AUD" -- --host alias --force
+expect_rc "admin symlink --force: replaced" 0
+expect_calls_has "admin symlink --force: the admin file is written" "_ admin-access.env"
 
 # ---- logging: every external call has a timestamped start and end with its rc ----
 reset_host
