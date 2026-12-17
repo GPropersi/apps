@@ -246,7 +246,7 @@ describe("list", () => {
     const res = await hn.do("GET", LIST);
     const text = await res.text();
     expect(JSON.parse(text)).toEqual({ destinations: [{ id: mine, kind: "discord", label: "mine", hint: "ABC", stale: false }] });
-    expect(text.includes("discord.com") || text.includes("tokenABC")).toBe(false);
+    expect(/discord\.com|tokenABC/.test(text)).toBe(false);
     const theirs = (await (await hn.do("GET", LIST, { as: "  OTHER@example.test" })).json()) as { destinations: Array<{ label: string }> };
     expect(theirs.destinations[0]?.label).toBe("theirs");
   });
