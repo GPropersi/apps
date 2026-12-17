@@ -80,6 +80,13 @@ never prints a value. A repeat reports `already`; a file with different content 
 `ARGS="--check"` only compares. It is deliberately a command you run, not a CI step: CI reaches the host only as the
 restricted `deploy` login, and this file must stay unwritable by it because it decides how Access identities are checked.
 
+**Admin portal file.** The same command also writes `/etc/platform/admin-access.env` (same owner, mode and two keys) when
+`ACCESS_ADMIN_AUD` has a source: the environment (alongside `ACCESS_TEAM_DOMAIN` and `ACCESS_AUD`) or a `production`
+environment variable of that name (`gh variable set ACCESS_ADMIN_AUD --env production`). The same key `ACCESS_AUD`
+carries a different aud in each file: the wildcard app's in `access.env`, the admin app's in `admin-access.env`, and the
+command refuses an admin aud equal to the wildcard one. With no admin source it prints a `skipped:` notice and leaves
+the wildcard file's behaviour unchanged. Each file is compared, written and `--check`ed or `--force`d on its own.
+
 By hand (the fallback, same result): copy `access.env.example`, fill in the two values and
 
 ```
@@ -104,6 +111,14 @@ router with a high `priority` that would shadow the `/_jobs` deny or an Access-g
 root's `dynamic.yml`. The guard is `install-ingress.sh verify` (and `status`): it fails on any file other than
 `dynamic.yml` that is not named `app-<valid-name>.yml` or whose lines are not exactly what `platform deploy` renders
 (that app's own router and service, no `priority`, `middlewares` or other key). Run it after any deploy-identity change.
+The two platform route files are the only other names admitted: `status.yml` (status page) and `admin.yml` (admin
+portal, written by `install-admin.sh`). Each passes only as a root-owned `0644` regular file (no symlink) whose whole body
+equals its embedded template rendered for the host's domain; any other body, owner, or name, or a body swapped between the
+two files, fails `verify`. A dynamic directory without `admin.yml` verifies as before (rollback).
+
+The `install-ingress` `INSTALLER_STAMP` changes with the admin exception, so hosts rerun `make host-ingress` before
+`make host-admin`. Until `make host-ingress` runs, the deploy gate (`check-installer-stamps.sh`) blocks every app deploy,
+whether or not the admin portal is installed.
 
 The token group is created by you, once, at the fixed gid `64321` (it must equal `group_add` of every connector service,
 `cloudflared-blue` and `cloudflared-green`, in `compose.yaml`). It must have **no members**, be **no
@@ -141,7 +156,9 @@ make host-verify-ingress HOST=<alias> ARGS="--domain <your domain>"
   the tunnel.
 - `make host-verify-ingress` is the public check, run from your machine: it requests a random unused name like a
   stranger and passes only when the Access login wall is seen. Open, unreachable and unconfirmed each fail with a
-  distinct message. `PLATFORM_DOMAIN` in the environment can replace `--domain`.
+  distinct message. `PLATFORM_DOMAIN` in the environment can replace `--domain`. It also asserts `admin.<domain>` is
+  gated, so it fails on a host where the admin portal is not installed (never installed, or rolled back); the check
+  stays strict by design.
 
 ## Managing who can sign in (Access Group)
 
@@ -277,6 +294,38 @@ not on the list, which signed in with no warning). Adding any Google scope bring
 100 users and the 7-day consent expiry. A person who signs in with Google but is not in the Access group is denied by
 Access ("That account does not have access"). Re-verify the test-user exemption if an Access-group user reports a
 Google consent block.
+
+## Admin portal
+
+One-time live setup, in this order so `admin.<domain>` is gated at every moment (the Access app exists before the route
+does, and the ingress installer runs before the admin installer):
+
+1. In the Cloudflare dashboard create the `admins` Access group listing admins by exact email. Only exact email include
+   rules grant admin; other rule types are ignored.
+2. Add its id as `ACCESS_ADMIN_GROUP_ID` to `group.env`; `make host-access-user HOST=<alias> ARGS="--check"` confirms it.
+3. Create a self-hosted Access app for `admin.<domain>` whose Allow policy includes the `admins` group, never the member
+   group, so a member-group edit cannot lock admins out.
+4. Set the GitHub `production` variable `ACCESS_ADMIN_AUD` to that app's aud, then run
+   `make host-access-env HOST=<alias>`.
+5. `make host-ingress HOST=<alias> ARGS="install"`.
+6. `make host-admin HOST=<alias> ARGS="install"`.
+7. `make host-verify-ingress HOST=<alias> ARGS="--domain D"` and `make host-verify-egress HOST=<alias> ARGS="--probe"`.
+8. Sign in once at `https://admin.<domain>/` and confirm the "signed in as" page.
+
+What the checks prove: a challenge from `verify-ingress` proves only "gated", because the wildcard app also challenges this
+name. The portal's own aud check proves the admin app is the one in front of it. The egress probe proves the portal can
+reach `api.cloudflare.com:443`.
+
+Install order: `install-admin.sh` places the route only after the container is healthy, so a first install that fails
+earlier leaves no `admin.yml` (on an installed host a failed recreate keeps the old route).
+
+**Rollback.** Delete `/opt/platform/ingress/dynamic/admin.yml` (the wildcard gate is unchanged) and optionally run
+`docker compose -p platform-admin down`. After rollback `make host-verify-ingress` fails on the admin host by design: a
+removed route means an unconfirmed admin host (`could not confirm`, rc 1), so expect that failure until the route is
+reinstalled. To re-place a deleted route, rerun `make host-admin HOST=<alias> ARGS="install"`; it re-places `admin.yml`
+(and, if the container was taken down, starts it again first).
+
+**Lockout recovery.** Use the CLI (`make host-access-user`).
 
 ## Routing and label contract
 

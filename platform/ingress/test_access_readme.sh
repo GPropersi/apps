@@ -83,4 +83,16 @@ dot="."
 team_suffix="cloudflareaccess${dot}com"
 if grep -qF -- "$team_suffix" "$google_section"; then _fail "Google sign-in section names a team domain" "$team_suffix"; else _pass; fi
 
+# (d) the Admin portal section: every named make target exists in the Makefile, host-ingress before host-admin
+admin_section="$T_TMP/admin_section.txt"
+extract_section "Admin portal" > "$admin_section"
+if [ -s "$admin_section" ]; then _pass; else _fail "section extract is empty" "no heading: Admin portal"; fi
+for tgt in host-access-user host-access-env host-ingress host-admin host-verify-ingress host-verify-egress; do
+  if grep -qF -- "make $tgt " "$admin_section"; then _pass; else _fail "Admin portal section lacks command" "$tgt"; fi
+  if grep -qE -- "^$tgt:" "$here/../../Makefile"; then _pass; else _fail "Makefile lacks target" "$tgt"; fi
+done
+ing_line="$(grep -nF -- 'make host-ingress ' "$admin_section" | head -n 1 | cut -d: -f1)"
+adm_line="$(grep -nF -- 'make host-admin ' "$admin_section" | head -n 1 | cut -d: -f1)"
+if [ -n "$ing_line" ] && [ -n "$adm_line" ] && [ "$ing_line" -lt "$adm_line" ]; then _pass; else _fail "host-ingress must precede host-admin"; fi
+
 t_finish
