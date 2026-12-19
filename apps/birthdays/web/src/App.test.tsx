@@ -3348,6 +3348,9 @@ describe("Add tab kind picker and repeats", () => {
     const kinds = deferred();
     mount({ "GET /api/kinds": () => kinds.promise });
     await waitFor(() => expect(nameInput()).toHaveValue("Kept"));
+    // The first-load autofocus (AddTab effect, fine pointer) lands in a passive effect after the commit that shows the
+    // restored draft, so wait for it: capturing earlier races it under load.
+    await waitFor(() => expect(nameInput()).toHaveFocus());
     const before = document.activeElement;
     expect(kindSelect()).toHaveValue("99");
     await act(async () => {
