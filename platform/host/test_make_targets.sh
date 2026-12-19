@@ -437,7 +437,9 @@ help_targets=$(make -s -C "$root" help | awk '{print $1}')
 undocumented_targets() { # markdown-file: prints each named make target missing from `make help`
   local file="$1" t
   while IFS= read -r t; do
-    printf '%s\n' "$help_targets" | grep -qxF -- "$t" || printf '%s\n' "$t"
+    # A here-string, not a pipe: `grep -q` exits at its first match and a still-writing printf would die of SIGPIPE,
+    # which pipefail turns into a false "missing".
+    grep -qxF -- "$t" <<< "$help_targets" || printf '%s\n' "$t"
   done < <(grep -oE '(^|`)make [a-z][a-z0-9_-]*' "$file" | sed -E 's/^`?make //' | sort -u)
 }
 expect_eq "every make target named in templates/README.md is in make help" "$(undocumented_targets "$root/templates/README.md")" ""
