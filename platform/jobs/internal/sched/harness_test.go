@@ -347,6 +347,12 @@ func (e *env) runsWhere(app, job, result string) [][]string {
 func (e *env) waitRun(app, job, result string) []string {
 	e.t.Helper()
 	var got [][]string
+	defer func() { // runs after waitFor's Fatalf too: a timeout names the scheduler state instead of just the wait
+		if len(got) == 0 {
+			e.t.Logf("no %s run for %s/%s: fake now=%s armed timers=%d jobs.tsv row=%q runs=%q\nlogs:\n%s",
+				result, app, job, e.fake.Now().UTC().Format(time.RFC3339), e.fake.Pending(), e.jobRow(app, job), e.runs(), e.logs.String())
+		}
+	}()
 	waitFor(e.t, fmt.Sprintf("run %s/%s %s", app, job, result), func() bool {
 		got = e.runsWhere(app, job, result)
 		return len(got) > 0

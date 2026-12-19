@@ -55,7 +55,7 @@ export LC_ALL=C
 # getent and friends live in /usr/sbin, which a non-root ssh user's PATH lacks
 export PATH="$PATH:/usr/sbin:/sbin"
 
-readonly INSTALLER_STAMP=9cc344827413714b
+readonly INSTALLER_STAMP=9b24b7b40ca1af04
 readonly JOBS_GID=64324
 readonly RUNNER_UID=65532
 readonly PROJECT="platform-jobs"
@@ -604,6 +604,10 @@ type Clock interface {
 	Now() time.Time
 	// After returns a channel that receives once, after d.
 	After(d time.Duration) <-chan time.Time
+	// At returns a channel that receives once, when the clock reaches t (at once when t is not after Now). Unlike
+	// After(t.Sub(Now())) it reads the clock once, so a clock that moves between the two reads cannot push the
+	// deadline later than t.
+	At(t time.Time) <-chan time.Time
 	// NewTicker returns a repeating ticker with period d (d must be > 0).
 	NewTicker(d time.Duration) Ticker
 }
@@ -678,13 +682,27 @@ func (f *Fake) Now() time.Time {
 func (f *Fake) After(d time.Duration) <-chan time.Time {
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	return f.armLocked(f.now.Add(d))
+}
+
+// At returns a channel that receives once the fake time reaches t. A t not after the fake time fires immediately.
+// The deadline is exactly t, whatever Advance calls run between the caller computing t and this call.
+func (f *Fake) At(t time.Time) <-chan time.Time {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.armLocked(t)
+}
+
+// armLocked arms a one-shot timer for deadline, or fires at once when it is not after the fake time. The caller
+// holds f.mu.
+func (f *Fake) armLocked(deadline time.Time) <-chan time.Time {
 	ch := make(chan time.Time, 1)
-	if d <= 0 {
+	if !deadline.After(f.now) {
 		ch <- f.now
 		return ch
 	}
 	f.seq++
-	f.timers = append(f.timers, &fakeTimer{seq: f.seq, deadline: f.now.Add(d), ch: ch})
+	f.timers = append(f.timers, &fakeTimer{seq: f.seq, deadline: deadline, ch: ch})
 	return ch
 }
 
@@ -867,6 +885,8 @@ func (Real) Now() time.Time { return time.Now().Round(0) }
 
 // After wraps time.After.
 func (Real) After(d time.Duration) <-chan time.Time { return time.After(d) }
+
+func (Real) At(t time.Time) <-chan time.Time { return time.After(time.Until(t)) }
 
 // NewTicker wraps time.NewTicker.
 func (Real) NewTicker(d time.Duration) Ticker { return realTicker{t: time.NewTicker(d)} }
@@ -5249,7 +5269,7 @@ func (s *Scheduler) Run(ctx context.Context) {
 		s.processDue(false)
 		var timer <-chan time.Time
 		if due, ok := s.earliest(); ok {
-			timer = s.cfg.Clock.After(due.Sub(s.now()))
+			timer = s.cfg.Clock.At(due)
 		}
 		if !armed {
 			armed = true

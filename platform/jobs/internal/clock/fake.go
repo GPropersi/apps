@@ -45,13 +45,27 @@ func (f *Fake) Now() time.Time {
 func (f *Fake) After(d time.Duration) <-chan time.Time {
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	return f.armLocked(f.now.Add(d))
+}
+
+// At returns a channel that receives once the fake time reaches t. A t not after the fake time fires immediately.
+// The deadline is exactly t, whatever Advance calls run between the caller computing t and this call.
+func (f *Fake) At(t time.Time) <-chan time.Time {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.armLocked(t)
+}
+
+// armLocked arms a one-shot timer for deadline, or fires at once when it is not after the fake time. The caller
+// holds f.mu.
+func (f *Fake) armLocked(deadline time.Time) <-chan time.Time {
 	ch := make(chan time.Time, 1)
-	if d <= 0 {
+	if !deadline.After(f.now) {
 		ch <- f.now
 		return ch
 	}
 	f.seq++
-	f.timers = append(f.timers, &fakeTimer{seq: f.seq, deadline: f.now.Add(d), ch: ch})
+	f.timers = append(f.timers, &fakeTimer{seq: f.seq, deadline: deadline, ch: ch})
 	return ch
 }
 

@@ -51,6 +51,42 @@ func TestAfterNonPositiveFiresImmediately(t *testing.T) {
 	recv(t, f.After(-time.Second))
 }
 
+func TestAtFiresAtTheInstantNeverEarly(t *testing.T) {
+	f := NewFake(start)
+	ch := f.At(start.Add(10 * time.Second))
+	empty(t, ch, "At")
+	f.Advance(9 * time.Second)
+	empty(t, ch, "At")
+	f.Advance(time.Second)
+	if got := recv(t, ch); !got.Equal(start.Add(10 * time.Second)) {
+		t.Fatalf("At delivered %v", got)
+	}
+	f.Advance(time.Hour)
+	empty(t, ch, "At (one-shot)")
+}
+
+func TestAtNotAfterNowFiresImmediately(t *testing.T) {
+	f := NewFake(start)
+	recv(t, f.At(start))
+	recv(t, f.At(start.Add(-time.Second)))
+}
+
+// The scheduler's timer for 8:00 was armed as After(due - Now()). When the clock moved between that read and the
+// arming, the deadline landed later than due and the fire was lost (flake F1). At has no such window.
+func TestAtKeepsItsDeadlineWhenTheClockMovesBeforeArming(t *testing.T) {
+	f := NewFake(start)
+	due := start.Add(30 * time.Second)
+	d := due.Sub(f.Now())
+	f.Advance(10 * time.Second) // the clock moves after the relative duration was computed
+	late := f.After(d)
+	exact := f.At(due)
+	f.Advance(20 * time.Second) // now == due
+	empty(t, late, "After(due - earlier Now())")
+	if got := recv(t, exact); !got.Equal(due) {
+		t.Fatalf("At delivered %v, want %v", got, due)
+	}
+}
+
 func TestTickerFiresOncePerElapsedPeriod(t *testing.T) {
 	f := NewFake(start)
 	tk := f.NewTicker(15 * time.Second)
