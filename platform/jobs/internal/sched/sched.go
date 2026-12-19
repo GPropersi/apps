@@ -201,7 +201,7 @@ func (s *Scheduler) Run(ctx context.Context) {
 		s.processDue(false)
 		var timer <-chan time.Time
 		if due, ok := s.earliest(); ok {
-			timer = s.cfg.Clock.After(due.Sub(s.now()))
+			timer = s.cfg.Clock.At(due)
 		}
 		if !armed {
 			armed = true

@@ -13,6 +13,10 @@ type Clock interface {
 	Now() time.Time
 	// After returns a channel that receives once, after d.
 	After(d time.Duration) <-chan time.Time
+	// At returns a channel that receives once, when the clock reaches t (at once when t is not after Now). Unlike
+	// After(t.Sub(Now())) it reads the clock once, so a clock that moves between the two reads cannot push the
+	// deadline later than t.
+	At(t time.Time) <-chan time.Time
 	// NewTicker returns a repeating ticker with period d (d must be > 0).
 	NewTicker(d time.Duration) Ticker
 }

@@ -42,6 +42,8 @@ func (Real) Now() time.Time { return time.Now().Round(0) }
 // After wraps time.After.
 func (Real) After(d time.Duration) <-chan time.Time { return time.After(d) }
 
+func (Real) At(t time.Time) <-chan time.Time { return time.After(time.Until(t)) }
+
 // NewTicker wraps time.NewTicker.
 func (Real) NewTicker(d time.Duration) Ticker { return realTicker{t: time.NewTicker(d)} }
 
