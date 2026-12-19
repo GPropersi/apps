@@ -14,8 +14,7 @@ failed=0
 
 # new_root: an empty git repo in $root.
 new_root() {
-  root="$tmp/root-$RANDOM"
-  mkdir -p "$root"
+  root="$(mktemp -d "$tmp/root-XXXXXX")" # unique per call; $RANDOM collided across ~60 cases
   git -C "$root" init -q
 }
 
