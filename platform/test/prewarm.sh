@@ -6,10 +6,14 @@
 #           skipping any that `docker image inspect` finds already present and any reference with a variable in it
 #           (the locally built runner image). The go-react and go-htmx template Dockerfiles add the node, sqlc, golang and
 #           distroless images, and the fastapi-react and flask template Dockerfiles add the python and uv images, and the node-hono template Dockerfile adds only the node image (its node-base, deps, node-dev and build aliases are never pulled) (the `sqlc` stage exists so test_sqlc.sh and this list share one pin).
-#   go:     source platform/jobs/go-env.sh in a subshell, which downloads the pinned toolchain into the module cache.
+#   go:     source platform/jobs/go-env.sh in a subshell, which downloads the pinned toolchain into the module cache. When
+#           that succeeds, run `go mod download` (`timeout 300` each) in every directory PREWARM_GO_MODULES names
+#           (root-relative, space-separated, set by run.sh; a name with no go.mod is skipped and logged), up to
+#           PREWARM_GO_ATTEMPTS tries each (default 3) with PREWARM_GO_RETRY_SLEEP seconds between them (default 5), so a
+#           proxy hiccup (`stream error: ... INTERNAL_ERROR`) is retried here instead of failing every file that builds it.
 # One line per item: `prewarm: <item> rc=<n> <secs>s`, followed on failure by `: <error text>` (the item is the image
-# reference or `go`). A failure is logged and never fails the run: prewarm always exits 0, so the tests' own pull, skip
-# or REQUIRE_DOCKER failure still decides.
+# reference, `go`, or `go-mod <dir> attempt <n>/<max>`). A failure is logged and never fails the run: prewarm always
+# exits 0, so the tests' own pull, skip, download or REQUIRE_DOCKER failure still decides.
 set -uo pipefail
 # $EPOCHREALTIME honors the locale radix; force "." so now_us can split it.
 export LC_NUMERIC=C
@@ -111,6 +115,32 @@ prewarm_go() {
   timeout 600 bash -c '. "$1"' _ "$root/platform/jobs/go-env.sh" > "$errf" 2>&1
   rc=$?
   report "go" "$rc" "$start" "$errf"
+  # Without the pinned toolchain every download would fail the same way; the tests report that themselves.
+  [ "$rc" -eq 0 ] || return 0
+  prewarm_go_modules
+}
+
+# prewarm_go_modules: `go mod download` in each PREWARM_GO_MODULES directory, one at a time, retried per module.
+prewarm_go_modules() {
+  local m n start rc errf max pause
+  max="${PREWARM_GO_ATTEMPTS:-3}"
+  pause="${PREWARM_GO_RETRY_SLEEP:-5}"
+  for m in ${PREWARM_GO_MODULES:-}; do
+    if [ ! -f "$root/$m/go.mod" ]; then
+      echo "prewarm: go-mod $m rc=0 0.0s skipped, no go.mod"
+      continue
+    fi
+    errf="$work/gomod.err"
+    for ((n = 1; n <= max; n++)); do
+      start="$(now_us)"
+      # shellcheck disable=SC2016  # the inner bash expands $1, the go-env.sh path
+      (cd "$root/$m" && timeout 300 bash -c '. "$1" && go mod download' _ "$root/platform/jobs/go-env.sh") > "$errf" 2>&1
+      rc=$?
+      report "go-mod $m attempt $n/$max" "$rc" "$start" "$errf"
+      [ "$rc" -eq 0 ] && break
+      [ "$n" -lt "$max" ] && sleep "$pause"
+    done
+  done
 }
 
 if [ "$want_go" -eq 1 ]; then prewarm_go & fi

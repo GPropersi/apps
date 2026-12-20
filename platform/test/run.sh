@@ -42,6 +42,8 @@
 # Before any file starts (and not inside a nested runner) it calls platform/test/prewarm.sh, when that exists, with `images`
 # (any selected file is class docker) and/or `go` (any docker or heavy file, or any file that mentions go-env.sh or
 # check-go.sh); no docker file and no Go use means no call. The summary then has a `-- prewarm <secs>s (<targets>)` line.
+# With `go` it also passes PREWARM_GO_MODULES: the directories, root-relative and space-separated, of the nearest go.mod
+# above each selected file, so prewarm downloads only the modules this run's files build.
 # INT, TERM or HUP sends TERM to every running file's process group, waits up to the kill grace (20 s, shorter than
 # hostq's TimeoutStopSec=30) for their EXIT traps, KILLs what is left, and exits. PLATFORM_TEST_KILL_GRACE overrides the
 # grace for tests only. Children see PLATFORM_TEST_RUNNER=1.
@@ -356,6 +358,22 @@ if [ "$nested" -eq 0 ] && [ -f "$here/prewarm.sh" ]; then
   done
   [ "$want_images" -eq 1 ] && prewarm_targets+=(images)
   [ "$want_go" -eq 1 ] && prewarm_targets+=(go)
+  # The nearest go.mod above each selected file, deduplicated; a file under no module adds nothing. A go.mod at the repo
+  # root ("." here) is deliberately skipped: the repo has no root module.
+  # A leading "$PWD/" (the repo root, entered above) and "./" are stripped so a file given as an absolute or ./ path
+  # yields the same root-relative dir.
+  go_modules=""
+  if [ "$want_go" -eq 1 ]; then
+    for f in "${files[@]}"; do
+      f="${f#"$PWD"/}"
+      f="${f#./}"
+      d="$(dirname -- "$f")"
+      while [ "$d" != "." ] && [ "$d" != "/" ] && [ ! -f "$d/go.mod" ]; do d="$(dirname -- "$d")"; done
+      if [ -f "$d/go.mod" ] && [ "$d" != "." ]; then
+        case " $go_modules " in *" $d "*) ;; *) go_modules="${go_modules:+$go_modules }$d" ;; esac
+      fi
+    done
+  fi
   if [ "${#prewarm_targets[@]}" -gt 0 ]; then
     pw_start="$(now_us)"
     # Prewarm runs in its own session in the background so INT/TERM/HUP during it stop its whole process group
@@ -377,7 +395,7 @@ if [ "$nested" -eq 0 ] && [ -f "$here/prewarm.sh" ]; then
     trap 'on_prewarm_signal 143' TERM
     trap 'on_prewarm_signal 129' HUP
     # shellcheck disable=SC2016  # the wrapper's own $$ and positional parameters, expanded by the inner bash
-    setsid bash -c 'echo "$$" > "$1"; shift; exec bash "$@"' _ "$statedir/prewarm.pid" "$here/prewarm.sh" "${prewarm_targets[@]}" &
+    PREWARM_GO_MODULES="$go_modules" setsid bash -c 'echo "$$" > "$1"; shift; exec bash "$@"' _ "$statedir/prewarm.pid" "$here/prewarm.sh" "${prewarm_targets[@]}" &
     wait "$!"
     trap - INT TERM HUP
     prewarm_secs="$(us_to_secs $(($(now_us) - pw_start)))"
