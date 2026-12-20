@@ -1,8 +1,9 @@
 #!/usr/bin/env bash
 # Contract tests for prewarm.sh and for how run.sh calls it, with PATH-stub docker and go and no network: a failing pull or
 # a failing go-env.sh is logged and never fails the run, the set of pulled references is exactly what the compose files
-# and Dockerfiles pin, an image that is already present is not pulled, and run.sh calls prewarm only for the targets the
-# selected files need (and not at all without a prewarm.sh, or inside a nested runner).
+# and Dockerfiles pin, an image that is already present is not pulled, a module download is retried and never fatal, and
+# run.sh calls prewarm only for the targets the selected files need, with the selected files' Go modules (and not at all
+# without a prewarm.sh, or inside a nested runner).
 # SC1091: sourced by relative path. SC2154: rc and out are set by run_cmd from lib.sh. SC2016: the stub bodies are
 # single-quoted on purpose.
 # shellcheck disable=SC1091,SC2154,SC2016
@@ -82,11 +83,27 @@ case "$1" in
   pull) echo "Error response from daemon: pull access denied for $2" >&2; exit 1 ;;
 esac
 EOF
-# A go stub that resolves a version no GO_VERSION file names, so go-env.sh returns 1.
+# A go stub. By default it resolves a version no GO_VERSION file names, so go-env.sh returns 1; STUB_GO_VERSION makes it
+# resolve that version instead. `go mod download` logs its directory and fails its first STUB_GO_MOD_FAILS calls (counted
+# in GOMOD_COUNT) with the proxy error seen in CI.
+GOMOD_COUNT="$T_TMP/gomod-count"
+export GOMOD_COUNT
 cat > "$STUB_BIN/go" <<'EOF'
 #!/usr/bin/env bash
 printf 'go %s\n' "$*" >> "$CALL_LOG"
-echo "go version go0.0.1 linux/amd64"
+case "$1" in
+  version) echo "go version go${STUB_GO_VERSION:-0.0.1} linux/amd64" ;;
+  mod)
+    printf 'go mod download in %s\n' "$PWD" >> "$CALL_LOG"
+    n="$(cat "$GOMOD_COUNT" 2> /dev/null || echo 0)"
+    n=$((n + 1))
+    echo "$n" > "$GOMOD_COUNT"
+    if [ "$n" -le "${STUB_GO_MOD_FAILS:-0}" ]; then
+      echo "read \"https://proxy.golang.org/x/@v/v1.zip\": stream error: stream ID 31; INTERNAL_ERROR; received from peer" >&2
+      exit 1
+    fi
+    ;;
+esac
 EOF
 chmod +x "$STUB_BIN/docker" "$STUB_BIN/go"
 
@@ -135,6 +152,50 @@ run_cmd "${ENVU[@]}" bash "$S/platform/test/prewarm.sh" go
 expect_rc "the go target alone exits 0" 0
 expect_calls_lacks "the go target makes no docker call" "docker"
 
+# --- Module downloads: only after the toolchain warms, retried per module, never fatal ---
+go_version="$(tr -d '[:space:]' < "$jobs_dir/GO_VERSION")"
+mkdir -p "$S/apps/demo" "$S/apps/other" "$S/apps/nomod"
+printf 'module example.com/demo\n' > "$S/apps/demo/go.mod"
+printf 'module example.com/other\n' > "$S/apps/other/go.mod"
+mod_downloads() { grep -c '^go mod download in ' "$CALL_LOG"; }
+
+# A failed toolchain warm skips the module downloads.
+t_reset_calls
+rm -f "$GOMOD_COUNT"
+run_cmd "${ENVU[@]}" env PREWARM_GO_MODULES="apps/demo" bash "$S/platform/test/prewarm.sh" go
+expect_rc "prewarm exits 0 when go-env fails with modules named" 0
+expect_eq "no module is downloaded when the toolchain warm failed" "$(mod_downloads)" "0"
+
+# Each named module is downloaded once in its own directory; a name with no go.mod is skipped and logged.
+t_reset_calls
+rm -f "$GOMOD_COUNT"
+run_cmd "${ENVU[@]}" env STUB_GO_VERSION="$go_version" PREWARM_GO_MODULES="apps/demo apps/nomod apps/other" bash "$S/platform/test/prewarm.sh" go
+expect_rc "prewarm exits 0 when every module downloads" 0
+expect_out_has "the toolchain warm succeeded" "prewarm: go rc=0 "
+expect_calls_has "the first module is downloaded in its directory" "go mod download in $S/apps/demo"
+expect_calls_has "the second module is downloaded in its directory" "go mod download in $S/apps/other"
+expect_eq "each module is downloaded exactly once" "$(mod_downloads)" "2"
+expect_out_has "a successful download is logged" "prewarm: go-mod apps/demo attempt 1/3 rc=0 "
+expect_out_has "a name with no go.mod is skipped and logged" "prewarm: go-mod apps/nomod rc=0 0.0s skipped, no go.mod"
+
+# Two proxy errors, then success: retried, every attempt logged with its error text.
+t_reset_calls
+rm -f "$GOMOD_COUNT"
+run_cmd "${ENVU[@]}" env STUB_GO_VERSION="$go_version" STUB_GO_MOD_FAILS=2 PREWARM_GO_RETRY_SLEEP=0 PREWARM_GO_MODULES="apps/demo" bash "$S/platform/test/prewarm.sh" go
+expect_rc "prewarm exits 0 after a retried download" 0
+expect_eq "a download that fails twice is tried three times" "$(mod_downloads)" "3"
+expect_out_has "the first failed attempt is logged with its rc" "prewarm: go-mod apps/demo attempt 1/3 rc=1 "
+expect_out_has "a failed attempt is logged with the proxy error" "INTERNAL_ERROR; received from peer"
+expect_out_has "the final attempt is logged as a success" "prewarm: go-mod apps/demo attempt 3/3 rc=0 "
+
+# A download that never succeeds stops at the attempt cap and still exits 0.
+t_reset_calls
+rm -f "$GOMOD_COUNT"
+run_cmd "${ENVU[@]}" env STUB_GO_VERSION="$go_version" STUB_GO_MOD_FAILS=99 PREWARM_GO_RETRY_SLEEP=0 PREWARM_GO_ATTEMPTS=2 PREWARM_GO_MODULES="apps/demo" bash "$S/platform/test/prewarm.sh" go
+expect_rc "prewarm exits 0 when every download attempt fails" 0
+expect_eq "PREWARM_GO_ATTEMPTS caps the tries" "$(mod_downloads)" "2"
+expect_out_has "the last failed attempt is logged" "prewarm: go-mod apps/demo attempt 2/2 rc=1 "
+
 # An unknown target is ignored, still rc 0.
 run_cmd "${ENVU[@]}" bash "$S/platform/test/prewarm.sh" bogus
 expect_rc "an unknown target exits 0" 0
@@ -165,9 +226,25 @@ expect_out_has "the summary has a prewarm line" "-- prewarm "
 expect_eq "run.sh pulled exactly the expected set" "$(pulled)" "$(grep -vxF -- "$first_ref" "$expected")"
 
 # --- run.sh target selection, with a prewarm.sh that only records its arguments ---
-printf '#!/usr/bin/env bash\necho "prewarm $*" >> "$CALL_LOG"\n' > "$S/platform/test/prewarm.sh"
+printf '#!/usr/bin/env bash\necho "prewarm $*" >> "$CALL_LOG"\necho "mods ${PREWARM_GO_MODULES-unset}" >> "$CALL_LOG"\n' > "$S/platform/test/prewarm.sh"
 
 prewarm_calls() { grep '^prewarm ' "$CALL_LOG" | paste -sd'|' -; }
+prewarm_mods() { sed -n 's/^mods //p' "$CALL_LOG" | paste -sd'|' -; }
+
+# The modules passed: the nearest go.mod above each selected file, deduplicated, none for a file under no module.
+clear_tests
+fake apps/demo/test_x.sh heavy 'exit 0'
+fake apps/demo/test_y.sh heavy 'exit 0'
+fake apps/other/test_z.sh heavy 'exit 0'
+fake platform/test/test_h.sh heavy 'exit 0'
+t_reset_calls
+run_cmd "${ENVU[@]}" bash "$R" apps/demo/test_x.sh apps/demo/test_y.sh platform/test/test_h.sh apps/other/test_z.sh
+expect_rc "a run over files in two modules passes" 0
+expect_eq "each selected file's module is passed once, in selection order" "$(prewarm_mods)" "apps/demo apps/other"
+t_reset_calls
+run_cmd "${ENVU[@]}" bash "$R" platform/test/test_h.sh
+expect_eq "a file under no go.mod passes no module" "$(prewarm_mods)" ""
+rm -rf "$S/apps/demo" "$S/apps/other" "$S/apps/nomod"
 
 clear_tests
 fake platform/test/test_a.sh - 'exit 0'
