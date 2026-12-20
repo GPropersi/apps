@@ -517,9 +517,9 @@ func TestConstantOrdering(t *testing.T) {
 }
 
 // direct builds a Server (no RunServe) so a test can pick the budget and the adminset options.
-func direct(t *testing.T, jwksOpts []platform.AccessOption, f *cftest.Fake, budget time.Duration, aopts ...adminset.Option) *httptest.Server {
+func direct(t *testing.T, jwksOpts []platform.AccessOption, f *cftest.Fake, budget time.Duration, opts func(*Server), aopts ...adminset.Option) *httptest.Server {
 	t.Helper()
-	return directRig(t, jwksOpts, f, budget, nil, aopts...).srv
+	return directRig(t, jwksOpts, f, budget, opts, aopts...).srv
 }
 
 // rig is a direct Server plus the state a review test inspects.
@@ -574,7 +574,7 @@ func TestHangingAdminFetchIs503AndNegativelyCached(t *testing.T) {
 	f := newAdminFake(t, okAdmins)
 	hangAdmin(t, f)
 	const fetch = 300 * time.Millisecond
-	srv := direct(t, opts, f, 0, adminset.WithFetchTimeout(fetch))
+	srv := direct(t, opts, f, 0, nil, adminset.WithFetchTimeout(fetch))
 	tok := sign(adminEmail, wantAud)
 	start := time.Now()
 	r := do(t, http.MethodGet, srv.URL+"/", tok)
@@ -598,7 +598,7 @@ func TestBudgetCutsAdminFetch(t *testing.T) {
 	opts, sign := jwksAndSigner(t, func(*http.Request) { time.Sleep(jwksDelay) })
 	f := newAdminFake(t, okAdmins)
 	hangAdmin(t, f)
-	srv := direct(t, opts, f, budget)
+	srv := direct(t, opts, f, budget, nil)
 	start := time.Now()
 	r := do(t, http.MethodGet, srv.URL+"/", sign(adminEmail, wantAud))
 	took := time.Since(start)
@@ -635,7 +635,7 @@ func TestBudgetExpiryDuringJWKSIs401(t *testing.T) {
 	opts, sign, _ := blockedJWKS(t)
 	f := newAdminFake(t, okAdmins)
 	const budget = time.Second
-	srv := direct(t, opts, f, budget)
+	srv := direct(t, opts, f, budget, nil)
 	tok := sign(adminEmail, wantAud)
 	start := time.Now()
 	r := do(t, http.MethodGet, srv.URL+"/", tok)
@@ -655,7 +655,7 @@ func TestClientDisconnectDuringJWKSLogsCanceled(t *testing.T) {
 	logs := captureLog(t)
 	opts, sign, entered := blockedJWKS(t)
 	f := newAdminFake(t, okAdmins)
-	srv := direct(t, opts, f, 0)
+	srv := direct(t, opts, f, 0, nil)
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	req, _ := http.NewRequestWithContext(ctx, http.MethodGet, srv.URL+"/", nil)

@@ -82,6 +82,10 @@ func (s *Server) Handler() http.Handler {
 	inner.HandleFunc("GET /rm", s.expired)
 	inner.Handle("POST /add", formGuard(s.origin, http.HandlerFunc(s.reviewAdd)))
 	inner.Handle("POST /rm", formGuard(s.origin, http.HandlerFunc(s.reviewRm)))
+	inner.HandleFunc("GET /add/confirm", s.expired)
+	inner.HandleFunc("GET /rm/confirm", s.expired)
+	inner.Handle("POST /add/confirm", formGuard(s.origin, http.HandlerFunc(s.confirmAdd)))
+	inner.Handle("POST /rm/confirm", formGuard(s.origin, http.HandlerFunc(s.confirmRm)))
 	// DenyPages receive no request, so each admin-check wrapper is built with its own flags: GET and every other
 	// method use the cached check; every POST re-reads the admins group (IsAdminFresh) and its denial pages say
 	// nothing was changed (the confirm routes also point back to the list).

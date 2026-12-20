@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/url"
 	"regexp"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -41,10 +42,16 @@ type reviewEnv struct {
 // newReviewEnv serves the admins group (bothAdmins) and the member group (members) from one fake behind a direct Server.
 func newReviewEnv(t *testing.T, members string, mutate func(*Server), aopts ...adminset.Option) *reviewEnv {
 	t.Helper()
+	return newReviewEnvBudget(t, members, 0, mutate, aopts...)
+}
+
+// newReviewEnvBudget is newReviewEnv with a request budget (0 selects the default).
+func newReviewEnvBudget(t *testing.T, members string, budget time.Duration, mutate func(*Server), aopts ...adminset.Option) *reviewEnv {
+	t.Helper()
 	opts, sign := jwksAndSigner(t, nil)
 	f := newAdminFake(t, bothAdmins)
 	f.AddGroup(gid, members)
-	return &reviewEnv{directRig(t, opts, f, 0, mutate, aopts...), f, sign}
+	return &reviewEnv{directRig(t, opts, f, budget, mutate, aopts...), f, sign}
 }
 
 // send makes one request without following redirects. as == "" sends no JWT; hdr overrides the same-origin form
@@ -83,9 +90,18 @@ func (e *reviewEnv) send(t *testing.T, method, path, as string, form url.Values,
 	return resp{r.StatusCode, r.Header, string(b)}
 }
 
+// fourBefore is the reviewed list of fourMembers, as the confirm page's hidden fields carry it.
+var fourBefore = []string{adminEmail, nonAdminEmail, bobEmail, secondAdmin}
+
+// post sends the review form; on a confirm path it also carries the matching n and before fields of fourMembers.
 func (e *reviewEnv) post(t *testing.T, path, as, email string) resp {
 	t.Helper()
-	return e.send(t, http.MethodPost, path, as, url.Values{"email": {email}}, nil)
+	form := url.Values{"email": {email}}
+	if strings.HasSuffix(path, "/confirm") {
+		form.Set("n", strconv.Itoa(len(fourBefore)))
+		form["before"] = fourBefore
+	}
+	return e.send(t, http.MethodPost, path, as, form, nil)
 }
 
 // resultOf reads the signed result a 303 carries.
@@ -322,14 +338,15 @@ func TestReviewNBoundaryJustUnderTheLimit(t *testing.T) {
 
 func TestReviewCrossOriginIs403WithOnlyTheAdminCheck(t *testing.T) {
 	e := newReviewEnv(t, fourMembers, nil)
-	for _, path := range []string{"/add", "/rm"} {
+	paths := []string{"/add", "/rm", "/add/confirm", "/rm/confirm"}
+	for _, path := range paths {
 		r := e.send(t, http.MethodPost, path, adminEmail, url.Values{"email": {daveEmail}}, map[string]string{"Origin": "https://evil.example", "Sec-Fetch-Site": "cross-site"})
 		if r.status != 403 || r.body != "forbidden" {
 			t.Fatalf("%s: %d %q", path, r.status, r.body)
 		}
 	}
-	if e.reqs(gid) != 0 || e.reqs(adminGID) != 2 {
-		t.Fatalf("requests: member %d admin %d, want 0 and 2 (one fresh admin read per POST)", e.reqs(gid), e.reqs(adminGID))
+	if e.reqs(gid) != 0 || e.reqs(adminGID) != len(paths) {
+		t.Fatalf("requests: member %d admin %d, want 0 and %d (one fresh admin read per POST)", e.reqs(gid), e.reqs(adminGID), len(paths))
 	}
 	e.wantNoWrite(t)
 	wantAudit(t, e, 0)
@@ -418,8 +435,8 @@ func (c *fakeClock) advance(d time.Duration) {
 }
 
 func TestReviewAdminReadFailingAfterTheFreshCheckIs503WithTheSentence(t *testing.T) {
-	// The confirm route's handler arrives in Step 5; its admin-read failure reuses this same page path.
-	for _, path := range []string{"/rm"} {
+	// /rm/confirm re-checks the refusals through the same Admins() read; the add routes never read the admins group again.
+	for _, path := range []string{"/rm", "/rm/confirm"} {
 		t.Run(path, func(t *testing.T) {
 			clk := &fakeClock{t: time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC)}
 			e := newReviewEnv(t, fourMembers, nil, adminset.WithClock(clk.now))
@@ -466,7 +483,7 @@ func TestEveryPostRunsTheFreshAdminCheck(t *testing.T) {
 	if r := e.send(t, http.MethodGet, "/", secondAdmin, nil, nil); r.status != 200 {
 		t.Fatalf("cached GET should still allow: %d", r.status)
 	}
-	for _, path := range []string{"/add", "/rm"} {
+	for _, path := range []string{"/add", "/rm", "/add/confirm", "/rm/confirm"} {
 		if r := e.post(t, path, secondAdmin, daveEmail); r.status != 403 {
 			t.Fatalf("%s: status %d", path, r.status)
 		}
@@ -477,7 +494,7 @@ func TestEveryPostRunsTheFreshAdminCheck(t *testing.T) {
 
 func TestAnUnauthenticatedReviewPostIsTheHTML401(t *testing.T) {
 	e := newReviewEnv(t, fourMembers, nil)
-	for _, path := range []string{"/add", "/rm"} {
+	for _, path := range []string{"/add", "/rm", "/add/confirm", "/rm/confirm"} {
 		r := e.post(t, path, "", daveEmail)
 		if r.status != 401 || !strings.Contains(r.body, "Your sign-in expired") {
 			t.Fatalf("%s: %d %q", path, r.status, r.body)
@@ -491,7 +508,7 @@ func TestAnUnauthenticatedReviewPostIsTheHTML401(t *testing.T) {
 
 func TestGetOnReviewRoutesIsTheExpiredLanding(t *testing.T) {
 	e := newReviewEnv(t, fourMembers, nil)
-	for _, path := range []string{"/add", "/rm"} {
+	for _, path := range []string{"/add", "/rm", "/add/confirm", "/rm/confirm"} {
 		r := e.send(t, http.MethodGet, path, adminEmail, nil, nil)
 		if res := resultOf(t, r); res.Code != codeExpired {
 			t.Fatalf("%s: %+v", path, res)
@@ -511,7 +528,7 @@ func loosenToken(s *Server) {
 }
 
 func TestLooseTokenIsTheListKind503AndWinsOverEveryTypo(t *testing.T) {
-	for _, path := range []string{"/add", "/rm"} {
+	for _, path := range []string{"/add", "/rm", "/add/confirm", "/rm/confirm"} {
 		for name, in := range map[string]string{"valid": daveEmail, "invalid": "nope", "empty": ""} {
 			t.Run(path+" "+name, func(t *testing.T) {
 				e := newReviewEnv(t, fourMembers, loosenToken)
@@ -522,7 +539,7 @@ func TestLooseTokenIsTheListKind503AndWinsOverEveryTypo(t *testing.T) {
 				contains(t, "token 503", r.body, `<div role="status" id="result"></div>`+"\n"+`  <div class="alert" role="alert"><strong>The portal&#39;s Cloudflare token is missing or has loose permissions.</strong> Nothing was changed.`,
 					`<h2 id="h-mem">Members (4)</h2>`)
 				absent(t, "token 503", r.body, "data-focus", "aria-invalid")
-				if path == "/add" && in != "" {
+				if strings.HasPrefix(path, "/add") && in != "" {
 					contains(t, "token 503", r.body, `value="`+in+`"`)
 				} else {
 					contains(t, "token 503", r.body, `autocomplete="off" aria-describedby="email-hint">`)

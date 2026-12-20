@@ -1,12 +1,14 @@
 package main
 
 import (
+	"context"
 	"errors"
 	"log"
 	"net/http"
 	"net/url"
 	"slices"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/gpropersi/apps/platform/access/internal/cfgroup"
@@ -16,7 +18,7 @@ import (
 )
 
 // This file is the only place in the portal that names internal/membership. It holds the member-group mutation
-// plumbing and the review handlers (the confirm handlers arrive in a later step).
+// plumbing, the review handlers and the confirm handlers.
 
 // portalLockWait is how long a change waits for the state-dir lock. It is short so a busy lock answers inside the
 // request budget (the CLI waits longer).
@@ -221,6 +223,130 @@ func (s *Server) removalRefusal(r *http.Request, id platform.Identity, email str
 		return codeRefusedAdmin, true, nil
 	}
 	return "", false, nil
+}
+
+// confirmAdd and confirmRm are the two confirm routes (the only handlers that write to Cloudflare).
+func (s *Server) confirmAdd(w http.ResponseWriter, r *http.Request) {
+	s.confirm(w, r, membership.OpAdd)
+}
+func (s *Server) confirmRm(w http.ResponseWriter, r *http.Request) { s.confirm(w, r, membership.OpRm) }
+
+// opCode picks the add or rm variant of a result code.
+func opCode(op membership.Op, add, rm string) string {
+	if op == membership.OpAdd {
+		return add
+	}
+	return rm
+}
+
+// lockFailedPrefix is the fixed start of membership.Apply's Detail for a lock failure that is not a busy lock.
+const lockFailedPrefix = "lock failed"
+
+// outcomeCode maps an Apply outcome to its result code and count. Rows are evaluated in order and the first match
+// wins; the last row is the fail-closed default. ctxErr is the apply context's error read after Apply.
+func outcomeCode(op membership.Op, res membership.Result, err error, ctxErr error) (string, int) {
+	switch {
+	case errors.Is(err, membership.ErrBusy):
+		return opCode(op, codeBusyAdd, codeBusyRm), 0
+	case err != nil:
+		return codeUnknown, 0
+	case res.Code == membership.CodeError && strings.HasPrefix(res.Detail, lockFailedPrefix):
+		return opCode(op, codeErrorLockAdd, codeErrorLockRm), 0
+	case ctxErr != nil && (res.Code == membership.CodeError || res.Code == membership.CodeMismatch):
+		return codeUnknown, 0
+	case res.Code == membership.CodeOK:
+		return opCode(op, codeAdded, codeRemoved), res.After
+	case res.Code == membership.CodeNoop:
+		return opCode(op, codeNoopAdd, codeNoopRm), 0
+	case res.Code == membership.CodeStale:
+		return codeStale, 0
+	case res.Code == membership.CodeRefused:
+		return codeRefusedLast, 0
+	case res.Code == membership.CodeError:
+		return opCode(op, codeErrorAdd, codeErrorRm), 0
+	case res.Code == membership.CodeMismatch:
+		return codeUnknown, 0
+	case res.Code == membership.CodeAuditFailed:
+		return opCode(op, codeAuditFailedAdd, codeAuditFailedRm), 0
+	}
+	return codeUnknown, 0
+}
+
+// confirm applies the change a review page proposed. Order (a host fault before a user typo): token re-check, hidden
+// field parsing, email normalization, refusals, remaining budget, then Apply under the lock.
+func (s *Server) confirm(w http.ResponseWriter, r *http.Request, op membership.Op) {
+	id, ok := platform.IdentityFrom(r.Context())
+	if !ok {
+		platform.WriteSignInRequired(w)
+		return
+	}
+	if s.mut == nil {
+		plain(w, http.StatusInternalServerError, "internal error")
+		return
+	}
+	actor := "portal:" + id.Email
+	raw := r.PostForm.Get("email")
+	keep := ""
+	if op == membership.OpAdd {
+		keep = raw
+	}
+
+	if s.fs == nil {
+		log.Printf("admin-portal: %s confirm: no host file system", op)
+		s.tokenFailure(w, r, id, keep)
+		return
+	}
+	if _, err := hostfs.LoadPortalConfig(s.fs); err != nil {
+		log.Printf("admin-portal: %s confirm: token re-check failed: %v", op, err)
+		s.tokenFailure(w, r, id, keep)
+		return
+	}
+
+	// The reviewed member list. A missing or mismatched n is a malformed form: no member-group call.
+	before := r.PostForm["before"]
+	n, nerr := strconv.Atoi(r.PostForm.Get("n"))
+	if nerr != nil || n != len(before) {
+		plain(w, http.StatusBadRequest, "bad request")
+		return
+	}
+	if before == nil {
+		before = []string{} // Apply skips the stale check for nil
+	}
+	if len(raw) > maxEmailField {
+		plain(w, http.StatusBadRequest, "bad request")
+		return
+	}
+	email, verr := cfgroup.NormalizeEmail(raw)
+	if verr != nil {
+		plain(w, http.StatusBadRequest, "bad request")
+		return
+	}
+
+	if op == membership.OpRm {
+		if code, refused, err := s.removalRefusal(r, id, email); err != nil {
+			log.Printf("admin-portal: admin list during a confirm failed: %v", err)
+			s.pages(true, true).Unavailable(w, id.Email)
+			return
+		} else if refused {
+			s.refuse(op, email, actor, s.countBefore(r, op, email), "refused at confirm: "+code)
+			s.redirect(w, result{Code: code, Email: email})
+			return
+		}
+	}
+
+	dl, hasDL := r.Context().Deadline()
+	if !hasDL || time.Until(dl) < s.mut.floor() {
+		log.Printf("admin-portal: %s confirm: budget-floor: too little request budget left, nothing attempted", op)
+		s.redirect(w, result{Code: opCode(op, codeErrorAdd, codeErrorRm), Email: email})
+		return
+	}
+	// Apply is not cancelled by server shutdown, only bounded by the request's own deadline.
+	applyCtx, cancel := context.WithDeadline(context.WithoutCancel(r.Context()), dl)
+	defer cancel()
+	res, err := membership.Apply(applyCtx, s.mut.Deps, op, email, actor, before)
+	code, count := outcomeCode(op, res, err, applyCtx.Err())
+	log.Printf("admin-portal: %s confirm: code=%s apply=%s ctxErr=%v err=%v", op, code, res.Code, applyCtx.Err(), err)
+	s.redirect(w, result{Code: code, Email: email, Count: count})
 }
 
 // countBefore is the member count for a refusal's audit line, from one lock-free read; 0 when that read fails.

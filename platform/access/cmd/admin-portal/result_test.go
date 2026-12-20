@@ -113,7 +113,7 @@ func TestResultBannersOverHTTP(t *testing.T) {
 	opts, sign := jwksAndSigner(t, nil)
 	f := newAdminFake(t, okAdmins)
 	f.AddGroup(gid, okMembers)
-	srv := direct(t, opts, f, 0)
+	srv := direct(t, opts, f, 0, nil)
 	tok := sign(adminEmail, wantAud)
 	cases := []struct {
 		code, email string
@@ -191,7 +191,7 @@ func TestBadResultTokenShowsNoBannerAndKeepsR(t *testing.T) {
 	opts, sign := jwksAndSigner(t, nil)
 	f := newAdminFake(t, okAdmins)
 	f.AddGroup(gid, okMembers)
-	srv := direct(t, opts, f, 0)
+	srv := direct(t, opts, f, 0, nil)
 	tok := sign(adminEmail, wantAud)
 	good := signResult(testKey, result{Code: codeAdded, Email: "dave@example.test", Count: 4}, time.Now())
 	forged := signResult([]byte("another-key-another-key-another-"), result{Code: codeAdded, Email: "dave@example.test", Count: 4}, time.Now())
@@ -222,7 +222,7 @@ func TestResultCopyNeverComesFromQueryText(t *testing.T) {
 	opts, sign := jwksAndSigner(t, nil)
 	f := newAdminFake(t, okAdmins)
 	f.AddGroup(gid, okMembers)
-	srv := direct(t, opts, f, 0)
+	srv := direct(t, opts, f, 0, nil)
 	r := do(t, http.MethodGet, srv.URL+"/?r=added&code=added&email=evil%40example.test", sign(adminEmail, wantAud))
 	if strings.Contains(r.body, "evil@example.test") || strings.Contains(r.body, `class="banner`) {
 		t.Fatalf("banner from query text: %s", r.body)
@@ -233,7 +233,7 @@ func TestSigninPageOnMutationPosts(t *testing.T) {
 	opts, sign := jwksAndSigner(t, nil)
 	f := newAdminFake(t, okAdmins)
 	f.AddGroup(gid, okMembers)
-	srv := direct(t, opts, f, 0)
+	srv := direct(t, opts, f, 0, nil)
 	for _, path := range []string{"/add", "/rm", "/add/confirm", "/rm/confirm"} {
 		for name, tok := range map[string]string{"missing": "", "malformed": "not.a.jwt", "wrong aud": sign(adminEmail, "OTHER-AUD")} {
 			r := do(t, http.MethodPost, srv.URL+path, tok)
@@ -270,7 +270,7 @@ func TestBudgetExpiryDuringJWKSOnMutationPostIsPlainText(t *testing.T) {
 	opts, sign, _ := blockedJWKS(t)
 	f := newAdminFake(t, okAdmins)
 	const budget = time.Second
-	srv := direct(t, opts, f, budget)
+	srv := direct(t, opts, f, budget, nil)
 	r := do(t, http.MethodPost, srv.URL+"/add", sign(adminEmail, wantAud))
 	if r.status != 401 || r.body != "Sign-in required" || !strings.HasPrefix(r.header.Get("Content-Type"), "text/plain") {
 		t.Fatalf("budget expiry on POST /add: %d %q %v", r.status, r.body, r.header)
