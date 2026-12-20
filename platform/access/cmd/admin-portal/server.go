@@ -8,6 +8,7 @@ import (
 	"log"
 	"net"
 	"net/http"
+	"strings"
 	"time"
 
 	"github.com/gpropersi/apps/platform/access/internal/adminset"
@@ -59,6 +60,8 @@ type Server struct {
 	cfg    hostfs.Config
 	fs     hostfs.FS
 	domain string
+	// origin is the configured "https://admin." + domain the form guard compares Origin to.
+	origin string
 	// mut applies member changes (mutate.go).
 	mut *mutator
 	// key signs the result tokens (32 random bytes per process).
@@ -75,13 +78,27 @@ type Server struct {
 func (s *Server) Handler() http.Handler {
 	inner := http.NewServeMux()
 	inner.HandleFunc("GET /{$}", s.list)
-	admin := platform.RequireAdmin(s.adminset.IsAdmin, s.pages(), inner)
+	inner.HandleFunc("GET /add", s.expired)
+	inner.HandleFunc("GET /rm", s.expired)
+	inner.Handle("POST /add", formGuard(s.origin, http.HandlerFunc(s.reviewAdd)))
+	inner.Handle("POST /rm", formGuard(s.origin, http.HandlerFunc(s.reviewRm)))
+	// DenyPages receive no request, so each admin-check wrapper is built with its own flags: GET and every other
+	// method use the cached check; every POST re-reads the admins group (IsAdminFresh) and its denial pages say
+	// nothing was changed (the confirm routes also point back to the list).
+	cached := platform.RequireAdmin(s.adminset.IsAdmin, s.pages(false, false), inner)
+	freshReview := platform.RequireAdmin(s.adminset.IsAdminFresh, s.pages(true, false), inner)
+	freshConfirm := platform.RequireAdmin(s.adminset.IsAdminFresh, s.pages(true, true), inner)
 	routed := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.Method == http.MethodGet && r.URL.Path == "/assets/portal.css" {
+		switch {
+		case r.Method == http.MethodGet && r.URL.Path == "/assets/portal.css":
 			serveCSS(w, r)
-			return
+		case r.Method != http.MethodPost:
+			cached.ServeHTTP(w, r)
+		case strings.HasSuffix(r.URL.Path, "/confirm"):
+			freshConfirm.ServeHTTP(w, r)
+		default:
+			freshReview.ServeHTTP(w, r)
 		}
-		admin.ServeHTTP(w, r)
 	})
 	budget := s.budget
 	if budget <= 0 {
@@ -149,7 +166,7 @@ func RunServe(ctx context.Context, getenv func(string) string, version string, d
 	if err != nil {
 		return err
 	}
-	s := &Server{verifier: v, adminset: set, client: client, cfg: hc, fs: d.FS, mut: newMutator(client, hc, d.LockPath, d.AuditPath, logf), domain: cfg.Domain, key: key, life: srvCtx}
+	s := &Server{verifier: v, adminset: set, client: client, cfg: hc, fs: d.FS, mut: newMutator(client, hc, d.LockPath, d.AuditPath, logf), domain: cfg.Domain, origin: "https://admin." + cfg.Domain, key: key, life: srvCtx}
 	handler := s.Handler()
 	if d.WrapHandler != nil {
 		handler = d.WrapHandler(handler)

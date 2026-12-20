@@ -74,7 +74,7 @@ if [ "${INSTALL_ADMIN_TESTING:-}" != "1" ]; then
 fi
 
 # shellcheck disable=SC2034 # maintained by make embed; this installer writes no stamp file (see the header)
-readonly INSTALLER_STAMP=c3e087f91bfcdb99
+readonly INSTALLER_STAMP=5fb82cdf5fb28baf
 readonly ACCESS_GID=64325
 readonly PROJECT="platform-admin"
 readonly IMAGE_REPO="platform-admin"
@@ -493,15 +493,22 @@ payload_mutate_go() {
 package main
 
 import (
+	"errors"
+	"log"
+	"net/http"
+	"net/url"
+	"slices"
+	"strconv"
 	"time"
 
 	"github.com/gpropersi/apps/platform/access/internal/cfgroup"
 	"github.com/gpropersi/apps/platform/access/internal/hostfs"
 	"github.com/gpropersi/apps/platform/access/internal/membership"
+	"github.com/gpropersi/apps/platform/access/internal/platform"
 )
 
 // This file is the only place in the portal that names internal/membership. It holds the member-group mutation
-// plumbing; the request handlers that use it arrive in a later step.
+// plumbing and the review handlers (the confirm handlers arrive in a later step).
 
 // portalLockWait is how long a change waits for the state-dir lock. It is short so a busy lock answers inside the
 // request budget (the CLI waits longer).
@@ -544,6 +551,175 @@ func (m *mutator) floor() time.Duration {
 	}
 	return applyBudgetFloor
 }
+
+// maxConfirmBody is the largest urlencoded confirm form the review step will emit; it sits under the form guard's
+// 4 KiB cap so a confirm POST never meets a 413.
+const maxConfirmBody = 3584
+
+// maxEmailField is the longest raw email value that is validated; a longer one counts as invalid.
+const maxEmailField = 1024
+
+// redirect answers a mutation with a 303 to the list carrying the signed result token.
+func (s *Server) redirect(w http.ResponseWriter, res result) {
+	h := w.Header()
+	h.Set("Location", "/?r="+signResult(s.key, res, time.Now()))
+	h.Set("Cache-Control", "no-store")
+	w.WriteHeader(http.StatusSeeOther)
+}
+
+// expired is the landing for a form re-submitted after Access redirected its POST to a GET: it changes and reads
+// nothing and sends the "sign-in expired" banner.
+func (s *Server) expired(w http.ResponseWriter, _ *http.Request) {
+	s.redirect(w, result{Code: codeExpired})
+}
+
+// reviewAdd and reviewRm are the two review routes (read-only previews).
+func (s *Server) reviewAdd(w http.ResponseWriter, r *http.Request) { s.review(w, r, membership.OpAdd) }
+func (s *Server) reviewRm(w http.ResponseWriter, r *http.Request)  { s.review(w, r, membership.OpRm) }
+
+// refuse audits a refusal the portal decided itself. A failed append is logged only.
+func (s *Server) refuse(op membership.Op, email, actor string, before int, detail string) {
+	if err := membership.Refuse(s.mut.Deps, op, email, actor, before, detail); err != nil {
+		log.Printf("admin-portal: audit append for a refusal failed op=%s: %v", op, err)
+	}
+}
+
+// tokenFailure is the 503 page for a token that is missing or has loose permissions: the list kind with the alert
+// right after #result. If the member list itself cannot be read the 502 read-failure page wins.
+func (s *Server) tokenFailure(w http.ResponseWriter, r *http.Request, id platform.Identity, keep string) {
+	d, status, err := s.listPage(r, id, keep)
+	if err != nil {
+		log.Printf("admin-portal: admin list during a review failed: %v", err)
+		s.pages(true, false).Unavailable(w, id.Email)
+		return
+	}
+	if status == http.StatusOK {
+		status = http.StatusServiceUnavailable
+		d.AlertTitle = "The portal's Cloudflare token is missing or has loose permissions."
+		d.AlertBody = `Nothing was changed. Fix it on the host (make host-access-user ARGS="--check").`
+	}
+	renderPage(w, status, d)
+}
+
+// review is the read-only preview for /add and /rm. Order (a host fault before a user typo): token re-check, email
+// validation, refusals, Plan, then no-op, size and the confirm page. It never writes to Cloudflare.
+func (s *Server) review(w http.ResponseWriter, r *http.Request, op membership.Op) {
+	id, ok := platform.IdentityFrom(r.Context())
+	if !ok {
+		platform.WriteSignInRequired(w)
+		return
+	}
+	if s.mut == nil {
+		plain(w, http.StatusInternalServerError, "internal error")
+		return
+	}
+	actor := "portal:" + id.Email
+	raw := r.PostForm.Get("email")
+	keep := "" // only the add routes keep the entered email: on /rm it is the removal target, not a typed address
+	if op == membership.OpAdd {
+		keep = raw
+	}
+
+	if s.fs == nil {
+		log.Printf("admin-portal: %s review: no host file system", op)
+		s.tokenFailure(w, r, id, keep)
+		return
+	}
+	if _, err := hostfs.LoadPortalConfig(s.fs); err != nil {
+		log.Printf("admin-portal: %s review: token re-check failed: %v", op, err)
+		s.tokenFailure(w, r, id, keep)
+		return
+	}
+
+	email, verr := "", error(cfgroup.ErrInvalidEmail)
+	if len(raw) <= maxEmailField {
+		email, verr = cfgroup.NormalizeEmail(raw)
+	}
+	if verr != nil {
+		if op == membership.OpRm {
+			s.redirect(w, result{Code: codeRejected})
+			return
+		}
+		d, status, err := s.listPage(r, id, raw)
+		if err != nil {
+			log.Printf("admin-portal: admin list during a review failed: %v", err)
+			s.pages(true, false).Unavailable(w, id.Email)
+			return
+		}
+		if status == http.StatusOK {
+			status, d.FieldErr = http.StatusUnprocessableEntity, true
+		}
+		renderPage(w, status, d)
+		return
+	}
+
+	if op == membership.OpRm {
+		if code, refused, err := s.removalRefusal(r, id, email); err != nil {
+			log.Printf("admin-portal: admin list during a review failed: %v", err)
+			s.pages(true, false).Unavailable(w, id.Email)
+			return
+		} else if refused {
+			before := s.countBefore(r, op, email)
+			s.refuse(op, email, actor, before, "refused at review: "+code)
+			s.redirect(w, result{Code: code, Email: email})
+			return
+		}
+	}
+
+	p, err := membership.Plan(r.Context(), s.mut.Client, s.cfg, op, email)
+	switch {
+	case errors.Is(err, membership.ErrWouldEmpty):
+		s.refuse(op, email, actor, len(p.Before), "refused at review: would leave the group with no email members")
+		s.redirect(w, result{Code: codeRefusedLast, Email: email})
+		return
+	case err != nil:
+		d := s.readFailurePage(pageData{Kind: kindList, Heading: "Access members", Email: id.Email, StatusURL: s.statusURL(), ShowStatusLink: true, AddEmail: keep}, err)
+		renderPage(w, http.StatusBadGateway, d)
+		return
+	case !p.Changed:
+		code := codeNoopAdd
+		if op == membership.OpRm {
+			code = codeNoopRm
+		}
+		s.redirect(w, result{Code: code, Email: email})
+		return
+	}
+
+	form := url.Values{"email": {email}, "n": {strconv.Itoa(len(p.Before))}, "before": p.Before}
+	if len(form.Encode()) > maxConfirmBody {
+		s.redirect(w, result{Code: codeTooBig})
+		return
+	}
+	d := pageData{Email: id.Email, StatusURL: s.statusURL(), Target: email, Before: p.Before, AfterN: len(p.After)}
+	if op == membership.OpAdd {
+		d.Kind, d.Heading = kindConfirmAdd, "Confirm: add a person"
+	} else {
+		d.Kind, d.Heading = kindConfirmRm, "Confirm: remove a person"
+	}
+	renderPage(w, http.StatusOK, d)
+}
+
+// removalRefusal reports the refusal for removing email, decided before Plan: the signed-in admin first, then any
+// address in the admins group. An error means the admins group could not be read (nothing is decided).
+func (s *Server) removalRefusal(r *http.Request, id platform.Identity, email string) (code string, refused bool, err error) {
+	if self, nerr := cfgroup.NormalizeEmail(id.Email); nerr == nil && self == email {
+		return codeRefusedSelf, true, nil
+	}
+	admins, err := s.adminset.Admins(r.Context())
+	if err != nil {
+		return "", false, err
+	}
+	if slices.Contains(admins, email) {
+		return codeRefusedAdmin, true, nil
+	}
+	return "", false, nil
+}
+
+// countBefore is the member count for a refusal's audit line, from one lock-free read; 0 when that read fails.
+func (s *Server) countBefore(r *http.Request, op membership.Op, email string) int {
+	p, _ := membership.Plan(r.Context(), s.mut.Client, s.cfg, op, email)
+	return len(p.Before)
+}
 PLATFORM_PAYLOAD_EOF
 }
 # END-PAYLOAD platform/access/cmd/admin-portal/mutate.go
@@ -581,6 +757,8 @@ const (
 	kindForbidden   = "forbidden"
 	kindUnavailable = "unavailable"
 	kindSignin      = "signin"
+	kindConfirmAdd  = "confirm-add"
+	kindConfirmRm   = "confirm-rm"
 )
 
 // mutationPaths are the four POST routes whose missing or invalid sign-in gets the HTML "Sign in again" page.
@@ -616,7 +794,21 @@ type pageData struct {
 	// Banner is the status-region message for a valid result token (nil otherwise). ClearR sets data-clear-r="true".
 	Banner *banner
 	ClearR bool
+	// FieldErr marks the Add input invalid (the 422 page): aria-invalid, the error text and autofocus.
+	FieldErr bool
+
+	// Post marks a denial page reached from a POST ("Nothing was changed."); Confirm adds the review sentence for the
+	// two confirm routes.
+	Post, Confirm bool
+
+	// Confirm pages only. Target is the normalized email; Before is the member list in Preview.Before order.
+	Target string
+	Before []string
+	AfterN int
 }
+
+// BeforeN is the member count before the change.
+func (d pageData) BeforeN() int { return len(d.Before) }
 
 // memberRow is one member of the group; Admin and Self rows cannot be removed here.
 type memberRow struct {
@@ -648,14 +840,16 @@ func renderPage(w http.ResponseWriter, status int, d pageData) {
 
 func (s *Server) statusURL() string { return "https://status." + s.domain + "/" }
 
-// pages is the set of denial pages RequireAdmin needs.
-func (s *Server) pages() platform.DenyPages {
+// pages is the set of denial pages RequireAdmin needs. post marks pages reached from a POST (they add "Nothing was
+// changed."); confirm adds the review sentence for the confirm routes. DenyPages receive no request, so the caller
+// that builds each RequireAdmin wrapper picks the flags.
+func (s *Server) pages(post, confirm bool) platform.DenyPages {
 	return platform.DenyPages{
 		Forbidden: func(w http.ResponseWriter, email string) {
-			renderPage(w, http.StatusForbidden, pageData{Kind: kindForbidden, Heading: "Not an admin", Email: email, StatusURL: s.statusURL()})
+			renderPage(w, http.StatusForbidden, pageData{Kind: kindForbidden, Heading: "Not an admin", Email: email, StatusURL: s.statusURL(), Post: post, Confirm: confirm})
 		},
 		Unavailable: func(w http.ResponseWriter, email string) {
-			renderPage(w, http.StatusServiceUnavailable, pageData{Kind: kindUnavailable, Heading: "Admin check unavailable", Email: email, StatusURL: s.statusURL()})
+			renderPage(w, http.StatusServiceUnavailable, pageData{Kind: kindUnavailable, Heading: "Admin check unavailable", Email: email, StatusURL: s.statusURL(), Post: post, Confirm: confirm})
 		},
 	}
 }
@@ -685,27 +879,31 @@ func (s *Server) list(w http.ResponseWriter, r *http.Request) {
 		platform.WriteSignInRequired(w)
 		return
 	}
-	base := pageData{Kind: kindList, Heading: "Access members", Email: id.Email, StatusURL: s.statusURL(), ShowStatusLink: true}
-
-	g, err := s.client.Get(r.Context(), s.cfg.AccountID, s.cfg.GroupID)
-	if err != nil {
-		title, class := readFailure(err)
-		var api *cfgroup.APIError
-		status, codes := 0, []int(nil)
-		if errors.As(err, &api) {
-			status, codes = api.Status, api.Codes
-		}
-		log.Printf("admin-portal: member list read failed class=%s status=%d codes=%v", class, status, codes)
-		base.ReadFailed, base.AlertTitle, base.AlertBody = true, title, readFailureBody
-		renderPage(w, http.StatusBadGateway, base)
-		return
-	}
-	admins, err := s.adminset.Admins(r.Context())
+	d, status, err := s.listPage(r, id, "")
 	if err != nil {
 		// Same as RequireAdmin: an admin list that cannot be read denies.
 		log.Printf("admin-portal: admin list for the member page failed: %v", err)
-		s.pages().Unavailable(w, id.Email)
+		s.pages(false, false).Unavailable(w, id.Email)
 		return
+	}
+	if status == http.StatusOK {
+		s.applyResult(r, &d)
+	}
+	renderPage(w, status, d)
+}
+
+// listPage reads the member group (lock-free) and builds the list page data: status 200, or 502 with the read-failure
+// page when the member read fails. A non-nil error means the admins group could not be read and the caller must render
+// the 503 admin-check page. addEmail re-fills the Add input.
+func (s *Server) listPage(r *http.Request, id platform.Identity, addEmail string) (pageData, int, error) {
+	base := pageData{Kind: kindList, Heading: "Access members", Email: id.Email, StatusURL: s.statusURL(), ShowStatusLink: true, AddEmail: addEmail}
+	g, err := s.client.Get(r.Context(), s.cfg.AccountID, s.cfg.GroupID)
+	if err != nil {
+		return s.readFailurePage(base, err), http.StatusBadGateway, nil
+	}
+	admins, err := s.adminset.Admins(r.Context())
+	if err != nil {
+		return pageData{}, 0, err
 	}
 	isAdmin := make(map[string]bool, len(admins))
 	for _, a := range admins {
@@ -720,8 +918,21 @@ func (s *Server) list(w http.ResponseWriter, r *http.Request) {
 	}
 	base.Count = len(emails)
 	base.Warnings = cfgroup.Warnings(g)
-	s.applyResult(r, &base)
-	renderPage(w, http.StatusOK, base)
+	return base, http.StatusOK, nil
+}
+
+// readFailurePage turns a failed member-group read into the read-failure list data (the caller sends 502) and logs the
+// class, status and codes only.
+func (s *Server) readFailurePage(base pageData, err error) pageData {
+	title, class := readFailure(err)
+	var api *cfgroup.APIError
+	status, codes := 0, []int(nil)
+	if errors.As(err, &api) {
+		status, codes = api.Status, api.Codes
+	}
+	log.Printf("admin-portal: member list read failed class=%s status=%d codes=%v", class, status, codes)
+	base.ReadFailed, base.AlertTitle, base.AlertBody = true, title, readFailureBody
+	return base
 }
 
 // applyResult adds the banner or alert for a valid r token to the list page. A missing token adds nothing; a bad,
@@ -1016,6 +1227,7 @@ import (
 	"log"
 	"net"
 	"net/http"
+	"strings"
 	"time"
 
 	"github.com/gpropersi/apps/platform/access/internal/adminset"
@@ -1067,6 +1279,8 @@ type Server struct {
 	cfg    hostfs.Config
 	fs     hostfs.FS
 	domain string
+	// origin is the configured "https://admin." + domain the form guard compares Origin to.
+	origin string
 	// mut applies member changes (mutate.go).
 	mut *mutator
 	// key signs the result tokens (32 random bytes per process).
@@ -1083,13 +1297,27 @@ type Server struct {
 func (s *Server) Handler() http.Handler {
 	inner := http.NewServeMux()
 	inner.HandleFunc("GET /{$}", s.list)
-	admin := platform.RequireAdmin(s.adminset.IsAdmin, s.pages(), inner)
+	inner.HandleFunc("GET /add", s.expired)
+	inner.HandleFunc("GET /rm", s.expired)
+	inner.Handle("POST /add", formGuard(s.origin, http.HandlerFunc(s.reviewAdd)))
+	inner.Handle("POST /rm", formGuard(s.origin, http.HandlerFunc(s.reviewRm)))
+	// DenyPages receive no request, so each admin-check wrapper is built with its own flags: GET and every other
+	// method use the cached check; every POST re-reads the admins group (IsAdminFresh) and its denial pages say
+	// nothing was changed (the confirm routes also point back to the list).
+	cached := platform.RequireAdmin(s.adminset.IsAdmin, s.pages(false, false), inner)
+	freshReview := platform.RequireAdmin(s.adminset.IsAdminFresh, s.pages(true, false), inner)
+	freshConfirm := platform.RequireAdmin(s.adminset.IsAdminFresh, s.pages(true, true), inner)
 	routed := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.Method == http.MethodGet && r.URL.Path == "/assets/portal.css" {
+		switch {
+		case r.Method == http.MethodGet && r.URL.Path == "/assets/portal.css":
 			serveCSS(w, r)
-			return
+		case r.Method != http.MethodPost:
+			cached.ServeHTTP(w, r)
+		case strings.HasSuffix(r.URL.Path, "/confirm"):
+			freshConfirm.ServeHTTP(w, r)
+		default:
+			freshReview.ServeHTTP(w, r)
 		}
-		admin.ServeHTTP(w, r)
 	})
 	budget := s.budget
 	if budget <= 0 {
@@ -1157,7 +1385,7 @@ func RunServe(ctx context.Context, getenv func(string) string, version string, d
 	if err != nil {
 		return err
 	}
-	s := &Server{verifier: v, adminset: set, client: client, cfg: hc, fs: d.FS, mut: newMutator(client, hc, d.LockPath, d.AuditPath, logf), domain: cfg.Domain, key: key, life: srvCtx}
+	s := &Server{verifier: v, adminset: set, client: client, cfg: hc, fs: d.FS, mut: newMutator(client, hc, d.LockPath, d.AuditPath, logf), domain: cfg.Domain, origin: "https://admin." + cfg.Domain, key: key, life: srvCtx}
 	handler := s.Handler()
 	if d.WrapHandler != nil {
 		handler = d.WrapHandler(handler)
@@ -1239,7 +1467,7 @@ payload_page_html() {
 <link rel="stylesheet" href="/assets/portal.css">
 </head>
 <body>
-<header><div class="bar"><h1 tabindex="-1">{{.Heading}}</h1>{{if .Email}}<span class="who">{{.Email}}{{if .ShowStatusLink}} · <a href="{{.StatusURL}}">Status page</a>{{end}} · <a href="/cdn-cgi/access/logout">Sign out</a></span>{{end}}</div></header>
+<header><div class="bar"><h1 tabindex="-1"{{if or (eq .Kind "confirm-add") (eq .Kind "confirm-rm")}} data-focus{{end}}>{{.Heading}}</h1>{{if .Email}}<span class="who">{{.Email}}{{if .ShowStatusLink}} · <a href="{{.StatusURL}}">Status page</a>{{end}} · <a href="/cdn-cgi/access/logout">Sign out</a></span>{{end}}</div></header>
 <main>
 <div role="status" id="result"{{if .ClearR}} data-clear-r="true"{{end}}>{{with .Banner}}<div class="banner{{if .Class}} {{.Class}}{{end}}"><strong>{{.Title}}</strong> {{.Body}}</div>{{end}}</div>
 {{- if eq .Kind "list"}}
@@ -1248,8 +1476,11 @@ payload_page_html() {
 {{- end}}
   <section aria-labelledby="h-add"><h2 id="h-add">Add a person</h2>
     <form class="add" method="post" action="/add" novalidate><label for="email">Email address</label>
-      <input type="email" id="email" name="email" autocomplete="off" aria-describedby="email-hint"{{if .AddEmail}} value="{{.AddEmail}}"{{end}}>
+      <input type="email" id="email" name="email" autocomplete="off"{{if .FieldErr}} aria-invalid="true" aria-describedby="email-err email-hint" autofocus data-focus{{else}} aria-describedby="email-hint"{{end}}{{if .AddEmail}} value="{{.AddEmail}}"{{end}}>
       <button class="primary">Review add</button>
+{{- if .FieldErr}}
+      <p class="fielderr" id="email-err">Enter one full email address, like name@example.com.</p>
+{{- end}}
       <p class="hint" id="email-hint">They can sign in to every family app once added. You confirm on the next page.</p></form></section>
 {{- if .ReadFailed}}
   <section aria-labelledby="h-mem"><h2 id="h-mem">Members</h2>
@@ -1277,13 +1508,31 @@ payload_page_html() {
   <section aria-labelledby="h-e"><h2 id="h-e">Your sign-in expired</h2>
     <p>Nothing was changed. Sign in again, then review the change once more.</p>
     <p><a class="button" href="/">Back to the member list</a></p></section>
+{{- else if eq .Kind "confirm-add"}}
+  <section aria-labelledby="h-c"><h2 id="h-c">This change</h2>
+    <p class="diff"><span class="plus"><span aria-hidden="true">+</span> <span class="sr-only">Add: </span>{{.Target}}</span></p>
+    <p>Members go from {{.BeforeN}} to {{.AfterN}}.</p>
+    <form class="actions" method="post" action="/add/confirm"><input type="hidden" name="email" value="{{.Target}}"><input type="hidden" name="n" value="{{.BeforeN}}">
+{{- range .Before}}<input type="hidden" name="before" value="{{.}}">{{end}}
+      <button class="primary">Add {{.Target}}</button><a class="button" href="/">Cancel</a></form></section>
+{{- else if eq .Kind "confirm-rm"}}
+  <section aria-labelledby="h-c"><h2 id="h-c">This change</h2>
+    <p class="diff"><span class="minus"><span aria-hidden="true">&minus;</span> <span class="sr-only">Remove: </span>{{.Target}}</span></p>
+    <p>Members go from {{.BeforeN}} to {{.AfterN}}.</p>
+    <div class="banner warn"><strong>Access does not end immediately.</strong> {{.Target}} keeps access until their current sign-in expires. To cut it off now, also use "Revoke user session" in the Cloudflare dashboard.</div>
+    <form class="actions" method="post" action="/rm/confirm"><input type="hidden" name="email" value="{{.Target}}"><input type="hidden" name="n" value="{{.BeforeN}}">
+{{- range .Before}}<input type="hidden" name="before" value="{{.}}">{{end}}
+      <button class="danger">Remove {{.Target}}</button><a class="button" href="/">Cancel</a></form></section>
 {{- else if eq .Kind "forbidden"}}
   <section aria-labelledby="h-f"><h2 id="h-f">This page is for platform admins</h2>
+{{- if .Post}}
+    <p>Nothing was changed.{{if .Confirm}} Review the change again from the list.{{end}}</p>
+{{- end}}
     <p>You are signed in as {{.Email}}, which is not on the admin list. Nothing here is available to you.</p>
     <p class="meta">If you were just added, wait a minute and reload.</p>
     <p><a class="button" href="{{.StatusURL}}">Go to the status page</a></p></section>
 {{- else}}
-  <div class="alert" role="alert"><strong>Your admin access could not be confirmed.</strong> The admin list could not be read, so nothing here is available right now.</div>
+  <div class="alert" role="alert"><strong>Your admin access could not be confirmed.</strong> The admin list could not be read, so nothing here is available right now.{{if .Post}} Nothing was changed.{{if .Confirm}} Review the change again from the list.{{end}}{{end}}</div>
   <section aria-labelledby="h-u"><h2 id="h-u">What to do</h2>
     <p>Try again in a minute. If it keeps failing, the admins group may need fixing by the platform operator; check the portal logs. The CLI still works for member changes.</p>
     <p class="actions"><a class="button" href="/">Try again</a><a class="button" href="{{.StatusURL}}">Go to the status page</a></p></section>
@@ -1971,23 +2220,31 @@ func (s *Set) deadline(ctx context.Context) (time.Duration, bool) {
 	return d, true
 }
 
-func (s *Set) fetch(c *call, d time.Duration, full bool) {
-	started := s.now()
+// outcome is the classified result of one admins-group read.
+type outcome struct {
+	admins map[string]struct{}
+	err    *Error
+	class  string
+}
+
+// read performs one admins-group Get under timeout d, derived from parent and from the server-lifetime context, and
+// classifies the result. It logs the two phase lines and touches no Set state.
+func (s *Set) read(parent context.Context, d time.Duration) outcome {
 	t0 := time.Now()
 	s.logf(fmt.Sprintf("admin group read: start timeout=%s", d.Round(time.Millisecond)))
-	fctx, cancel := context.WithTimeout(s.base, d)
+	fctx, cancel := context.WithTimeout(parent, d)
+	stop := context.AfterFunc(s.base, cancel)
 	g, err := s.getter.Get(fctx, s.accountID, s.groupID)
 	fctxErr := fctx.Err()
+	stop()
 	cancel()
 
-	var admins map[string]struct{}
-	var out error
-	var outClass string
-	fail := func(class string, e error) { out, outClass = &Error{class: class, err: e}, class }
+	var o outcome
+	fail := func(class string, e error) { o.err, o.class = &Error{class: class, err: e}, class }
 	switch {
 	case err != nil:
 		switch {
-		case s.base.Err() != nil:
+		case s.base.Err() != nil || errors.Is(fctxErr, context.Canceled):
 			fail(ClassCanceled, err)
 		case errors.Is(err, context.DeadlineExceeded) || errors.Is(fctxErr, context.DeadlineExceeded):
 			fail(ClassTimeout, err)
@@ -2001,37 +2258,80 @@ func (s *Set) fetch(c *call, d time.Duration, full bool) {
 		if len(emails) == 0 {
 			fail(ClassNoAdmins, ErrNoAdmins)
 		} else {
-			admins = make(map[string]struct{}, len(emails))
+			o.admins = make(map[string]struct{}, len(emails))
 			for _, e := range emails {
-				admins[e] = struct{}{}
+				o.admins[e] = struct{}{}
 			}
 		}
 	}
 
 	// The error text is logged as is: the cfgroup client already scrubs the token from its errors.
-	class, count, detail := "ok", len(admins), ""
-	if out != nil {
-		class = outClass
-		errText := out.Error()
+	class, detail := "ok", ""
+	if o.err != nil {
+		class = o.class
+		errText := o.err.Error()
 		if err != nil {
 			errText = err.Error()
 		}
 		detail = " error=" + errText
 	}
-	s.logf(fmt.Sprintf("admin group read: end class=%s admins=%d %s%s", class, count, time.Since(t0).Round(time.Millisecond), detail))
+	s.logf(fmt.Sprintf("admin group read: end class=%s admins=%d %s%s", class, len(o.admins), time.Since(t0).Round(time.Millisecond), detail))
+	return o
+}
+
+// IsAdminFresh is IsAdmin without the cache: it always performs its own admins-group read (never joining an earlier
+// fetch) under the same timeout and failure classes. Any error means deny. On success it refreshes the cache unless
+// a newer read already did; on failure it leaves the cache, negative cache and in-flight call untouched.
+func (s *Set) IsAdminFresh(ctx context.Context, email string) (bool, error) {
+	norm, err := cfgroup.NormalizeEmail(email)
+	if err != nil {
+		return false, nil
+	}
+	if s.base.Err() != nil {
+		return false, &Error{class: ClassCanceled, err: s.base.Err()}
+	}
+	d, _ := s.deadline(ctx)
+	if d <= 0 {
+		return false, &Error{class: ClassTimeout, err: errors.New("request budget spent before the admin fetch")}
+	}
+	started := s.now()
+	o := s.read(ctx, d)
+	if o.err != nil {
+		return false, o.err
+	}
+	s.mu.Lock()
+	if !started.Before(s.fetchedAt) {
+		s.admins, s.fetchedAt, s.hasCache = o.admins, started, true
+		s.negErr = nil
+	}
+	s.mu.Unlock()
+	_, ok := o.admins[norm]
+	return ok, nil
+}
+
+func (s *Set) fetch(c *call, d time.Duration, full bool) {
+	started := s.now()
+	o := s.read(s.base, d)
 
 	s.mu.Lock()
-	if out == nil {
-		s.admins, s.fetchedAt, s.hasCache = admins, started, true
-		s.negErr = nil
-	} else {
-		s.hasCache, s.admins = false, nil
-		cls := outClass
-		if cls != ClassCanceled && (cls != ClassTimeout || full) {
-			s.negErr, s.negUntil = out, s.now().Add(s.negTTL)
+	// An older read never overwrites or clears what a newer one stored.
+	if !started.Before(s.fetchedAt) {
+		if o.err == nil {
+			s.admins, s.fetchedAt, s.hasCache = o.admins, started, true
+			s.negErr = nil
+		} else {
+			s.hasCache, s.admins = false, nil
+			cls := o.class
+			if cls != ClassCanceled && (cls != ClassTimeout || full) {
+				s.negErr, s.negUntil = o.err, s.now().Add(s.negTTL)
+			}
 		}
 	}
-	c.admins, c.err = admins, out
+	if o.err != nil {
+		c.admins, c.err = nil, o.err
+	} else {
+		c.admins, c.err = o.admins, nil
+	}
 	s.inflight = nil
 	s.mu.Unlock()
 	close(c.done)

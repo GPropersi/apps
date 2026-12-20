@@ -1,15 +1,22 @@
 package main
 
 import (
+	"errors"
+	"log"
+	"net/http"
+	"net/url"
+	"slices"
+	"strconv"
 	"time"
 
 	"github.com/gpropersi/apps/platform/access/internal/cfgroup"
 	"github.com/gpropersi/apps/platform/access/internal/hostfs"
 	"github.com/gpropersi/apps/platform/access/internal/membership"
+	"github.com/gpropersi/apps/platform/access/internal/platform"
 )
 
 // This file is the only place in the portal that names internal/membership. It holds the member-group mutation
-// plumbing; the request handlers that use it arrive in a later step.
+// plumbing and the review handlers (the confirm handlers arrive in a later step).
 
 // portalLockWait is how long a change waits for the state-dir lock. It is short so a busy lock answers inside the
 // request budget (the CLI waits longer).
@@ -51,4 +58,173 @@ func (m *mutator) floor() time.Duration {
 		return m.budgetFloor
 	}
 	return applyBudgetFloor
+}
+
+// maxConfirmBody is the largest urlencoded confirm form the review step will emit; it sits under the form guard's
+// 4 KiB cap so a confirm POST never meets a 413.
+const maxConfirmBody = 3584
+
+// maxEmailField is the longest raw email value that is validated; a longer one counts as invalid.
+const maxEmailField = 1024
+
+// redirect answers a mutation with a 303 to the list carrying the signed result token.
+func (s *Server) redirect(w http.ResponseWriter, res result) {
+	h := w.Header()
+	h.Set("Location", "/?r="+signResult(s.key, res, time.Now()))
+	h.Set("Cache-Control", "no-store")
+	w.WriteHeader(http.StatusSeeOther)
+}
+
+// expired is the landing for a form re-submitted after Access redirected its POST to a GET: it changes and reads
+// nothing and sends the "sign-in expired" banner.
+func (s *Server) expired(w http.ResponseWriter, _ *http.Request) {
+	s.redirect(w, result{Code: codeExpired})
+}
+
+// reviewAdd and reviewRm are the two review routes (read-only previews).
+func (s *Server) reviewAdd(w http.ResponseWriter, r *http.Request) { s.review(w, r, membership.OpAdd) }
+func (s *Server) reviewRm(w http.ResponseWriter, r *http.Request)  { s.review(w, r, membership.OpRm) }
+
+// refuse audits a refusal the portal decided itself. A failed append is logged only.
+func (s *Server) refuse(op membership.Op, email, actor string, before int, detail string) {
+	if err := membership.Refuse(s.mut.Deps, op, email, actor, before, detail); err != nil {
+		log.Printf("admin-portal: audit append for a refusal failed op=%s: %v", op, err)
+	}
+}
+
+// tokenFailure is the 503 page for a token that is missing or has loose permissions: the list kind with the alert
+// right after #result. If the member list itself cannot be read the 502 read-failure page wins.
+func (s *Server) tokenFailure(w http.ResponseWriter, r *http.Request, id platform.Identity, keep string) {
+	d, status, err := s.listPage(r, id, keep)
+	if err != nil {
+		log.Printf("admin-portal: admin list during a review failed: %v", err)
+		s.pages(true, false).Unavailable(w, id.Email)
+		return
+	}
+	if status == http.StatusOK {
+		status = http.StatusServiceUnavailable
+		d.AlertTitle = "The portal's Cloudflare token is missing or has loose permissions."
+		d.AlertBody = `Nothing was changed. Fix it on the host (make host-access-user ARGS="--check").`
+	}
+	renderPage(w, status, d)
+}
+
+// review is the read-only preview for /add and /rm. Order (a host fault before a user typo): token re-check, email
+// validation, refusals, Plan, then no-op, size and the confirm page. It never writes to Cloudflare.
+func (s *Server) review(w http.ResponseWriter, r *http.Request, op membership.Op) {
+	id, ok := platform.IdentityFrom(r.Context())
+	if !ok {
+		platform.WriteSignInRequired(w)
+		return
+	}
+	if s.mut == nil {
+		plain(w, http.StatusInternalServerError, "internal error")
+		return
+	}
+	actor := "portal:" + id.Email
+	raw := r.PostForm.Get("email")
+	keep := "" // only the add routes keep the entered email: on /rm it is the removal target, not a typed address
+	if op == membership.OpAdd {
+		keep = raw
+	}
+
+	if s.fs == nil {
+		log.Printf("admin-portal: %s review: no host file system", op)
+		s.tokenFailure(w, r, id, keep)
+		return
+	}
+	if _, err := hostfs.LoadPortalConfig(s.fs); err != nil {
+		log.Printf("admin-portal: %s review: token re-check failed: %v", op, err)
+		s.tokenFailure(w, r, id, keep)
+		return
+	}
+
+	email, verr := "", error(cfgroup.ErrInvalidEmail)
+	if len(raw) <= maxEmailField {
+		email, verr = cfgroup.NormalizeEmail(raw)
+	}
+	if verr != nil {
+		if op == membership.OpRm {
+			s.redirect(w, result{Code: codeRejected})
+			return
+		}
+		d, status, err := s.listPage(r, id, raw)
+		if err != nil {
+			log.Printf("admin-portal: admin list during a review failed: %v", err)
+			s.pages(true, false).Unavailable(w, id.Email)
+			return
+		}
+		if status == http.StatusOK {
+			status, d.FieldErr = http.StatusUnprocessableEntity, true
+		}
+		renderPage(w, status, d)
+		return
+	}
+
+	if op == membership.OpRm {
+		if code, refused, err := s.removalRefusal(r, id, email); err != nil {
+			log.Printf("admin-portal: admin list during a review failed: %v", err)
+			s.pages(true, false).Unavailable(w, id.Email)
+			return
+		} else if refused {
+			before := s.countBefore(r, op, email)
+			s.refuse(op, email, actor, before, "refused at review: "+code)
+			s.redirect(w, result{Code: code, Email: email})
+			return
+		}
+	}
+
+	p, err := membership.Plan(r.Context(), s.mut.Client, s.cfg, op, email)
+	switch {
+	case errors.Is(err, membership.ErrWouldEmpty):
+		s.refuse(op, email, actor, len(p.Before), "refused at review: would leave the group with no email members")
+		s.redirect(w, result{Code: codeRefusedLast, Email: email})
+		return
+	case err != nil:
+		d := s.readFailurePage(pageData{Kind: kindList, Heading: "Access members", Email: id.Email, StatusURL: s.statusURL(), ShowStatusLink: true, AddEmail: keep}, err)
+		renderPage(w, http.StatusBadGateway, d)
+		return
+	case !p.Changed:
+		code := codeNoopAdd
+		if op == membership.OpRm {
+			code = codeNoopRm
+		}
+		s.redirect(w, result{Code: code, Email: email})
+		return
+	}
+
+	form := url.Values{"email": {email}, "n": {strconv.Itoa(len(p.Before))}, "before": p.Before}
+	if len(form.Encode()) > maxConfirmBody {
+		s.redirect(w, result{Code: codeTooBig})
+		return
+	}
+	d := pageData{Email: id.Email, StatusURL: s.statusURL(), Target: email, Before: p.Before, AfterN: len(p.After)}
+	if op == membership.OpAdd {
+		d.Kind, d.Heading = kindConfirmAdd, "Confirm: add a person"
+	} else {
+		d.Kind, d.Heading = kindConfirmRm, "Confirm: remove a person"
+	}
+	renderPage(w, http.StatusOK, d)
+}
+
+// removalRefusal reports the refusal for removing email, decided before Plan: the signed-in admin first, then any
+// address in the admins group. An error means the admins group could not be read (nothing is decided).
+func (s *Server) removalRefusal(r *http.Request, id platform.Identity, email string) (code string, refused bool, err error) {
+	if self, nerr := cfgroup.NormalizeEmail(id.Email); nerr == nil && self == email {
+		return codeRefusedSelf, true, nil
+	}
+	admins, err := s.adminset.Admins(r.Context())
+	if err != nil {
+		return "", false, err
+	}
+	if slices.Contains(admins, email) {
+		return codeRefusedAdmin, true, nil
+	}
+	return "", false, nil
+}
+
+// countBefore is the member count for a refusal's audit line, from one lock-free read; 0 when that read fails.
+func (s *Server) countBefore(r *http.Request, op membership.Op, email string) int {
+	p, _ := membership.Plan(r.Context(), s.mut.Client, s.cfg, op, email)
+	return len(p.Before)
 }

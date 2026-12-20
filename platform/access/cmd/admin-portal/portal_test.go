@@ -519,6 +519,33 @@ func TestConstantOrdering(t *testing.T) {
 // direct builds a Server (no RunServe) so a test can pick the budget and the adminset options.
 func direct(t *testing.T, jwksOpts []platform.AccessOption, f *cftest.Fake, budget time.Duration, aopts ...adminset.Option) *httptest.Server {
 	t.Helper()
+	return directRig(t, jwksOpts, f, budget, nil, aopts...).srv
+}
+
+// rig is a direct Server plus the state a review test inspects.
+type rig struct {
+	srv   *httptest.Server
+	audit string
+	fs    *fakeFS
+}
+
+// auditLines returns the audit file's lines (none when the file does not exist).
+func (g *rig) auditLines(t *testing.T) []string {
+	t.Helper()
+	b, err := os.ReadFile(g.audit)
+	if os.IsNotExist(err) {
+		return nil
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+	return strings.Split(strings.TrimSpace(string(b)), "\n")
+}
+
+// directRig is direct with the mutator wired to temp lock and audit files. mutate, when set, edits the Server before
+// its handler is built.
+func directRig(t *testing.T, jwksOpts []platform.AccessOption, f *cftest.Fake, budget time.Duration, mutate func(*Server), aopts ...adminset.Option) *rig {
+	t.Helper()
 	v, err := platform.NewAccessVerifier(context.Background(), team, wantAud, jwksOpts...)
 	if err != nil {
 		t.Fatal(err)
@@ -526,10 +553,21 @@ func direct(t *testing.T, jwksOpts []platform.AccessOption, f *cftest.Fake, budg
 	client := cfgroup.NewClient(sentinel, cfgroup.WithBaseURL(f.URL()))
 	set := adminset.New(client, acct, adminGID, aopts...)
 	cfg := hostfs.Config{Token: sentinel, AccountID: acct, GroupID: gid, AdminGroupID: adminGID}
-	srv := httptest.NewServer((&Server{verifier: v, adminset: set, client: client, cfg: cfg, fs: goodFS(), domain: "example.test", key: testKey, budget: budget}).Handler())
+	dir := t.TempDir()
+	auditPath := filepath.Join(dir, "audit.log")
+	mut := newMutator(client, cfg, filepath.Join(dir, "lock"), auditPath, func(string) {})
+	mut.budgetFloor = 50 * time.Millisecond
+	gfs := goodFS()
+	s := &Server{verifier: v, adminset: set, client: client, cfg: cfg, fs: gfs, domain: "example.test", origin: testOrigin, key: testKey, budget: budget, mut: mut}
+	if mutate != nil {
+		mutate(s)
+	}
+	srv := httptest.NewServer(s.Handler())
 	t.Cleanup(srv.Close)
-	return srv
+	return &rig{srv: srv, audit: auditPath, fs: gfs}
 }
+
+const testOrigin = "https://admin.example.test"
 
 func TestHangingAdminFetchIs503AndNegativelyCached(t *testing.T) {
 	opts, sign := jwksAndSigner(t, nil)

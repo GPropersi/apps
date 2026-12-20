@@ -7,7 +7,7 @@
 <link rel="stylesheet" href="/assets/portal.css">
 </head>
 <body>
-<header><div class="bar"><h1 tabindex="-1">{{.Heading}}</h1>{{if .Email}}<span class="who">{{.Email}}{{if .ShowStatusLink}} · <a href="{{.StatusURL}}">Status page</a>{{end}} · <a href="/cdn-cgi/access/logout">Sign out</a></span>{{end}}</div></header>
+<header><div class="bar"><h1 tabindex="-1"{{if or (eq .Kind "confirm-add") (eq .Kind "confirm-rm")}} data-focus{{end}}>{{.Heading}}</h1>{{if .Email}}<span class="who">{{.Email}}{{if .ShowStatusLink}} · <a href="{{.StatusURL}}">Status page</a>{{end}} · <a href="/cdn-cgi/access/logout">Sign out</a></span>{{end}}</div></header>
 <main>
 <div role="status" id="result"{{if .ClearR}} data-clear-r="true"{{end}}>{{with .Banner}}<div class="banner{{if .Class}} {{.Class}}{{end}}"><strong>{{.Title}}</strong> {{.Body}}</div>{{end}}</div>
 {{- if eq .Kind "list"}}
@@ -16,8 +16,11 @@
 {{- end}}
   <section aria-labelledby="h-add"><h2 id="h-add">Add a person</h2>
     <form class="add" method="post" action="/add" novalidate><label for="email">Email address</label>
-      <input type="email" id="email" name="email" autocomplete="off" aria-describedby="email-hint"{{if .AddEmail}} value="{{.AddEmail}}"{{end}}>
+      <input type="email" id="email" name="email" autocomplete="off"{{if .FieldErr}} aria-invalid="true" aria-describedby="email-err email-hint" autofocus data-focus{{else}} aria-describedby="email-hint"{{end}}{{if .AddEmail}} value="{{.AddEmail}}"{{end}}>
       <button class="primary">Review add</button>
+{{- if .FieldErr}}
+      <p class="fielderr" id="email-err">Enter one full email address, like name@example.com.</p>
+{{- end}}
       <p class="hint" id="email-hint">They can sign in to every family app once added. You confirm on the next page.</p></form></section>
 {{- if .ReadFailed}}
   <section aria-labelledby="h-mem"><h2 id="h-mem">Members</h2>
@@ -45,13 +48,31 @@
   <section aria-labelledby="h-e"><h2 id="h-e">Your sign-in expired</h2>
     <p>Nothing was changed. Sign in again, then review the change once more.</p>
     <p><a class="button" href="/">Back to the member list</a></p></section>
+{{- else if eq .Kind "confirm-add"}}
+  <section aria-labelledby="h-c"><h2 id="h-c">This change</h2>
+    <p class="diff"><span class="plus"><span aria-hidden="true">+</span> <span class="sr-only">Add: </span>{{.Target}}</span></p>
+    <p>Members go from {{.BeforeN}} to {{.AfterN}}.</p>
+    <form class="actions" method="post" action="/add/confirm"><input type="hidden" name="email" value="{{.Target}}"><input type="hidden" name="n" value="{{.BeforeN}}">
+{{- range .Before}}<input type="hidden" name="before" value="{{.}}">{{end}}
+      <button class="primary">Add {{.Target}}</button><a class="button" href="/">Cancel</a></form></section>
+{{- else if eq .Kind "confirm-rm"}}
+  <section aria-labelledby="h-c"><h2 id="h-c">This change</h2>
+    <p class="diff"><span class="minus"><span aria-hidden="true">&minus;</span> <span class="sr-only">Remove: </span>{{.Target}}</span></p>
+    <p>Members go from {{.BeforeN}} to {{.AfterN}}.</p>
+    <div class="banner warn"><strong>Access does not end immediately.</strong> {{.Target}} keeps access until their current sign-in expires. To cut it off now, also use "Revoke user session" in the Cloudflare dashboard.</div>
+    <form class="actions" method="post" action="/rm/confirm"><input type="hidden" name="email" value="{{.Target}}"><input type="hidden" name="n" value="{{.BeforeN}}">
+{{- range .Before}}<input type="hidden" name="before" value="{{.}}">{{end}}
+      <button class="danger">Remove {{.Target}}</button><a class="button" href="/">Cancel</a></form></section>
 {{- else if eq .Kind "forbidden"}}
   <section aria-labelledby="h-f"><h2 id="h-f">This page is for platform admins</h2>
+{{- if .Post}}
+    <p>Nothing was changed.{{if .Confirm}} Review the change again from the list.{{end}}</p>
+{{- end}}
     <p>You are signed in as {{.Email}}, which is not on the admin list. Nothing here is available to you.</p>
     <p class="meta">If you were just added, wait a minute and reload.</p>
     <p><a class="button" href="{{.StatusURL}}">Go to the status page</a></p></section>
 {{- else}}
-  <div class="alert" role="alert"><strong>Your admin access could not be confirmed.</strong> The admin list could not be read, so nothing here is available right now.</div>
+  <div class="alert" role="alert"><strong>Your admin access could not be confirmed.</strong> The admin list could not be read, so nothing here is available right now.{{if .Post}} Nothing was changed.{{if .Confirm}} Review the change again from the list.{{end}}{{end}}</div>
   <section aria-labelledby="h-u"><h2 id="h-u">What to do</h2>
     <p>Try again in a minute. If it keeps failing, the admins group may need fixing by the platform operator; check the portal logs. The CLI still works for member changes.</p>
     <p class="actions"><a class="button" href="/">Try again</a><a class="button" href="{{.StatusURL}}">Go to the status page</a></p></section>

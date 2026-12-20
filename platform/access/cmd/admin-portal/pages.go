@@ -28,6 +28,8 @@ const (
 	kindForbidden   = "forbidden"
 	kindUnavailable = "unavailable"
 	kindSignin      = "signin"
+	kindConfirmAdd  = "confirm-add"
+	kindConfirmRm   = "confirm-rm"
 )
 
 // mutationPaths are the four POST routes whose missing or invalid sign-in gets the HTML "Sign in again" page.
@@ -63,7 +65,21 @@ type pageData struct {
 	// Banner is the status-region message for a valid result token (nil otherwise). ClearR sets data-clear-r="true".
 	Banner *banner
 	ClearR bool
+	// FieldErr marks the Add input invalid (the 422 page): aria-invalid, the error text and autofocus.
+	FieldErr bool
+
+	// Post marks a denial page reached from a POST ("Nothing was changed."); Confirm adds the review sentence for the
+	// two confirm routes.
+	Post, Confirm bool
+
+	// Confirm pages only. Target is the normalized email; Before is the member list in Preview.Before order.
+	Target string
+	Before []string
+	AfterN int
 }
+
+// BeforeN is the member count before the change.
+func (d pageData) BeforeN() int { return len(d.Before) }
 
 // memberRow is one member of the group; Admin and Self rows cannot be removed here.
 type memberRow struct {
@@ -95,14 +111,16 @@ func renderPage(w http.ResponseWriter, status int, d pageData) {
 
 func (s *Server) statusURL() string { return "https://status." + s.domain + "/" }
 
-// pages is the set of denial pages RequireAdmin needs.
-func (s *Server) pages() platform.DenyPages {
+// pages is the set of denial pages RequireAdmin needs. post marks pages reached from a POST (they add "Nothing was
+// changed."); confirm adds the review sentence for the confirm routes. DenyPages receive no request, so the caller
+// that builds each RequireAdmin wrapper picks the flags.
+func (s *Server) pages(post, confirm bool) platform.DenyPages {
 	return platform.DenyPages{
 		Forbidden: func(w http.ResponseWriter, email string) {
-			renderPage(w, http.StatusForbidden, pageData{Kind: kindForbidden, Heading: "Not an admin", Email: email, StatusURL: s.statusURL()})
+			renderPage(w, http.StatusForbidden, pageData{Kind: kindForbidden, Heading: "Not an admin", Email: email, StatusURL: s.statusURL(), Post: post, Confirm: confirm})
 		},
 		Unavailable: func(w http.ResponseWriter, email string) {
-			renderPage(w, http.StatusServiceUnavailable, pageData{Kind: kindUnavailable, Heading: "Admin check unavailable", Email: email, StatusURL: s.statusURL()})
+			renderPage(w, http.StatusServiceUnavailable, pageData{Kind: kindUnavailable, Heading: "Admin check unavailable", Email: email, StatusURL: s.statusURL(), Post: post, Confirm: confirm})
 		},
 	}
 }
@@ -132,27 +150,31 @@ func (s *Server) list(w http.ResponseWriter, r *http.Request) {
 		platform.WriteSignInRequired(w)
 		return
 	}
-	base := pageData{Kind: kindList, Heading: "Access members", Email: id.Email, StatusURL: s.statusURL(), ShowStatusLink: true}
-
-	g, err := s.client.Get(r.Context(), s.cfg.AccountID, s.cfg.GroupID)
-	if err != nil {
-		title, class := readFailure(err)
-		var api *cfgroup.APIError
-		status, codes := 0, []int(nil)
-		if errors.As(err, &api) {
-			status, codes = api.Status, api.Codes
-		}
-		log.Printf("admin-portal: member list read failed class=%s status=%d codes=%v", class, status, codes)
-		base.ReadFailed, base.AlertTitle, base.AlertBody = true, title, readFailureBody
-		renderPage(w, http.StatusBadGateway, base)
-		return
-	}
-	admins, err := s.adminset.Admins(r.Context())
+	d, status, err := s.listPage(r, id, "")
 	if err != nil {
 		// Same as RequireAdmin: an admin list that cannot be read denies.
 		log.Printf("admin-portal: admin list for the member page failed: %v", err)
-		s.pages().Unavailable(w, id.Email)
+		s.pages(false, false).Unavailable(w, id.Email)
 		return
+	}
+	if status == http.StatusOK {
+		s.applyResult(r, &d)
+	}
+	renderPage(w, status, d)
+}
+
+// listPage reads the member group (lock-free) and builds the list page data: status 200, or 502 with the read-failure
+// page when the member read fails. A non-nil error means the admins group could not be read and the caller must render
+// the 503 admin-check page. addEmail re-fills the Add input.
+func (s *Server) listPage(r *http.Request, id platform.Identity, addEmail string) (pageData, int, error) {
+	base := pageData{Kind: kindList, Heading: "Access members", Email: id.Email, StatusURL: s.statusURL(), ShowStatusLink: true, AddEmail: addEmail}
+	g, err := s.client.Get(r.Context(), s.cfg.AccountID, s.cfg.GroupID)
+	if err != nil {
+		return s.readFailurePage(base, err), http.StatusBadGateway, nil
+	}
+	admins, err := s.adminset.Admins(r.Context())
+	if err != nil {
+		return pageData{}, 0, err
 	}
 	isAdmin := make(map[string]bool, len(admins))
 	for _, a := range admins {
@@ -167,8 +189,21 @@ func (s *Server) list(w http.ResponseWriter, r *http.Request) {
 	}
 	base.Count = len(emails)
 	base.Warnings = cfgroup.Warnings(g)
-	s.applyResult(r, &base)
-	renderPage(w, http.StatusOK, base)
+	return base, http.StatusOK, nil
+}
+
+// readFailurePage turns a failed member-group read into the read-failure list data (the caller sends 502) and logs the
+// class, status and codes only.
+func (s *Server) readFailurePage(base pageData, err error) pageData {
+	title, class := readFailure(err)
+	var api *cfgroup.APIError
+	status, codes := 0, []int(nil)
+	if errors.As(err, &api) {
+		status, codes = api.Status, api.Codes
+	}
+	log.Printf("admin-portal: member list read failed class=%s status=%d codes=%v", class, status, codes)
+	base.ReadFailed, base.AlertTitle, base.AlertBody = true, title, readFailureBody
+	return base
 }
 
 // applyResult adds the banner or alert for a valid r token to the list page. A missing token adds nothing; a bad,

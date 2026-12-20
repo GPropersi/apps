@@ -217,23 +217,31 @@ func (s *Set) deadline(ctx context.Context) (time.Duration, bool) {
 	return d, true
 }
 
-func (s *Set) fetch(c *call, d time.Duration, full bool) {
-	started := s.now()
+// outcome is the classified result of one admins-group read.
+type outcome struct {
+	admins map[string]struct{}
+	err    *Error
+	class  string
+}
+
+// read performs one admins-group Get under timeout d, derived from parent and from the server-lifetime context, and
+// classifies the result. It logs the two phase lines and touches no Set state.
+func (s *Set) read(parent context.Context, d time.Duration) outcome {
 	t0 := time.Now()
 	s.logf(fmt.Sprintf("admin group read: start timeout=%s", d.Round(time.Millisecond)))
-	fctx, cancel := context.WithTimeout(s.base, d)
+	fctx, cancel := context.WithTimeout(parent, d)
+	stop := context.AfterFunc(s.base, cancel)
 	g, err := s.getter.Get(fctx, s.accountID, s.groupID)
 	fctxErr := fctx.Err()
+	stop()
 	cancel()
 
-	var admins map[string]struct{}
-	var out error
-	var outClass string
-	fail := func(class string, e error) { out, outClass = &Error{class: class, err: e}, class }
+	var o outcome
+	fail := func(class string, e error) { o.err, o.class = &Error{class: class, err: e}, class }
 	switch {
 	case err != nil:
 		switch {
-		case s.base.Err() != nil:
+		case s.base.Err() != nil || errors.Is(fctxErr, context.Canceled):
 			fail(ClassCanceled, err)
 		case errors.Is(err, context.DeadlineExceeded) || errors.Is(fctxErr, context.DeadlineExceeded):
 			fail(ClassTimeout, err)
@@ -247,37 +255,80 @@ func (s *Set) fetch(c *call, d time.Duration, full bool) {
 		if len(emails) == 0 {
 			fail(ClassNoAdmins, ErrNoAdmins)
 		} else {
-			admins = make(map[string]struct{}, len(emails))
+			o.admins = make(map[string]struct{}, len(emails))
 			for _, e := range emails {
-				admins[e] = struct{}{}
+				o.admins[e] = struct{}{}
 			}
 		}
 	}
 
 	// The error text is logged as is: the cfgroup client already scrubs the token from its errors.
-	class, count, detail := "ok", len(admins), ""
-	if out != nil {
-		class = outClass
-		errText := out.Error()
+	class, detail := "ok", ""
+	if o.err != nil {
+		class = o.class
+		errText := o.err.Error()
 		if err != nil {
 			errText = err.Error()
 		}
 		detail = " error=" + errText
 	}
-	s.logf(fmt.Sprintf("admin group read: end class=%s admins=%d %s%s", class, count, time.Since(t0).Round(time.Millisecond), detail))
+	s.logf(fmt.Sprintf("admin group read: end class=%s admins=%d %s%s", class, len(o.admins), time.Since(t0).Round(time.Millisecond), detail))
+	return o
+}
+
+// IsAdminFresh is IsAdmin without the cache: it always performs its own admins-group read (never joining an earlier
+// fetch) under the same timeout and failure classes. Any error means deny. On success it refreshes the cache unless
+// a newer read already did; on failure it leaves the cache, negative cache and in-flight call untouched.
+func (s *Set) IsAdminFresh(ctx context.Context, email string) (bool, error) {
+	norm, err := cfgroup.NormalizeEmail(email)
+	if err != nil {
+		return false, nil
+	}
+	if s.base.Err() != nil {
+		return false, &Error{class: ClassCanceled, err: s.base.Err()}
+	}
+	d, _ := s.deadline(ctx)
+	if d <= 0 {
+		return false, &Error{class: ClassTimeout, err: errors.New("request budget spent before the admin fetch")}
+	}
+	started := s.now()
+	o := s.read(ctx, d)
+	if o.err != nil {
+		return false, o.err
+	}
+	s.mu.Lock()
+	if !started.Before(s.fetchedAt) {
+		s.admins, s.fetchedAt, s.hasCache = o.admins, started, true
+		s.negErr = nil
+	}
+	s.mu.Unlock()
+	_, ok := o.admins[norm]
+	return ok, nil
+}
+
+func (s *Set) fetch(c *call, d time.Duration, full bool) {
+	started := s.now()
+	o := s.read(s.base, d)
 
 	s.mu.Lock()
-	if out == nil {
-		s.admins, s.fetchedAt, s.hasCache = admins, started, true
-		s.negErr = nil
-	} else {
-		s.hasCache, s.admins = false, nil
-		cls := outClass
-		if cls != ClassCanceled && (cls != ClassTimeout || full) {
-			s.negErr, s.negUntil = out, s.now().Add(s.negTTL)
+	// An older read never overwrites or clears what a newer one stored.
+	if !started.Before(s.fetchedAt) {
+		if o.err == nil {
+			s.admins, s.fetchedAt, s.hasCache = o.admins, started, true
+			s.negErr = nil
+		} else {
+			s.hasCache, s.admins = false, nil
+			cls := o.class
+			if cls != ClassCanceled && (cls != ClassTimeout || full) {
+				s.negErr, s.negUntil = o.err, s.now().Add(s.negTTL)
+			}
 		}
 	}
-	c.admins, c.err = admins, out
+	if o.err != nil {
+		c.admins, c.err = nil, o.err
+	} else {
+		c.admins, c.err = o.admins, nil
+	}
 	s.inflight = nil
 	s.mu.Unlock()
 	close(c.done)
