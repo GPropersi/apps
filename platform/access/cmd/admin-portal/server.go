@@ -46,7 +46,12 @@ const requestBudget = 12 * time.Second
 type Server struct {
 	verifier *platform.AccessVerifier
 	adminset *adminset.Set
-	domain   string
+	// client reads the member group (lock-free); cfg names it. fs is the host file system the later mutation steps
+	// re-check the token against.
+	client *cfgroup.Client
+	cfg    hostfs.Config
+	fs     hostfs.FS
+	domain string
 	// budget overrides requestBudget when non-zero (tests only).
 	budget time.Duration
 	// life is the server-lifetime context; cancelling it ends every in-flight request's context. go-oidc detaches its
@@ -58,7 +63,7 @@ type Server struct {
 // then RequireAdmin. All of it except /healthz runs under the request budget.
 func (s *Server) Handler() http.Handler {
 	inner := http.NewServeMux()
-	inner.HandleFunc("GET /{$}", s.signedIn)
+	inner.HandleFunc("GET /{$}", s.list)
 	admin := platform.RequireAdmin(s.adminset.IsAdmin, s.pages(), inner)
 	routed := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Method == http.MethodGet && r.URL.Path == "/assets/portal.css" {
@@ -125,10 +130,11 @@ func RunServe(ctx context.Context, getenv func(string) string, version string, d
 	}
 	logf := func(s string) { log.Printf("admin-portal: %s", s) }
 	copts := append([]cfgroup.Option{cfgroup.WithLog(logf)}, d.CFOptions...)
-	set := adminset.New(cfgroup.NewClient(hc.Token, copts...), hc.AccountID, hc.AdminGroupID,
+	client := cfgroup.NewClient(hc.Token, copts...)
+	set := adminset.New(client, hc.AccountID, hc.AdminGroupID,
 		adminset.WithBaseContext(srvCtx), adminset.WithLog(logf))
 
-	s := &Server{verifier: v, adminset: set, domain: cfg.Domain, life: srvCtx}
+	s := &Server{verifier: v, adminset: set, client: client, cfg: hc, fs: d.FS, domain: cfg.Domain, life: srvCtx}
 	handler := s.Handler()
 	if d.WrapHandler != nil {
 		handler = d.WrapHandler(handler)

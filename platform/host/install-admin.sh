@@ -74,7 +74,7 @@ if [ "${INSTALL_ADMIN_TESTING:-}" != "1" ]; then
 fi
 
 # shellcheck disable=SC2034 # maintained by make embed; this installer writes no stamp file (see the header)
-readonly INSTALLER_STAMP=ca0f07b5741bdb04
+readonly INSTALLER_STAMP=fb6e807bc0dfcb4f
 readonly ACCESS_GID=64325
 readonly PROJECT="platform-admin"
 readonly IMAGE_REPO="platform-admin"
@@ -398,11 +398,13 @@ package main
 import (
 	"bytes"
 	_ "embed"
+	"errors"
 	"html/template"
 	"io"
 	"log"
 	"net/http"
 
+	"github.com/gpropersi/apps/platform/access/internal/cfgroup"
 	"github.com/gpropersi/apps/platform/access/internal/platform"
 )
 
@@ -416,7 +418,7 @@ var pageTemplate = template.Must(template.New("page").Parse(pageSource))
 
 // Page kinds. The template switches on them.
 const (
-	kindSignedIn    = "signed-in"
+	kindList        = "list"
 	kindForbidden   = "forbidden"
 	kindUnavailable = "unavailable"
 )
@@ -427,6 +429,24 @@ type pageData struct {
 	Email          string
 	StatusURL      string
 	ShowStatusLink bool
+
+	// List page only.
+	Rows       []memberRow
+	Count      int
+	Warnings   []string
+	ReadFailed bool
+	// AlertTitle and AlertBody render a role=alert block right after the empty #result live region.
+	AlertTitle string
+	AlertBody  string
+	// AddEmail re-fills the Add input.
+	AddEmail string
+}
+
+// memberRow is one member of the group; Admin and Self rows cannot be removed here.
+type memberRow struct {
+	Email string
+	Admin bool
+	Self  bool
 }
 
 // renderPage renders into a buffer first so a template error is a clean 500 instead of a half-written page.
@@ -464,14 +484,67 @@ func (s *Server) pages() platform.DenyPages {
 	}
 }
 
-// signedIn serves the admin's page. It is reached only after RequireAccess and RequireAdmin.
-func (s *Server) signedIn(w http.ResponseWriter, r *http.Request) {
+// readFailure maps a failed member-group read to the alert title and the HTTP-status class for the log. A Cloudflare
+// 401 or 403 means the token is refused, 404 a missing group, anything else (other statuses, transport, timeout,
+// unparseable) an unreachable Cloudflare.
+func readFailure(err error) (title, class string) {
+	var api *cfgroup.APIError
+	if errors.As(err, &api) {
+		switch api.Status {
+		case http.StatusUnauthorized, http.StatusForbidden:
+			return "Cloudflare refused the portal's token.", "refused"
+		case http.StatusNotFound:
+			return "The member group was not found.", "not-found"
+		}
+	}
+	return "Couldn't reach Cloudflare.", "unreachable"
+}
+
+const readFailureBody = "The member list was left unchanged. Try again in a minute; if it keeps failing, use the CLI."
+
+// list serves the member list. It is reached only after RequireAccess and RequireAdmin.
+func (s *Server) list(w http.ResponseWriter, r *http.Request) {
 	id, ok := platform.IdentityFrom(r.Context())
 	if !ok {
 		platform.WriteSignInRequired(w)
 		return
 	}
-	renderPage(w, http.StatusOK, pageData{Kind: kindSignedIn, Heading: "Access members", Email: id.Email, StatusURL: s.statusURL(), ShowStatusLink: true})
+	base := pageData{Kind: kindList, Heading: "Access members", Email: id.Email, StatusURL: s.statusURL(), ShowStatusLink: true}
+
+	g, err := s.client.Get(r.Context(), s.cfg.AccountID, s.cfg.GroupID)
+	if err != nil {
+		title, class := readFailure(err)
+		var api *cfgroup.APIError
+		status, codes := 0, []int(nil)
+		if errors.As(err, &api) {
+			status, codes = api.Status, api.Codes
+		}
+		log.Printf("admin-portal: member list read failed class=%s status=%d codes=%v", class, status, codes)
+		base.ReadFailed, base.AlertTitle, base.AlertBody = true, title, readFailureBody
+		renderPage(w, http.StatusBadGateway, base)
+		return
+	}
+	admins, err := s.adminset.Admins(r.Context())
+	if err != nil {
+		// Same as RequireAdmin: an admin list that cannot be read denies.
+		log.Printf("admin-portal: admin list for the member page failed: %v", err)
+		s.pages().Unavailable(w, id.Email)
+		return
+	}
+	isAdmin := make(map[string]bool, len(admins))
+	for _, a := range admins {
+		isAdmin[a] = true
+	}
+	self, _ := cfgroup.NormalizeEmail(id.Email)
+
+	emails := cfgroup.Emails(g)
+	base.Rows = make([]memberRow, 0, len(emails))
+	for _, e := range emails {
+		base.Rows = append(base.Rows, memberRow{Email: e, Admin: isAdmin[e], Self: self != "" && e == self})
+	}
+	base.Count = len(emails)
+	base.Warnings = cfgroup.Warnings(g)
+	renderPage(w, http.StatusOK, base)
 }
 
 func serveCSS(w http.ResponseWriter, _ *http.Request) {
@@ -535,7 +608,12 @@ const requestBudget = 12 * time.Second
 type Server struct {
 	verifier *platform.AccessVerifier
 	adminset *adminset.Set
-	domain   string
+	// client reads the member group (lock-free); cfg names it. fs is the host file system the later mutation steps
+	// re-check the token against.
+	client *cfgroup.Client
+	cfg    hostfs.Config
+	fs     hostfs.FS
+	domain string
 	// budget overrides requestBudget when non-zero (tests only).
 	budget time.Duration
 	// life is the server-lifetime context; cancelling it ends every in-flight request's context. go-oidc detaches its
@@ -547,7 +625,7 @@ type Server struct {
 // then RequireAdmin. All of it except /healthz runs under the request budget.
 func (s *Server) Handler() http.Handler {
 	inner := http.NewServeMux()
-	inner.HandleFunc("GET /{$}", s.signedIn)
+	inner.HandleFunc("GET /{$}", s.list)
 	admin := platform.RequireAdmin(s.adminset.IsAdmin, s.pages(), inner)
 	routed := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Method == http.MethodGet && r.URL.Path == "/assets/portal.css" {
@@ -614,10 +692,11 @@ func RunServe(ctx context.Context, getenv func(string) string, version string, d
 	}
 	logf := func(s string) { log.Printf("admin-portal: %s", s) }
 	copts := append([]cfgroup.Option{cfgroup.WithLog(logf)}, d.CFOptions...)
-	set := adminset.New(cfgroup.NewClient(hc.Token, copts...), hc.AccountID, hc.AdminGroupID,
+	client := cfgroup.NewClient(hc.Token, copts...)
+	set := adminset.New(client, hc.AccountID, hc.AdminGroupID,
 		adminset.WithBaseContext(srvCtx), adminset.WithLog(logf))
 
-	s := &Server{verifier: v, adminset: set, domain: cfg.Domain, life: srvCtx}
+	s := &Server{verifier: v, adminset: set, client: client, cfg: hc, fs: d.FS, domain: cfg.Domain, life: srvCtx}
 	handler := s.Handler()
 	if d.WrapHandler != nil {
 		handler = d.WrapHandler(handler)
@@ -701,9 +780,38 @@ payload_page_html() {
 <body>
 <header><div class="bar"><h1 tabindex="-1">{{.Heading}}</h1><span class="who">{{.Email}}{{if .ShowStatusLink}} · <a href="{{.StatusURL}}">Status page</a>{{end}} · <a href="/cdn-cgi/access/logout">Sign out</a></span></div></header>
 <main>
-{{- if eq .Kind "signed-in"}}
-  <section aria-labelledby="h-members"><h2 id="h-members">Members</h2>
-    <p class="empty">Adding and removing people here is not switched on yet. Until it is, use the CLI.</p></section>
+<div role="status" id="result"></div>
+{{- if eq .Kind "list"}}
+{{- if .AlertTitle}}
+  <div class="alert" role="alert"><strong>{{.AlertTitle}}</strong> {{.AlertBody}}</div>
+{{- end}}
+  <section aria-labelledby="h-add"><h2 id="h-add">Add a person</h2>
+    <form class="add" method="post" action="/add" novalidate><label for="email">Email address</label>
+      <input type="email" id="email" name="email" autocomplete="off" aria-describedby="email-hint"{{if .AddEmail}} value="{{.AddEmail}}"{{end}}>
+      <button class="primary">Review add</button>
+      <p class="hint" id="email-hint">They can sign in to every family app once added. You confirm on the next page.</p></form></section>
+{{- if .ReadFailed}}
+  <section aria-labelledby="h-mem"><h2 id="h-mem">Members</h2>
+    <p class="empty">The member list could not be loaded.</p></section>
+{{- else}}
+  <section aria-labelledby="h-mem"><h2 id="h-mem">Members ({{.Count}})</h2>
+{{- range .Warnings}}
+    <p class="meta">{{.}}</p>
+{{- end}}
+{{- if .Rows}}
+    <ul class="items">
+{{- range .Rows}}
+      <li><div class="row"><span>{{.Email}}{{if .Self}} <span class="tag">· you · admin</span>{{else if .Admin}} <span class="tag">· admin</span>{{end}}</span>
+{{- if or .Self .Admin}}<span class="tag">Remove with the CLI</span>
+{{- else}}<form method="post" action="/rm"><input type="hidden" name="email" value="{{.Email}}"><button class="danger" aria-label="Remove {{.Email}}">Remove</button></form>
+{{- end}}</div></li>
+{{- end}}
+    </ul>
+    <p class="meta">Removing someone ends their access when their current sign-in expires. For an urgent removal also use "Revoke user session" in the Cloudflare dashboard.</p>
+{{- else}}
+    <p class="empty">No one has been added yet. Add the first person above.</p>
+{{- end}}</section>
+{{- end}}
 {{- else if eq .Kind "forbidden"}}
   <section aria-labelledby="h-f"><h2 id="h-f">This page is for platform admins</h2>
     <p>You are signed in as {{.Email}}, which is not on the admin list. Nothing here is available to you.</p>
@@ -713,7 +821,7 @@ payload_page_html() {
   <div class="alert" role="alert"><strong>Your admin access could not be confirmed.</strong> The admin list could not be read, so nothing here is available right now.</div>
   <section aria-labelledby="h-u"><h2 id="h-u">What to do</h2>
     <p>Try again in a minute. If it keeps failing, the admins group may need fixing by the platform operator; check the portal logs. The CLI still works for member changes.</p>
-    <p><a class="button" href="{{.StatusURL}}">Go to the status page</a></p></section>
+    <p class="actions"><a class="button" href="/">Try again</a><a class="button" href="{{.StatusURL}}">Go to the status page</a></p></section>
 {{- end}}
 </main>
 </body>
@@ -750,6 +858,29 @@ p { margin: 0.25rem 0; overflow-wrap: anywhere; }
 .empty { color: var(--muted); }
 .alert { border: 1px solid var(--error); border-radius: 0.5rem; padding: 0.75rem 1rem; background: var(--surface); overflow-wrap: anywhere; }
 a.button { display: inline-flex; align-items: center; min-height: 2.75rem; padding: 0 1rem; border-radius: 0.375rem; background: var(--btn2-bg); color: var(--text); text-decoration: none; }
+.banner { border: 1px solid var(--border); border-radius: 0.5rem; padding: 0.75rem 1rem; background: var(--surface); overflow-wrap: anywhere; }
+.banner.ok { border-color: var(--ok); }
+.banner.warn { border-color: var(--warn); }
+ul.items { list-style: none; margin: 0; padding: 0; }
+ul.items > li { padding: 0.5rem 0; border-bottom: 1px solid var(--border); }
+ul.items > li:last-child { border-bottom: 0; }
+.row { display: flex; flex-wrap: wrap; gap: 0.25rem 0.75rem; align-items: center; justify-content: space-between; overflow-wrap: anywhere; }
+button { min-height: 2.75rem; min-width: 2.75rem; border: 0; border-radius: 0.375rem; padding: 0 1rem; font: inherit; background: var(--btn2-bg); color: var(--text); cursor: pointer; }
+button.primary { background: var(--btn-bg); color: var(--btn-text); }
+button.danger { font-weight: 600; border: 1px solid var(--error); background: var(--surface); color: var(--error); }
+form.add { display: flex; flex-wrap: wrap; gap: 0.5rem; align-items: center; }
+label { flex-basis: 100%; font-weight: 600; }
+input[type=email] { flex: 1 1 12rem; min-width: 0; min-height: 2.75rem; font-size: 1rem; padding: 0.5rem 0.75rem; border: 1px solid var(--border); border-radius: 0.375rem; background: var(--bg); color: var(--text); }
+input[aria-invalid=true] { border-color: var(--error); }
+.hint { flex-basis: 100%; margin: 0; font-size: 0.875rem; color: var(--muted); }
+.fielderr { flex-basis: 100%; margin: 0; font-size: 0.875rem; color: var(--error); }
+.tag { font-size: 0.8125rem; color: var(--muted); }
+.diff { font-family: ui-monospace, monospace; font-size: 0.9375rem; overflow-wrap: anywhere; }
+.diff .plus { color: var(--ok); }
+.diff .minus { color: var(--error); }
+.actions { display: flex; flex-wrap: wrap; gap: 0.5rem; margin-top: 0.75rem; }
+.sr-only { position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden; clip: rect(0, 0, 0, 0); white-space: nowrap; border: 0; }
+div[role=status]:empty { display: none; }
 PLATFORM_PAYLOAD_EOF
 }
 # END-PAYLOAD platform/access/cmd/admin-portal/static/portal.css
@@ -1144,6 +1275,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"sort"
 	"sync"
 	"time"
 
@@ -1274,28 +1406,53 @@ func (s *Set) IsAdmin(ctx context.Context, email string) (bool, error) {
 	if err != nil {
 		return false, nil
 	}
+	admins, err := s.load(ctx)
+	if err != nil {
+		return false, err
+	}
+	_, ok := admins[norm]
+	return ok, nil
+}
+
+// Admins returns the normalized, sorted admin emails. It shares IsAdmin's cache, singleflight and failure classes;
+// any error means the caller must deny.
+func (s *Set) Admins(ctx context.Context) ([]string, error) {
+	admins, err := s.load(ctx)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]string, 0, len(admins))
+	for e := range admins {
+		out = append(out, e)
+	}
+	sort.Strings(out)
+	return out, nil
+}
+
+// load returns the cached admin set, or fetches it (one fetch shared by concurrent callers). The map is never mutated.
+func (s *Set) load(ctx context.Context) (map[string]struct{}, error) {
 	s.mu.Lock()
 	now := s.now()
 	if s.hasCache && now.Before(s.fetchedAt.Add(s.ttl)) {
-		_, ok := s.admins[norm]
+		a := s.admins
 		s.mu.Unlock()
-		return ok, nil
+		return a, nil
 	}
 	if s.negErr != nil && now.Before(s.negUntil) {
 		e := s.negErr
 		s.mu.Unlock()
-		return false, e
+		return nil, e
 	}
 	if s.base.Err() != nil {
 		s.mu.Unlock()
-		return false, &Error{class: ClassCanceled, err: s.base.Err()}
+		return nil, &Error{class: ClassCanceled, err: s.base.Err()}
 	}
 	c := s.inflight
 	if c == nil {
 		d, full := s.deadline(ctx)
 		if d <= 0 {
 			s.mu.Unlock()
-			return false, &Error{class: ClassTimeout, err: errors.New("request budget spent before the admin fetch")}
+			return nil, &Error{class: ClassTimeout, err: errors.New("request budget spent before the admin fetch")}
 		}
 		c = &call{done: make(chan struct{})}
 		s.inflight = c
@@ -1306,15 +1463,14 @@ func (s *Set) IsAdmin(ctx context.Context, email string) (bool, error) {
 	select {
 	case <-c.done:
 	case <-ctx.Done():
-		return false, ctx.Err()
+		return nil, ctx.Err()
 	case <-s.base.Done():
-		return false, &Error{class: ClassCanceled, err: s.base.Err()}
+		return nil, &Error{class: ClassCanceled, err: s.base.Err()}
 	}
 	if c.err != nil {
-		return false, c.err
+		return nil, c.err
 	}
-	_, ok := c.admins[norm]
-	return ok, nil
+	return c.admins, nil
 }
 
 // deadline returns the fetch deadline and whether it is the full fetch timeout. It uses real time for the caller's

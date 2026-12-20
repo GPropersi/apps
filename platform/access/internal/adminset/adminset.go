@@ -7,6 +7,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"sort"
 	"sync"
 	"time"
 
@@ -137,28 +138,53 @@ func (s *Set) IsAdmin(ctx context.Context, email string) (bool, error) {
 	if err != nil {
 		return false, nil
 	}
+	admins, err := s.load(ctx)
+	if err != nil {
+		return false, err
+	}
+	_, ok := admins[norm]
+	return ok, nil
+}
+
+// Admins returns the normalized, sorted admin emails. It shares IsAdmin's cache, singleflight and failure classes;
+// any error means the caller must deny.
+func (s *Set) Admins(ctx context.Context) ([]string, error) {
+	admins, err := s.load(ctx)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]string, 0, len(admins))
+	for e := range admins {
+		out = append(out, e)
+	}
+	sort.Strings(out)
+	return out, nil
+}
+
+// load returns the cached admin set, or fetches it (one fetch shared by concurrent callers). The map is never mutated.
+func (s *Set) load(ctx context.Context) (map[string]struct{}, error) {
 	s.mu.Lock()
 	now := s.now()
 	if s.hasCache && now.Before(s.fetchedAt.Add(s.ttl)) {
-		_, ok := s.admins[norm]
+		a := s.admins
 		s.mu.Unlock()
-		return ok, nil
+		return a, nil
 	}
 	if s.negErr != nil && now.Before(s.negUntil) {
 		e := s.negErr
 		s.mu.Unlock()
-		return false, e
+		return nil, e
 	}
 	if s.base.Err() != nil {
 		s.mu.Unlock()
-		return false, &Error{class: ClassCanceled, err: s.base.Err()}
+		return nil, &Error{class: ClassCanceled, err: s.base.Err()}
 	}
 	c := s.inflight
 	if c == nil {
 		d, full := s.deadline(ctx)
 		if d <= 0 {
 			s.mu.Unlock()
-			return false, &Error{class: ClassTimeout, err: errors.New("request budget spent before the admin fetch")}
+			return nil, &Error{class: ClassTimeout, err: errors.New("request budget spent before the admin fetch")}
 		}
 		c = &call{done: make(chan struct{})}
 		s.inflight = c
@@ -169,15 +195,14 @@ func (s *Set) IsAdmin(ctx context.Context, email string) (bool, error) {
 	select {
 	case <-c.done:
 	case <-ctx.Done():
-		return false, ctx.Err()
+		return nil, ctx.Err()
 	case <-s.base.Done():
-		return false, &Error{class: ClassCanceled, err: s.base.Err()}
+		return nil, &Error{class: ClassCanceled, err: s.base.Err()}
 	}
 	if c.err != nil {
-		return false, c.err
+		return nil, c.err
 	}
-	_, ok := c.admins[norm]
-	return ok, nil
+	return c.admins, nil
 }
 
 // deadline returns the fetch deadline and whether it is the full fetch timeout. It uses real time for the caller's

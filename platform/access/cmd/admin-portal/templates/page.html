@@ -9,9 +9,38 @@
 <body>
 <header><div class="bar"><h1 tabindex="-1">{{.Heading}}</h1><span class="who">{{.Email}}{{if .ShowStatusLink}} · <a href="{{.StatusURL}}">Status page</a>{{end}} · <a href="/cdn-cgi/access/logout">Sign out</a></span></div></header>
 <main>
-{{- if eq .Kind "signed-in"}}
-  <section aria-labelledby="h-members"><h2 id="h-members">Members</h2>
-    <p class="empty">Adding and removing people here is not switched on yet. Until it is, use the CLI.</p></section>
+<div role="status" id="result"></div>
+{{- if eq .Kind "list"}}
+{{- if .AlertTitle}}
+  <div class="alert" role="alert"><strong>{{.AlertTitle}}</strong> {{.AlertBody}}</div>
+{{- end}}
+  <section aria-labelledby="h-add"><h2 id="h-add">Add a person</h2>
+    <form class="add" method="post" action="/add" novalidate><label for="email">Email address</label>
+      <input type="email" id="email" name="email" autocomplete="off" aria-describedby="email-hint"{{if .AddEmail}} value="{{.AddEmail}}"{{end}}>
+      <button class="primary">Review add</button>
+      <p class="hint" id="email-hint">They can sign in to every family app once added. You confirm on the next page.</p></form></section>
+{{- if .ReadFailed}}
+  <section aria-labelledby="h-mem"><h2 id="h-mem">Members</h2>
+    <p class="empty">The member list could not be loaded.</p></section>
+{{- else}}
+  <section aria-labelledby="h-mem"><h2 id="h-mem">Members ({{.Count}})</h2>
+{{- range .Warnings}}
+    <p class="meta">{{.}}</p>
+{{- end}}
+{{- if .Rows}}
+    <ul class="items">
+{{- range .Rows}}
+      <li><div class="row"><span>{{.Email}}{{if .Self}} <span class="tag">· you · admin</span>{{else if .Admin}} <span class="tag">· admin</span>{{end}}</span>
+{{- if or .Self .Admin}}<span class="tag">Remove with the CLI</span>
+{{- else}}<form method="post" action="/rm"><input type="hidden" name="email" value="{{.Email}}"><button class="danger" aria-label="Remove {{.Email}}">Remove</button></form>
+{{- end}}</div></li>
+{{- end}}
+    </ul>
+    <p class="meta">Removing someone ends their access when their current sign-in expires. For an urgent removal also use "Revoke user session" in the Cloudflare dashboard.</p>
+{{- else}}
+    <p class="empty">No one has been added yet. Add the first person above.</p>
+{{- end}}</section>
+{{- end}}
 {{- else if eq .Kind "forbidden"}}
   <section aria-labelledby="h-f"><h2 id="h-f">This page is for platform admins</h2>
     <p>You are signed in as {{.Email}}, which is not on the admin list. Nothing here is available to you.</p>
@@ -21,7 +50,7 @@
   <div class="alert" role="alert"><strong>Your admin access could not be confirmed.</strong> The admin list could not be read, so nothing here is available right now.</div>
   <section aria-labelledby="h-u"><h2 id="h-u">What to do</h2>
     <p>Try again in a minute. If it keeps failing, the admins group may need fixing by the platform operator; check the portal logs. The CLI still works for member changes.</p>
-    <p><a class="button" href="{{.StatusURL}}">Go to the status page</a></p></section>
+    <p class="actions"><a class="button" href="/">Try again</a><a class="button" href="{{.StatusURL}}">Go to the status page</a></p></section>
 {{- end}}
 </main>
 </body>

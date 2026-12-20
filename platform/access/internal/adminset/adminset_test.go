@@ -428,6 +428,44 @@ func TestLogsNeverContainEmails(t *testing.T) {
 	}
 }
 
+func TestAdminsSortedNormalizedAndCached(t *testing.T) {
+	r := newRig(t, group(emailRule("Zed@Example.test")+","+emailRule("a@example.test")+","+emailRule("zed@example.test"), "", ""))
+	ctx := context.Background()
+	got, err := r.set.Admins(ctx)
+	if err != nil || strings.Join(got, ",") != "a@example.test,zed@example.test" {
+		t.Fatalf("Admins = %v, %v", got, err)
+	}
+	// IsAdmin shares the same cache: still one request, and still true.
+	r.clk.advance(59 * time.Second)
+	mustAdmin(t, r.set, ctx, "zed@example.test", true)
+	if _, err := r.set.Admins(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if n := len(r.fake.Requests()); n != 1 {
+		t.Fatalf("requests inside the TTL = %d, want 1", n)
+	}
+	r.fake.SetStored(group(emailRule("b@example.test"), "", ""))
+	r.clk.advance(time.Second)
+	got, err = r.set.Admins(ctx)
+	if err != nil || strings.Join(got, ",") != "b@example.test" {
+		t.Fatalf("Admins after expiry = %v, %v", got, err)
+	}
+	if n := len(r.fake.Requests()); n != 2 {
+		t.Fatalf("requests after expiry = %d, want 2", n)
+	}
+}
+
+func TestAdminsErrorDenies(t *testing.T) {
+	r := newRig(t, okGroup)
+	r.fake.SetIntercept(func(cftest.Request) *cftest.Reply {
+		return &cftest.Reply{Status: 500, Body: `{"success":false,"errors":[],"result":null}`}
+	})
+	got, err := r.set.Admins(context.Background())
+	if err == nil || got != nil || class(t, err) != ClassReadFailed {
+		t.Fatalf("Admins = %v, %v; want nil and a read_failed error", got, err)
+	}
+}
+
 func TestEveryRequestIsAGet(t *testing.T) {
 	r := newRig(t, okGroup)
 	mustAdmin(t, r.set, context.Background(), "admin@example.test", true)
