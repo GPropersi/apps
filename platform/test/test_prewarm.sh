@@ -249,6 +249,12 @@ fake apps/demo/sub/deep/test_n.sh heavy 'exit 0'
 t_reset_calls
 run_cmd "${ENVU[@]}" bash "$R" apps/demo/sub/deep/test_n.sh
 expect_eq "a nested file walks up to the nearest go.mod" "$(prewarm_mods)" "apps/demo"
+clear_tests
+fake apps/demo/test_x.sh heavy 'exit 0'
+fake apps/demo/test_y.sh heavy 'exit 0'
+t_reset_calls
+run_cmd "${ENVU[@]}" bash "$R" apps/demo/test_x.sh ./apps/demo/test_y.sh "$S/apps/demo/test_x.sh"
+expect_eq "./ and absolute paths dedupe to the root-relative module" "$(prewarm_mods)" "apps/demo"
 # A mocked file with no Go use under a module: go is not a target, so no module is passed.
 clear_tests
 fake apps/demo/test_m.sh - 'exit 0'

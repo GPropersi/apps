@@ -360,9 +360,13 @@ if [ "$nested" -eq 0 ] && [ -f "$here/prewarm.sh" ]; then
   [ "$want_go" -eq 1 ] && prewarm_targets+=(go)
   # The nearest go.mod above each selected file, deduplicated; a file under no module adds nothing. A go.mod at the repo
   # root ("." here) is deliberately skipped: the repo has no root module.
+  # A leading "$PWD/" (the repo root, entered above) and "./" are stripped so a file given as an absolute or ./ path
+  # yields the same root-relative dir.
   go_modules=""
   if [ "$want_go" -eq 1 ]; then
     for f in "${files[@]}"; do
+      f="${f#"$PWD"/}"
+      f="${f#./}"
       d="$(dirname -- "$f")"
       while [ "$d" != "." ] && [ "$d" != "/" ] && [ ! -f "$d/go.mod" ]; do d="$(dirname -- "$d")"; done
       if [ -f "$d/go.mod" ] && [ "$d" != "." ]; then
