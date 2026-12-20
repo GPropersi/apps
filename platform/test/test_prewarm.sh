@@ -244,6 +244,17 @@ expect_eq "each selected file's module is passed once, in selection order" "$(pr
 t_reset_calls
 run_cmd "${ENVU[@]}" bash "$R" platform/test/test_h.sh
 expect_eq "a file under no go.mod passes no module" "$(prewarm_mods)" ""
+clear_tests
+fake apps/demo/sub/deep/test_n.sh heavy 'exit 0'
+t_reset_calls
+run_cmd "${ENVU[@]}" bash "$R" apps/demo/sub/deep/test_n.sh
+expect_eq "a nested file walks up to the nearest go.mod" "$(prewarm_mods)" "apps/demo"
+# A mocked file with no Go use under a module: go is not a target, so no module is passed.
+clear_tests
+fake apps/demo/test_m.sh - 'exit 0'
+t_reset_calls
+run_cmd "${ENVU[@]}" bash "$R" apps/demo/test_m.sh
+expect_eq "a selection with no Go target passes no module" "$(prewarm_mods)" ""
 rm -rf "$S/apps/demo" "$S/apps/other" "$S/apps/nomod"
 
 clear_tests

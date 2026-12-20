@@ -358,7 +358,8 @@ if [ "$nested" -eq 0 ] && [ -f "$here/prewarm.sh" ]; then
   done
   [ "$want_images" -eq 1 ] && prewarm_targets+=(images)
   [ "$want_go" -eq 1 ] && prewarm_targets+=(go)
-  # The nearest go.mod above each selected file, deduplicated; a file under no module adds nothing.
+  # The nearest go.mod above each selected file, deduplicated; a file under no module adds nothing. A go.mod at the repo
+  # root ("." here) is deliberately skipped: the repo has no root module.
   go_modules=""
   if [ "$want_go" -eq 1 ]; then
     for f in "${files[@]}"; do
