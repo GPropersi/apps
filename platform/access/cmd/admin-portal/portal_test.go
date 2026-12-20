@@ -522,7 +522,7 @@ func direct(t *testing.T, jwksOpts []platform.AccessOption, f *cftest.Fake, budg
 	client := cfgroup.NewClient(sentinel, cfgroup.WithBaseURL(f.URL()))
 	set := adminset.New(client, acct, adminGID, aopts...)
 	cfg := hostfs.Config{Token: sentinel, AccountID: acct, GroupID: gid, AdminGroupID: adminGID}
-	srv := httptest.NewServer((&Server{verifier: v, adminset: set, client: client, cfg: cfg, fs: goodFS(), domain: "example.test", budget: budget}).Handler())
+	srv := httptest.NewServer((&Server{verifier: v, adminset: set, client: client, cfg: cfg, fs: goodFS(), domain: "example.test", key: testKey, budget: budget}).Handler())
 	t.Cleanup(srv.Close)
 	return srv
 }

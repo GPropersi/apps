@@ -52,6 +52,8 @@ type Server struct {
 	cfg    hostfs.Config
 	fs     hostfs.FS
 	domain string
+	// key signs the result tokens (32 random bytes per process).
+	key []byte
 	// budget overrides requestBudget when non-zero (tests only).
 	budget time.Duration
 	// life is the server-lifetime context; cancelling it ends every in-flight request's context. go-oidc detaches its
@@ -76,7 +78,7 @@ func (s *Server) Handler() http.Handler {
 	if budget <= 0 {
 		budget = requestBudget
 	}
-	access := platform.RequireAccess(s.verifier, routed)
+	access := platform.RequireAccess(s.verifier, routed, platform.WithDenied(denyUnauthenticated))
 	protected := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		ctx, cancel := context.WithTimeout(r.Context(), budget)
 		defer cancel()
@@ -134,7 +136,11 @@ func RunServe(ctx context.Context, getenv func(string) string, version string, d
 	set := adminset.New(client, hc.AccountID, hc.AdminGroupID,
 		adminset.WithBaseContext(srvCtx), adminset.WithLog(logf))
 
-	s := &Server{verifier: v, adminset: set, client: client, cfg: hc, fs: d.FS, domain: cfg.Domain, life: srvCtx}
+	key, err := newResultKey()
+	if err != nil {
+		return err
+	}
+	s := &Server{verifier: v, adminset: set, client: client, cfg: hc, fs: d.FS, domain: cfg.Domain, key: key, life: srvCtx}
 	handler := s.Handler()
 	if d.WrapHandler != nil {
 		handler = d.WrapHandler(handler)

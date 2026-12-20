@@ -27,7 +27,7 @@ RUN CGO_ENABLED=0 GOOS=linux GOARCH=$GOARCH go build -trimpath -ldflags "-s -w -
 
 FROM build AS portal-build
 ARG VERSION=dev
-COPY cmd/admin-portal/config.go cmd/admin-portal/main.go cmd/admin-portal/pages.go cmd/admin-portal/server.go ./cmd/admin-portal/
+COPY cmd/admin-portal/config.go cmd/admin-portal/guard.go cmd/admin-portal/main.go cmd/admin-portal/pages.go cmd/admin-portal/result.go cmd/admin-portal/server.go ./cmd/admin-portal/
 COPY cmd/admin-portal/templates/page.html ./cmd/admin-portal/templates/
 COPY cmd/admin-portal/static/portal.css ./cmd/admin-portal/static/
 COPY internal/platform/access.go internal/platform/support.go ./internal/platform/

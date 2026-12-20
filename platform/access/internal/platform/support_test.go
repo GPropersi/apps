@@ -254,6 +254,17 @@ func TestRequireAdminBranches(t *testing.T) {
 	}
 }
 
+// The no-identity wiring branch stays plain text on a mutation POST: only RequireAccess's Verify failure is customizable.
+func TestRequireAdminNoIdentityOnMutationPostStaysPlainText(t *testing.T) {
+	h := RequireAdmin(func(context.Context, string) (bool, error) { return true, nil },
+		DenyPages{}, http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}))
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/add", nil))
+	if rec.Code != http.StatusUnauthorized || rec.Body.String() != SignInRequired || !strings.HasPrefix(rec.Header().Get("Content-Type"), "text/plain") {
+		t.Fatalf("no identity POST /add: %d %q %v", rec.Code, rec.Body.String(), rec.Header())
+	}
+}
+
 func TestRequireAdminErrorsRender503AndLogClass(t *testing.T) {
 	cases := []struct {
 		name  string

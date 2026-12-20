@@ -74,7 +74,7 @@ if [ "${INSTALL_ADMIN_TESTING:-}" != "1" ]; then
 fi
 
 # shellcheck disable=SC2034 # maintained by make embed; this installer writes no stamp file (see the header)
-readonly INSTALLER_STAMP=fb6e807bc0dfcb4f
+readonly INSTALLER_STAMP=18628ce097601c16
 readonly ACCESS_GID=64325
 readonly PROJECT="platform-admin"
 readonly IMAGE_REPO="platform-admin"
@@ -237,7 +237,7 @@ RUN CGO_ENABLED=0 GOOS=linux GOARCH=$GOARCH go build -trimpath -ldflags "-s -w -
 
 FROM build AS portal-build
 ARG VERSION=dev
-COPY cmd/admin-portal/config.go cmd/admin-portal/main.go cmd/admin-portal/pages.go cmd/admin-portal/server.go ./cmd/admin-portal/
+COPY cmd/admin-portal/config.go cmd/admin-portal/guard.go cmd/admin-portal/main.go cmd/admin-portal/pages.go cmd/admin-portal/result.go cmd/admin-portal/server.go ./cmd/admin-portal/
 COPY cmd/admin-portal/templates/page.html ./cmd/admin-portal/templates/
 COPY cmd/admin-portal/static/portal.css ./cmd/admin-portal/static/
 COPY internal/platform/access.go internal/platform/support.go ./internal/platform/
@@ -340,6 +340,100 @@ PLATFORM_PAYLOAD_EOF
 }
 # END-PAYLOAD platform/access/cmd/admin-portal/config.go
 
+# BEGIN-PAYLOAD platform/access/cmd/admin-portal/guard.go
+payload_guard_go() {
+  cat <<'PLATFORM_PAYLOAD_EOF'
+package main
+
+import (
+	"errors"
+	"io"
+	"mime"
+	"net/http"
+)
+
+// maxFormBody caps every form POST body.
+const maxFormBody = 4 << 10
+
+// plain writes a short text/plain, no-store refusal.
+func plain(w http.ResponseWriter, status int, msg string) {
+	h := w.Header()
+	h.Set("Content-Type", "text/plain; charset=utf-8")
+	h.Set("Cache-Control", "no-store")
+	w.WriteHeader(status)
+	_, _ = io.WriteString(w, msg)
+}
+
+// formGuard guards every form POST route (a port of templates/go-htmx's guard). Fail closed, in this order:
+//  1. an Origin header, when present, must be origin (always checked, whatever Sec-Fetch-Site says);
+//  2. Sec-Fetch-Site must be same-origin, or absent with a passing Origin (both headers missing is refused);
+//  3. the body must be application/x-www-form-urlencoded (415), so an oversized JSON body is 415, not 413;
+//  4. the body is capped at 4 KiB (413), by Content-Length up front or by the capped reader for a chunked body.
+//
+// origin is the configured "https://admin.<domain>", not r.Host. The guard parses the form itself: handlers read
+// r.PostForm only and never parse the body. A refusal is a short text/plain no-store reply that never reaches the handler.
+func formGuard(origin string, next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if crossSite(r, origin) || !sameOriginProven(r) {
+			plain(w, http.StatusForbidden, "forbidden")
+			return
+		}
+		if mt, _, err := mime.ParseMediaType(r.Header.Get("Content-Type")); err != nil || mt != "application/x-www-form-urlencoded" {
+			plain(w, http.StatusUnsupportedMediaType, "unsupported media type")
+			return
+		}
+		if r.ContentLength > maxFormBody {
+			plain(w, http.StatusRequestEntityTooLarge, "too large")
+			return
+		}
+		// ParseForm also parses the URL query; handlers read PostForm only, so a stray or malformed query must not
+		// turn a valid body into a 400. Parse against a URL copy without the query.
+		u := *r.URL
+		u.RawQuery = ""
+		r.URL = &u
+		r.Body = http.MaxBytesReader(w, r.Body, maxFormBody)
+		if err := r.ParseForm(); err != nil {
+			var tooLarge *http.MaxBytesError
+			if errors.As(err, &tooLarge) {
+				plain(w, http.StatusRequestEntityTooLarge, "too large")
+				return
+			}
+			plain(w, http.StatusBadRequest, "bad request")
+			return
+		}
+		next.ServeHTTP(w, r)
+	})
+}
+
+// crossSite is true for a cross-site fetch or any Origin header that is not exactly origin (every Origin header is checked).
+func crossSite(r *http.Request, origin string) bool {
+	if r.Header.Get("Sec-Fetch-Site") == "cross-site" {
+		return true
+	}
+	for _, o := range r.Header.Values("Origin") {
+		if o != origin {
+			return true
+		}
+	}
+	return false
+}
+
+// sameOriginProven is the positive half of the check (crossSite has already refused a foreign Origin or a cross-site
+// fetch): Sec-Fetch-Site is same-origin, or it is absent and an Origin header was present. Both missing is false.
+func sameOriginProven(r *http.Request) bool {
+	switch r.Header.Get("Sec-Fetch-Site") {
+	case "same-origin":
+		return true
+	case "":
+		return len(r.Header.Values("Origin")) > 0
+	default:
+		return false
+	}
+}
+PLATFORM_PAYLOAD_EOF
+}
+# END-PAYLOAD platform/access/cmd/admin-portal/guard.go
+
 # BEGIN-PAYLOAD platform/access/cmd/admin-portal/main.go
 payload_main_go() {
   cat <<'PLATFORM_PAYLOAD_EOF'
@@ -403,6 +497,7 @@ import (
 	"io"
 	"log"
 	"net/http"
+	"time"
 
 	"github.com/gpropersi/apps/platform/access/internal/cfgroup"
 	"github.com/gpropersi/apps/platform/access/internal/platform"
@@ -421,7 +516,21 @@ const (
 	kindList        = "list"
 	kindForbidden   = "forbidden"
 	kindUnavailable = "unavailable"
+	kindSignin      = "signin"
 )
+
+// mutationPaths are the four POST routes whose missing or invalid sign-in gets the HTML "Sign in again" page.
+var mutationPaths = map[string]bool{"/add": true, "/rm": true, "/add/confirm": true, "/rm/confirm": true}
+
+// denyUnauthenticated is the RequireAccess denial writer: the HTML 401 for a POST to a mutation path, plain text
+// for everything else.
+func denyUnauthenticated(w http.ResponseWriter, r *http.Request) {
+	if r.Method == http.MethodPost && mutationPaths[r.URL.Path] {
+		renderPage(w, http.StatusUnauthorized, pageData{Kind: kindSignin, Heading: "Sign in again"})
+		return
+	}
+	platform.WriteSignInRequired(w)
+}
 
 type pageData struct {
 	Kind           string
@@ -440,6 +549,9 @@ type pageData struct {
 	AlertBody  string
 	// AddEmail re-fills the Add input.
 	AddEmail string
+	// Banner is the status-region message for a valid result token (nil otherwise). ClearR sets data-clear-r="true".
+	Banner *banner
+	ClearR bool
 }
 
 // memberRow is one member of the group; Admin and Self rows cannot be removed here.
@@ -544,7 +656,25 @@ func (s *Server) list(w http.ResponseWriter, r *http.Request) {
 	}
 	base.Count = len(emails)
 	base.Warnings = cfgroup.Warnings(g)
+	s.applyResult(r, &base)
 	renderPage(w, http.StatusOK, base)
+}
+
+// applyResult adds the banner or alert for a valid r token to the list page. A missing token adds nothing; a bad,
+// expired or unknown one adds nothing and logs the class only. At most one banner per response.
+func (s *Server) applyResult(r *http.Request, d *pageData) {
+	token := r.URL.Query().Get("r")
+	if token == "" {
+		return
+	}
+	res, ok := readResult(s.key, token, time.Now())
+	if !ok {
+		log.Printf("admin-portal: result token rejected class=invalid")
+		return
+	}
+	v := viewOf(res)
+	d.Banner, d.ClearR, d.AddEmail = v.Banner, v.ClearR, v.AddEmail
+	d.AlertTitle, d.AlertBody = v.AlertTitle, v.AlertBody
 }
 
 func serveCSS(w http.ResponseWriter, _ *http.Request) {
@@ -556,6 +686,258 @@ func serveCSS(w http.ResponseWriter, _ *http.Request) {
 PLATFORM_PAYLOAD_EOF
 }
 # END-PAYLOAD platform/access/cmd/admin-portal/pages.go
+
+# BEGIN-PAYLOAD platform/access/cmd/admin-portal/result.go
+payload_result_go() {
+  cat <<'PLATFORM_PAYLOAD_EOF'
+package main
+
+import (
+	"crypto/hmac"
+	"crypto/rand"
+	"crypto/sha256"
+	"encoding/base64"
+	"fmt"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/gpropersi/apps/platform/access/internal/cfgroup"
+)
+
+// The result carrier: a mutation answers with a 303 to /?r=<token>, where the token is a signed, short-lived record of
+// what happened. There are no cookies. A forged, tampered, expired or unknown token shows no banner.
+
+const (
+	// resultTTL is how long a token is accepted after it was signed.
+	resultTTL = 10 * time.Minute
+	// resultSkew is how far in the future a token's timestamp may be (clock drift inside one process is nil; this is slack).
+	resultSkew = time.Minute
+	// resultKeyLen is the HMAC key size.
+	resultKeyLen = 32
+)
+
+// Result codes. The set is closed: readResult rejects anything else.
+const (
+	codeAdded          = "added"
+	codeRemoved        = "removed"
+	codeNoopAdd        = "noop-add"
+	codeNoopRm         = "noop-rm"
+	codeRefusedSelf    = "refused-self"
+	codeRefusedAdmin   = "refused-admin"
+	codeRefusedLast    = "refused-last"
+	codeTooBig         = "too-big"
+	codeStale          = "stale"
+	codeExpired        = "expired"
+	codeRejected       = "rejected"
+	codeBusyAdd        = "busy-add"
+	codeBusyRm         = "busy-rm"
+	codeErrorAdd       = "error-add"
+	codeErrorRm        = "error-rm"
+	codeErrorLockAdd   = "error-lock-add"
+	codeErrorLockRm    = "error-lock-rm"
+	codeUnknown        = "unknown"
+	codeAuditFailedAdd = "audit-failed-add"
+	codeAuditFailedRm  = "audit-failed-rm"
+)
+
+// clearCodes are the codes whose banner is spent once announced: portal.js removes r from the URL for them.
+var clearCodes = []string{
+	codeAdded, codeRemoved, codeNoopAdd, codeNoopRm, codeRefusedSelf, codeRefusedAdmin, codeRefusedLast, codeTooBig,
+	codeStale, codeExpired, codeRejected, codeBusyAdd, codeBusyRm, codeErrorAdd, codeErrorRm, codeErrorLockAdd,
+	codeErrorLockRm,
+}
+
+// keepCodes are the alerts the user must act on: r stays in the URL so a reload still shows them until the TTL.
+var keepCodes = []string{codeUnknown, codeAuditFailedAdd, codeAuditFailedRm}
+
+// resultCodes is the allowlist, built from the two lists so a code cannot exist without choosing a side.
+var resultCodes = func() map[string]bool {
+	m := make(map[string]bool, len(clearCodes)+len(keepCodes))
+	for _, c := range clearCodes {
+		m[c] = true
+	}
+	for _, c := range keepCodes {
+		m[c] = true
+	}
+	return m
+}()
+
+// clearsR reports whether r is removed from the URL after the banner is announced. Only an explicit clear-list entry
+// is true; everything else (a code added later, a bogus code, the empty string) keeps r.
+func clearsR(code string) bool {
+	for _, c := range clearCodes {
+		if c == code {
+			return true
+		}
+	}
+	return false
+}
+
+// result is what a mutation reports to the next GET /.
+type result struct {
+	Code  string
+	Email string
+	Count int
+}
+
+// newResultKey returns 32 random bytes for one process. An error means the portal must not listen.
+func newResultKey() ([]byte, error) {
+	k := make([]byte, resultKeyLen)
+	if _, err := rand.Read(k); err != nil {
+		return nil, fmt.Errorf("result key: %w", err)
+	}
+	return k, nil
+}
+
+var tokenEnc = base64.RawURLEncoding
+
+func macOf(key, payload []byte) []byte {
+	m := hmac.New(sha256.New, key)
+	m.Write(payload)
+	return m.Sum(nil)
+}
+
+// signResult encodes r as base64url(payload) + "." + base64url(HMAC-SHA256(key, payload)).
+func signResult(key []byte, r result, now time.Time) string {
+	payload := []byte(r.Code + "\n" + r.Email + "\n" + strconv.Itoa(r.Count) + "\n" + strconv.FormatInt(now.Unix(), 10))
+	return tokenEnc.EncodeToString(payload) + "." + tokenEnc.EncodeToString(macOf(key, payload))
+}
+
+// readResult verifies token and returns the result it carries. Any defect (malformed, bad MAC, unknown code, bad
+// email, expired, from the future) is ok == false. The email is returned normalized.
+func readResult(key []byte, token string, now time.Time) (result, bool) {
+	if len(key) == 0 {
+		return result{}, false
+	}
+	p, m, found := strings.Cut(token, ".")
+	if !found || p == "" || m == "" {
+		return result{}, false
+	}
+	payload, err := tokenEnc.DecodeString(p)
+	if err != nil {
+		return result{}, false
+	}
+	mac, err := tokenEnc.DecodeString(m)
+	if err != nil || !hmac.Equal(mac, macOf(key, payload)) {
+		return result{}, false
+	}
+	parts := strings.Split(string(payload), "\n")
+	if len(parts) != 4 || !resultCodes[parts[0]] {
+		return result{}, false
+	}
+	email := parts[1]
+	if email != "" {
+		n, err := cfgroup.NormalizeEmail(email)
+		if err != nil {
+			return result{}, false
+		}
+		email = n
+	}
+	count, err := strconv.Atoi(parts[2])
+	if err != nil || count < 0 {
+		return result{}, false
+	}
+	secs, err := strconv.ParseInt(parts[3], 10, 64)
+	if err != nil {
+		return result{}, false
+	}
+	at := time.Unix(secs, 0)
+	if now.Sub(at) > resultTTL || at.Sub(now) > resultSkew {
+		return result{}, false
+	}
+	return result{Code: parts[0], Email: email, Count: count}, true
+}
+
+// banner is a status-region message; Class is "", "ok" or "warn".
+type banner struct {
+	Class string
+	Title string
+	Body  string
+}
+
+// resultView is the page content for one valid result.
+type resultView struct {
+	Banner *banner
+	// AlertTitle and AlertBody are set instead of Banner for the role=alert codes.
+	AlertTitle, AlertBody string
+	// AddEmail re-fills the Add input (busy-add, error-add, error-lock-add only).
+	AddEmail string
+	ClearR   bool
+}
+
+func members(n int) string {
+	if n == 1 {
+		return "1 member."
+	}
+	return strconv.Itoa(n) + " members."
+}
+
+const (
+	cliHint       = "Use the CLI (make host-access-user)"
+	lockTitle     = "The portal could not take the change lock."
+	lockBody      = `Nothing was changed. Tell the platform operator, who can check the host with make host-access-user ARGS="--check".`
+	unchangedBody = "The member list was left unchanged. "
+)
+
+// viewOf maps a valid result to its copy. The copy comes only from this table, never from the token's text beyond
+// the validated email and count. An unrecognised code (unreachable past readResult) renders as unknown.
+func viewOf(r result) resultView {
+	e := r.Email
+	v := resultView{ClearR: clearsR(r.Code)}
+	warn := func(title, body string) { v.Banner = &banner{Class: "warn", Title: title, Body: body} }
+	alert := func(title, body string) { v.AlertTitle, v.AlertBody = title, body }
+	switch r.Code {
+	case codeAdded:
+		v.Banner = &banner{Class: "ok", Title: "Added " + e + ".", Body: "They can sign in now. " + members(r.Count)}
+	case codeRemoved:
+		v.Banner = &banner{Class: "ok", Title: "Removed " + e + ".", Body: members(r.Count) + ` Their access ends when their current sign-in expires; to cut it off now, use "Revoke user session" in the Cloudflare dashboard.`}
+	case codeNoopAdd:
+		v.Banner = &banner{Title: e + " is already a member.", Body: "Nothing was changed."}
+	case codeNoopRm:
+		v.Banner = &banner{Title: e + " is not a member.", Body: "Nothing was changed."}
+	case codeRefusedSelf:
+		warn("You can't remove yourself here.", "Nothing was changed. Use the CLI (make host-access-user) to change your own access.")
+	case codeRefusedAdmin:
+		warn(e+" is a platform admin and can't be removed here.", "Nothing was changed. Use the CLI (make host-access-user) to remove an admin's member access.")
+	case codeRefusedLast:
+		warn(e+" is the last member.", "The portal never empties the group, so nothing was changed. Use the CLI (make host-access-user) if the group really must be emptied.")
+	case codeTooBig:
+		warn("The member list is too long to change here.", "Nothing was changed. "+cliHint+".")
+	case codeStale:
+		warn("The member list changed since you reviewed it.", "Nothing was changed. Review the list and try again.")
+	case codeExpired:
+		warn("Your sign-in expired before the change was made.", "Nothing was changed. Review it again.")
+	case codeRejected:
+		warn("That request could not be processed.", "Nothing was changed. Review it again from the list.")
+	case codeBusyAdd:
+		alert("Another change is in progress.", unchangedBody+"Wait a few seconds, then press Review add again.")
+		v.AddEmail = e
+	case codeBusyRm:
+		alert("Another change is in progress.", unchangedBody+"Wait a few seconds, then press Remove again.")
+	case codeErrorAdd:
+		alert("Couldn't reach Cloudflare.", readFailureBody)
+		v.AddEmail = e
+	case codeErrorRm:
+		alert("Couldn't reach Cloudflare.", readFailureBody)
+	case codeErrorLockAdd:
+		alert(lockTitle, lockBody)
+		v.AddEmail = e
+	case codeErrorLockRm:
+		alert(lockTitle, lockBody)
+	case codeAuditFailedAdd:
+		alert("Added "+e+", but the audit log could not be written.", "The change was made. Tell the platform operator so the record can be fixed.")
+	case codeAuditFailedRm:
+		alert("Removed "+e+", but the audit log could not be written.", "The change was made. Tell the platform operator so the record can be fixed.")
+	default:
+		v.ClearR = false
+		alert("The change may or may not have been made.", "Cloudflare did not confirm it. Check the list below before trying again.")
+	}
+	return v
+}
+PLATFORM_PAYLOAD_EOF
+}
+# END-PAYLOAD platform/access/cmd/admin-portal/result.go
 
 # BEGIN-PAYLOAD platform/access/cmd/admin-portal/server.go
 payload_server_go() {
@@ -614,6 +996,8 @@ type Server struct {
 	cfg    hostfs.Config
 	fs     hostfs.FS
 	domain string
+	// key signs the result tokens (32 random bytes per process).
+	key []byte
 	// budget overrides requestBudget when non-zero (tests only).
 	budget time.Duration
 	// life is the server-lifetime context; cancelling it ends every in-flight request's context. go-oidc detaches its
@@ -638,7 +1022,7 @@ func (s *Server) Handler() http.Handler {
 	if budget <= 0 {
 		budget = requestBudget
 	}
-	access := platform.RequireAccess(s.verifier, routed)
+	access := platform.RequireAccess(s.verifier, routed, platform.WithDenied(denyUnauthenticated))
 	protected := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		ctx, cancel := context.WithTimeout(r.Context(), budget)
 		defer cancel()
@@ -696,7 +1080,11 @@ func RunServe(ctx context.Context, getenv func(string) string, version string, d
 	set := adminset.New(client, hc.AccountID, hc.AdminGroupID,
 		adminset.WithBaseContext(srvCtx), adminset.WithLog(logf))
 
-	s := &Server{verifier: v, adminset: set, client: client, cfg: hc, fs: d.FS, domain: cfg.Domain, life: srvCtx}
+	key, err := newResultKey()
+	if err != nil {
+		return err
+	}
+	s := &Server{verifier: v, adminset: set, client: client, cfg: hc, fs: d.FS, domain: cfg.Domain, key: key, life: srvCtx}
 	handler := s.Handler()
 	if d.WrapHandler != nil {
 		handler = d.WrapHandler(handler)
@@ -778,9 +1166,9 @@ payload_page_html() {
 <link rel="stylesheet" href="/assets/portal.css">
 </head>
 <body>
-<header><div class="bar"><h1 tabindex="-1">{{.Heading}}</h1><span class="who">{{.Email}}{{if .ShowStatusLink}} · <a href="{{.StatusURL}}">Status page</a>{{end}} · <a href="/cdn-cgi/access/logout">Sign out</a></span></div></header>
+<header><div class="bar"><h1 tabindex="-1">{{.Heading}}</h1>{{if .Email}}<span class="who">{{.Email}}{{if .ShowStatusLink}} · <a href="{{.StatusURL}}">Status page</a>{{end}} · <a href="/cdn-cgi/access/logout">Sign out</a></span>{{end}}</div></header>
 <main>
-<div role="status" id="result"></div>
+<div role="status" id="result"{{if .ClearR}} data-clear-r="true"{{end}}>{{with .Banner}}<div class="banner{{if .Class}} {{.Class}}{{end}}"><strong>{{.Title}}</strong> {{.Body}}</div>{{end}}</div>
 {{- if eq .Kind "list"}}
 {{- if .AlertTitle}}
   <div class="alert" role="alert"><strong>{{.AlertTitle}}</strong> {{.AlertBody}}</div>
@@ -812,6 +1200,10 @@ payload_page_html() {
     <p class="empty">No one has been added yet. Add the first person above.</p>
 {{- end}}</section>
 {{- end}}
+{{- else if eq .Kind "signin"}}
+  <section aria-labelledby="h-e"><h2 id="h-e">Your sign-in expired</h2>
+    <p>Nothing was changed. Sign in again, then review the change once more.</p>
+    <p><a class="button" href="/">Back to the member list</a></p></section>
 {{- else if eq .Kind "forbidden"}}
   <section aria-labelledby="h-f"><h2 id="h-f">This page is for platform admins</h2>
     <p>You are signed in as {{.Email}}, which is not on the admin list. Nothing here is available to you.</p>
@@ -1157,10 +1549,27 @@ func WriteSignInRequired(w http.ResponseWriter) {
 	_, _ = w.Write([]byte(SignInRequired))
 }
 
+// RequireOption configures RequireAccess.
+type RequireOption func(*requireConfig)
+
+type requireConfig struct {
+	denied func(w http.ResponseWriter, r *http.Request)
+}
+
+// WithDenied sets the writer for a missing or invalid JWT (the Verify-failure branch only; the budget-expired or
+// cancelled denial stays plain text). It must write a 401 with no member data.
+func WithDenied(f func(w http.ResponseWriter, r *http.Request)) RequireOption {
+	return func(c *requireConfig) { c.denied = f }
+}
+
 // RequireAccess answers 401 "Sign-in required" with no data on any Verify error (a service token with no email is
 // ReasonNoEmail and is a 401 too), and otherwise puts the validated Identity in the request context. Only the reason
 // class is logged, never the token or the email.
-func RequireAccess(v *AccessVerifier, next http.Handler) http.Handler {
+func RequireAccess(v *AccessVerifier, next http.Handler, opts ...RequireOption) http.Handler {
+	var cfg requireConfig
+	for _, o := range opts {
+		o(&cfg)
+	}
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		// Verify runs in a goroutine so the request context bounds the JWKS fetch even though the key set was built
 		// with the server-lifetime context. The buffered channel lets an abandoned goroutine end on its own.
@@ -1206,6 +1615,10 @@ func RequireAccess(v *AccessVerifier, next http.Handler) http.Handler {
 				reason = ae.Reason
 			}
 			log.Printf("admin-portal: access denied path=%q reason=%q", r.URL.Path, reason)
+			if cfg.denied != nil {
+				cfg.denied(w, r)
+				return
+			}
 			WriteSignInRequired(w)
 			return
 		}
@@ -2788,8 +3201,10 @@ go.mod payload_go_mod
 go.sum payload_go_sum
 Dockerfile payload_Dockerfile
 cmd/admin-portal/config.go payload_config_go
+cmd/admin-portal/guard.go payload_guard_go
 cmd/admin-portal/main.go payload_main_go
 cmd/admin-portal/pages.go payload_pages_go
+cmd/admin-portal/result.go payload_result_go
 cmd/admin-portal/server.go payload_server_go
 cmd/admin-portal/templates/page.html payload_page_html
 cmd/admin-portal/static/portal.css payload_portal_css

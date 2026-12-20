@@ -8,6 +8,7 @@ import (
 	"io"
 	"log"
 	"net/http"
+	"time"
 
 	"github.com/gpropersi/apps/platform/access/internal/cfgroup"
 	"github.com/gpropersi/apps/platform/access/internal/platform"
@@ -26,7 +27,21 @@ const (
 	kindList        = "list"
 	kindForbidden   = "forbidden"
 	kindUnavailable = "unavailable"
+	kindSignin      = "signin"
 )
+
+// mutationPaths are the four POST routes whose missing or invalid sign-in gets the HTML "Sign in again" page.
+var mutationPaths = map[string]bool{"/add": true, "/rm": true, "/add/confirm": true, "/rm/confirm": true}
+
+// denyUnauthenticated is the RequireAccess denial writer: the HTML 401 for a POST to a mutation path, plain text
+// for everything else.
+func denyUnauthenticated(w http.ResponseWriter, r *http.Request) {
+	if r.Method == http.MethodPost && mutationPaths[r.URL.Path] {
+		renderPage(w, http.StatusUnauthorized, pageData{Kind: kindSignin, Heading: "Sign in again"})
+		return
+	}
+	platform.WriteSignInRequired(w)
+}
 
 type pageData struct {
 	Kind           string
@@ -45,6 +60,9 @@ type pageData struct {
 	AlertBody  string
 	// AddEmail re-fills the Add input.
 	AddEmail string
+	// Banner is the status-region message for a valid result token (nil otherwise). ClearR sets data-clear-r="true".
+	Banner *banner
+	ClearR bool
 }
 
 // memberRow is one member of the group; Admin and Self rows cannot be removed here.
@@ -149,7 +167,25 @@ func (s *Server) list(w http.ResponseWriter, r *http.Request) {
 	}
 	base.Count = len(emails)
 	base.Warnings = cfgroup.Warnings(g)
+	s.applyResult(r, &base)
 	renderPage(w, http.StatusOK, base)
+}
+
+// applyResult adds the banner or alert for a valid r token to the list page. A missing token adds nothing; a bad,
+// expired or unknown one adds nothing and logs the class only. At most one banner per response.
+func (s *Server) applyResult(r *http.Request, d *pageData) {
+	token := r.URL.Query().Get("r")
+	if token == "" {
+		return
+	}
+	res, ok := readResult(s.key, token, time.Now())
+	if !ok {
+		log.Printf("admin-portal: result token rejected class=invalid")
+		return
+	}
+	v := viewOf(res)
+	d.Banner, d.ClearR, d.AddEmail = v.Banner, v.ClearR, v.AddEmail
+	d.AlertTitle, d.AlertBody = v.AlertTitle, v.AlertBody
 }
 
 func serveCSS(w http.ResponseWriter, _ *http.Request) {

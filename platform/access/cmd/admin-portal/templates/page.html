@@ -7,9 +7,9 @@
 <link rel="stylesheet" href="/assets/portal.css">
 </head>
 <body>
-<header><div class="bar"><h1 tabindex="-1">{{.Heading}}</h1><span class="who">{{.Email}}{{if .ShowStatusLink}} · <a href="{{.StatusURL}}">Status page</a>{{end}} · <a href="/cdn-cgi/access/logout">Sign out</a></span></div></header>
+<header><div class="bar"><h1 tabindex="-1">{{.Heading}}</h1>{{if .Email}}<span class="who">{{.Email}}{{if .ShowStatusLink}} · <a href="{{.StatusURL}}">Status page</a>{{end}} · <a href="/cdn-cgi/access/logout">Sign out</a></span>{{end}}</div></header>
 <main>
-<div role="status" id="result"></div>
+<div role="status" id="result"{{if .ClearR}} data-clear-r="true"{{end}}>{{with .Banner}}<div class="banner{{if .Class}} {{.Class}}{{end}}"><strong>{{.Title}}</strong> {{.Body}}</div>{{end}}</div>
 {{- if eq .Kind "list"}}
 {{- if .AlertTitle}}
   <div class="alert" role="alert"><strong>{{.AlertTitle}}</strong> {{.AlertBody}}</div>
@@ -41,6 +41,10 @@
     <p class="empty">No one has been added yet. Add the first person above.</p>
 {{- end}}</section>
 {{- end}}
+{{- else if eq .Kind "signin"}}
+  <section aria-labelledby="h-e"><h2 id="h-e">Your sign-in expired</h2>
+    <p>Nothing was changed. Sign in again, then review the change once more.</p>
+    <p><a class="button" href="/">Back to the member list</a></p></section>
 {{- else if eq .Kind "forbidden"}}
   <section aria-labelledby="h-f"><h2 id="h-f">This page is for platform admins</h2>
     <p>You are signed in as {{.Email}}, which is not on the admin list. Nothing here is available to you.</p>

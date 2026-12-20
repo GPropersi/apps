@@ -32,10 +32,27 @@ func WriteSignInRequired(w http.ResponseWriter) {
 	_, _ = w.Write([]byte(SignInRequired))
 }
 
+// RequireOption configures RequireAccess.
+type RequireOption func(*requireConfig)
+
+type requireConfig struct {
+	denied func(w http.ResponseWriter, r *http.Request)
+}
+
+// WithDenied sets the writer for a missing or invalid JWT (the Verify-failure branch only; the budget-expired or
+// cancelled denial stays plain text). It must write a 401 with no member data.
+func WithDenied(f func(w http.ResponseWriter, r *http.Request)) RequireOption {
+	return func(c *requireConfig) { c.denied = f }
+}
+
 // RequireAccess answers 401 "Sign-in required" with no data on any Verify error (a service token with no email is
 // ReasonNoEmail and is a 401 too), and otherwise puts the validated Identity in the request context. Only the reason
 // class is logged, never the token or the email.
-func RequireAccess(v *AccessVerifier, next http.Handler) http.Handler {
+func RequireAccess(v *AccessVerifier, next http.Handler, opts ...RequireOption) http.Handler {
+	var cfg requireConfig
+	for _, o := range opts {
+		o(&cfg)
+	}
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		// Verify runs in a goroutine so the request context bounds the JWKS fetch even though the key set was built
 		// with the server-lifetime context. The buffered channel lets an abandoned goroutine end on its own.
@@ -81,6 +98,10 @@ func RequireAccess(v *AccessVerifier, next http.Handler) http.Handler {
 				reason = ae.Reason
 			}
 			log.Printf("admin-portal: access denied path=%q reason=%q", r.URL.Path, reason)
+			if cfg.denied != nil {
+				cfg.denied(w, r)
+				return
+			}
 			WriteSignInRequired(w)
 			return
 		}
