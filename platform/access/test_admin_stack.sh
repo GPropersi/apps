@@ -108,13 +108,17 @@ check_dockerfile() {
     grep -qxF "$src" <<<"$build_copies" || r "Dockerfile: build/portal-build COPY list does not name $src (the portal build would miss it)"
   done
 
-  # No mutation code in the portal image: no CLI-only source reaches build or portal-build.
+  # The portal image carries the shared member-change code, but never the CLI itself: no cmd/access-user source
+  # reaches build or portal-build, and the audit and membership sources must be there (mutate.go imports them).
   while IFS= read -r src; do
     [ -n "$src" ] || continue
     case "$src" in
-      cmd/access-user/* | internal/audit/* | internal/membership/*) r "Dockerfile: build/portal-build copies the CLI-only source $src (cmd/access-user, internal/audit, internal/membership)" ;;
+      cmd/access-user/*) r "Dockerfile: build/portal-build copies the CLI-only source $src (cmd/access-user)" ;;
     esac
   done <<<"$build_copies"
+  for src in internal/audit/audit.go internal/membership/membership.go cmd/admin-portal/mutate.go; do
+    grep -qxF "$src" <<<"$build_copies" || r "Dockerfile: build/portal-build COPY list does not name $src (the portal build would miss it)"
+  done
 
   # Embed uniqueness: no two COPY sources in build+portal-build share a basename.
   while IFS= read -r base; do
@@ -125,7 +129,7 @@ check_dockerfile() {
 
 # check_compose <flat>: the single platform-admin service, every hardening property and the exact mounts.
 check_compose() {
-  local cf="$1" s=platform-admin k v m mounts want allowed_keys got
+  local cf="$1" s=platform-admin k v m mounts want allowed_keys got drain
   local ro="/etc/platform/admin-portal /etc/platform/access-token" rw="/var/lib/platform/access"
 
   got="$(ys_children "$cf" services | sort | tr '\n' ' ')"
@@ -144,7 +148,18 @@ check_compose() {
   [ "$(ys_get "$cf" "services/$s/mem_limit")" = 48m ] || r "$s: mem_limit must be 48m"
   [ "$(ys_get "$cf" "services/$s/restart")" = unless-stopped ] || r "$s: restart must be unless-stopped"
   [ "$(ys_list "$cf" "services/$s/security_opt" | tr '\n' ' ')" = "no-new-privileges:true " ] || r "$s: security_opt must contain no-new-privileges:true and nothing else (no seccomp or apparmor loosening)"
-  allowed_keys=" image pull_policy container_name command environment volumes tmpfs user group_add networks restart mem_limit cap_drop security_opt read_only healthcheck "
+  # The grace period must outlast the portal's shutdown drain (shutdownDrain in server.go) by 5 s, so docker never
+  # kills a change that is still finishing.
+  v="$(ys_get "$cf" "services/$s/stop_grace_period")"
+  drain="$(sed -n 's/^const shutdownDrain = \([0-9][0-9]*\) \* time\.Second$/\1/p' "$here/cmd/admin-portal/server.go")"
+  if [[ ! "$v" =~ ^([0-9]+)s$ ]]; then
+    r "$s: stop_grace_period must be set in whole seconds (e.g. 20s), got '$v'"
+  elif [ -z "$drain" ]; then
+    r "$s: shutdownDrain not found in cmd/admin-portal/server.go"
+  elif [ "${BASH_REMATCH[1]}" -lt $((drain + 5)) ]; then
+    r "$s: stop_grace_period ($v) must be at least shutdownDrain + 5s ($((drain + 5))s)"
+  fi
+  allowed_keys=" image pull_policy container_name command environment volumes tmpfs user group_add networks restart stop_grace_period mem_limit cap_drop security_opt read_only healthcheck "
   while IFS= read -r k; do
     case "$allowed_keys" in
       *" $k "*) ;;
@@ -318,8 +333,8 @@ mutate "portal COPY list misses an imported package file" "does not name interna
 mutate "portal COPY list misses an embedded asset" "does not name cmd/admin-portal/static/portal.css" delete '^COPY cmd/admin-portal/static/portal.css'
 mutate "portal COPY list misses the template" "does not name cmd/admin-portal/templates/page.html" delete '^COPY cmd/admin-portal/templates/page.html'
 mutate "portal build copies the CLI main" "copies the CLI-only source cmd/access-user/main.go" after '^COPY internal/adminset/adminset.go' 'COPY cmd/access-user/main.go ./cmd/access-user/'
-mutate "portal build copies internal/audit" "copies the CLI-only source internal/audit/audit.go" after '^COPY internal/adminset/adminset.go' 'COPY internal/audit/audit.go ./internal/audit/'
-mutate "shared stage copies internal/membership" "copies the CLI-only source internal/membership/membership.go" after '^COPY internal/hostfs/fs.go' 'COPY internal/membership/membership.go ./internal/membership/'
+mutate "portal COPY list misses internal/audit" "does not name internal/audit/audit.go" delete '^COPY internal/audit/audit.go ./internal/audit/$'
+mutate "portal COPY list misses internal/membership" "does not name internal/membership/membership.go" delete '^COPY internal/membership/membership.go ./internal/membership/$'
 mutate "two sources share a basename" "share the basename fs.go" after '^COPY internal/adminset/adminset.go' 'COPY internal/hostfs/fs.go ./x/'
 mutate "cli-export stage removed" "the cli-export stage must exist" delete '^FROM scratch AS cli-export$'
 mutate "cli-export copies from the wrong stage" "must still copy /access-user from cli-build" replace '^COPY --from=cli-build ' 'COPY --from=portal-build /out/access-user /access-user'
@@ -343,6 +358,8 @@ mutate_f "group_add extra" "$A: group_add must be exactly" compose after '^     
 mutate_f "user missing" "$A: user must be 65532:65532" compose delete '^    user:'
 mutate_f "root user" "$A: user must be 65532:65532" compose replace '^    user:' '    user: "0:0"'
 mutate_f "read_only missing" "$A: read_only must be true" compose delete '^    read_only:'
+mutate_f "stop_grace_period missing" "$A: stop_grace_period must be set" compose delete '^    stop_grace_period:'
+mutate_f "stop_grace_period too short" "must be at least shutdownDrain + 5s" compose sub 'stop_grace_period: 20s' 'stop_grace_period: 15s'
 mutate_f "cap_drop missing" "$A: cap_drop must contain ALL" compose dropkey '^    cap_drop:'
 mutate_f "no-new-privileges missing" "$A: security_opt must contain no-new-privileges:true" compose dropkey '^    security_opt:'
 mutate_f "seccomp unconfined" "$A: security_opt must contain no-new-privileges:true and nothing else" compose after '^      - no-new-privileges:true' '      - seccomp:unconfined'

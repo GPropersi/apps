@@ -34,9 +34,16 @@ type deps struct {
 	Listener net.Listener
 	// WrapHandler, when set, wraps the finished handler (tests add a blocked route).
 	WrapHandler func(http.Handler) http.Handler
+	// LockPath and AuditPath, when set, replace the state-dir lock and audit files (tests only).
+	LockPath  string
+	AuditPath string
 	// BeforeCancelSrv, when set, runs after the stop signal and before the server-lifetime context is cancelled.
 	BeforeCancelSrv func()
 }
+
+// shutdownDrain is how long shutdown waits for in-flight requests, so a change under way finishes. It is above
+// requestBudget, so the request budget (not the drain) ends a slow change.
+const shutdownDrain = 13 * time.Second
 
 // requestBudget bounds the whole authenticated request (JWKS fetch plus admin fetch); it sits below writeTimeout so
 // the page is still delivered.
@@ -52,6 +59,8 @@ type Server struct {
 	cfg    hostfs.Config
 	fs     hostfs.FS
 	domain string
+	// mut applies member changes (mutate.go).
+	mut *mutator
 	// key signs the result tokens (32 random bytes per process).
 	key []byte
 	// budget overrides requestBudget when non-zero (tests only).
@@ -105,7 +114,7 @@ func (s *Server) Handler() http.Handler {
 }
 
 // RunServe loads every config source and returns the first error before it listens. On cancel of ctx it drains
-// in-flight requests for up to 5 s.
+// in-flight requests for up to shutdownDrain.
 func RunServe(ctx context.Context, getenv func(string) string, version string, d deps) error {
 	// The server-lifetime context is not derived from ctx: ctx is cancelled first and must not abort fetches before the drain.
 	srvCtx, cancelSrv := context.WithCancel(context.Background())
@@ -140,7 +149,7 @@ func RunServe(ctx context.Context, getenv func(string) string, version string, d
 	if err != nil {
 		return err
 	}
-	s := &Server{verifier: v, adminset: set, client: client, cfg: hc, fs: d.FS, domain: cfg.Domain, key: key, life: srvCtx}
+	s := &Server{verifier: v, adminset: set, client: client, cfg: hc, fs: d.FS, mut: newMutator(client, hc, d.LockPath, d.AuditPath, logf), domain: cfg.Domain, key: key, life: srvCtx}
 	handler := s.Handler()
 	if d.WrapHandler != nil {
 		handler = d.WrapHandler(handler)
@@ -171,7 +180,7 @@ func RunServe(ctx context.Context, getenv func(string) string, version string, d
 			d.BeforeCancelSrv()
 		}
 		cancelSrv()
-		shutdown, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		shutdown, cancel := context.WithTimeout(context.Background(), shutdownDrain)
 		defer cancel()
 		if err := srv.Shutdown(shutdown); err != nil {
 			_ = srv.Close()

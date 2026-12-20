@@ -8,8 +8,8 @@
 # - /etc/platform/access-token holds the Cloudflare API token and group.env (root:64325 0750, files 0640), read-only,
 #   read through group_add 64325 (the only extra group). The portal reads it once at startup, so the installer
 #   recreates the container when the token or group.env changes.
-# - /var/lib/platform/access is the access state dir (root:64325 2770). It is read-write NOW so that Step 6 (the
-#   mutations) needs no compose change; the portal image has no mutation code until then.
+# - /var/lib/platform/access is the access state dir (root:64325 2770), read-write: the portal takes the change lock
+#   and appends the audit log there when it adds or removes a member.
 #
 # Rules this file keeps (platform/access/test_admin_stack.sh enforces them):
 # - It stays inside the small YAML subset (block style only) so the tests can read it without a YAML library.
@@ -38,6 +38,7 @@ services:
     networks:
       - platform
     restart: unless-stopped
+    stop_grace_period: 20s
     mem_limit: 48m
     cap_drop:
       - ALL

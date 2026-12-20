@@ -27,7 +27,7 @@
 # The payloads below (BEGIN-PAYLOAD/END-PAYLOAD) are embedded because the host has no checkout: `platform/lint/embed-payloads.sh`
 # regenerates them from the tracked sources (`make embed`), and `make lint` fails if they differ. The image tag is a hash of the
 # build inputs (exactly the files the Dockerfile's `build` and `portal-build` stages COPY, plus the Dockerfile; never
-# compose.yaml, which `compose up` applies, nor the route template, and never a CLI source, so the portal image has no mutation code).
+# compose.yaml, which `compose up` applies, nor the route template, and never cmd/access-user; the portal image does carry internal/audit and internal/membership, the shared member-change code).
 # This installer does NOT join the deploy gate (no stamp file is written, check-installer-stamps.sh is unchanged), as install-status.sh.
 #
 # Usage: install-admin.sh [install] [--host ALIAS]
@@ -74,7 +74,7 @@ if [ "${INSTALL_ADMIN_TESTING:-}" != "1" ]; then
 fi
 
 # shellcheck disable=SC2034 # maintained by make embed; this installer writes no stamp file (see the header)
-readonly INSTALLER_STAMP=18628ce097601c16
+readonly INSTALLER_STAMP=c3e087f91bfcdb99
 readonly ACCESS_GID=64325
 readonly PROJECT="platform-admin"
 readonly IMAGE_REPO="platform-admin"
@@ -215,7 +215,8 @@ payload_Dockerfile() {
 # The stages are split so the portal build needs only portal and shared sources: the host build context holds only the
 # files the installer embeds, and `make embed` names each payload by basename, so two payloads with the same basename
 # in one installer stop it (cmd/access-user/main.go would collide with cmd/admin-portal/main.go). The portal stage
-# therefore never copies a CLI file (cmd/access-user, internal/audit, internal/membership): no mutation code in it.
+# therefore never copies cmd/access-user. It does copy the shared add/remove and audit code (internal/audit,
+# internal/membership), which only cmd/admin-portal/mutate.go imports and which can write only the member group.
 # Both base images are pinned by multi-arch index digest; the builder must equal platform/jobs/Dockerfile's
 # (check-go.sh enforces it) and the distroless digest platform/status/Dockerfile's (test_admin_stack.sh enforces it).
 # The COPY lists are hand-kept and never copy a directory, so nothing else can enter the build context.
@@ -237,11 +238,13 @@ RUN CGO_ENABLED=0 GOOS=linux GOARCH=$GOARCH go build -trimpath -ldflags "-s -w -
 
 FROM build AS portal-build
 ARG VERSION=dev
-COPY cmd/admin-portal/config.go cmd/admin-portal/guard.go cmd/admin-portal/main.go cmd/admin-portal/pages.go cmd/admin-portal/result.go cmd/admin-portal/server.go ./cmd/admin-portal/
+COPY cmd/admin-portal/config.go cmd/admin-portal/guard.go cmd/admin-portal/main.go cmd/admin-portal/mutate.go cmd/admin-portal/pages.go cmd/admin-portal/result.go cmd/admin-portal/server.go ./cmd/admin-portal/
 COPY cmd/admin-portal/templates/page.html ./cmd/admin-portal/templates/
 COPY cmd/admin-portal/static/portal.css ./cmd/admin-portal/static/
 COPY internal/platform/access.go internal/platform/support.go ./internal/platform/
 COPY internal/adminset/adminset.go ./internal/adminset/
+COPY internal/audit/audit.go ./internal/audit/
+COPY internal/membership/membership.go ./internal/membership/
 RUN CGO_ENABLED=0 GOOS=linux go build -trimpath -ldflags "-s -w -X main.version=${VERSION}" -o /out/admin-portal ./cmd/admin-portal
 
 FROM scratch AS cli-export
@@ -483,6 +486,67 @@ func main() {
 PLATFORM_PAYLOAD_EOF
 }
 # END-PAYLOAD platform/access/cmd/admin-portal/main.go
+
+# BEGIN-PAYLOAD platform/access/cmd/admin-portal/mutate.go
+payload_mutate_go() {
+  cat <<'PLATFORM_PAYLOAD_EOF'
+package main
+
+import (
+	"time"
+
+	"github.com/gpropersi/apps/platform/access/internal/cfgroup"
+	"github.com/gpropersi/apps/platform/access/internal/hostfs"
+	"github.com/gpropersi/apps/platform/access/internal/membership"
+)
+
+// This file is the only place in the portal that names internal/membership. It holds the member-group mutation
+// plumbing; the request handlers that use it arrive in a later step.
+
+// portalLockWait is how long a change waits for the state-dir lock. It is short so a busy lock answers inside the
+// request budget (the CLI waits longer).
+const portalLockWait = 2 * time.Second
+
+// applyBudgetFloor is the least request budget that must remain before a change starts. Below it the handler reports
+// a failure without taking the lock or calling Apply.
+const applyBudgetFloor = 3 * time.Second
+
+// mutator holds everything a member change needs. It embeds membership.Deps; it writes only the member group named by
+// the Config (the admins group is never passed to it).
+type mutator struct {
+	membership.Deps
+	// budgetFloor overrides applyBudgetFloor when non-zero (only the test helper direct() sets it).
+	budgetFloor time.Duration
+}
+
+// newMutator builds the mutator. An empty lockPath or auditPath selects the host state-dir default.
+func newMutator(client *cfgroup.Client, cfg hostfs.Config, lockPath, auditPath string, logf func(string)) *mutator {
+	if lockPath == "" {
+		lockPath = hostfs.LockFile
+	}
+	if auditPath == "" {
+		auditPath = hostfs.AuditFile
+	}
+	return &mutator{Deps: membership.Deps{
+		Client:    client,
+		Config:    cfg,
+		LockPath:  lockPath,
+		AuditPath: auditPath,
+		LockWait:  portalLockWait,
+		Log:       logf,
+	}}
+}
+
+// floor is the remaining-budget minimum before a change starts.
+func (m *mutator) floor() time.Duration {
+	if m.budgetFloor > 0 {
+		return m.budgetFloor
+	}
+	return applyBudgetFloor
+}
+PLATFORM_PAYLOAD_EOF
+}
+# END-PAYLOAD platform/access/cmd/admin-portal/mutate.go
 
 # BEGIN-PAYLOAD platform/access/cmd/admin-portal/pages.go
 payload_pages_go() {
@@ -978,9 +1042,16 @@ type deps struct {
 	Listener net.Listener
 	// WrapHandler, when set, wraps the finished handler (tests add a blocked route).
 	WrapHandler func(http.Handler) http.Handler
+	// LockPath and AuditPath, when set, replace the state-dir lock and audit files (tests only).
+	LockPath  string
+	AuditPath string
 	// BeforeCancelSrv, when set, runs after the stop signal and before the server-lifetime context is cancelled.
 	BeforeCancelSrv func()
 }
+
+// shutdownDrain is how long shutdown waits for in-flight requests, so a change under way finishes. It is above
+// requestBudget, so the request budget (not the drain) ends a slow change.
+const shutdownDrain = 13 * time.Second
 
 // requestBudget bounds the whole authenticated request (JWKS fetch plus admin fetch); it sits below writeTimeout so
 // the page is still delivered.
@@ -996,6 +1067,8 @@ type Server struct {
 	cfg    hostfs.Config
 	fs     hostfs.FS
 	domain string
+	// mut applies member changes (mutate.go).
+	mut *mutator
 	// key signs the result tokens (32 random bytes per process).
 	key []byte
 	// budget overrides requestBudget when non-zero (tests only).
@@ -1049,7 +1122,7 @@ func (s *Server) Handler() http.Handler {
 }
 
 // RunServe loads every config source and returns the first error before it listens. On cancel of ctx it drains
-// in-flight requests for up to 5 s.
+// in-flight requests for up to shutdownDrain.
 func RunServe(ctx context.Context, getenv func(string) string, version string, d deps) error {
 	// The server-lifetime context is not derived from ctx: ctx is cancelled first and must not abort fetches before the drain.
 	srvCtx, cancelSrv := context.WithCancel(context.Background())
@@ -1084,7 +1157,7 @@ func RunServe(ctx context.Context, getenv func(string) string, version string, d
 	if err != nil {
 		return err
 	}
-	s := &Server{verifier: v, adminset: set, client: client, cfg: hc, fs: d.FS, domain: cfg.Domain, key: key, life: srvCtx}
+	s := &Server{verifier: v, adminset: set, client: client, cfg: hc, fs: d.FS, mut: newMutator(client, hc, d.LockPath, d.AuditPath, logf), domain: cfg.Domain, key: key, life: srvCtx}
 	handler := s.Handler()
 	if d.WrapHandler != nil {
 		handler = d.WrapHandler(handler)
@@ -1115,7 +1188,7 @@ func RunServe(ctx context.Context, getenv func(string) string, version string, d
 			d.BeforeCancelSrv()
 		}
 		cancelSrv()
-		shutdown, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		shutdown, cancel := context.WithTimeout(context.Background(), shutdownDrain)
 		defer cancel()
 		if err := srv.Shutdown(shutdown); err != nil {
 			_ = srv.Close()
@@ -1966,6 +2039,408 @@ func (s *Set) fetch(c *call, d time.Duration, full bool) {
 PLATFORM_PAYLOAD_EOF
 }
 # END-PAYLOAD platform/access/internal/adminset/adminset.go
+
+# BEGIN-PAYLOAD platform/access/internal/audit/audit.go
+payload_audit_go() {
+  cat <<'PLATFORM_PAYLOAD_EOF'
+// Package audit holds the flock-based writer lock and the append-only JSON-lines audit log.
+package audit
+
+import (
+	"encoding/json"
+	"errors"
+	"fmt"
+	"os"
+	"sync"
+	"syscall"
+	"time"
+)
+
+// ErrBusy means the lock could not be taken within the wait bound.
+var ErrBusy = errors.New("busy: another access change holds the lock")
+
+const (
+	fileMode = os.FileMode(0o660)
+	pollStep = 100 * time.Millisecond
+)
+
+// Entry is one audit line. Detail must never contain the token.
+type Entry struct {
+	Time   string `json:"time"`
+	Actor  string `json:"actor"`
+	Action string `json:"action"`
+	Email  string `json:"email"`
+	Before int    `json:"before"`
+	After  int    `json:"after"`
+	Result string `json:"result"`
+	Detail string `json:"detail"`
+}
+
+// openOrCreate opens path with flag, creating it 0660 (explicit chmod, umask-independent) when absent. It never
+// follows a symlink.
+func openOrCreate(path string, flag int) (*os.File, error) {
+	f, err := os.OpenFile(path, flag|os.O_CREATE|os.O_EXCL|syscall.O_NOFOLLOW, fileMode)
+	if err == nil {
+		if err := f.Chmod(fileMode); err != nil {
+			f.Close()
+			return nil, fmt.Errorf("chmod %s: %w", path, err)
+		}
+		return f, nil
+	}
+	if !errors.Is(err, os.ErrExist) {
+		return nil, err
+	}
+	// O_NONBLOCK keeps a FIFO swapped in by a group member from hanging the open; regular files ignore it.
+	f, err = os.OpenFile(path, flag|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0)
+	if err != nil {
+		return nil, err
+	}
+	if fi, err := f.Stat(); err != nil || !fi.Mode().IsRegular() {
+		f.Close()
+		return nil, fmt.Errorf("%s is not a regular file", path)
+	}
+	return f, nil
+}
+
+// sameInode reports whether the open fd is still the file at path (the dir is group-writable, so a member could
+// have replaced the lock file after we opened it).
+func sameInode(f *os.File, path string) bool {
+	a, err := f.Stat()
+	if err != nil {
+		return false
+	}
+	b, err := os.Lstat(path)
+	return err == nil && os.SameFile(a, b)
+}
+
+// Lock takes an exclusive flock on path, polling every 100 ms for at most wait, then returns ErrBusy.
+func Lock(path string, wait time.Duration) (unlock func(), err error) {
+	deadline := time.Now().Add(wait)
+	var f *os.File
+	for {
+		var err error
+		f, err = openOrCreate(path, os.O_RDWR)
+		if err != nil {
+			return nil, fmt.Errorf("open lock %s: %w", path, err)
+		}
+		err = syscall.Flock(int(f.Fd()), syscall.LOCK_EX|syscall.LOCK_NB)
+		if err == nil {
+			// Held; only valid if it is still the file at path, else we hold a stale inode and must retry.
+			if sameInode(f, path) {
+				break
+			}
+			_ = syscall.Flock(int(f.Fd()), syscall.LOCK_UN)
+			f.Close()
+			if !time.Now().Before(deadline) {
+				return nil, ErrBusy
+			}
+			time.Sleep(pollStep)
+			continue
+		}
+		f.Close()
+		if !errors.Is(err, syscall.EWOULDBLOCK) && !errors.Is(err, syscall.EINTR) {
+			return nil, fmt.Errorf("flock %s: %w", path, err)
+		}
+		if !time.Now().Before(deadline) {
+			return nil, ErrBusy
+		}
+		time.Sleep(pollStep)
+	}
+	var once sync.Once
+	return func() {
+		once.Do(func() {
+			_ = syscall.Flock(int(f.Fd()), syscall.LOCK_UN)
+			_ = f.Close()
+		})
+	}, nil
+}
+
+// Append writes one JSON line with a single write(2) on an O_APPEND fd. An empty Time is filled with now (UTC).
+func Append(path string, e Entry) error {
+	if e.Time == "" {
+		e.Time = time.Now().UTC().Format(time.RFC3339)
+	}
+	b, err := json.Marshal(e)
+	if err != nil {
+		return fmt.Errorf("marshal audit entry: %w", err)
+	}
+	b = append(b, '\n')
+	f, err := openOrCreate(path, os.O_WRONLY|os.O_APPEND)
+	if err != nil {
+		return fmt.Errorf("open audit log %s: %w", path, err)
+	}
+	n, werr := f.Write(b)
+	cerr := f.Close()
+	switch {
+	case werr != nil:
+		return fmt.Errorf("write audit log %s: %w", path, werr)
+	case n != len(b):
+		return fmt.Errorf("write audit log %s: short write", path)
+	case cerr != nil:
+		return fmt.Errorf("close audit log %s: %w", path, cerr)
+	}
+	return nil
+}
+PLATFORM_PAYLOAD_EOF
+}
+# END-PAYLOAD platform/access/internal/audit/audit.go
+
+# BEGIN-PAYLOAD platform/access/internal/membership/membership.go
+payload_membership_go() {
+  cat <<'PLATFORM_PAYLOAD_EOF'
+// Package membership is the one apply-a-membership-change routine shared by the access-user CLI and the portal:
+// lock, re-read, write, verify, audit. It never installs signal handlers (process-global state belongs to callers).
+package membership
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"slices"
+	"strings"
+	"time"
+
+	"github.com/gpropersi/apps/platform/access/internal/audit"
+	"github.com/gpropersi/apps/platform/access/internal/cfgroup"
+	"github.com/gpropersi/apps/platform/access/internal/hostfs"
+)
+
+// Op is a membership operation.
+type Op string
+
+// The two operations.
+const (
+	OpAdd Op = "add"
+	OpRm  Op = "rm"
+)
+
+// ResultCode is the outcome of Apply.
+type ResultCode string
+
+// Outcomes. All but ErrBusy are reported here with a nil error.
+const (
+	CodeOK          ResultCode = "ok"
+	CodeNoop        ResultCode = "noop"
+	CodeRefused     ResultCode = "refused"
+	CodeStale       ResultCode = "stale"
+	CodeError       ResultCode = "error"
+	CodeMismatch    ResultCode = "mismatch"
+	CodeAuditFailed ResultCode = "audit_failed"
+)
+
+// ErrBusy is the one busy sentinel (the lock was not taken within LockWait).
+var ErrBusy = audit.ErrBusy
+
+// ErrWouldEmpty means the change would leave zero email include rules.
+var ErrWouldEmpty = errors.New("refusing: this would leave the group with no email members")
+
+// LockWaitDefault is the production lock wait.
+const LockWaitDefault = 30 * time.Second
+
+const redacted = "[redacted]"
+
+// Client is the part of cfgroup.Client this package uses.
+type Client interface {
+	Get(ctx context.Context, accountID, groupID string) (cfgroup.Group, error)
+	Put(ctx context.Context, accountID, groupID string, g cfgroup.Group) (cfgroup.Group, error)
+}
+
+// Deps carries everything Apply needs; all of it is injectable.
+type Deps struct {
+	Client    Client
+	Config    hostfs.Config
+	LockPath  string
+	AuditPath string
+	LockWait  time.Duration
+	Now       func() time.Time
+	Log       func(string)
+}
+
+func (d Deps) now() time.Time {
+	if d.Now != nil {
+		return d.Now()
+	}
+	return time.Now()
+}
+
+func (d Deps) logf(format string, a ...any) {
+	if d.Log != nil {
+		d.Log(d.scrub(fmt.Sprintf(format, a...)))
+	}
+}
+
+// scrub removes the token from any text that may be logged or audited.
+func (d Deps) scrub(s string) string {
+	if d.Config.Token == "" {
+		return s
+	}
+	return strings.ReplaceAll(s, d.Config.Token, redacted)
+}
+
+// Preview is what Plan shows.
+type Preview struct {
+	Before, After []string
+	Changed       bool
+	Warnings      []string
+}
+
+// Result is the outcome of Apply.
+type Result struct {
+	Code          ResultCode
+	Before, After int
+	Detail        string
+	AuditErr      error
+}
+
+func applyOp(g cfgroup.Group, op Op, email string) (cfgroup.Group, bool) {
+	switch op {
+	case OpAdd:
+		return cfgroup.WithEmail(g, email)
+	case OpRm:
+		return cfgroup.WithoutEmail(g, email)
+	}
+	return g, false // fail closed: an unknown op changes nothing
+}
+
+// Plan reads the group (read-only) and computes the change. A removal that would leave no email member returns the
+// preview together with ErrWouldEmpty.
+func Plan(ctx context.Context, c Client, cfg hostfs.Config, op Op, email string) (Preview, error) {
+	n, err := cfgroup.NormalizeEmail(email)
+	if err != nil {
+		return Preview{}, err
+	}
+	g, err := c.Get(ctx, cfg.AccountID, cfg.GroupID)
+	if err != nil {
+		return Preview{}, err
+	}
+	want, changed := applyOp(g, op, n)
+	p := Preview{Before: cfgroup.Emails(g), After: cfgroup.Emails(want), Changed: changed, Warnings: cfgroup.Warnings(g)}
+	if changed && len(p.After) == 0 {
+		return p, ErrWouldEmpty
+	}
+	return p, nil
+}
+
+func sameGroup(a, b cfgroup.Group) bool {
+	return slices.Equal(cfgroup.Emails(a), cfgroup.Emails(b)) && cfgroup.SameExceptEmails(a, b)
+}
+
+// Apply makes one change under the lock, in this order: take the lock, read the group, compute the change (no-op,
+// stale and would-empty checks), put it, re-read to verify, append the audit line. err is non-nil only for ErrBusy.
+func Apply(ctx context.Context, d Deps, op Op, email, actor string, expectedBefore []string) (Result, error) {
+	n, nerr := cfgroup.NormalizeEmail(email)
+	if nerr != nil {
+		return Result{Code: CodeRefused, Detail: "invalid email"}, nil
+	}
+	unlock, err := audit.Lock(d.LockPath, d.LockWait)
+	if err != nil {
+		if errors.Is(err, ErrBusy) {
+			d.logf("apply %s: lock busy after %s", op, d.LockWait)
+			return Result{}, ErrBusy
+		}
+		d.logf("apply %s: lock failed: %v", op, err)
+		return Result{Code: CodeError, Detail: d.scrub("lock failed: " + err.Error())}, nil
+	}
+	defer unlock()
+
+	finish := func(r Result) (Result, error) {
+		r.Detail = d.scrub(r.Detail)
+		auditResult := string(r.Code)
+		if r.Code == CodeAuditFailed {
+			auditResult = string(CodeOK)
+		}
+		aerr := audit.Append(d.AuditPath, audit.Entry{
+			Time: d.now().UTC().Format(time.RFC3339), Actor: actor, Action: string(op), Email: n,
+			Before: r.Before, After: r.After, Result: auditResult, Detail: r.Detail,
+		})
+		if aerr != nil {
+			r.AuditErr = errors.New(d.scrub(aerr.Error()))
+			d.logf("apply %s: audit append failed: %v", op, r.AuditErr)
+			if r.Code == CodeOK {
+				r.Code = CodeAuditFailed
+			}
+		}
+		d.logf("apply %s: result=%s before=%d after=%d", op, r.Code, r.Before, r.After)
+		return r, nil
+	}
+
+	pre, err := d.Client.Get(ctx, d.Config.AccountID, d.Config.GroupID)
+	if err != nil {
+		return finish(Result{Code: CodeError, Detail: "read failed: " + err.Error()})
+	}
+	before := cfgroup.Emails(pre)
+	want, changed := applyOp(pre, op, n)
+	if !changed {
+		return finish(Result{Code: CodeNoop, Before: len(before), After: len(before), Detail: "no change needed"})
+	}
+	wantEmails := cfgroup.Emails(want)
+	res := Result{Before: len(before), After: len(wantEmails)}
+	if expectedBefore != nil && !slices.Equal(before, expectedBefore) {
+		res.After = res.Before
+		res.Code, res.Detail = CodeStale, "group changed since the preview"
+		return finish(res)
+	}
+	if len(wantEmails) == 0 {
+		res.After = res.Before
+		res.Code, res.Detail = CodeRefused, "would leave the group with no email members"
+		return finish(res)
+	}
+
+	_, perr := d.Client.Put(ctx, d.Config.AccountID, d.Config.GroupID, want)
+	var reread cfgroup.Group
+	var rerr error
+	if perr == nil {
+		reread, rerr = d.Client.Get(ctx, d.Config.AccountID, d.Config.GroupID)
+	}
+	if perr == nil && rerr == nil {
+		if slices.Equal(cfgroup.Emails(reread), wantEmails) && cfgroup.SameExceptEmails(pre, reread) {
+			res.Code, res.Detail = CodeOK, "verified"
+			return finish(res)
+		}
+		res.Code, res.Detail = CodeMismatch, "the re-read did not match the intended group"
+		return finish(res)
+	}
+	cause := perr
+	if cause == nil {
+		cause = rerr
+	}
+	again, gerr := d.Client.Get(ctx, d.Config.AccountID, d.Config.GroupID)
+	res.After = res.Before
+	if gerr == nil && sameGroup(pre, again) {
+		if perr != nil {
+			res.Code, res.Detail = CodeError, "write failed, group unchanged: "+cause.Error()
+		} else {
+			res.Code, res.Detail = CodeMismatch, "write accepted but not visible, group unchanged: "+cause.Error()
+		}
+		return finish(res)
+	}
+	res.Code, res.Detail = CodeMismatch, "write state unknown: "+cause.Error()
+	return finish(res)
+}
+
+// Refuse appends one `refused` audit line under a short lock (the CLI uses it for refusals after Plan). A lock
+// timeout counts as a failed append.
+func Refuse(d Deps, op Op, email, actor string, before int, detail string) error {
+	n, err := cfgroup.NormalizeEmail(email)
+	if err != nil {
+		n = strings.TrimSpace(email)
+	}
+	unlock, err := audit.Lock(d.LockPath, d.LockWait)
+	if err != nil {
+		return errors.New(d.scrub(err.Error()))
+	}
+	defer unlock()
+	if err := audit.Append(d.AuditPath, audit.Entry{
+		Time: d.now().UTC().Format(time.RFC3339), Actor: actor, Action: string(op), Email: n,
+		Before: before, After: before, Result: string(CodeRefused), Detail: d.scrub(detail),
+	}); err != nil {
+		return errors.New(d.scrub(err.Error()))
+	}
+	return nil
+}
+PLATFORM_PAYLOAD_EOF
+}
+# END-PAYLOAD platform/access/internal/membership/membership.go
 
 # BEGIN-PAYLOAD platform/access/internal/cfgroup/client.go
 payload_client_go() {
@@ -3114,8 +3589,8 @@ payload_compose_yaml() {
 # - /etc/platform/access-token holds the Cloudflare API token and group.env (root:64325 0750, files 0640), read-only,
 #   read through group_add 64325 (the only extra group). The portal reads it once at startup, so the installer
 #   recreates the container when the token or group.env changes.
-# - /var/lib/platform/access is the access state dir (root:64325 2770). It is read-write NOW so that Step 6 (the
-#   mutations) needs no compose change; the portal image has no mutation code until then.
+# - /var/lib/platform/access is the access state dir (root:64325 2770), read-write: the portal takes the change lock
+#   and appends the audit log there when it adds or removes a member.
 #
 # Rules this file keeps (platform/access/test_admin_stack.sh enforces them):
 # - It stays inside the small YAML subset (block style only) so the tests can read it without a YAML library.
@@ -3144,6 +3619,7 @@ services:
     networks:
       - platform
     restart: unless-stopped
+    stop_grace_period: 20s
     mem_limit: 48m
     cap_drop:
       - ALL
@@ -3194,7 +3670,7 @@ PLATFORM_PAYLOAD_EOF
 
 # image_inputs: "<path under platform/access> <payload function>" for every image BUILD INPUT: exactly the files the
 # Dockerfile's `build` and `portal-build` stages COPY (plus the Dockerfile and its go.mod/go.sum). compose.yaml and the route
-# template are applied, not built into the image, so they are not here; no CLI source is. The image tag is a hash of exactly these files.
+# template are applied, not built into the image, so they are not here; no cmd/access-user source is. The image tag is a hash of exactly these files.
 image_inputs() {
   cat <<'LIST'
 go.mod payload_go_mod
@@ -3203,6 +3679,7 @@ Dockerfile payload_Dockerfile
 cmd/admin-portal/config.go payload_config_go
 cmd/admin-portal/guard.go payload_guard_go
 cmd/admin-portal/main.go payload_main_go
+cmd/admin-portal/mutate.go payload_mutate_go
 cmd/admin-portal/pages.go payload_pages_go
 cmd/admin-portal/result.go payload_result_go
 cmd/admin-portal/server.go payload_server_go
@@ -3211,6 +3688,8 @@ cmd/admin-portal/static/portal.css payload_portal_css
 internal/platform/access.go payload_access_go
 internal/platform/support.go payload_support_go
 internal/adminset/adminset.go payload_adminset_go
+internal/audit/audit.go payload_audit_go
+internal/membership/membership.go payload_membership_go
 internal/cfgroup/client.go payload_client_go
 internal/cfgroup/email.go payload_email_go
 internal/cfgroup/group.go payload_group_go

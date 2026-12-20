@@ -507,8 +507,12 @@ func TestPortalCSSContent(t *testing.T) {
 }
 
 func TestConstantOrdering(t *testing.T) {
-	if !(adminset.DefaultFetchTimeout < adminset.MaxFetchTimeout && adminset.MaxFetchTimeout < requestBudget && requestBudget < writeTimeout) {
-		t.Fatalf("ordering broken: %v %v %v %v", adminset.DefaultFetchTimeout, adminset.MaxFetchTimeout, requestBudget, writeTimeout)
+	if !(portalLockWait < applyBudgetFloor && applyBudgetFloor < requestBudget) {
+		t.Fatalf("mutation ordering broken: %v %v %v", portalLockWait, applyBudgetFloor, requestBudget)
+	}
+	if !(portalLockWait < adminset.DefaultFetchTimeout && adminset.DefaultFetchTimeout < adminset.MaxFetchTimeout &&
+		adminset.MaxFetchTimeout < requestBudget && requestBudget < shutdownDrain && shutdownDrain < writeTimeout) {
+		t.Fatalf("ordering broken: %v %v %v %v %v %v", portalLockWait, adminset.DefaultFetchTimeout, adminset.MaxFetchTimeout, requestBudget, shutdownDrain, writeTimeout)
 	}
 }
 
@@ -733,13 +737,19 @@ func TestShutdownDuringSlowJWKS(t *testing.T) {
 	}
 }
 
-// TestNoMutationCode: until Step 6, nothing under cmd/admin-portal or internal/adminset may write a group.
-func TestNoMutationCode(t *testing.T) {
+// TestOnlyMemberGroupWritable guards where write access lives: only mutate.go may import internal/membership or call
+// .Put( in the portal, internal/adminset has neither, and mutate.go never names the admins group. This text scan is the
+// weak guard; the behavioural one is the "admin group only ever sees GET" check every mutation test runs against the
+// two-group fake.
+func TestOnlyMemberGroupWritable(t *testing.T) {
 	needles := []string{"." + "Put(", "internal/" + "membership"}
 	for _, dir := range []string{".", filepath.Join("..", "..", "internal", "adminset")} {
 		err := filepath.WalkDir(dir, func(p string, d fs.DirEntry, err error) error {
 			if err != nil || d.IsDir() || !strings.HasSuffix(p, ".go") || strings.HasSuffix(p, "_test.go") {
 				return err
+			}
+			if filepath.Base(p) == "mutate.go" && dir == "." {
+				return nil
 			}
 			b, err := os.ReadFile(p)
 			if err != nil {
@@ -747,7 +757,7 @@ func TestNoMutationCode(t *testing.T) {
 			}
 			for _, n := range needles {
 				if strings.Contains(string(b), n) {
-					t.Errorf("%s contains %q", p, n)
+					t.Errorf("%s contains %q (only cmd/admin-portal/mutate.go may)", p, n)
 				}
 			}
 			return nil
@@ -755,5 +765,15 @@ func TestNoMutationCode(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
+	}
+	b, err := os.ReadFile("mutate.go")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(b), "internal/"+"membership") {
+		t.Error("mutate.go no longer imports internal/membership: the guard above would pass vacuously")
+	}
+	if strings.Contains(string(b), "AdminGroupID") {
+		t.Error("mutate.go names AdminGroupID: a member change must never reach the admins group")
 	}
 }

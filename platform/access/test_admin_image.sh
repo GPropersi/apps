@@ -2,11 +2,11 @@
 # test-class: docker
 # The admin portal image as built on the host (Docker-gated). Builds `--target portal` from a temp context holding only
 # the Dockerfile and the COPY sources of the `build` and `portal-build` stages (the host build context holds only
-# embedded files), which proves no CLI file (cmd/access-user, internal/audit, internal/membership) is needed, then:
+# embedded files), which proves no cmd/access-user file is needed (internal/audit and internal/membership are portal inputs), then:
 #   - the image declares USER 65532:65532 and runs with a read-only root as uid 65532 (flags as compose runs it);
 #   - `serve` exits non-zero when admin-access.env is absent, naming the file;
 #   - `/admin-portal healthcheck` runs inside the distroless image (it fails against no server, which is fine);
-#   - the group-write proof: the distroless image has no shell and the portal has no state-dir code until a later step,
+#   - the group-write proof: the distroless image has no shell and the portal image cannot be exec-ed into,
 #     so the `build` stage image (it has a shell) runs with the same uid/gid/flags against a fixture state dir
 #     (root:64325 2770 holding a root:64325 0660 file): an append succeeds with --group-add 64325 and fails without it;
 #   - `--target cli-export` from the full context still yields exactly access-user.
@@ -79,14 +79,14 @@ while IFS= read -r src; do
   mkdir -p "$ctx/$(dirname "$src")"
   cp "$here/$src" "$ctx/$src" || { echo "FAIL: $name: COPY source $src is missing"; exit 1; }
 done <<<"$srcs"
-if [ -e "$ctx/cmd/access-user" ] || [ -e "$ctx/internal/audit" ] || [ -e "$ctx/internal/membership" ]; then
-  echo "FAIL: $name: the temp context holds a CLI-only source (the build and portal-build COPY lists name one)"
+if [ -e "$ctx/cmd/access-user" ]; then
+  echo "FAIL: $name: the temp context holds cmd/access-user (the build and portal-build COPY lists name it)"
   exit 1
 fi
 
 # ---- build (the portal image, and the build stage for its shell, used to set ownership and for the group proof) ----
 if DOCKER_BUILDKIT=1 DK_TIMEOUT=900 dk build --target portal --build-arg VERSION=test -t "$portal_tag" "$ctx" > "$tmp/build.log" 2>&1; then
-  pass "the portal image builds from a context holding no cmd/access-user, internal/audit or internal/membership file"
+  pass "the portal image builds from a context holding no cmd/access-user file"
 else
   echo "FAIL: the portal image does not build (a COPY failed: file not found means a portal import was missed in the COPY list; a pull error is a network problem)"
   tail -n 25 "$tmp/build.log"
