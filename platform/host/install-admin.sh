@@ -74,7 +74,7 @@ if [ "${INSTALL_ADMIN_TESTING:-}" != "1" ]; then
 fi
 
 # shellcheck disable=SC2034 # maintained by make embed; this installer writes no stamp file (see the header)
-readonly INSTALLER_STAMP=39c88088198e0714
+readonly INSTALLER_STAMP=81797e77548ea989
 readonly ACCESS_GID=64325
 readonly PROJECT="platform-admin"
 readonly IMAGE_REPO="platform-admin"
@@ -240,7 +240,7 @@ FROM build AS portal-build
 ARG VERSION=dev
 COPY cmd/admin-portal/config.go cmd/admin-portal/guard.go cmd/admin-portal/main.go cmd/admin-portal/mutate.go cmd/admin-portal/pages.go cmd/admin-portal/result.go cmd/admin-portal/server.go ./cmd/admin-portal/
 COPY cmd/admin-portal/templates/page.html ./cmd/admin-portal/templates/
-COPY cmd/admin-portal/static/portal.css ./cmd/admin-portal/static/
+COPY cmd/admin-portal/static/portal.css cmd/admin-portal/static/portal.js ./cmd/admin-portal/static/
 COPY internal/platform/access.go internal/platform/support.go ./internal/platform/
 COPY internal/adminset/adminset.go ./internal/adminset/
 COPY internal/audit/audit.go ./internal/audit/
@@ -875,6 +875,9 @@ var pageSource string
 //go:embed static/portal.css
 var portalCSS string
 
+//go:embed static/portal.js
+var portalJS string
+
 var pageTemplate = template.Must(template.New("page").Parse(pageSource))
 
 // Page kinds. The template switches on them.
@@ -1083,6 +1086,13 @@ func serveCSS(w http.ResponseWriter, _ *http.Request) {
 	h.Set("Content-Type", "text/css; charset=utf-8")
 	h.Set("Cache-Control", "no-cache")
 	_, _ = io.WriteString(w, portalCSS)
+}
+
+func serveJS(w http.ResponseWriter, _ *http.Request) {
+	h := w.Header()
+	h.Set("Content-Type", "text/javascript; charset=utf-8")
+	h.Set("Cache-Control", "no-cache")
+	_, _ = io.WriteString(w, portalJS)
 }
 PLATFORM_PAYLOAD_EOF
 }
@@ -1441,6 +1451,8 @@ func (s *Server) Handler() http.Handler {
 		switch {
 		case r.Method == http.MethodGet && r.URL.Path == "/assets/portal.css":
 			serveCSS(w, r)
+		case r.Method == http.MethodGet && r.URL.Path == "/assets/portal.js":
+			serveJS(w, r)
 		case r.Method != http.MethodPost:
 			cached.ServeHTTP(w, r)
 		case strings.HasSuffix(r.URL.Path, "/confirm"):
@@ -1595,6 +1607,7 @@ payload_page_html() {
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>{{.Heading}} - Admin portal</title>
 <link rel="stylesheet" href="/assets/portal.css">
+<script src="/assets/portal.js" defer></script>
 </head>
 <body>
 <header><div class="bar"><h1 tabindex="-1"{{if or (eq .Kind "confirm-add") (eq .Kind "confirm-rm")}} data-focus{{end}}>{{.Heading}}</h1>{{if .Email}}<span class="who">{{.Email}}{{if .ShowStatusLink}} · <a href="{{.StatusURL}}">Status page</a>{{end}} · <a href="/cdn-cgi/access/logout">Sign out</a></span>{{end}}</div></header>
@@ -1728,6 +1741,126 @@ div[role=status]:empty { display: none; }
 PLATFORM_PAYLOAD_EOF
 }
 # END-PAYLOAD platform/access/cmd/admin-portal/static/portal.css
+
+# BEGIN-PAYLOAD platform/access/cmd/admin-portal/static/portal.js
+payload_portal_js() {
+  cat <<'PLATFORM_PAYLOAD_EOF'
+// portal.js: moves focus and re-announces results on the admin portal. Every page works without it: it only adds
+// focus placement, a live-region re-announcement, a double-submit lock and the removal of the signed `r` result
+// parameter from the URL. It never uses innerHTML; it only moves existing nodes.
+(function (root) {
+  'use strict';
+
+  function create(env) {
+    var doc = env.document;
+
+    // focusTarget: [data-focus] wins, else the page heading.
+    function focusTarget() {
+      var el = doc.querySelector('[data-focus]') || doc.querySelector('h1[tabindex="-1"]');
+      if (el && typeof el.focus === 'function') { el.focus(); }
+    }
+
+    // reinsert empties each live region now and puts its children back on the next tick, so assistive tech announces
+    // the content as new.
+    function reinsert(el) {
+      if (!el || !el.childNodes || !el.childNodes.length) { return function () {}; }
+      var kids = Array.prototype.slice.call(el.childNodes);
+      el.replaceChildren();
+      return function () { el.replaceChildren.apply(el, kids); };
+    }
+
+    // splitR returns the query string without the `r` parameter (every other parameter kept byte for byte) and
+    // whether `r` was present.
+    function splitR(search) {
+      var had = false;
+      var kept = String(search || '').replace(/^\?/, '').split('&').filter(function (kv) {
+        if (kv === '') { return false; }
+        var name = kv.split('=')[0];
+        try { name = decodeURIComponent(name.replace(/\+/g, ' ')); } catch (e) { /* keep the raw name */ }
+        if (name === 'r') { had = true; return false; }
+        return true;
+      });
+      return { had: had, query: kept.length ? '?' + kept.join('&') : '' };
+    }
+
+    // clearR strips `r` only when the server marked the result as clearable with exactly data-clear-r="true".
+    function clearR(result) {
+      var loc = env.location;
+      var hist = env.history;
+      if (!result || !loc || !hist || typeof hist.replaceState !== 'function') { return; }
+      if (result.getAttribute('data-clear-r') !== 'true') { return; }
+      var sp = splitR(loc.search);
+      if (!sp.had) { return; }
+      hist.replaceState(null, '', loc.pathname + sp.query + String(loc.hash || ''));
+    }
+
+    function announce() {
+      var result = doc.getElementById('result');
+      var restores = [reinsert(result)];
+      Array.prototype.slice.call(doc.querySelectorAll('[role=alert]')).forEach(function (a) { restores.push(reinsert(a)); });
+      env.setTimeout(function () {
+        restores.forEach(function (f) { f(); });
+        clearR(result);
+      }, 0);
+    }
+
+    function lockForms() {
+      Array.prototype.slice.call(doc.querySelectorAll('form')).forEach(function (form) {
+        form.addEventListener('submit', function (ev) {
+          var btn = form.querySelector('button');
+          if (!btn) { return; }
+          if (btn.getAttribute('aria-disabled') === 'true') {
+            ev.preventDefault();
+            return;
+          }
+          btn.setAttribute('aria-disabled', 'true');
+        });
+      });
+    }
+
+    function unlock() {
+      Array.prototype.slice.call(doc.querySelectorAll('button[aria-disabled]')).forEach(function (b) {
+        b.removeAttribute('aria-disabled');
+      });
+    }
+
+    function init() {
+      focusTarget();
+      announce();
+      lockForms();
+      if (env.window && typeof env.window.addEventListener === 'function') {
+        env.window.addEventListener('pageshow', function (ev) {
+          if (ev && ev.persisted) {
+            unlock();
+            focusTarget();
+          }
+        });
+      }
+    }
+
+    function start() {
+      if (doc.readyState === 'loading') {
+        doc.addEventListener('DOMContentLoaded', init);
+      } else {
+        init();
+      }
+    }
+
+    return { start: start, init: init, focusTarget: focusTarget, announce: announce, unlock: unlock };
+  }
+
+  if (typeof module !== 'undefined' && module.exports) {
+    module.exports = { create: create };
+  } else {
+    create({
+      document: root.document, window: root, history: root.history, location: root.location,
+      setTimeout: root.setTimeout.bind(root)
+    }).start();
+  }
+})(typeof window !== 'undefined' ? window : globalThis);
+PLATFORM_PAYLOAD_EOF
+}
+# END-PAYLOAD platform/access/cmd/admin-portal/static/portal.js
 
 # BEGIN-PAYLOAD platform/access/internal/platform/access.go
 payload_access_go() {
@@ -4115,6 +4248,7 @@ cmd/admin-portal/result.go payload_result_go
 cmd/admin-portal/server.go payload_server_go
 cmd/admin-portal/templates/page.html payload_page_html
 cmd/admin-portal/static/portal.css payload_portal_css
+cmd/admin-portal/static/portal.js payload_portal_js
 internal/platform/access.go payload_access_go
 internal/platform/support.go payload_support_go
 internal/adminset/adminset.go payload_adminset_go

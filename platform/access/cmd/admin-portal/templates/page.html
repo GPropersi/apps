@@ -5,6 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>{{.Heading}} - Admin portal</title>
 <link rel="stylesheet" href="/assets/portal.css">
+<script src="/assets/portal.js" defer></script>
 </head>
 <body>
 <header><div class="bar"><h1 tabindex="-1"{{if or (eq .Kind "confirm-add") (eq .Kind "confirm-rm")}} data-focus{{end}}>{{.Heading}}</h1>{{if .Email}}<span class="who">{{.Email}}{{if .ShowStatusLink}} · <a href="{{.StatusURL}}">Status page</a>{{end}} · <a href="/cdn-cgi/access/logout">Sign out</a></span>{{end}}</div></header>

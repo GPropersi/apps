@@ -9,6 +9,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -164,8 +165,10 @@ func (p *portal) shutdown(t *testing.T) {
 
 func noInline(t *testing.T, name, body string) {
 	t.Helper()
-	if strings.Contains(body, "<script") || strings.Contains(body, " style=") {
-		t.Fatalf("%s page has inline script or style", name)
+	// The one allowed script is the external portal.js tag; anything else is inline script.
+	body = strings.Replace(body, `<script src="/assets/portal.js" defer></script>`, "", 1)
+	if strings.Contains(body, "<script") || strings.Contains(body, " style=") || regexp.MustCompile(`(?i)\son[a-z]+\s*=`).MatchString(body) {
+		t.Fatalf("%s page has inline script, an on*= handler or style", name)
 	}
 }
 

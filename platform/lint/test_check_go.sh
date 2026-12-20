@@ -19,7 +19,8 @@ passed=0
 failed=0
 
 new_root() {
-  root="$tmp/root-$RANDOM"
+  # mktemp, not $RANDOM: a repeated $RANDOM reused an earlier root with its leftover Dockerfiles (a rare false failure).
+  root="$(mktemp -d "$tmp/root-XXXXXX")"
   mkdir -p "$root/platform/jobs"
   printf '%s\n' "$good_version" > "$root/platform/jobs/GO_VERSION"
   # The `go` line is the language version (1.26): Go drops a `toolchain` line that equals the `go` line.
@@ -32,7 +33,8 @@ new_root() {
 # given version (recording the GOTOOLCHAIN it saw), and, when a fake gofmt output is given, `go env GOROOT` with
 # a fake GOROOT whose gofmt prints it. Everything else goes to the real go.
 make_stub() {
-  local d="$tmp/stub-$RANDOM"
+  local d
+  d="$(mktemp -d "$tmp/stub-XXXXXX")"
   mkdir -p "$d/fakeroot/bin"
   if [ -n "${2:-}" ]; then
     printf '#!/bin/sh\necho "%s"\n' "$2" > "$d/fakeroot/bin/gofmt"

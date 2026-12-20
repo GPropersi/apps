@@ -96,6 +96,8 @@ func (s *Server) Handler() http.Handler {
 		switch {
 		case r.Method == http.MethodGet && r.URL.Path == "/assets/portal.css":
 			serveCSS(w, r)
+		case r.Method == http.MethodGet && r.URL.Path == "/assets/portal.js":
+			serveJS(w, r)
 		case r.Method != http.MethodPost:
 			cached.ServeHTTP(w, r)
 		case strings.HasSuffix(r.URL.Path, "/confirm"):

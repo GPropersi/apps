@@ -20,6 +20,9 @@ var pageSource string
 //go:embed static/portal.css
 var portalCSS string
 
+//go:embed static/portal.js
+var portalJS string
+
 var pageTemplate = template.Must(template.New("page").Parse(pageSource))
 
 // Page kinds. The template switches on them.
@@ -228,4 +231,11 @@ func serveCSS(w http.ResponseWriter, _ *http.Request) {
 	h.Set("Content-Type", "text/css; charset=utf-8")
 	h.Set("Cache-Control", "no-cache")
 	_, _ = io.WriteString(w, portalCSS)
+}
+
+func serveJS(w http.ResponseWriter, _ *http.Request) {
+	h := w.Header()
+	h.Set("Content-Type", "text/javascript; charset=utf-8")
+	h.Set("Cache-Control", "no-cache")
+	_, _ = io.WriteString(w, portalJS)
 }

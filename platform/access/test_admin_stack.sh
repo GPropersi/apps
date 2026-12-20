@@ -104,7 +104,7 @@ check_dockerfile() {
       grep -qxF "$src" <<<"$build_copies" || r "Dockerfile: build/portal-build COPY list does not name $src (the portal build would miss it)"
     done
   done < <(module_deps "$dir" cmd/admin-portal)
-  for src in cmd/admin-portal/templates/page.html cmd/admin-portal/static/portal.css; do
+  for src in cmd/admin-portal/templates/page.html cmd/admin-portal/static/portal.css cmd/admin-portal/static/portal.js; do
     grep -qxF "$src" <<<"$build_copies" || r "Dockerfile: build/portal-build COPY list does not name $src (the portal build would miss it)"
   done
 
@@ -331,6 +331,7 @@ mutate "COPY names a missing file" "does not exist" after '^COPY go.mod' 'COPY i
 mutate "portal COPY list misses a portal source" "does not name cmd/admin-portal/server.go" sub ' cmd/admin-portal/server.go' ''
 mutate "portal COPY list misses an imported package file" "does not name internal/adminset/adminset.go" delete '^COPY internal/adminset/adminset.go'
 mutate "portal COPY list misses an embedded asset" "does not name cmd/admin-portal/static/portal.css" delete '^COPY cmd/admin-portal/static/portal.css'
+mutate "portal COPY list misses the script" "does not name cmd/admin-portal/static/portal.js" sub ' cmd/admin-portal/static/portal.js' ''
 mutate "portal COPY list misses the template" "does not name cmd/admin-portal/templates/page.html" delete '^COPY cmd/admin-portal/templates/page.html'
 mutate "portal build copies the CLI main" "copies the CLI-only source cmd/access-user/main.go" after '^COPY internal/adminset/adminset.go' 'COPY cmd/access-user/main.go ./cmd/access-user/'
 mutate "portal COPY list misses internal/audit" "does not name internal/audit/audit.go" delete '^COPY internal/audit/audit.go ./internal/audit/$'
