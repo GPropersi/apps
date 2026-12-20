@@ -35,6 +35,18 @@ Design and phases live in the stronghold: `~/code/plans/stronghold/open/app-host
   reachable through `platform` or `platform-login`. Contract: the script's header and `platform/host/README.md`.
   The `claude` identity's one acting verb on it is `test-call <app> <METHOD> <path> --as <user> [--body <fixture>]`
   (`claude-access.sh` wrapper, `claude-helper.sh` root helper, then `test-instance.sh call`).
+- Using the test instance for a live check (the workflow, in order):
+  1. `make host-test HOST=<alias> ARGS="up <app>"` builds and starts `<app>-test` and ships every tracked
+     `apps/<app>/testdata/calls/*.json` fixture; it is reaped after 7200 s, one instance at a time.
+  2. As the `claude` identity (its own private key, `ssh -i <claude-key> claude@<host>`): `test-call <app> <METHOD> <path>
+     --as <user> [--body <fixture>]` (users are the roster in `/etc/platform/test-users`, `alice bob carol` by default),
+     then read `test-sink <app>`, `job-runs <app>-test` and `logs <app>-test`. A refusal exits 1 with one `refused: ...` line.
+  3. Run a job as if at another time with `make host-test HOST=<alias> ARGS="job-run <app> <job> --at <RFC3339>"`; the
+     output only says `queued:`, so confirm it ran in `job-runs`.
+  4. `make host-test HOST=<alias> ARGS="down"`, then confirm `test-call` says `no live test instance`.
+  After changing `claude-access`, `make host-claude-access HOST=<alias> ARGS=verify` can fail on the sudoers fragment, which only a
+  human with sudo can install. The app images are distroless, so read an instance's env with `docker inspect`, not
+  `docker exec ... printenv`.
 - Pin every dependency, image and action to an exact version (actions to a full commit SHA).
 - Tests never assert directly on DOM nodes or node lists (fake or real): a failing `assert.deepEqual` prints the whole
   cyclic parent/document graph (~10 GB) and OOM-kills the host. Compare short strings, lengths or `a === b`
