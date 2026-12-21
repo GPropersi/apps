@@ -64,6 +64,8 @@ type Server struct {
 	origin string
 	// mut applies member changes (mutate.go).
 	mut *mutator
+	// logf receives the form guard's refusal lines; nil logs nothing (tests).
+	logf func(string)
 	// key signs the result tokens (32 random bytes per process).
 	key []byte
 	// budget overrides requestBudget when non-zero (tests only).
@@ -80,12 +82,12 @@ func (s *Server) Handler() http.Handler {
 	inner.HandleFunc("GET /{$}", s.list)
 	inner.HandleFunc("GET /add", s.expired)
 	inner.HandleFunc("GET /rm", s.expired)
-	inner.Handle("POST /add", formGuard(s.origin, http.HandlerFunc(s.reviewAdd)))
-	inner.Handle("POST /rm", formGuard(s.origin, http.HandlerFunc(s.reviewRm)))
+	inner.Handle("POST /add", formGuard(s.origin, s.logf, http.HandlerFunc(s.reviewAdd)))
+	inner.Handle("POST /rm", formGuard(s.origin, s.logf, http.HandlerFunc(s.reviewRm)))
 	inner.HandleFunc("GET /add/confirm", s.expired)
 	inner.HandleFunc("GET /rm/confirm", s.expired)
-	inner.Handle("POST /add/confirm", formGuard(s.origin, http.HandlerFunc(s.confirmAdd)))
-	inner.Handle("POST /rm/confirm", formGuard(s.origin, http.HandlerFunc(s.confirmRm)))
+	inner.Handle("POST /add/confirm", formGuard(s.origin, s.logf, http.HandlerFunc(s.confirmAdd)))
+	inner.Handle("POST /rm/confirm", formGuard(s.origin, s.logf, http.HandlerFunc(s.confirmRm)))
 	// DenyPages receive no request, so each admin-check wrapper is built with its own flags: GET and every other
 	// method use the cached check; every POST re-reads the admins group (IsAdminFresh) and its denial pages say
 	// nothing was changed (the confirm routes also point back to the list).
@@ -172,7 +174,7 @@ func RunServe(ctx context.Context, getenv func(string) string, version string, d
 	if err != nil {
 		return err
 	}
-	s := &Server{verifier: v, adminset: set, client: client, cfg: hc, fs: d.FS, mut: newMutator(client, hc, d.LockPath, d.AuditPath, logf), domain: cfg.Domain, origin: "https://admin." + cfg.Domain, key: key, life: srvCtx}
+	s := &Server{verifier: v, adminset: set, client: client, cfg: hc, fs: d.FS, mut: newMutator(client, hc, d.LockPath, d.AuditPath, logf), domain: cfg.Domain, origin: "https://admin." + cfg.Domain, key: key, life: srvCtx, logf: logf}
 	handler := s.Handler()
 	if d.WrapHandler != nil {
 		handler = d.WrapHandler(handler)

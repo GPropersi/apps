@@ -37,7 +37,7 @@ func bodyOf(n int) string { return "text=" + strings.Repeat("a", n-5) }
 func guardPost(t *testing.T, target, body string, headers map[string]string, chunked bool) *guardRun {
 	t.Helper()
 	g := &guardRun{}
-	h := formGuard(guardOrigin, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	h := formGuard(guardOrigin, nil, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		g.called = true
 		g.postVal = r.PostForm.Get("text")
 		g.query = r.URL.RawQuery
@@ -130,7 +130,7 @@ func TestFormGuardBodyCapBoundary(t *testing.T) {
 
 func TestFormGuardDeclaredSmallButSentLarger(t *testing.T) {
 	g := &guardRun{}
-	h := formGuard(guardOrigin, http.HandlerFunc(func(http.ResponseWriter, *http.Request) { g.called = true }))
+	h := formGuard(guardOrigin, nil, http.HandlerFunc(func(http.ResponseWriter, *http.Request) { g.called = true }))
 	r := httptest.NewRequest(http.MethodPost, "/stub", strings.NewReader(bodyOf(maxFormBody+100)))
 	for k, v := range formHeaders(nil) {
 		r.Header.Set(k, v)
@@ -151,7 +151,7 @@ func TestFormGuardReadsTheBodyNotTheQuery(t *testing.T) {
 func TestFormGuardOriginAndFetchSiteEdgeCases(t *testing.T) {
 	run := func(origins []string, site string) *guardRun {
 		g := &guardRun{}
-		h := formGuard(guardOrigin, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		h := formGuard(guardOrigin, nil, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 			g.called = true
 			w.WriteHeader(http.StatusNoContent)
 		}))
@@ -179,7 +179,7 @@ func TestFormGuardOriginAndFetchSiteEdgeCases(t *testing.T) {
 // The origin is the configured one, not r.Host: a request whose Host differs but whose Origin matches passes.
 func TestFormGuardComparesTheConfiguredOriginNotHost(t *testing.T) {
 	g := &guardRun{}
-	h := formGuard(guardOrigin, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { g.called = true }))
+	h := formGuard(guardOrigin, nil, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { g.called = true }))
 	r := httptest.NewRequest(http.MethodPost, "/stub", strings.NewReader("text=x"))
 	r.Host = "internal:8080"
 	for k, v := range formHeaders(nil) {
@@ -198,5 +198,72 @@ func TestFormGuardComparesTheConfiguredOriginNotHost(t *testing.T) {
 	h.ServeHTTP(httptest.NewRecorder(), r)
 	if g.called {
 		t.Fatal("Origin equal to the Host but not the configured origin was accepted")
+	}
+}
+
+// TestFormGuardLogsRefusalReason: every refusal logs one line naming the failed check and the two headers that decided it,
+// quoted so a hostile header value cannot add a log line; an accepted request logs nothing.
+func TestFormGuardLogsRefusalReason(t *testing.T) {
+	cases := []struct {
+		name    string
+		headers map[string]string
+		want    []string
+		body    string
+		clen    int64
+	}{
+		{"foreign origin", formHeaders(map[string]string{"Origin": "https://evil.test"}),
+			[]string{"status=403", "reason=cross-site", `origin=["https://evil.test"]`, `sec-fetch-site="same-origin"`, `want-origin="` + guardOrigin + `"`}, "", 0},
+		{"both headers missing", formHeaders(map[string]string{"Origin": "", "Sec-Fetch-Site": ""}),
+			[]string{"status=403", "reason=same-origin-unproven", "origin=[]", `sec-fetch-site=""`}, "", 0},
+		{"same-site fetch", formHeaders(map[string]string{"Sec-Fetch-Site": "same-site"}),
+			[]string{"status=403", "reason=same-origin-unproven", `sec-fetch-site="same-site"`}, "", 0},
+		{"wrong content type", formHeaders(map[string]string{"Content-Type": "application/json"}),
+			[]string{"status=415", "reason=content-type", `content-type="application/json"`}, "", 0},
+		{"newline in origin stays on one line", formHeaders(map[string]string{"Origin": "https://evil.test\nforged: line"}),
+			[]string{"reason=cross-site", `\nforged: line`}, "", 0},
+		{"declared content length too large", formHeaders(nil),
+			[]string{"status=413", "reason=content-length"}, "text=" + strings.Repeat("a", maxFormBody), 0},
+		{"body larger than declared", formHeaders(nil),
+			[]string{"status=413", "reason=body-too-large"}, "text=" + strings.Repeat("a", maxFormBody), 10},
+		{"unparsable body", formHeaders(nil),
+			[]string{"status=400", "reason=body-parse"}, "text=%zz", 0},
+		{"huge origin is truncated", formHeaders(map[string]string{"Origin": "https://" + strings.Repeat("e", 5000)}),
+			[]string{"reason=cross-site", `eeee..."`}, "", 0},
+	}
+	for _, c := range cases {
+		var lines []string
+		h := formGuard(guardOrigin, func(s string) { lines = append(lines, s) }, http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}))
+		body := c.body
+		if body == "" {
+			body = "text=a"
+		}
+		r := httptest.NewRequest(http.MethodPost, "/add", strings.NewReader(body))
+		if c.clen != 0 {
+			r.ContentLength = c.clen
+		}
+		for k, v := range c.headers {
+			r.Header.Set(k, v)
+		}
+		h.ServeHTTP(httptest.NewRecorder(), r)
+		if len(lines) != 1 || strings.Contains(lines[0], "\n") || len(lines[0]) > 1024 {
+			t.Errorf("%s: want exactly one single-line log entry under 1 KiB, got %q", c.name, lines)
+			continue
+		}
+		for _, w := range c.want {
+			if !strings.Contains(lines[0], w) {
+				t.Errorf("%s: log line %q lacks %q", c.name, lines[0], w)
+			}
+		}
+	}
+
+	var lines []string
+	ok := formGuard(guardOrigin, func(s string) { lines = append(lines, s) }, http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}))
+	r := httptest.NewRequest(http.MethodPost, "/add", strings.NewReader("text=a"))
+	for k, v := range formHeaders(nil) {
+		r.Header.Set(k, v)
+	}
+	ok.ServeHTTP(httptest.NewRecorder(), r)
+	if len(lines) != 0 {
+		t.Errorf("accepted request logged %q", lines)
 	}
 }

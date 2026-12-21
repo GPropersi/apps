@@ -7,6 +7,7 @@ import (
 	"log"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -571,6 +572,36 @@ func directRig(t *testing.T, jwksOpts []platform.AccessOption, f *cftest.Fake, b
 }
 
 const testOrigin = "https://admin.example.test"
+
+// TestHandlerWiresGuardLoggerOnAllPostRoutes: a cross-site POST to each of the four form routes logs one refusal line.
+func TestHandlerWiresGuardLoggerOnAllPostRoutes(t *testing.T) {
+	var mu sync.Mutex
+	var lines []string
+	e := newReviewEnv(t, fourMembers, func(s *Server) {
+		s.logf = func(l string) {
+			mu.Lock()
+			defer mu.Unlock()
+			lines = append(lines, l)
+		}
+	})
+	for _, path := range []string{"/add", "/rm", "/add/confirm", "/rm/confirm"} {
+		r := e.send(t, http.MethodPost, path, adminEmail, url.Values{"email": {bobEmail}}, map[string]string{"Origin": "https://evil.test"})
+		if r.status != http.StatusForbidden {
+			t.Errorf("%s: status %d, want 403", path, r.status)
+		}
+		mu.Lock()
+		n := 0
+		for _, l := range lines {
+			if strings.Contains(l, "form guard refused") && strings.Contains(l, `"`+path+`"`) {
+				n++
+			}
+		}
+		mu.Unlock()
+		if n != 1 {
+			t.Errorf("%s: %d refusal lines, want 1 (%q)", path, n, lines)
+		}
+	}
+}
 
 func TestHangingAdminFetchIs503AndNegativelyCached(t *testing.T) {
 	opts, sign := jwksAndSigner(t, nil)

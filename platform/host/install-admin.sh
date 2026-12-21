@@ -74,7 +74,7 @@ if [ "${INSTALL_ADMIN_TESTING:-}" != "1" ]; then
 fi
 
 # shellcheck disable=SC2034 # maintained by make embed; this installer writes no stamp file (see the header)
-readonly INSTALLER_STAMP=65b5a393b5a87f6a
+readonly INSTALLER_STAMP=bcd84a0bae0f0935
 readonly ACCESS_GID=64325
 readonly PROJECT="platform-admin"
 readonly IMAGE_REPO="platform-admin"
@@ -350,6 +350,7 @@ package main
 
 import (
 	"errors"
+	"fmt"
 	"io"
 	"mime"
 	"net/http"
@@ -375,18 +376,34 @@ func plain(w http.ResponseWriter, status int, msg string) {
 //
 // origin is the configured "https://admin.<domain>", not r.Host. The guard parses the form itself: handlers read
 // r.PostForm only and never parse the body. A refusal is a short text/plain no-store reply that never reaches the handler.
-func formGuard(origin string, next http.Handler) http.Handler {
+func formGuard(origin string, logf func(string), next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if crossSite(r, origin) || !sameOriginProven(r) {
-			plain(w, http.StatusForbidden, "forbidden")
+		refuse := func(status int, reason, msg string) {
+			if logf != nil {
+				origins := r.Header.Values("Origin")
+				clipped := make([]string, len(origins))
+				for i, o := range origins {
+					clipped[i] = clipLog(o)
+				}
+				logf(fmt.Sprintf("form guard refused: %q %q status=%d reason=%s origin=%q sec-fetch-site=%q want-origin=%q content-type=%q",
+					r.Method, r.URL.Path, status, reason, clipped, r.Header.Get("Sec-Fetch-Site"), origin, clipLog(r.Header.Get("Content-Type"))))
+			}
+			plain(w, status, msg)
+		}
+		if crossSite(r, origin) {
+			refuse(http.StatusForbidden, "cross-site", "forbidden")
+			return
+		}
+		if !sameOriginProven(r) {
+			refuse(http.StatusForbidden, "same-origin-unproven", "forbidden")
 			return
 		}
 		if mt, _, err := mime.ParseMediaType(r.Header.Get("Content-Type")); err != nil || mt != "application/x-www-form-urlencoded" {
-			plain(w, http.StatusUnsupportedMediaType, "unsupported media type")
+			refuse(http.StatusUnsupportedMediaType, "content-type", "unsupported media type")
 			return
 		}
 		if r.ContentLength > maxFormBody {
-			plain(w, http.StatusRequestEntityTooLarge, "too large")
+			refuse(http.StatusRequestEntityTooLarge, "content-length", "too large")
 			return
 		}
 		// ParseForm also parses the URL query; handlers read PostForm only, so a stray or malformed query must not
@@ -398,14 +415,25 @@ func formGuard(origin string, next http.Handler) http.Handler {
 		if err := r.ParseForm(); err != nil {
 			var tooLarge *http.MaxBytesError
 			if errors.As(err, &tooLarge) {
-				plain(w, http.StatusRequestEntityTooLarge, "too large")
+				refuse(http.StatusRequestEntityTooLarge, "body-too-large", "too large")
 				return
 			}
-			plain(w, http.StatusBadRequest, "bad request")
+			refuse(http.StatusBadRequest, "body-parse", "bad request")
 			return
 		}
 		next.ServeHTTP(w, r)
 	})
+}
+
+// maxLoggedHeader bounds each client-controlled header value written to the refusal log.
+const maxLoggedHeader = 200
+
+// clipLog cuts s to maxLoggedHeader bytes, appending "..." when it cut.
+func clipLog(s string) string {
+	if len(s) <= maxLoggedHeader {
+		return s
+	}
+	return s[:maxLoggedHeader] + "..."
 }
 
 // crossSite is true for a cross-site fetch or any Origin header that is not exactly origin (every Origin header is checked).
@@ -1409,6 +1437,8 @@ type Server struct {
 	origin string
 	// mut applies member changes (mutate.go).
 	mut *mutator
+	// logf receives the form guard's refusal lines; nil logs nothing (tests).
+	logf func(string)
 	// key signs the result tokens (32 random bytes per process).
 	key []byte
 	// budget overrides requestBudget when non-zero (tests only).
@@ -1425,12 +1455,12 @@ func (s *Server) Handler() http.Handler {
 	inner.HandleFunc("GET /{$}", s.list)
 	inner.HandleFunc("GET /add", s.expired)
 	inner.HandleFunc("GET /rm", s.expired)
-	inner.Handle("POST /add", formGuard(s.origin, http.HandlerFunc(s.reviewAdd)))
-	inner.Handle("POST /rm", formGuard(s.origin, http.HandlerFunc(s.reviewRm)))
+	inner.Handle("POST /add", formGuard(s.origin, s.logf, http.HandlerFunc(s.reviewAdd)))
+	inner.Handle("POST /rm", formGuard(s.origin, s.logf, http.HandlerFunc(s.reviewRm)))
 	inner.HandleFunc("GET /add/confirm", s.expired)
 	inner.HandleFunc("GET /rm/confirm", s.expired)
-	inner.Handle("POST /add/confirm", formGuard(s.origin, http.HandlerFunc(s.confirmAdd)))
-	inner.Handle("POST /rm/confirm", formGuard(s.origin, http.HandlerFunc(s.confirmRm)))
+	inner.Handle("POST /add/confirm", formGuard(s.origin, s.logf, http.HandlerFunc(s.confirmAdd)))
+	inner.Handle("POST /rm/confirm", formGuard(s.origin, s.logf, http.HandlerFunc(s.confirmRm)))
 	// DenyPages receive no request, so each admin-check wrapper is built with its own flags: GET and every other
 	// method use the cached check; every POST re-reads the admins group (IsAdminFresh) and its denial pages say
 	// nothing was changed (the confirm routes also point back to the list).
@@ -1517,7 +1547,7 @@ func RunServe(ctx context.Context, getenv func(string) string, version string, d
 	if err != nil {
 		return err
 	}
-	s := &Server{verifier: v, adminset: set, client: client, cfg: hc, fs: d.FS, mut: newMutator(client, hc, d.LockPath, d.AuditPath, logf), domain: cfg.Domain, origin: "https://admin." + cfg.Domain, key: key, life: srvCtx}
+	s := &Server{verifier: v, adminset: set, client: client, cfg: hc, fs: d.FS, mut: newMutator(client, hc, d.LockPath, d.AuditPath, logf), domain: cfg.Domain, origin: "https://admin." + cfg.Domain, key: key, life: srvCtx, logf: logf}
 	handler := s.Handler()
 	if d.WrapHandler != nil {
 		handler = d.WrapHandler(handler)
