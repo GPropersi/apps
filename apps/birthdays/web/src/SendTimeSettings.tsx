@@ -1,5 +1,4 @@
 import { useEffect, useMemo, useRef, useState } from "react";
-import type { KeyboardEvent } from "react";
 import { DEFAULT_SEND_HOUR, patchSettings } from "./api";
 import type { SessionFail, Settings } from "./api";
 import { hour12 } from "./format";
@@ -7,20 +6,52 @@ import { failureText } from "./messages";
 import { MSG_SAVED, MSG_SAVING } from "./useSettingsSaver";
 import type { SettingsSaver } from "./useSettingsSaver";
 
-export const FALLBACK_TIME_ZONES: string[] = [
-  "America/Los_Angeles",
-  "America/Denver",
-  "America/Chicago",
-  "America/New_York",
-  "Europe/London",
-  "Europe/Paris",
-  "Asia/Tokyo",
-  "Australia/Sydney",
-  "Pacific/Auckland",
-  "UTC",
+// The major zones, west to east. One entry per distinct rule set a person is likely to be in; a saved or browser zone
+// outside this list is added to the dropdown by zoneChoices so it never silently disappears.
+export const TIME_ZONES: { id: string; label: string }[] = [
+  { id: "Pacific/Honolulu", label: "Hawaii (Honolulu)" },
+  { id: "America/Anchorage", label: "Alaska (Anchorage)" },
+  { id: "America/Los_Angeles", label: "Pacific Time (Los Angeles)" },
+  { id: "America/Phoenix", label: "Arizona (Phoenix)" },
+  { id: "America/Denver", label: "Mountain Time (Denver)" },
+  { id: "America/Chicago", label: "Central Time (Chicago)" },
+  { id: "America/Mexico_City", label: "Mexico City" },
+  { id: "America/New_York", label: "Eastern Time (New York)" },
+  { id: "America/Bogota", label: "Bogota" },
+  { id: "America/Halifax", label: "Atlantic Time (Halifax)" },
+  { id: "America/St_Johns", label: "Newfoundland (St. John's)" },
+  { id: "America/Santiago", label: "Santiago" },
+  { id: "America/Sao_Paulo", label: "Sao Paulo" },
+  { id: "America/Argentina/Buenos_Aires", label: "Buenos Aires" },
+  { id: "Atlantic/Reykjavik", label: "Iceland (Reykjavik)" },
+  { id: "UTC", label: "UTC" },
+  { id: "Europe/London", label: "London" },
+  { id: "Europe/Paris", label: "Central European Time (Paris)" },
+  { id: "Africa/Lagos", label: "West Africa (Lagos)" },
+  { id: "Europe/Athens", label: "Eastern European Time (Athens)" },
+  { id: "Africa/Cairo", label: "Cairo" },
+  { id: "Africa/Johannesburg", label: "Johannesburg" },
+  { id: "Europe/Istanbul", label: "Istanbul" },
+  { id: "Europe/Moscow", label: "Moscow" },
+  { id: "Africa/Nairobi", label: "Nairobi" },
+  { id: "Asia/Dubai", label: "Dubai" },
+  { id: "Asia/Karachi", label: "Karachi" },
+  { id: "Asia/Kolkata", label: "India (Kolkata)" },
+  { id: "Asia/Dhaka", label: "Dhaka" },
+  { id: "Asia/Bangkok", label: "Bangkok" },
+  { id: "Asia/Singapore", label: "Singapore" },
+  { id: "Asia/Shanghai", label: "China (Shanghai)" },
+  { id: "Asia/Hong_Kong", label: "Hong Kong" },
+  { id: "Asia/Manila", label: "Manila" },
+  { id: "Australia/Perth", label: "Western Australia (Perth)" },
+  { id: "Asia/Tokyo", label: "Tokyo" },
+  { id: "Asia/Seoul", label: "Seoul" },
+  { id: "Australia/Adelaide", label: "Adelaide" },
+  { id: "Australia/Sydney", label: "Eastern Australia (Sydney)" },
+  { id: "Pacific/Auckland", label: "New Zealand (Auckland)" },
 ];
 
-const NO_BROWSER_ZONE = "Your browser didn't share a time zone. Type one, like America/New_York.";
+const NO_BROWSER_ZONE = "Your browser didn't share a time zone. Pick one from the list.";
 
 function hourLabel(h: number): string {
   return `${hour12(h)} ${h < 12 ? "AM" : "PM"}`;
@@ -28,20 +59,16 @@ function hourLabel(h: number): string {
 
 const HOURS: number[] = Array.from({ length: 24 }, (_, i) => i);
 
-function listZones(saved: string): string[] {
-  let zones: string[] = FALLBACK_TIME_ZONES;
-  try {
-    const fn = (Intl as unknown as { supportedValuesOf?: (key: string) => string[] }).supportedValuesOf;
-    if (typeof fn === "function") {
-      const got = fn.call(Intl, "timeZone");
-      if (Array.isArray(got) && got.length > 0) {
-        zones = got;
-      }
+// The dropdown choices: the major zones, plus the saved zone and the current draft when they are not in that list
+// (shown by their IANA name, first), so a select never has a value with no option.
+function zoneChoices(saved: string, draft: string): { id: string; label: string }[] {
+  const extra: { id: string; label: string }[] = [];
+  for (const id of [saved.trim(), draft.trim()]) {
+    if (id !== "" && !TIME_ZONES.some((z) => z.id === id) && !extra.some((z) => z.id === id)) {
+      extra.push({ id, label: id });
     }
-  } catch {
-    zones = FALLBACK_TIME_ZONES;
   }
-  return saved === "" || zones.includes(saved) ? zones : [saved, ...zones];
+  return [...extra, ...TIME_ZONES];
 }
 
 function browserZone(): string {
@@ -54,7 +81,8 @@ function browserZone(): string {
 }
 
 // The "When reminders are sent" section: the send hour (saved at once through the shared saver) and the time zone
-// (saved by an explicit button or Enter, because the server can reject a zone and the saver has no per-field error).
+// (picked from a dropdown, saved by an explicit button, because the server can reject a zone and the saver has no
+// per-field error).
 export function SendTimeSettings({
   settings,
   saver,
@@ -74,7 +102,7 @@ export function SendTimeSettings({
   draftRef.current = draft;
   const dirty = useRef(false);
   const busy = useRef(false);
-  const input = useRef<HTMLInputElement>(null);
+  const input = useRef<HTMLSelectElement>(null);
   const [zoneErr, setZoneErr] = useState("");
   const [zoneStatus, setZoneStatus] = useState("");
   const [zoneStatusErr, setZoneStatusErr] = useState(false);
@@ -102,7 +130,7 @@ export function SendTimeSettings({
     }
   }, [status]);
 
-  const zones = useMemo(() => listZones(saved), [saved]);
+  const zones = useMemo(() => zoneChoices(saved, draft), [saved, draft]);
 
   const setZoneOk = (text: string) => {
     setZoneStatus(text);
@@ -179,13 +207,6 @@ export function SendTimeSettings({
     onNotice(`Filled in your browser's time zone, ${zone}. Save to use it.`);
   };
 
-  const onKey = (e: KeyboardEvent<HTMLInputElement>) => {
-    if (e.key === "Enter") {
-      e.preventDefault();
-      void saveZone();
-    }
-  };
-
   return (
     <section aria-labelledby="st-h">
       <h2 id="st-h">When reminders are sent</h2>
@@ -217,14 +238,9 @@ export function SendTimeSettings({
       </div>
       <div className="field">
         <label htmlFor="time-zone">Time zone</label>
-        <input
+        <select
           ref={input}
-          type="text"
           id="time-zone"
-          list="time-zones"
-          autoComplete="off"
-          autoCapitalize="none"
-          spellCheck={false}
           disabled={disabled}
           value={draft}
           aria-invalid={zoneErr !== "" ? true : undefined}
@@ -234,18 +250,19 @@ export function SendTimeSettings({
             setDraft(e.target.value);
             setZoneStatus("");
           }}
-          onKeyDown={onKey}
-        />
-        <datalist id="time-zones">
+        >
+          {draft === "" && <option value="" />}
           {zones.map((z) => (
-            <option key={z} value={z} />
+            <option key={z.id} value={z.id}>
+              {z.label}
+            </option>
           ))}
-        </datalist>
+        </select>
         <p className="fielderr" id="time-zone-err">
           {zoneErr}
         </p>
         <p className="hint" id="time-zone-hint">
-          A name like America/New_York. Your dates are counted in this zone.
+          Pick the zone you live in, then save it. Your dates are counted in this zone.
         </p>
       </div>
       <div className="row spaced-top">

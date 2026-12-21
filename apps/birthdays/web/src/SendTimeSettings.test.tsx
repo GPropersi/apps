@@ -4,7 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { App } from "./App";
 import type { Birthday, Settings } from "./api";
 import { failureText } from "./messages";
-import { FALLBACK_TIME_ZONES } from "./SendTimeSettings";
+import { TIME_ZONES } from "./SendTimeSettings";
 
 type Handler = (init?: RequestInit) => Response | Promise<Response>;
 type Routes = Record<string, Handler>;
@@ -84,20 +84,22 @@ async function open(routes: Routes = {}, s: Settings = BASE) {
   const m = mount(routes, s);
   const hour = await screen.findByLabelText("Send hour");
   await waitFor(() => expect(hour).toBeEnabled());
-  // The draft is filled from the loaded settings by an effect; typing before it lands would append to it.
-  await waitFor(() => expect((zoneInput() as HTMLInputElement).value).toBe(s.time_zone));
+  // The draft is filled from the loaded settings by an effect; picking before it lands would be overwritten by it.
+  await waitFor(() => expect(zoneValue()).toBe(s.time_zone));
   return m;
 }
 
 const hourSel = () => screen.getByLabelText("Send hour");
 const zoneInput = () => screen.getByLabelText("Time zone");
+const zoneValue = () => (zoneInput() as HTMLSelectElement).value;
 const zoneErr = () => document.getElementById("time-zone-err") as HTMLElement;
 const zoneStatus = () => screen.getByTestId("sendtime-status");
 const hourStatus = () => screen.getByTestId("hour-status");
 const notice = () => screen.getByTestId("app-notice");
 const saveBtn = () => screen.getByRole("button", { name: "Save time zone" });
 const browserBtn = () => screen.getByRole("button", { name: "Use browser zone" });
-const zoneOptions = () => Array.from(document.querySelectorAll<HTMLOptionElement>("#time-zones option")).map((o) => o.value);
+const zoneOptions = () => Array.from(document.querySelectorAll<HTMLOptionElement>("#time-zone option")).map((o) => o.value);
+const ZONE_IDS = TIME_ZONES.map((z) => z.id);
 
 function stubBrowserZone(zone: string | null | Error) {
   vi.spyOn(Intl.DateTimeFormat.prototype, "resolvedOptions").mockImplementation(() => {
@@ -191,13 +193,12 @@ describe("send hour", () => {
     await waitFor(() => expect(hourSel()).toBeEnabled());
   });
 
-  it("sends no PATCH when Enter is pressed in the time zone input before settings have loaded", async () => {
+  it("sends no PATCH when Save is clicked before settings have loaded", async () => {
     window.history.replaceState(null, "", "#/settings");
     const gate = deferred();
-    const { user } = mount({ "GET /api/me": () => gate.promise, [PATCH]: echo });
+    mount({ "GET /api/me": () => gate.promise, [PATCH]: echo });
     await screen.findByLabelText("Send hour");
-    fireEvent.keyDown(zoneInput(), { key: "Enter" });
-    await user.keyboard("{Enter}");
+    fireEvent.click(saveBtn());
     expect(count(PATCH)).toBe(0);
     gate.resolve(json({ email: EMAIL, settings: BASE }));
     await waitFor(() => expect(hourSel()).toBeEnabled());
@@ -206,37 +207,29 @@ describe("send hour", () => {
 });
 
 describe("time zone field", () => {
-  it("is a labelled text input tied to the datalist, hint and error, outside any form", async () => {
+  it("is a labelled select of the major zones tied to the hint and error, outside any form", async () => {
     await open();
     const z = zoneInput();
-    expect((z as HTMLInputElement).value).toBe("America/Los_Angeles");
-    expect(z.getAttribute("list")).toBe("time-zones");
+    expect(z.tagName).toBe("SELECT");
+    expect(zoneValue()).toBe("America/Los_Angeles");
     expect(z.getAttribute("aria-describedby")).toBe("time-zone-err time-zone-hint");
     expect(z.closest("form")).toBeNull();
     expect(zoneErr()).toBeEmptyDOMElement();
     expect(document.getElementById("time-zone-hint")).toHaveTextContent(
-      "A name like America/New_York. Your dates are counted in this zone.",
+      "Pick the zone you live in, then save it. Your dates are counted in this zone.",
     );
+    expect(screen.getByRole("option", { name: "Pacific Time (Los Angeles)" })).toBeInTheDocument();
   });
 
-  it("typing sends nothing; Save sends the trimmed zone once and says Saved.", async () => {
+  it("picking sends nothing; Save sends the picked zone once and says Saved.", async () => {
     const { user } = await open({ [PATCH]: echo });
-    await user.clear(zoneInput());
-    await user.type(zoneInput(), "  Asia/Tokyo ");
+    await user.selectOptions(zoneInput(), "Asia/Tokyo");
     expect(count(PATCH)).toBe(0);
     await user.click(saveBtn());
     await waitFor(() => expect(zoneStatus()).toHaveTextContent("Saved."));
     expect(count(PATCH)).toBe(1);
     expect(bodyOf(PATCH)).toEqual({ time_zone: "Asia/Tokyo" });
-    expect((zoneInput() as HTMLInputElement).value).toBe("Asia/Tokyo");
-  });
-
-  it("Enter saves too", async () => {
-    const { user } = await open({ [PATCH]: echo });
-    await user.clear(zoneInput());
-    await user.type(zoneInput(), "Europe/Paris{Enter}");
-    await waitFor(() => expect(zoneStatus()).toHaveTextContent("Saved."));
-    expect(bodyOf(PATCH)).toEqual({ time_zone: "Europe/Paris" });
+    expect(zoneValue()).toBe("Asia/Tokyo");
   });
 
   it("an unchanged zone sends nothing and says Saved.", async () => {
@@ -244,46 +237,11 @@ describe("time zone field", () => {
     await user.click(saveBtn());
     expect(zoneStatus()).toHaveTextContent("Saved.");
     expect(count(PATCH)).toBe(0);
-    await user.type(zoneInput(), " ");
-    await user.click(saveBtn());
-    expect(count(PATCH)).toBe(0);
-    expect((zoneInput() as HTMLInputElement).value).toBe("America/Los_Angeles");
+    expect(zoneValue()).toBe("America/Los_Angeles");
   });
 
   it("Use browser zone clears an inline error", async () => {
-    stubBrowserZone("Asia/Tokyo");
-    const { user } = await open({ [PATCH]: echo });
-    await user.clear(zoneInput());
-    await user.click(saveBtn());
-    expect(zoneErr()).toHaveTextContent(failureText("invalid_zone"));
-    await user.click(browserBtn());
-    expect(zoneErr()).toBeEmptyDOMElement();
-    expect(zoneInput().getAttribute("aria-invalid")).toBeNull();
-  });
-
-  it("text typed while a save is in flight is kept", async () => {
-    const gate = deferred();
-    const { user } = await open({ [PATCH]: () => gate.promise });
-    await user.clear(zoneInput());
-    await user.type(zoneInput(), "Asia/Tokyo");
-    await user.click(saveBtn());
-    await user.type(zoneInput(), "x");
-    gate.resolve(json(settings({ time_zone: "Asia/Tokyo" })));
-    await waitFor(() => expect(zoneStatus()).toHaveTextContent("Saved."));
-    expect((zoneInput() as HTMLInputElement).value).toBe("Asia/Tokyox");
-  });
-
-  it("an empty or blank zone shows the inline error with no request", async () => {
-    const { user } = await open({ [PATCH]: echo });
-    await user.clear(zoneInput());
-    await user.type(zoneInput(), "   ");
-    await user.click(saveBtn());
-    expect(zoneErr()).toHaveTextContent(failureText("invalid_zone"));
-    expect(zoneInput()).toHaveAttribute("aria-invalid", "true");
-    expect(count(PATCH)).toBe(0);
-  });
-
-  it("invalid_zone keeps the typed text, flags the field, focuses it, and a later save clears both", async () => {
+    stubBrowserZone("Europe/Paris");
     let n = 0;
     const { user } = await open({
       [PATCH]: (init) => {
@@ -291,15 +249,39 @@ describe("time zone field", () => {
         return n === 1 ? json({ error: "invalid_zone" }, 400) : echo(init);
       },
     });
-    await user.clear(zoneInput());
-    await user.type(zoneInput(), "Mars/Base");
+    await user.selectOptions(zoneInput(), "Asia/Tokyo");
     await user.click(saveBtn());
     await waitFor(() => expect(zoneErr()).toHaveTextContent(failureText("invalid_zone")));
-    expect((zoneInput() as HTMLInputElement).value).toBe("Mars/Base");
+    await user.click(browserBtn());
+    expect(zoneErr()).toBeEmptyDOMElement();
+    expect(zoneInput().getAttribute("aria-invalid")).toBeNull();
+  });
+
+  it("a zone picked while a save is in flight is kept", async () => {
+    const gate = deferred();
+    const { user } = await open({ [PATCH]: () => gate.promise });
+    await user.selectOptions(zoneInput(), "Asia/Tokyo");
+    await user.click(saveBtn());
+    await user.selectOptions(zoneInput(), "Europe/Paris");
+    gate.resolve(json(settings({ time_zone: "Asia/Tokyo" })));
+    await waitFor(() => expect(zoneStatus()).toHaveTextContent("Saved."));
+    expect(zoneValue()).toBe("Europe/Paris");
+  });
+
+  it("invalid_zone keeps the pick, flags the field, focuses it, and a later save clears both", async () => {
+    let n = 0;
+    const { user } = await open({
+      [PATCH]: (init) => {
+        n += 1;
+        return n === 1 ? json({ error: "invalid_zone" }, 400) : echo(init);
+      },
+    });
+    await user.selectOptions(zoneInput(), "Asia/Tokyo");
+    await user.click(saveBtn());
+    await waitFor(() => expect(zoneErr()).toHaveTextContent(failureText("invalid_zone")));
+    expect(zoneValue()).toBe("Asia/Tokyo");
     expect(zoneInput()).toHaveAttribute("aria-invalid", "true");
     expect(zoneInput()).toHaveFocus();
-    await user.clear(zoneInput());
-    await user.type(zoneInput(), "Asia/Tokyo");
     await user.click(saveBtn());
     await waitFor(() => expect(zoneStatus()).toHaveTextContent("Saved."));
     expect(zoneErr()).toBeEmptyDOMElement();
@@ -309,57 +291,60 @@ describe("time zone field", () => {
   it("a double Save while one request is in flight sends one PATCH", async () => {
     const gate = deferred();
     const { user } = await open({ [PATCH]: () => gate.promise });
-    await user.clear(zoneInput());
-    await user.type(zoneInput(), "Asia/Tokyo");
+    await user.selectOptions(zoneInput(), "Asia/Tokyo");
     await user.click(saveBtn());
     await user.click(saveBtn());
-    await user.type(zoneInput(), "{Enter}");
     expect(count(PATCH)).toBe(1);
     gate.resolve(json(settings({ time_zone: "Asia/Tokyo" })));
     await waitFor(() => expect(zoneStatus()).toHaveTextContent("Saved."));
     expect(count(PATCH)).toBe(1);
   });
 
-  it("another failure puts its text in the section status and keeps the draft", async () => {
+  it("another failure puts its text in the section status and keeps the pick", async () => {
     const { user } = await open({ [PATCH]: () => json({ error: "nope" }, 500) });
-    await user.clear(zoneInput());
-    await user.type(zoneInput(), "Asia/Tokyo");
+    await user.selectOptions(zoneInput(), "Asia/Tokyo");
     await user.click(saveBtn());
     await waitFor(() => expect(zoneStatus()).toHaveTextContent(failureText("generic")));
-    expect((zoneInput() as HTMLInputElement).value).toBe("Asia/Tokyo");
+    expect(zoneValue()).toBe("Asia/Tokyo");
     expect(zoneErr()).toBeEmptyDOMElement();
   });
 
   it("a session failure goes to the session handler, not the section status", async () => {
     const { user } = await open({ [PATCH]: () => html(200) });
-    await user.clear(zoneInput());
-    await user.type(zoneInput(), "Asia/Tokyo");
+    await user.selectOptions(zoneInput(), "Asia/Tokyo");
     await user.click(saveBtn());
     expect(await screen.findByText("Your sign-in has expired.")).toBeInTheDocument();
     expect(zoneStatus()).toBeEmptyDOMElement();
-    expect((zoneInput() as HTMLInputElement).value).toBe("Asia/Tokyo");
+    expect(zoneValue()).toBe("Asia/Tokyo");
   });
 
-  it("typing after a successful save clears Saved.", async () => {
+  it("picking again after a successful save clears Saved.", async () => {
     const { user } = await open({ [PATCH]: echo });
-    await user.clear(zoneInput());
-    await user.type(zoneInput(), "Asia/Tokyo");
+    await user.selectOptions(zoneInput(), "Asia/Tokyo");
     await user.click(saveBtn());
     await waitFor(() => expect(zoneStatus()).toHaveTextContent("Saved."));
-    await user.type(zoneInput(), "x");
+    await user.selectOptions(zoneInput(), "Europe/Paris");
     expect(zoneStatus()).toBeEmptyDOMElement();
   });
 });
 
 describe("Use browser zone", () => {
-  it("fills the draft, sends nothing and announces how to save", async () => {
+  it("selects the zone, sends nothing and announces how to save", async () => {
     stubBrowserZone("Asia/Tokyo");
     const { user } = await open({ [PATCH]: echo });
     await user.click(browserBtn());
-    expect((zoneInput() as HTMLInputElement).value).toBe("Asia/Tokyo");
+    expect(zoneValue()).toBe("Asia/Tokyo");
     expect(count(PATCH)).toBe(0);
     expect(notice()).toHaveTextContent("Filled in your browser's time zone, Asia/Tokyo. Save to use it.");
     expect(browserBtn()).toHaveFocus();
+  });
+
+  it("adds a browser zone outside the list as a choice and selects it", async () => {
+    stubBrowserZone("Africa/Accra");
+    const { user } = await open({ [PATCH]: echo });
+    await user.click(browserBtn());
+    expect(zoneValue()).toBe("Africa/Accra");
+    expect(zoneOptions()).toEqual(["Africa/Accra", ...ZONE_IDS]);
   });
 
   it("when the browser zone equals the saved zone it says so and does not mention Save", async () => {
@@ -377,38 +362,29 @@ describe("Use browser zone", () => {
     stubBrowserZone(zone);
     const { user } = await open({ [PATCH]: echo });
     await user.click(browserBtn());
-    const text = "Your browser didn't share a time zone. Type one, like America/New_York.";
+    const text = "Your browser didn't share a time zone. Pick one from the list.";
     expect(notice().textContent).toBe(text);
     expect(screen.getAllByText(text).length).toBe(2);
-    expect((zoneInput() as HTMLInputElement).value).toBe("America/Los_Angeles");
+    expect(zoneValue()).toBe("America/Los_Angeles");
   });
 });
 
-describe("time zone datalist", () => {
-  it("uses Intl.supportedValuesOf when present and always includes the saved zone", async () => {
-    vi.spyOn(Intl, "supportedValuesOf").mockReturnValue(["Africa/Cairo", "Asia/Tokyo"]);
+describe("time zone choices", () => {
+  it("lists the major zones in order when the saved zone is one of them", async () => {
     await open();
-    expect(zoneOptions()).toEqual(["America/Los_Angeles", "Africa/Cairo", "Asia/Tokyo"]);
+    expect(zoneOptions()).toEqual(ZONE_IDS);
   });
 
-  it("uses the fallback list when supportedValuesOf throws", async () => {
-    vi.spyOn(Intl, "supportedValuesOf").mockImplementation(() => {
-      throw new Error("nope");
-    });
-    await open({}, settings({ time_zone: "Asia/Kolkata" }));
-    expect(zoneOptions()).toEqual(["Asia/Kolkata", ...FALLBACK_TIME_ZONES]);
+  it("puts a saved zone outside the list first so the select never loses its value", async () => {
+    await open({}, settings({ time_zone: "Asia/Kathmandu" }));
+    expect(zoneOptions()).toEqual(["Asia/Kathmandu", ...ZONE_IDS]);
+    expect(zoneValue()).toBe("Asia/Kathmandu");
   });
 
-  it("uses the fallback list when supportedValuesOf is absent", async () => {
-    const saved = Intl.supportedValuesOf;
-    delete (Intl as unknown as Record<string, unknown>).supportedValuesOf;
-    try {
-      await open();
-      expect(zoneOptions()).toEqual(FALLBACK_TIME_ZONES);
-    } finally {
-      if (saved !== undefined) {
-        Object.defineProperty(Intl, "supportedValuesOf", { value: saved, configurable: true, writable: true });
-      }
+  it("holds each zone once and only names zones the browser accepts", () => {
+    expect(new Set(ZONE_IDS).size).toBe(ZONE_IDS.length);
+    for (const id of ZONE_IDS) {
+      expect(() => new Intl.DateTimeFormat("en-US", { timeZone: id })).not.toThrow();
     }
   });
 });
