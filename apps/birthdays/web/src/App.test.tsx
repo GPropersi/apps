@@ -88,6 +88,8 @@ function mount(routes: Routes = {}) {
   const table: Routes = {
     "GET /api/me": ME(),
     "GET /api/birthdays": BIRTHDAYS(LIST),
+    "GET /api/routing": () => json({ kind_rules: [], date_rules: [], setup_url: null }),
+    "GET /api/notify/destinations": () => json({ destinations: [] }),
     "GET /api/kinds": () => json({ kinds: KINDS }),
     ...routes,
   };
@@ -510,6 +512,36 @@ describe("session handling", () => {
     await user.click(addButton());
     expect(await screen.findByText("Your sign-in has expired.")).toBeInTheDocument();
     expect(nameInput()).toHaveValue("Mia");
+  });
+});
+
+describe("routing and destinations loads", () => {
+  it("each loads exactly once, only after /api/me has answered", async () => {
+    const me = deferred();
+    mount({ "GET /api/me": () => me.promise });
+    await act(async () => {
+      await Promise.resolve();
+    });
+    expect(count("GET /api/me")).toBe(1);
+    expect(count("GET /api/routing")).toBe(0);
+    expect(count("GET /api/notify/destinations")).toBe(0);
+    await act(async () => {
+      me.resolve(json({ email: EMAIL, settings: SETTINGS }));
+    });
+    await waitFor(() => expect(count("GET /api/routing")).toBe(1));
+    await waitFor(() => expect(count("GET /api/notify/destinations")).toBe(1));
+    await loaded();
+    await act(async () => {
+      await Promise.resolve();
+    });
+    expect(count("GET /api/routing")).toBe(1);
+    expect(count("GET /api/notify/destinations")).toBe(1);
+  });
+
+  it("a session failure on the routing load shows the page banner", async () => {
+    go("#/birthdays");
+    mount({ "GET /api/routing": () => html(200) });
+    expect(await screen.findByText("Your sign-in has expired.")).toBeInTheDocument();
   });
 });
 

@@ -1,0 +1,89 @@
+import type { Birthday, Destination, Routing, Rule } from "./api";
+import { nextOccurrence } from "./dates";
+
+export type AffectedKind = { kindId: number; name: string; count: number; next: string; stale: boolean };
+
+// The ids of a rule that name an existing, working (not stale) destination.
+export function liveIds(rule: Rule, dests: Destination[]): number[] {
+  const working = new Set(dests.filter((d) => !d.stale).map((d) => d.id));
+  return rule.destination_ids.filter((id) => working.has(id));
+}
+
+// The viewer's default rule: phone via the shared topic plus every destination.
+export function defaultRule(dests: Destination[]): Rule {
+  return { ntfy: "main", destination_ids: dests.map((d) => d.id) };
+}
+
+// The stored rule for a kind, else the default (custom false). The default lists every destination id.
+export function effectiveRule(
+  kindId: number,
+  routing: Routing,
+  dests: Destination[],
+): { rule: Rule; custom: boolean } {
+  const stored = routing.kind_rules.find((r) => r.kind_id === kindId);
+  if (stored !== undefined) {
+    return { rule: { ntfy: stored.ntfy, destination_ids: [...stored.destination_ids] }, custom: true };
+  }
+  return { rule: defaultRule(dests), custom: false };
+}
+
+// A deliberate mute: No ntfy and nothing picked.
+export function isMute(rule: Rule): boolean {
+  return rule.ntfy === "off" && rule.destination_ids.length === 0;
+}
+
+// Whether a reminder under this rule can reach anyone.
+export function deliverable(rule: Rule, dests: Destination[], hasNtfy: boolean): boolean {
+  return liveIds(rule, dests).length > 0 || (rule.ntfy !== "off" && hasNtfy);
+}
+
+// The rule the server applies to one date: per-date rule, else the rule of the date's viewer-effective kind, else the
+// default. The Other kinds rule is stored under OTHER_KINDS_ID, so it only matches dates whose kind is Other kinds.
+export function resolveDate(b: Birthday, routing: Routing, dests: Destination[]): Rule {
+  const own = routing.date_rules.find((r) => r.birthday_id === b.id);
+  if (own !== undefined) {
+    return { ntfy: own.ntfy, destination_ids: [...own.destination_ids] };
+  }
+  const kind = routing.kind_rules.find((r) => r.kind_id === b.kind.id);
+  if (kind !== undefined) {
+    return { ntfy: kind.ntfy, destination_ids: [...kind.destination_ids] };
+  }
+  return defaultRule(dests);
+}
+
+// The kinds that have dates whose reminders have nowhere to go (a deliberate mute never counts).
+export function affectedKinds(
+  list: Birthday[],
+  routing: Routing,
+  dests: Destination[],
+  hasNtfy: boolean,
+  today: string,
+): AffectedKind[] {
+  const staleIds = new Set(dests.filter((d) => d.stale).map((d) => d.id));
+  const byKind = new Map<number, AffectedKind>();
+  for (const b of list) {
+    if (b.reminder_offsets.length === 0) {
+      continue;
+    }
+    const next = nextOccurrence(b.month, b.day, b.year, b.yearly, today);
+    if (next === null) {
+      continue;
+    }
+    const rule = resolveDate(b, routing, dests);
+    if (isMute(rule) || deliverable(rule, dests, hasNtfy)) {
+      continue;
+    }
+    const stale = rule.destination_ids.some((id) => staleIds.has(id));
+    const prev = byKind.get(b.kind.id);
+    if (prev === undefined) {
+      byKind.set(b.kind.id, { kindId: b.kind.id, name: b.kind.name, count: 1, next, stale });
+    } else {
+      prev.count += 1;
+      prev.stale = prev.stale || stale;
+      if (next < prev.next) {
+        prev.next = next;
+      }
+    }
+  }
+  return [...byKind.values()].sort((a, b) => (a.next < b.next ? -1 : a.next > b.next ? 1 : a.name.localeCompare(b.name)));
+}

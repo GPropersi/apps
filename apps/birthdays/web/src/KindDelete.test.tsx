@@ -39,6 +39,8 @@ const SETTINGS = {
   list_view: "upcoming",
   calendar_zoom: "month",
   color_scheme: "confetti",
+  send_hour: 7,
+  time_zone: "America/Los_Angeles",
   ntfy: true,
   destinations: 0,
   stale_destinations: 0,
@@ -82,6 +84,7 @@ function mount(routes: Routes = {}, hash = "#/settings") {
     "GET /api/me": () => json({ email: EMAIL, settings: SETTINGS }),
     [GET_DATES]: () => json({ birthdays: [] }),
     "GET /api/notify/destinations": () => json({ destinations: [] }),
+    "GET /api/routing": () => json({ kind_rules: [], date_rules: [], setup_url: null }),
     [GET_KINDS]: () => json({ kinds: KINDS }),
     ...routes,
   };
@@ -195,9 +198,16 @@ describe("Settings kinds delete dialog", () => {
     await openDelete(user, "Renewal");
     const datesBefore = count(GET_DATES);
     const kindsBefore = count(GET_KINDS);
+    const routingBefore = count("GET /api/routing");
+    const destsBefore = count("GET /api/notify/destinations");
     await user.click(confirmBtn("Renewal"));
     await waitFor(() => expect(noDialog()).toBe(true));
     expect(count(DEL_10)).toBe(1);
+    // The server drops the deleted kind's rules, so the routing view (and destinations) is reloaded exactly once.
+    await waitFor(() => {
+      expect(count("GET /api/routing")).toBe(routingBefore + 1);
+      expect(count("GET /api/notify/destinations")).toBe(destsBefore + 1);
+    });
     expect(lastBody()).toBe('{"target_kind_id":1}');
     expect(status().textContent).toBe("Deleted Renewal. 3 dates moved to Birthday.");
     await waitFor(() => expect(headingFocused()).toBe(true));

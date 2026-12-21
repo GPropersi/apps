@@ -21,6 +21,7 @@ import type { NewSecret, Secret } from "./Secrets";
 import { SettingsTab } from "./Settings";
 import { announce } from "./util";
 import { useCalendar } from "./useCalendar";
+import { useRouting } from "./useRouting";
 import { useSettingsSaver } from "./useSettingsSaver";
 
 type Page = "normal" | "expired" | "noidentity";
@@ -160,6 +161,19 @@ export function App() {
   }, []);
 
   const saver = useSettingsSaver(setSettings, sessionFailure);
+  const routingInfo = useRouting(me.s === "ok", sessionFailure);
+  const { refetch: refetchRouting } = routingInfo;
+
+  // The phone becoming set up changes which reminders can be delivered: reload the rules and destinations.
+  // The first value (null before /api/me answers) is the baseline, never a flip.
+  const ntfy = settings?.ntfy;
+  const prevNtfy = useRef<boolean | undefined>(undefined);
+  useEffect(() => {
+    if (prevNtfy.current === false && ntfy === true) {
+      void refetchRouting();
+    }
+    prevNtfy.current = ntfy;
+  }, [ntfy, refetchRouting]);
 
   // One-time secrets (ntfy password, webhook signing secret) wait here, above every tab, until acknowledged. They are
   // held in memory only: never in localStorage or sessionStorage, never logged.
@@ -608,8 +622,10 @@ export function App() {
       });
       void fetchList(false);
       void fetchKinds();
+      // The server drops the deleted kind's rules.
+      void refetchRouting();
     },
-    [fetchList, fetchKinds, setFilter],
+    [fetchList, fetchKinds, setFilter, refetchRouting],
   );
 
   // Once a kinds list has arrived, drop stored filter ids it no longer holds. Other kinds (3) is never listed but a date
@@ -756,6 +772,7 @@ export function App() {
           onKindChanged={onKindChanged}
           onKindDeleted={onKindDeleted}
           onNotice={onNotice}
+          routingInfo={routingInfo}
           addSecret={addSecret}
           hasNtfySecret={secrets.some((s) => s.key === "ntfy")}
         />
