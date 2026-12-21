@@ -446,6 +446,8 @@ func TestAdminUnknownRoutes(t *testing.T) {
 	p := startPortal(t, okAdmins)
 	if g := p.get(t, "/nope", adminEmail); g.status != 404 {
 		t.Fatalf("GET /nope: %d", g.status)
+	} else {
+		checkHeaders(t, g.header)
 	}
 	before := len(p.fake.Requests())
 	r := do(t, http.MethodPost, p.base+"/", p.sign(adminEmail, wantAud))

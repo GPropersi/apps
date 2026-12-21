@@ -74,7 +74,7 @@ if [ "${INSTALL_ADMIN_TESTING:-}" != "1" ]; then
 fi
 
 # shellcheck disable=SC2034 # maintained by make embed; this installer writes no stamp file (see the header)
-readonly INSTALLER_STAMP=bcd84a0bae0f0935
+readonly INSTALLER_STAMP=fb0177b4a0e3b4b6
 readonly ACCESS_GID=64325
 readonly PROJECT="platform-admin"
 readonly IMAGE_REPO="platform-admin"
@@ -1393,6 +1393,11 @@ import (
 // contentSecurityPolicy is sent on every response.
 const contentSecurityPolicy = "default-src 'self'; base-uri 'none'; object-src 'none'; frame-ancestors 'none'; form-action 'self'"
 
+// referrerPolicy is sent on every response. It must not be no-referrer: under that policy a browser serializes the Origin
+// of a same-origin form POST as "null" (Fetch spec; seen on iOS Safari), which the form guard refuses as cross-site.
+// same-origin keeps the real Origin on our own POSTs and sends no referrer to any other site.
+const referrerPolicy = "same-origin"
+
 // writeTimeout is the http.Server WriteTimeout. The admin-group fetch deadline stays below it so the 503 page is delivered.
 const writeTimeout = 15 * time.Second
 
@@ -1500,7 +1505,7 @@ func (s *Server) Handler() http.Handler {
 		h := w.Header()
 		h.Set("Content-Security-Policy", contentSecurityPolicy)
 		h.Set("X-Content-Type-Options", "nosniff")
-		h.Set("Referrer-Policy", "no-referrer")
+		h.Set("Referrer-Policy", referrerPolicy)
 		if r.Method == http.MethodGet && r.URL.Path == "/healthz" {
 			h.Set("Content-Type", "text/plain; charset=utf-8")
 			h.Set("Cache-Control", "no-store")
