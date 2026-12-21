@@ -54,7 +54,7 @@ const requestBudget = 12 * time.Second
 type Server struct {
 	verifier *platform.AccessVerifier
 	adminset *adminset.Set
-	// client reads the member group (lock-free); cfg names it. fs is the host file system the later mutation steps
+	// client reads the member group (lock-free); cfg names it. fs is the host file system the review and confirm handlers
 	// re-check the token against.
 	client *cfgroup.Client
 	cfg    hostfs.Config

@@ -50,7 +50,7 @@ func newReviewEnvBudget(t *testing.T, members string, budget time.Duration, muta
 	t.Helper()
 	opts, sign := jwksAndSigner(t, nil)
 	f := newAdminFake(t, bothAdmins)
-	f.AddGroup(gid, members)
+	f.SetStoredFor(gid, members)
 	return &reviewEnv{directRig(t, opts, f, budget, mutate, aopts...), f, sign}
 }
 

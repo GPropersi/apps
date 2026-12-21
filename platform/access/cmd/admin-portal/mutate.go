@@ -96,11 +96,11 @@ func (s *Server) refuse(op membership.Op, email, actor string, before int, detai
 
 // tokenFailure is the 503 page for a token that is missing or has loose permissions: the list kind with the alert
 // right after #result. If the member list itself cannot be read the 502 read-failure page wins.
-func (s *Server) tokenFailure(w http.ResponseWriter, r *http.Request, id platform.Identity, keep string) {
+func (s *Server) tokenFailure(w http.ResponseWriter, r *http.Request, id platform.Identity, keep string, confirm bool) {
 	d, status, err := s.listPage(r, id, keep)
 	if err != nil {
 		log.Printf("admin-portal: admin list during a review failed: %v", err)
-		s.pages(true, false).Unavailable(w, id.Email)
+		s.pages(true, confirm).Unavailable(w, id.Email)
 		return
 	}
 	if status == http.StatusOK {
@@ -132,12 +132,12 @@ func (s *Server) review(w http.ResponseWriter, r *http.Request, op membership.Op
 
 	if s.fs == nil {
 		log.Printf("admin-portal: %s review: no host file system", op)
-		s.tokenFailure(w, r, id, keep)
+		s.tokenFailure(w, r, id, keep, false)
 		return
 	}
 	if _, err := hostfs.LoadPortalConfig(s.fs); err != nil {
 		log.Printf("admin-portal: %s review: token re-check failed: %v", op, err)
-		s.tokenFailure(w, r, id, keep)
+		s.tokenFailure(w, r, id, keep, false)
 		return
 	}
 
@@ -293,12 +293,12 @@ func (s *Server) confirm(w http.ResponseWriter, r *http.Request, op membership.O
 
 	if s.fs == nil {
 		log.Printf("admin-portal: %s confirm: no host file system", op)
-		s.tokenFailure(w, r, id, keep)
+		s.tokenFailure(w, r, id, keep, true)
 		return
 	}
 	if _, err := hostfs.LoadPortalConfig(s.fs); err != nil {
 		log.Printf("admin-portal: %s confirm: token re-check failed: %v", op, err)
-		s.tokenFailure(w, r, id, keep)
+		s.tokenFailure(w, r, id, keep, true)
 		return
 	}
 

@@ -7,7 +7,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"sort"
+	"maps"
+	"slices"
 	"sync"
 	"time"
 
@@ -153,12 +154,7 @@ func (s *Set) Admins(ctx context.Context) ([]string, error) {
 	if err != nil {
 		return nil, err
 	}
-	out := make([]string, 0, len(admins))
-	for e := range admins {
-		out = append(out, e)
-	}
-	sort.Strings(out)
-	return out, nil
+	return slices.Sorted(maps.Keys(admins)), nil
 }
 
 // load returns the cached admin set, or fetches it (one fetch shared by concurrent callers). The map is never mutated.

@@ -158,7 +158,7 @@ func TestMarkupMatchesWhatPortalJSExpects(t *testing.T) {
 	}
 }
 
-// TestPortalJSRouteIsServedAndGuarded: the script is a static route like the CSS.
+// TestJSRoute: the script is a static route like the CSS.
 func TestJSRoute(t *testing.T) {
 	p := startPortal(t, okAdmins)
 	r := p.get(t, "/assets/portal.js", nonAdminEmail)

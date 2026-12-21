@@ -1,9 +1,11 @@
 package main
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"net/http"
+	"net/http/httptest"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -16,6 +18,7 @@ import (
 	"github.com/gpropersi/apps/platform/access/internal/cfgroup"
 	"github.com/gpropersi/apps/platform/access/internal/cftest"
 	"github.com/gpropersi/apps/platform/access/internal/membership"
+	"github.com/gpropersi/apps/platform/access/internal/platform"
 )
 
 // confirmForm is the form a review page emits: the email, the count of the reviewed list and the list itself.
@@ -354,6 +357,74 @@ func TestConfirmBudgetFloorRefusesBeforeTheLock(t *testing.T) {
 	}
 }
 
+func TestConfirmWithNoRequestDeadlineRefusesBeforeTheLock(t *testing.T) {
+	for _, c := range []struct {
+		op    membership.Op
+		email string
+		code  string
+	}{
+		{membership.OpAdd, daveEmail, codeErrorAdd},
+		{membership.OpRm, bobEmail, codeErrorRm},
+	} {
+		t.Run(string(c.op), func(t *testing.T) {
+			var srv *Server
+			e := newReviewEnv(t, fourMembers, func(s *Server) { srv = s })
+			// WithoutCancel drops the deadline the handler chain set, keeping the identity RequireAccess stored.
+			h := platform.RequireAccess(srv.verifier, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				r = r.WithContext(context.WithoutCancel(r.Context()))
+				if err := r.ParseForm(); err != nil {
+					t.Error(err)
+				}
+				srv.confirm(w, r, c.op)
+			}))
+			req := httptest.NewRequest(http.MethodPost, "/confirm", strings.NewReader(confirmForm(c.email, fourBefore).Encode()))
+			req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+			req.Header.Set("Cf-Access-Jwt-Assertion", e.sign(adminEmail, wantAud))
+			rec := httptest.NewRecorder()
+			h.ServeHTTP(rec, req)
+			if _, hasDL := req.Context().Deadline(); hasDL {
+				t.Fatal("test request unexpectedly has a deadline")
+			}
+			res := resultOf(t, resp{rec.Code, rec.Header(), rec.Body.String()})
+			if res.Code != c.code {
+				t.Fatalf("code %q, want %q", res.Code, c.code)
+			}
+			e.wantNoWrite(t)
+			if e.reqs(gid) != 0 {
+				t.Fatalf("member group was called %d times", e.reqs(gid))
+			}
+			if _, err := os.Stat(srv.mut.LockPath); !os.IsNotExist(err) {
+				t.Fatalf("lock file touched (stat err %v)", err)
+			}
+			wantAudit(t, e, 0)
+		})
+	}
+}
+
+func TestReviewAndConfirmFailClosedWithoutFSOrMutator(t *testing.T) {
+	for _, path := range []string{"/add", "/add/confirm"} {
+		t.Run("fs=nil "+path, func(t *testing.T) {
+			e := newReviewEnv(t, fourMembers, func(s *Server) { s.fs = nil })
+			r := e.post(t, path, adminEmail, daveEmail)
+			if r.status != http.StatusServiceUnavailable {
+				t.Fatalf("status %d, want 503", r.status)
+			}
+			contains(t, "token page", r.body, "Cloudflare token is missing or has loose permissions.")
+			e.wantNoWrite(t) // the token page may read the list, but never writes
+			wantAudit(t, e, 0)
+		})
+		t.Run("mut=nil "+path, func(t *testing.T) {
+			e := newReviewEnv(t, fourMembers, func(s *Server) { s.mut = nil })
+			r := e.post(t, path, adminEmail, daveEmail)
+			if r.status != http.StatusInternalServerError {
+				t.Fatalf("status %d, want 500", r.status)
+			}
+			e.wantNoWrite(t)
+			e.wantNoMemberCall(t)
+		})
+	}
+}
+
 func TestConfirmBudgetExpiringMidWriteIsUnknown(t *testing.T) {
 	e := newReviewEnvBudget(t, fourMembers, 2*time.Second, func(s *Server) { s.mut.budgetFloor = 10 * time.Millisecond })
 	received := make(chan struct{}, 1)
@@ -444,7 +515,7 @@ func TestOutcomeCode(t *testing.T) {
 func TestConfirmShutdownDrainFinishesAnInFlightChange(t *testing.T) {
 	opts, sign := jwksAndSigner(t, nil)
 	f := newAdminFake(t, bothAdmins)
-	f.AddGroup(gid, fourMembers)
+	f.SetStoredFor(gid, fourMembers)
 	received := make(chan struct{}, 1)
 	release := make(chan struct{})
 	t.Cleanup(func() {

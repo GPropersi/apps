@@ -167,6 +167,38 @@ func TestRequireAccessRejectsWithNoData(t *testing.T) {
 	}
 }
 
+func TestRequireAccessWithDeniedWritesCustomDenial(t *testing.T) {
+	v, _ := newVerifier(t)
+	nextCalled, deniedCalled := false, false
+	h := RequireAccess(v, http.HandlerFunc(func(http.ResponseWriter, *http.Request) { nextCalled = true }),
+		WithDenied(func(w http.ResponseWriter, _ *http.Request) {
+			deniedCalled = true
+			w.WriteHeader(http.StatusUnauthorized)
+			_, _ = w.Write([]byte("custom denial"))
+		}))
+	_, restore := captureLog(t)
+	rec := serve(h, "not-a-jwt")
+	restore()
+	if !deniedCalled || nextCalled {
+		t.Fatalf("denied called %v, next called %v", deniedCalled, nextCalled)
+	}
+	if rec.Code != http.StatusUnauthorized || rec.Body.String() != "custom denial" {
+		t.Fatalf("got %d %q", rec.Code, rec.Body.String())
+	}
+}
+
+func TestRequireAccessWithoutDeniedIsPlainSignInRequired(t *testing.T) {
+	v, _ := newVerifier(t)
+	nextCalled := false
+	h := RequireAccess(v, http.HandlerFunc(func(http.ResponseWriter, *http.Request) { nextCalled = true }))
+	_, restore := captureLog(t)
+	rec := serve(h, "not-a-jwt")
+	restore()
+	if nextCalled || rec.Code != http.StatusUnauthorized || rec.Body.String() != SignInRequired {
+		t.Fatalf("next %v, got %d %q", nextCalled, rec.Code, rec.Body.String())
+	}
+}
+
 func TestNoDevIdentityHookInThePortalBuild(t *testing.T) {
 	entries, err := os.ReadDir(".")
 	if err != nil {

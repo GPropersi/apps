@@ -6,8 +6,8 @@
 #   - the image declares USER 65532:65532 and runs with a read-only root as uid 65532 (flags as compose runs it);
 #   - `serve` exits non-zero when admin-access.env is absent, naming the file;
 #   - `/admin-portal healthcheck` runs inside the distroless image (it fails against no server, which is fine);
-#   - the group-write proof: the distroless image has no shell and the portal image cannot be exec-ed into,
-#     so the `build` stage image (it has a shell) runs with the same uid/gid/flags against a fixture state dir
+#   - the group-write proof: the distroless portal image has no shell, so the proof cannot run in it; the
+#     build-stage image (it has a shell) runs with the same uid/gid/flags against a fixture state dir
 #     (root:64325 2770 holding a root:64325 0660 file): an append succeeds with --group-add 64325 and fails without it;
 #   - `--target cli-export` from the full context still yields exactly access-user.
 #

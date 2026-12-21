@@ -46,7 +46,7 @@ func TestSingleGroupBehaviourUnchanged(t *testing.T) {
 
 func TestTwoGroupsAreIndependent(t *testing.T) {
 	f := New(t, tTok, tAcct, tG1, `{"name":"one","include":[],"exclude":[],"require":[]}`)
-	f.AddGroup(tG2, `{"name":"two","include":[],"exclude":[],"require":[]}`)
+	f.SetStoredFor(tG2, `{"name":"two","include":[],"exclude":[],"require":[]}`)
 
 	for g, name := range map[string]string{tG1: `"name":"one"`, tG2: `"name":"two"`} {
 		s, b := call(t, f, http.MethodGet, g, "")
@@ -77,7 +77,7 @@ func TestTwoGroupsAreIndependent(t *testing.T) {
 
 func TestRequestsRecordThePath(t *testing.T) {
 	f := New(t, tTok, tAcct, tG1, tBody)
-	f.AddGroup(tG2, tBody)
+	f.SetStoredFor(tG2, tBody)
 	call(t, f, http.MethodGet, tG1, "")
 	call(t, f, http.MethodGet, tG2, "")
 	reqs := f.Requests()

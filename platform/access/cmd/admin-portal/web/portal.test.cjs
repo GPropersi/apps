@@ -197,3 +197,46 @@ test('replaceState: no throw without history, or with a history lacking replaceS
   assert.doesNotThrow(() => withR('true', '?r=abc', { history: undefined }));
   assert.doesNotThrow(() => withR('true', '?r=abc', { history: {} }));
 });
+
+test('replaceState: an encoded name that decodes to r is dropped', () => {
+  const t = withR('true', '?%72=abc');
+  assert.strictEqual(t.calls.length, 1);
+  assert.strictEqual(t.calls[0], '/');
+});
+
+test('replaceState: repeated r parameters are all dropped', () => {
+  const t = withR('true', '?r=a&r=b');
+  assert.strictEqual(t.calls.length, 1);
+  assert.strictEqual(t.calls[0], '/');
+});
+
+test('replaceState: an undecodable name is kept and does not throw; with no r nothing is replaced', () => {
+  let t;
+  assert.doesNotThrow(() => { t = withR('true', '?r%zz=1&a=1'); });
+  assert.strictEqual(t.calls.length, 0);
+});
+
+test('replaceState: a valueless r is dropped and the rest kept', () => {
+  assert.strictEqual(withR('true', '?r').calls[0], '/');
+  assert.strictEqual(withR('true', '?r&a=1').calls[0], '/?a=1');
+});
+
+test('alert-only page: no #result element, the alert is still emptied then restored', () => {
+  const alert = new El('div', { role: 'alert' });
+  const kid = text('Careful.');
+  alert.childNodes = [kid];
+  const t = envFor(page({ h1: new El('h1'), alerts: [alert] }));
+  assert.doesNotThrow(() => create(t.env).start());
+  assert.strictEqual(alert.childNodes.length, 0);
+  t.flush();
+  assert.strictEqual(alert.childNodes.length, 1);
+  assert.strictEqual(alert.childNodes[0] === kid, true);
+  assert.strictEqual(t.calls.length, 0);
+});
+
+test('an env whose window has no addEventListener still starts', () => {
+  const h1 = new El('h1');
+  const t = envFor(page({ h1, result: new El('div') }), { window: {} });
+  assert.doesNotThrow(() => create(t.env).start());
+  assert.strictEqual(h1.focused, true);
+});

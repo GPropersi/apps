@@ -145,7 +145,7 @@ func startPortalWith(t *testing.T, stored, members string) *portal {
 	t.Helper()
 	opts, sign := jwksAndSigner(t, nil)
 	f := newAdminFake(t, stored)
-	f.AddGroup(gid, members)
+	f.SetStoredFor(gid, members)
 	base, stop, done := start(t, deps{AccessOptions: opts, CFOptions: []cfgroup.Option{cfgroup.WithBaseURL(f.URL())}})
 	return &portal{base, f, sign, stop, done}
 }

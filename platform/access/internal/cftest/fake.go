@@ -70,10 +70,6 @@ func (f *Fake) URL() string { return f.Server.URL }
 // SetStored replaces the stored group (a person editing in the dashboard); its id is forced to the group id.
 func (f *Fake) SetStored(resultJSON string) { f.SetStoredFor(f.GroupID, resultJSON) }
 
-// AddGroup makes the fake serve a second (or further) group on the same base URL at groupID. The primary group, New
-// and SetStored are unchanged.
-func (f *Fake) AddGroup(groupID, resultJSON string) { f.SetStoredFor(groupID, resultJSON) }
-
 // SetStoredFor replaces (or creates) the stored group groupID; its id is forced to groupID.
 func (f *Fake) SetStoredFor(groupID, resultJSON string) {
 	m := map[string]json.RawMessage{}

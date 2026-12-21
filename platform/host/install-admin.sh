@@ -74,7 +74,7 @@ if [ "${INSTALL_ADMIN_TESTING:-}" != "1" ]; then
 fi
 
 # shellcheck disable=SC2034 # maintained by make embed; this installer writes no stamp file (see the header)
-readonly INSTALLER_STAMP=81797e77548ea989
+readonly INSTALLER_STAMP=a49f8dd170196c92
 readonly ACCESS_GID=64325
 readonly PROJECT="platform-admin"
 readonly IMAGE_REPO="platform-admin"
@@ -588,11 +588,11 @@ func (s *Server) refuse(op membership.Op, email, actor string, before int, detai
 
 // tokenFailure is the 503 page for a token that is missing or has loose permissions: the list kind with the alert
 // right after #result. If the member list itself cannot be read the 502 read-failure page wins.
-func (s *Server) tokenFailure(w http.ResponseWriter, r *http.Request, id platform.Identity, keep string) {
+func (s *Server) tokenFailure(w http.ResponseWriter, r *http.Request, id platform.Identity, keep string, confirm bool) {
 	d, status, err := s.listPage(r, id, keep)
 	if err != nil {
 		log.Printf("admin-portal: admin list during a review failed: %v", err)
-		s.pages(true, false).Unavailable(w, id.Email)
+		s.pages(true, confirm).Unavailable(w, id.Email)
 		return
 	}
 	if status == http.StatusOK {
@@ -624,12 +624,12 @@ func (s *Server) review(w http.ResponseWriter, r *http.Request, op membership.Op
 
 	if s.fs == nil {
 		log.Printf("admin-portal: %s review: no host file system", op)
-		s.tokenFailure(w, r, id, keep)
+		s.tokenFailure(w, r, id, keep, false)
 		return
 	}
 	if _, err := hostfs.LoadPortalConfig(s.fs); err != nil {
 		log.Printf("admin-portal: %s review: token re-check failed: %v", op, err)
-		s.tokenFailure(w, r, id, keep)
+		s.tokenFailure(w, r, id, keep, false)
 		return
 	}
 
@@ -785,12 +785,12 @@ func (s *Server) confirm(w http.ResponseWriter, r *http.Request, op membership.O
 
 	if s.fs == nil {
 		log.Printf("admin-portal: %s confirm: no host file system", op)
-		s.tokenFailure(w, r, id, keep)
+		s.tokenFailure(w, r, id, keep, true)
 		return
 	}
 	if _, err := hostfs.LoadPortalConfig(s.fs); err != nil {
 		log.Printf("admin-portal: %s confirm: token re-check failed: %v", op, err)
-		s.tokenFailure(w, r, id, keep)
+		s.tokenFailure(w, r, id, keep, true)
 		return
 	}
 
@@ -1409,7 +1409,7 @@ const requestBudget = 12 * time.Second
 type Server struct {
 	verifier *platform.AccessVerifier
 	adminset *adminset.Set
-	// client reads the member group (lock-free); cfg names it. fs is the host file system the later mutation steps
+	// client reads the member group (lock-free); cfg names it. fs is the host file system the review and confirm handlers
 	// re-check the token against.
 	client *cfgroup.Client
 	cfg    hostfs.Config
@@ -2273,7 +2273,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"sort"
+	"maps"
+	"slices"
 	"sync"
 	"time"
 
@@ -2419,12 +2420,7 @@ func (s *Set) Admins(ctx context.Context) ([]string, error) {
 	if err != nil {
 		return nil, err
 	}
-	out := make([]string, 0, len(admins))
-	for e := range admins {
-		out = append(out, e)
-	}
-	sort.Strings(out)
-	return out, nil
+	return slices.Sorted(maps.Keys(admins)), nil
 }
 
 // load returns the cached admin set, or fetches it (one fetch shared by concurrent callers). The map is never mutated.
