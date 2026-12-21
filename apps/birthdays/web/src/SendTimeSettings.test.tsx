@@ -1,4 +1,4 @@
-import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { App } from "./App";
@@ -193,12 +193,12 @@ describe("send hour", () => {
     await waitFor(() => expect(hourSel()).toBeEnabled());
   });
 
-  it("sends no PATCH when Save is clicked before settings have loaded", async () => {
+  it("keeps Save disabled and sends no PATCH before settings have loaded", async () => {
     window.history.replaceState(null, "", "#/settings");
     const gate = deferred();
     mount({ "GET /api/me": () => gate.promise, [PATCH]: echo });
     await screen.findByLabelText("Send hour");
-    fireEvent.click(saveBtn());
+    expect(saveBtn()).toBeDisabled();
     expect(count(PATCH)).toBe(0);
     gate.resolve(json({ email: EMAIL, settings: BASE }));
     await waitFor(() => expect(hourSel()).toBeEnabled());
@@ -255,6 +255,20 @@ describe("time zone field", () => {
     await user.click(browserBtn());
     expect(zoneErr()).toBeEmptyDOMElement();
     expect(zoneInput().getAttribute("aria-invalid")).toBeNull();
+  });
+
+  it("a blank saved zone from the server is shown as the default zone, so Save sends nothing and flags nothing", async () => {
+    // api.ts normalises a blank time_zone to DEFAULT_TIME_ZONE, so the blank draft branch is reachable only before load.
+    window.history.replaceState(null, "", "#/settings");
+    const { user } = mount({ [PATCH]: echo }, settings({ time_zone: "" }));
+    await waitFor(() => expect(hourSel()).toBeEnabled());
+    await waitFor(() => expect(zoneOptions()).toEqual(ZONE_IDS));
+    expect(zoneValue()).toBe("America/Los_Angeles");
+    expect(zoneOptions()).toEqual(ZONE_IDS);
+    await user.click(saveBtn());
+    expect(zoneErr()).toBeEmptyDOMElement();
+    expect(zoneInput().getAttribute("aria-invalid")).toBeNull();
+    expect(count(PATCH)).toBe(0);
   });
 
   it("a zone picked while a save is in flight is kept", async () => {
@@ -379,6 +393,19 @@ describe("time zone choices", () => {
     await open({}, settings({ time_zone: "Asia/Kathmandu" }));
     expect(zoneOptions()).toEqual(["Asia/Kathmandu", ...ZONE_IDS]);
     expect(zoneValue()).toBe("Asia/Kathmandu");
+  });
+
+  it("keeps the saved out-of-list option while the draft moves to a listed zone", async () => {
+    const { user } = await open({}, settings({ time_zone: "Asia/Kathmandu" }));
+    await user.selectOptions(zoneInput(), "Asia/Tokyo");
+    expect(zoneOptions()).toEqual(["Asia/Kathmandu", ...ZONE_IDS]);
+  });
+
+  it("adds a single extra option when the browser zone equals the saved out-of-list zone", async () => {
+    stubBrowserZone("Asia/Kathmandu");
+    const { user } = await open({}, settings({ time_zone: "Asia/Kathmandu" }));
+    await user.click(browserBtn());
+    expect(zoneOptions()).toEqual(["Asia/Kathmandu", ...ZONE_IDS]);
   });
 
   it("holds each zone once and only names zones the browser accepts", () => {

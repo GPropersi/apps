@@ -34,7 +34,7 @@ describe("failureText", () => {
     ["too_many_ids", "Too many dates were selected at once."],
     ["invalid_rule", "That routing choice wasn't accepted. Reload and try again."],
     ["destination_not_found", "One of those places was removed. The list has been refreshed."],
-    ["invalid_zone", "That time zone isn't recognised. Pick one from the list, like America/New_York."],
+    ["invalid_zone", "That time zone isn't recognised. Pick one from the list."],
     ["invalid_hour", "Pick an hour from the list."],
     ["invalid_year", "Enter a year from 1900 to 2200, or leave it empty. A one-off date needs its year."],
   ] as const)("has the copy for %s", (kind, text) => {

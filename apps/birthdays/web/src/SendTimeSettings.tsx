@@ -162,7 +162,7 @@ export function SendTimeSettings({
       const res = await patchSettings({ time_zone: value });
       if (res.kind === "ok") {
         saver.adopt({ time_zone: res.data.time_zone });
-        // Text typed while the request was in flight stays; it is still a pending edit.
+        // A zone picked while the request was in flight stays; it is still a pending edit.
         if (draftRef.current.trim() === value) {
           dirty.current = false;
           setDraft(res.data.time_zone);
