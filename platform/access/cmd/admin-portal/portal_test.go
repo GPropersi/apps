@@ -502,10 +502,14 @@ func TestPortalCSSContent(t *testing.T) {
 			t.Fatalf("%s lacks min-height: 2.75rem", sel)
 		}
 	}
-	for _, sel := range []string{"p", ".who", ".alert"} {
+	// button carries the full address in its label ("Add <email>"), which has no break point of its own.
+	for _, sel := range []string{"p", ".who", ".alert", "button"} {
 		if !strings.Contains(rule(t, portalCSS, sel), "overflow-wrap: anywhere") {
 			t.Fatalf("%s lacks overflow-wrap: anywhere", sel)
 		}
+	}
+	if !strings.Contains(rule(t, portalCSS, "button"), "max-width: 100%") {
+		t.Fatal("button lacks max-width: 100%")
 	}
 	if strings.Contains(portalCSS, "<") {
 		t.Fatal("css holds markup")
