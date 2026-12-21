@@ -4,7 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { App } from "./App";
 import type { Birthday, Settings } from "./api";
 import { failureText } from "./messages";
-import { TIME_ZONES } from "./SendTimeSettings";
+import { ALL_ZONE_IDS, TIME_ZONES } from "./SendTimeSettings";
 
 type Handler = (init?: RequestInit) => Response | Promise<Response>;
 type Routes = Record<string, Handler>;
@@ -99,7 +99,7 @@ const notice = () => screen.getByTestId("app-notice");
 const saveBtn = () => screen.getByRole("button", { name: "Save time zone" });
 const browserBtn = () => screen.getByRole("button", { name: "Use browser zone" });
 const zoneOptions = () => Array.from(document.querySelectorAll<HTMLOptionElement>("#time-zone option")).map((o) => o.value);
-const ZONE_IDS = TIME_ZONES.map((z) => z.id);
+const ZONE_IDS = ALL_ZONE_IDS;
 
 function stubBrowserZone(zone: string | null | Error) {
   vi.spyOn(Intl.DateTimeFormat.prototype, "resolvedOptions").mockImplementation(() => {
@@ -354,11 +354,11 @@ describe("Use browser zone", () => {
   });
 
   it("adds a browser zone outside the list as a choice and selects it", async () => {
-    stubBrowserZone("Africa/Accra");
+    stubBrowserZone("US/Eastern");
     const { user } = await open({ [PATCH]: echo });
     await user.click(browserBtn());
-    expect(zoneValue()).toBe("Africa/Accra");
-    expect(zoneOptions()).toEqual(["Africa/Accra", ...ZONE_IDS]);
+    expect(zoneValue()).toBe("US/Eastern");
+    expect(zoneOptions()).toEqual(["US/Eastern", ...ZONE_IDS]);
   });
 
   it("when the browser zone equals the saved zone it says so and does not mention Save", async () => {
@@ -384,28 +384,32 @@ describe("Use browser zone", () => {
 });
 
 describe("time zone choices", () => {
-  it("lists the major zones in order when the saved zone is one of them", async () => {
+  it("lists the common zones first, then every zone the browser knows, when the saved zone is one of them", async () => {
     await open();
     expect(zoneOptions()).toEqual(ZONE_IDS);
+    expect(ZONE_IDS.slice(0, TIME_ZONES.length)).toEqual(TIME_ZONES.map((z) => z.id));
+    const known = Intl.supportedValuesOf("timeZone");
+    expect(known.length).toBeGreaterThan(TIME_ZONES.length);
+    expect(known.filter((id) => !ZONE_IDS.includes(id))).toEqual([]);
   });
 
   it("puts a saved zone outside the list first so the select never loses its value", async () => {
-    await open({}, settings({ time_zone: "Asia/Kathmandu" }));
-    expect(zoneOptions()).toEqual(["Asia/Kathmandu", ...ZONE_IDS]);
-    expect(zoneValue()).toBe("Asia/Kathmandu");
+    await open({}, settings({ time_zone: "US/Pacific" }));
+    expect(zoneOptions()).toEqual(["US/Pacific", ...ZONE_IDS]);
+    expect(zoneValue()).toBe("US/Pacific");
   });
 
   it("keeps the saved out-of-list option while the draft moves to a listed zone", async () => {
-    const { user } = await open({}, settings({ time_zone: "Asia/Kathmandu" }));
+    const { user } = await open({}, settings({ time_zone: "US/Pacific" }));
     await user.selectOptions(zoneInput(), "Asia/Tokyo");
-    expect(zoneOptions()).toEqual(["Asia/Kathmandu", ...ZONE_IDS]);
+    expect(zoneOptions()).toEqual(["US/Pacific", ...ZONE_IDS]);
   });
 
   it("adds a single extra option when the browser zone equals the saved out-of-list zone", async () => {
-    stubBrowserZone("Asia/Kathmandu");
-    const { user } = await open({}, settings({ time_zone: "Asia/Kathmandu" }));
+    stubBrowserZone("US/Pacific");
+    const { user } = await open({}, settings({ time_zone: "US/Pacific" }));
     await user.click(browserBtn());
-    expect(zoneOptions()).toEqual(["Asia/Kathmandu", ...ZONE_IDS]);
+    expect(zoneOptions()).toEqual(["US/Pacific", ...ZONE_IDS]);
   });
 
   it("holds each zone once and only names zones the browser accepts", () => {

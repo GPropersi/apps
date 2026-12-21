@@ -6,8 +6,7 @@ import { failureText } from "./messages";
 import { MSG_SAVED, MSG_SAVING } from "./useSettingsSaver";
 import type { SettingsSaver } from "./useSettingsSaver";
 
-// The major zones, west to east. One entry per distinct rule set a person is likely to be in; a saved or browser zone
-// outside this list is added to the dropdown by zoneChoices so it never silently disappears.
+// The common zones, west to east, with friendly labels; shown first. Every other zone follows in "All time zones".
 export const TIME_ZONES: { id: string; label: string }[] = [
   { id: "Pacific/Honolulu", label: "Hawaii (Honolulu)" },
   { id: "America/Anchorage", label: "Alaska (Anchorage)" },
@@ -61,14 +60,39 @@ const HOURS: number[] = Array.from({ length: 24 }, (_, i) => i);
 
 // The dropdown choices: the major zones, plus the saved zone and the current draft when they are not in that list
 // (shown by their IANA name, first), so a select never has a value with no option.
-function zoneChoices(saved: string, draft: string): { id: string; label: string }[] {
-  const extra: { id: string; label: string }[] = [];
+type Zone = { id: string; label: string };
+
+// Every zone the browser knows (one entry per IANA zone), minus the common ones listed above. Browsers without
+// Intl.supportedValuesOf get only the common list.
+function otherZones(): Zone[] {
+  try {
+    const fn = (Intl as unknown as { supportedValuesOf?: (key: string) => string[] }).supportedValuesOf;
+    if (typeof fn !== "function") {
+      return [];
+    }
+    const got = fn.call(Intl, "timeZone");
+    if (!Array.isArray(got)) {
+      return [];
+    }
+    return got.filter((id) => !TIME_ZONES.some((z) => z.id === id)).map((id) => ({ id, label: id.replaceAll("_", " ") }));
+  } catch {
+    return [];
+  }
+}
+
+const OTHER_ZONES: Zone[] = otherZones();
+export const ALL_ZONE_IDS: string[] = [...TIME_ZONES, ...OTHER_ZONES].map((z) => z.id);
+
+// The dropdown choices: the saved zone and the current draft first when neither list has them (an old or unusual saved
+// value), so a select never has a value with no option. A person can only pick from the two lists.
+function zoneChoices(saved: string, draft: string): Zone[] {
+  const extra: Zone[] = [];
   for (const id of [saved.trim(), draft.trim()]) {
-    if (id !== "" && !TIME_ZONES.some((z) => z.id === id) && !extra.some((z) => z.id === id)) {
+    if (id !== "" && !ALL_ZONE_IDS.includes(id) && !extra.some((z) => z.id === id)) {
       extra.push({ id, label: id });
     }
   }
-  return [...extra, ...TIME_ZONES];
+  return extra;
 }
 
 function browserZone(): string {
@@ -257,6 +281,22 @@ export function SendTimeSettings({
               {z.label}
             </option>
           ))}
+          <optgroup label="Common time zones">
+            {TIME_ZONES.map((z) => (
+              <option key={z.id} value={z.id}>
+                {z.label}
+              </option>
+            ))}
+          </optgroup>
+          {OTHER_ZONES.length > 0 && (
+            <optgroup label="All time zones">
+              {OTHER_ZONES.map((z) => (
+                <option key={z.id} value={z.id}>
+                  {z.label}
+                </option>
+              ))}
+            </optgroup>
+          )}
         </select>
         <p className="fielderr" id="time-zone-err">
           {zoneErr}
