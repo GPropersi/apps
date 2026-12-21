@@ -3,7 +3,6 @@ import type { FormEvent } from "react";
 import {
   checkDestination,
   deleteDestination,
-  getDestinations,
   getMe,
   postDestination,
   postDestinationTest,
@@ -31,6 +30,7 @@ import { ConfirmPrompt } from "./parts";
 import type { NewSecret } from "./Secrets";
 import { SendTimeSettings } from "./SendTimeSettings";
 import { TimingPicker } from "./TimingPicker";
+import type { RoutingInfo } from "./useRouting";
 import type { SettingsSaver } from "./useSettingsSaver";
 import { announce, safeHref } from "./util";
 
@@ -102,7 +102,9 @@ export function SettingsTab({
   onKindChanged,
   onKindDeleted,
   onNotice,
+  routingInfo,
 }: {
+  routingInfo: RoutingInfo;
   settings: Settings | null;
   list: Birthday[] | null;
   disabled: boolean;
@@ -121,8 +123,17 @@ export function SettingsTab({
   const { applyCounters } = saver;
   const locked = disabled || settings === null;
 
-  const [dests, setDests] = useState<Destination[] | null>(null);
-  const [loadErr, setLoadErr] = useState("");
+  // The destinations list is owned by the app-level routing hook; every edit goes through its mutators.
+  const {
+    dests,
+    destsStatus,
+    destsError: loadErr,
+    reloadDests: loadDests,
+    addDest,
+    removeDest,
+    replaceDest,
+    isRemoved,
+  } = routingInfo;
   const [status, setStatus] = useState("");
   const [confirm, setConfirm] = useState<Confirm | null>(null);
   const [confirmBusy, setConfirmBusy] = useState(false);
@@ -159,10 +170,6 @@ export function SettingsTab({
   // One-shot request to focus the setup heading once the block has mounted.
   const focusSetup = useRef(false);
   const live = useRef(true);
-  const loadSeq = useRef(0);
-  // Rows added or removed here, so a destinations load that started earlier cannot undo them.
-  const addedRef = useRef<Destination[]>([]);
-  const removedRef = useRef<Set<number>>(new Set());
   const hasNtfyRef = useRef(hasNtfySecret);
   hasNtfyRef.current = hasNtfySecret;
 
@@ -200,31 +207,6 @@ export function SettingsTab({
       </p>
     );
   }
-
-  // Resolves true only when it applied the loaded rows; false when superseded, unmounted or failed.
-  const loadDests = useCallback(async (): Promise<boolean> => {
-    setLoadErr("");
-    loadSeq.current += 1;
-    const seq = loadSeq.current;
-    const res = await getDestinations();
-    if (!live.current || seq !== loadSeq.current) {
-      return false;
-    }
-    if (res.kind === "ok") {
-      const rows = res.data.filter((d) => !removedRef.current.has(d.id));
-      const extra = addedRef.current.filter((a) => !removedRef.current.has(a.id) && !rows.some((d) => d.id === a.id));
-      setDests([...rows, ...extra]);
-      return true;
-    }
-    if (!onSessionFailure(res)) {
-      setLoadErr(failureText(res.kind));
-    }
-    return false;
-  }, [onSessionFailure]);
-
-  useEffect(() => {
-    void loadDests();
-  }, [loadDests]);
 
   // After Check again un-stales a row, focus moves to that row's Remove button once it has rendered. After a failed
   // test send marks a row stale, focus moves to its Check again button (or the heading if the row is gone).
@@ -274,8 +256,7 @@ export function SettingsTab({
       applyCounters(res.data.settings);
     }
     if (res.kind === "ok" || res.kind === "not_found") {
-      removedRef.current.add(c.id);
-      addedRef.current = addedRef.current.filter((a) => a.id !== c.id);
+      removeDest(c.id);
     }
     if (!live.current) {
       return;
@@ -284,7 +265,6 @@ export function SettingsTab({
     setConfirm(null);
     if (res.kind === "ok" || res.kind === "not_found") {
       setTestText("");
-      setDests((d) => (d === null ? d : d.filter((x) => x.id !== c.id)));
       say(`Removed ${c.label}`);
       destH.current?.focus();
       return;
@@ -405,15 +385,13 @@ export function SettingsTab({
   // A destination that no longer exists: drop its row everywhere and close a remove confirm opened for it (the
   // functional updater matters: the closure's confirm is stale after an await).
   function dropGoneRow(id: number) {
-    removedRef.current.add(id);
-    addedRef.current = addedRef.current.filter((a) => a.id !== id);
-    setDests((all) => (all === null ? all : all.filter((x) => x.id !== id)));
+    removeDest(id);
     setConfirm((c) => (c !== null && c.k === "remove" && c.id === id ? null : c));
   }
 
   // Drop a gone row; announce it and move focus only the first time (a concurrent path may have already done so).
   function reportGoneRow(id: number, label: string) {
-    const already = removedRef.current.has(id);
+    const already = isRemoved(id);
     dropGoneRow(id);
     if (!already) {
       sayTest("list", goneText(label), "err");
@@ -449,7 +427,7 @@ export function SettingsTab({
       return;
     }
     setTesting(null);
-    if (id !== null && removedRef.current.has(id)) {
+    if (id !== null && isRemoved(id)) {
       return;
     }
     if (res.kind === "ok") {
@@ -476,7 +454,7 @@ export function SettingsTab({
       }
       pendingCheckFocus.current = id;
       const applied = await loadDests();
-      if (!applied) {
+      if (!applied || !live.current) {
         pendingCheckFocus.current = null;
       }
       return;
@@ -522,7 +500,7 @@ export function SettingsTab({
     if (!fresh.stale) {
       pendingFocus.current = fresh.id;
     }
-    setDests((all) => (all === null ? all : all.map((x) => (x.id === fresh.id ? fresh : x))));
+    replaceDest(fresh);
     say(fresh.stale ? `${fresh.label} still can't be reached` : `${fresh.label} is deliverable again`);
   }
 
@@ -549,8 +527,7 @@ export function SettingsTab({
     // The signing secret is shown once: it is handed to the app even if the person has left Settings meanwhile.
     if (res.kind === "ok") {
       applyCounters(res.data.settings);
-      addedRef.current = [...addedRef.current, res.data.destination];
-      removedRef.current.delete(res.data.destination.id);
+      addDest(res.data.destination);
       if (res.data.signing_secret !== null) {
         addSecret(
           {
@@ -584,7 +561,6 @@ export function SettingsTab({
       return;
     }
     const created = res.data.destination;
-    setDests((d) => (d?.some((x) => x.id === created.id) === true ? d : [...(d ?? []), created]));
     setLabel("");
     setUrl("");
     setLabelErr("");
@@ -841,7 +817,9 @@ export function SettingsTab({
           ))}
         </ul>
         {testStatus("list")}
-        {dests === null && loadErr === "" && <p className="loading">Loading destinations&hellip;</p>}
+        {dests === null && destsStatus === "loading" && loadErr === "" && (
+          <p className="loading">Loading destinations&hellip;</p>
+        )}
         {loadErr !== "" && (
           <div className="row">
             <p className="status err">{loadErr}</p>

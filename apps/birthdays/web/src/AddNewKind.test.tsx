@@ -42,6 +42,8 @@ const SETTINGS = {
   list_view: "upcoming",
   calendar_zoom: "month",
   color_scheme: "confetti",
+  send_hour: 7,
+  time_zone: "America/Los_Angeles",
   ntfy: true,
   destinations: 0,
   stale_destinations: 0,
@@ -62,6 +64,8 @@ function mount(routes: Routes = {}) {
   const table: Routes = {
     "GET /api/me": () => json({ email: EMAIL, settings: SETTINGS }),
     "GET /api/birthdays": () => json({ birthdays: [] }),
+    "GET /api/routing": () => json({ kind_rules: [], date_rules: [], setup_url: null }),
+    "GET /api/notify/destinations": () => json({ destinations: [] }),
     "GET /api/kinds": () => json({ kinds: BUILT_INS }),
     [POST_KINDS]: () => json(created("Garden", 0), 201),
     ...routes,

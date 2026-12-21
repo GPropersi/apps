@@ -4,6 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { App } from "./App";
 import type { Birthday, Destination, Settings } from "./api";
 import { SettingsTab } from "./Settings";
+import { routingStub } from "./test-helpers";
 import type { SettingsSaver } from "./useSettingsSaver";
 
 type Handler = (init?: RequestInit) => Response | Promise<Response>;
@@ -82,6 +83,7 @@ function mount(routes: Routes = {}, s: Settings = BASE, list: Birthday[] = [SAM,
     "GET /api/me": () => json({ email: EMAIL, settings: s }),
     "GET /api/birthdays": () => json({ birthdays: list }),
     "GET /api/notify/destinations": () => json({ destinations: [] }),
+    "GET /api/routing": () => json({ kind_rules: [], date_rules: [], setup_url: null }),
     "GET /api/kinds": () => json({ kinds: KINDS }),
     ...routes,
   };
@@ -506,7 +508,9 @@ describe("destinations", () => {
       "POST /api/notify/destinations": WEBHOOK_CREATED(9, "Hooks", HOOK_SECRET),
     });
     await fillAdd(user, "Hooks", "https://example.com/hook");
-    await screen.findByText("Webhook: Hooks");
+    await waitFor(() => expect(count("POST /api/notify/destinations")).toBe(1));
+    // The list is not loaded yet, so an added row is invisible until the first load answers.
+    expect(screen.queryByText("Webhook: Hooks")).not.toBeInTheDocument();
     const created = { id: 9, kind: "webhook", label: "Hooks", hint: "Webhook ending …abc", stale: false };
     await act(async () => {
       initial.resolve(json({ destinations: [D_OK, created] }));
@@ -522,12 +526,13 @@ describe("destinations", () => {
       "POST /api/notify/destinations": WEBHOOK_CREATED(9, "Hooks", HOOK_SECRET),
     });
     await fillAdd(user, "Hooks", "https://example.com/hook");
-    await screen.findByText("Webhook: Hooks");
+    await waitFor(() => expect(count("POST /api/notify/destinations")).toBe(1));
+    expect(screen.queryByText("Webhook: Hooks")).not.toBeInTheDocument();
     await act(async () => {
       initial.resolve(json({ destinations: [D_OK] }));
     });
     await screen.findByText("Discord: family-server");
-    expect(screen.getByText("Webhook: Hooks")).toBeInTheDocument();
+    expect(screen.getAllByText("Webhook: Hooks")).toHaveLength(1);
   });
 });
 
@@ -1269,6 +1274,7 @@ describe("send test buttons", () => {
         onKindChanged={() => undefined}
         onKindDeleted={() => undefined}
         onNotice={() => undefined}
+        routingInfo={routingStub([D_OK])}
       />,
     );
     await user.click(await screen.findByRole("button", { name: "Send test to family-server" }));
@@ -1639,6 +1645,27 @@ describe("one-time secrets", () => {
     expect(screen.getByRole("link", { name: "Open the setup page" })).toHaveAttribute("href", SETUP_URL);
     expect(secretSections()).toHaveLength(0);
     expect(document.querySelectorAll("#pw-h")).toHaveLength(1);
+  });
+
+  it("a phone set-up (ntfy false to true) reloads routing and destinations exactly once more; true on first load never does", async () => {
+    const { user } = await open({ "POST /api/notify/ntfy": NULL_NTFY }, settings({ ntfy: false }));
+    await waitFor(() => expect(count("GET /api/routing")).toBe(1));
+    expect(count("GET /api/notify/destinations")).toBe(1);
+    await user.click(screen.getByRole("button", { name: "Set up phone" }));
+    await screen.findByRole("group", { name: SETUP_GROUP });
+    await waitFor(() => expect(count("GET /api/routing")).toBe(2));
+    await waitFor(() => expect(count("GET /api/notify/destinations")).toBe(2));
+    await user.click(phoneBtn("Hide setup"));
+    await user.click(phoneBtn("Show setup again"));
+    await waitFor(() => expect(count("POST /api/notify/ntfy")).toBe(2));
+    expect(count("GET /api/routing")).toBe(2);
+    expect(count("GET /api/notify/destinations")).toBe(2);
+  });
+
+  it("ntfy already true on the first load causes no extra reload", async () => {
+    await open({}, settings({ ntfy: true }));
+    await waitFor(() => expect(count("GET /api/routing")).toBe(1));
+    expect(count("GET /api/notify/destinations")).toBe(1);
   });
 
   it("Hide setup closes the block without a request and keeps focus on the button", async () => {
