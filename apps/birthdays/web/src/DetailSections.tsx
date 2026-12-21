@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import type { FormEvent } from "react";
 import { deleteGift, patchGift, postGift, putReminders } from "./api";
 import type { Failure, Gift, Settings } from "./api";
-import { noDestination } from "./format";
+import { noDestination, sentAtText } from "./format";
 import { failureText } from "./messages";
 import { DestinationNotice } from "./parts";
 import { TimingPicker } from "./TimingPicker";
@@ -100,7 +100,7 @@ export function Reminders({
     <section aria-labelledby="rm-h">
       <h2 id="rm-h">My reminders</h2>
       <p className="hint" id="rm-hint">
-        {owner ? "Only you get these. Sent at 7am Pacific to the places in Settings." : "Only you get these."}
+        {owner ? `Only you get these. ${sentAtText(settings)} to the places in Settings.` : "Only you get these."}
       </p>
       {dest !== null && <DestinationNotice kind={dest} />}
       <TimingPicker

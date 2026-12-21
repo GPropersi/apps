@@ -8,6 +8,7 @@ import {
   isPassed,
   metaText,
   ordinal,
+  sentAtText,
   splitPast,
   whenText,
   withDates,
@@ -30,6 +31,39 @@ function birthday(over: Partial<Birthday> = {}): Birthday {
     ...over,
   };
 }
+
+describe("sentAtText", () => {
+  const at = (send_hour: number, time_zone: string) =>
+    sentAtText({
+      auto_remind: false,
+      default_offsets: [],
+      start_tab: "auto",
+      list_view: "upcoming",
+      calendar_zoom: "month",
+      color_scheme: "confetti",
+      send_hour,
+      time_zone,
+      ntfy: false,
+      destinations: 0,
+      stale_destinations: 0,
+    });
+
+  it.each([
+    [0, "America/Los_Angeles", "Sent at 12am Pacific"],
+    [7, "America/Los_Angeles", "Sent at 7am Pacific"],
+    [12, "America/Los_Angeles", "Sent at 12pm Pacific"],
+    [23, "America/Los_Angeles", "Sent at 11pm Pacific"],
+    [21, "Asia/Tokyo", "Sent at 9pm Asia/Tokyo time"],
+    [9, "America/Argentina/Buenos_Aires", "Sent at 9am America/Argentina/Buenos Aires time"],
+    [9, "America/Port_of_Spain_x_y", "Sent at 9am America/Port of Spain x y time"],
+  ])("hour %i in %s", (h, z, want) => {
+    expect(at(h, z)).toBe(want);
+  });
+
+  it("reads the defaults for null settings", () => {
+    expect(sentAtText(null)).toBe("Sent at 7am Pacific");
+  });
+});
 
 describe("fromText", () => {
   it("is null for your own birthday and names the owner for a shared one", () => {

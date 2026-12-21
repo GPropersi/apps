@@ -46,6 +46,8 @@ const SETTINGS: Settings = {
   list_view: "upcoming",
   calendar_zoom: "month",
   color_scheme: "confetti",
+  send_hour: 7,
+  time_zone: "America/Los_Angeles",
   ntfy: true,
   destinations: 0,
   stale_destinations: 0,
@@ -99,6 +101,8 @@ function mount(routes: Routes = {}, settings: Settings = SETTINGS) {
   const table: Routes = {
     "GET /api/me": () => json({ email: EMAIL, settings }),
     "GET /api/birthdays": () => json({ birthdays: LIST }),
+    "GET /api/routing": () => json({ kind_rules: [], date_rules: [], setup_url: null }),
+    "GET /api/notify/destinations": () => json({ destinations: [] }),
     "GET /api/kinds": () => json({ kinds: KINDS }),
     ...routes,
   };
@@ -1224,6 +1228,31 @@ describe("My reminders", () => {
     mount(OWNER_DETAIL);
     const group = await screen.findByRole("group", { name: "My reminders" });
     expect(group).toHaveAccessibleDescription(/Only you get these\./);
+  });
+
+  it("words the owner hint with the viewer's send hour and zone", async () => {
+    go("#/b/1");
+    mount(OWNER_DETAIL, { ...SETTINGS, send_hour: 21, time_zone: "Asia/Tokyo" });
+    const group = await screen.findByRole("group", { name: "My reminders" });
+    expect(document.getElementById("rm-hint")).toHaveTextContent(
+      "Only you get these. Sent at 9pm Asia/Tokyo time to the places in Settings.",
+    );
+    expect(group).toHaveAccessibleDescription(
+      /^\s*Only you get these\. Sent at 9pm Asia\/Tokyo time to the places in Settings\.\s*$/,
+    );
+  });
+
+  it("words the owner hint for default settings", async () => {
+    go("#/b/1");
+    mount(OWNER_DETAIL);
+    const group = await screen.findByRole("group", { name: "My reminders" });
+    expect(document.getElementById("rm-hint")).toHaveTextContent(
+      "Only you get these. Sent at 7am Pacific to the places in Settings.",
+    );
+    // The group is described by "rm-err rm-hint"; rm-err is empty, so the description has a leading space.
+    expect(group).toHaveAccessibleDescription(
+      /^\s*Only you get these\. Sent at 7am Pacific to the places in Settings\.\s*$/,
+    );
   });
 
   it("unticking the last reminder sends an empty list and turns the list's bell off", async () => {

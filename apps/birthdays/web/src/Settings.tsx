@@ -29,6 +29,7 @@ import { KindsSettings } from "./KindsSettings";
 import { failureText, goneText } from "./messages";
 import { ConfirmPrompt } from "./parts";
 import type { NewSecret } from "./Secrets";
+import { SendTimeSettings } from "./SendTimeSettings";
 import { TimingPicker } from "./TimingPicker";
 import type { SettingsSaver } from "./useSettingsSaver";
 import { announce, safeHref } from "./util";
@@ -100,6 +101,7 @@ export function SettingsTab({
   tintScheme,
   onKindChanged,
   onKindDeleted,
+  onNotice,
 }: {
   settings: Settings | null;
   list: Birthday[] | null;
@@ -114,6 +116,7 @@ export function SettingsTab({
   tintScheme: ColorScheme;
   onKindChanged: () => void;
   onKindDeleted: (id: number) => void;
+  onNotice: (message: string) => void;
 }) {
   const { applyCounters } = saver;
   const locked = disabled || settings === null;
@@ -710,6 +713,14 @@ export function SettingsTab({
           onChange={(next) => saver.save({ default_offsets: next })}
         />
       </section>
+
+      <SendTimeSettings
+        settings={settings}
+        saver={saver}
+        disabled={locked}
+        onSessionFailure={onSessionFailure}
+        onNotice={onNotice}
+      />
 
       <section aria-labelledby="dst-h">
         <h2 id="dst-h" tabIndex={-1} ref={destH}>

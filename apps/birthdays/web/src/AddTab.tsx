@@ -5,7 +5,7 @@ import type { Birthday, ColorScheme, KindWithCount, KindsInfo, SessionFail, Sett
 import { EMPTY_DRAFT } from "./draft";
 import type { Draft } from "./draft";
 import { MONTHS, MON, daysInMonth } from "./dates";
-import { addedText, noDestination, withDates } from "./format";
+import { addedText, noDestination, sentAtText, withDates } from "./format";
 import { failureText } from "./messages";
 import { BirthdayRow, DestinationNotice } from "./parts";
 import type { OpenDetail } from "./parts";
@@ -637,8 +637,8 @@ export function AddTab({
                 }}
               />
               <p className="hint" id="add-timing-hint">
-                Sent at 7am Pacific. Your choice is kept for next time. A time that has already passed this year starts
-                next year.
+                {sentAtText(settings)}. Your choice is kept for next time. A time that has already passed this year
+                starts next year.
               </p>
             </>
           )}

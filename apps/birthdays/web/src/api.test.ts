@@ -4,6 +4,9 @@ import {
   deleteBirthday,
   deleteGift,
   deleteKind,
+  deleteKindRouting,
+  getRouting,
+  putKindRouting,
   deleteNote,
   deleteShare,
   getBirthday,
@@ -49,6 +52,8 @@ const SETTINGS = {
   list_view: "upcoming",
   calendar_zoom: "month",
   color_scheme: "confetti",
+  send_hour: 7,
+  time_zone: "America/Los_Angeles",
   ntfy: false,
   destinations: 0,
   stale_destinations: 0,
@@ -170,6 +175,10 @@ describe("api result mapping", () => {
     [403, "builtin_kind_immutable"],
     [400, "invalid_kind_target"],
     [400, "too_many_ids"],
+    [400, "invalid_rule"],
+    [404, "destination_not_found"],
+    [400, "invalid_zone"],
+    [400, "invalid_hour"],
   ])("maps %i %s to its own kind", async (status, code) => {
     respond(JSON.stringify({ error: code }), status, JSON_CT);
     expect(await postBirthday({ name: "x", month: 1, day: 1, offsets: [] })).toEqual({ kind: code });
@@ -235,7 +244,18 @@ describe("test sends", () => {
 describe("api payloads", () => {
   it("returns typed payloads for OK responses", async () => {
     respond(JSON.stringify({ email: "a@example.com", settings: SETTINGS }), 200, JSON_CT);
-    expect(await getMe()).toEqual({ kind: "ok", data: { email: "a@example.com", settings: SETTINGS } });
+    expect(await getMe()).toEqual({
+      kind: "ok",
+      data: { email: "a@example.com", target_host: "", settings: SETTINGS },
+    });
+    respond(JSON.stringify({ email: "a@example.com", target_host: "dates.example.test", settings: SETTINGS }), 200, JSON_CT);
+    expect(await getMe()).toEqual({
+      kind: "ok",
+      data: { email: "a@example.com", target_host: "dates.example.test", settings: SETTINGS },
+    });
+    respond(JSON.stringify({ email: "a@example.com", target_host: 5, settings: SETTINGS }), 200, JSON_CT);
+    const bad = await getMe();
+    expect(bad.kind === "ok" && bad.data.target_host).toBe("");
     respond(JSON.stringify(BIRTHDAY), 201, JSON_CT);
     expect(await postBirthday({ name: "Sam Rivera", month: 7, day: 4, year: 1990, offsets: [14, 7, 1] })).toEqual({
       kind: "ok",
@@ -255,6 +275,61 @@ describe("api payloads", () => {
       expect(res.data.settings.color_scheme).toBe("confetti");
       expect(res.data.settings.list_view).toBe("upcoming");
     }
+  });
+
+  it("defaults a missing or invalid send_hour and time_zone", async () => {
+    const rest: Record<string, unknown> = { ...SETTINGS };
+    delete rest.send_hour;
+    delete rest.time_zone;
+    respond(JSON.stringify({ email: "a@example.com", settings: rest }), 200, JSON_CT);
+    const a = await getMe();
+    expect(a.kind === "ok" && [a.data.settings.send_hour, a.data.settings.time_zone]).toEqual([
+      7,
+      "America/Los_Angeles",
+    ]);
+    respond(JSON.stringify({ email: "a@example.com", settings: { ...rest, send_hour: 24, time_zone: "" } }), 200, JSON_CT);
+    const b = await getMe();
+    expect(b.kind === "ok" && [b.data.settings.send_hour, b.data.settings.time_zone]).toEqual([
+      7,
+      "America/Los_Angeles",
+    ]);
+    respond(JSON.stringify({ email: "a@example.com", settings: { ...rest, send_hour: 21.5 } }), 200, JSON_CT);
+    const c = await getMe();
+    expect(c.kind === "ok" && c.data.settings.send_hour).toBe(7);
+  });
+
+  it("validates routing strictly and sends routing writes", async () => {
+    const ok = { kind_rules: [{ kind_id: 1, ntfy: "own", destination_ids: [2] }], date_rules: [], setup_url: null };
+    respond(JSON.stringify(ok), 200, JSON_CT);
+    expect(await getRouting()).toEqual({ kind: "ok", data: ok });
+    const withDate = { ...ok, date_rules: [{ birthday_id: 4, ntfy: "off", destination_ids: [] }], setup_url: "https://x.test/a" };
+    respond(JSON.stringify(withDate), 200, JSON_CT);
+    expect(await getRouting()).toEqual({ kind: "ok", data: withDate });
+    for (const bad of [
+      { ...ok, kind_rules: [{ kind_id: 1, ntfy: "all", destination_ids: [] }] },
+      { ...ok, kind_rules: [{ kind_id: 1, ntfy: "own", destination_ids: null }] },
+      { ...ok, kind_rules: [{ kind_id: 1, ntfy: "own", destination_ids: [1.5] }] },
+      { ...ok, kind_rules: [{ kind_id: 1, ntfy: "own", destination_ids: [0] }] },
+      { ...ok, date_rules: [{ birthday_id: 0, ntfy: "own", destination_ids: [] }] },
+      { ...ok, setup_url: 3 },
+      { kind_rules: [], setup_url: null },
+    ]) {
+      respond(JSON.stringify(bad), 200, JSON_CT);
+      expect(await getRouting()).toEqual({ kind: "generic" });
+    }
+    const put = respond(JSON.stringify(ok), 200, JSON_CT);
+    expect(await putKindRouting(1, { ntfy: "own", destination_ids: [2] })).toEqual({ kind: "ok", data: ok });
+    const [putUrl, putInit] = put.mock.calls[0];
+    expect(putUrl).toBe("/api/kinds/1/routing");
+    expect(putInit.method).toBe("PUT");
+    expect(JSON.parse(putInit.body)).toEqual({ ntfy: "own", destination_ids: [2] });
+    const del = respond(null, 204, {});
+    expect(await deleteKindRouting(3)).toEqual({ kind: "ok" });
+    const [delUrl, delInit] = del.mock.calls[0];
+    expect(delUrl).toBe("/api/kinds/3/routing");
+    expect(delInit.method).toBe("DELETE");
+    expect(delInit.body).toBe("{}");
+    expect(new Headers(delInit.headers).get("Content-Type")).toBe("application/json");
   });
 
   it("validates the detail, with shares only for the owner", async () => {
@@ -479,6 +554,8 @@ describe("validateDestinationChecked", () => {
     list_view: "upcoming",
     calendar_zoom: "month",
     color_scheme: "confetti",
+    send_hour: 7,
+    time_zone: "America/Los_Angeles",
     ntfy: false,
     destinations: 0,
     stale_destinations: 0,

@@ -24,7 +24,11 @@ import { useCalendar } from "./useCalendar";
 import { useSettingsSaver } from "./useSettingsSaver";
 
 type Page = "normal" | "expired" | "noidentity";
-type MeState = { s: "loading" } | { s: "ok"; email: string } | { s: "unavailable" } | { s: "none" };
+type MeState =
+  | { s: "loading" }
+  | { s: "ok"; email: string; targetHost: string }
+  | { s: "unavailable" }
+  | { s: "none" };
 type ListAlert = "unavailable" | "generic" | null;
 
 const PALETTE_KEY = "birthdays:palette";
@@ -336,7 +340,7 @@ export function App() {
           setDraft({ ...stored, remind: stored.remind ?? s.auto_remind });
         }
         setSettings(s);
-        setMe({ s: "ok", email });
+        setMe({ s: "ok", email, targetHost: res.data.target_host });
       } else if (!sessionFailure(res)) {
         setMe({ s: "unavailable" });
       }
@@ -751,6 +755,7 @@ export function App() {
           tintScheme={tintScheme}
           onKindChanged={onKindChanged}
           onKindDeleted={onKindDeleted}
+          onNotice={onNotice}
           addSecret={addSecret}
           hasNtfySecret={secrets.some((s) => s.key === "ntfy")}
         />

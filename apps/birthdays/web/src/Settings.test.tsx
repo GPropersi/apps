@@ -37,6 +37,8 @@ const BASE: Settings = {
   list_view: "upcoming",
   calendar_zoom: "month",
   color_scheme: "confetti",
+  send_hour: 7,
+  time_zone: "America/Los_Angeles",
   ntfy: true,
   destinations: 0,
   stale_destinations: 0,
@@ -1266,6 +1268,7 @@ describe("send test buttons", () => {
         tintScheme="confetti"
         onKindChanged={() => undefined}
         onKindDeleted={() => undefined}
+        onNotice={() => undefined}
       />,
     );
     await user.click(await screen.findByRole("button", { name: "Send test to family-server" }));
