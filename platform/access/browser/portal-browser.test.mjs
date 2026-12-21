@@ -149,7 +149,8 @@ await step('cross-origin', async () => {
   rec('cross-origin POST refused', resp.status() === 403, `status ${resp.status()} body "${body}"`);
   rec('cross-origin POST changed nothing', auditLines().length === n0);
   await page.goto(BASE + '/');
-  rec('group unchanged after the refused POST (attacker absent)', !(await page.locator('body').innerText()).includes('attacker@example.test'));
+  const listText = await page.locator('body').innerText();
+  rec('group unchanged after the refused POST (list rendered, attacker absent)', listText.includes('bob@example.test') && !listText.includes('attacker@example.test'));
   await ctx.close();
 });
 
@@ -199,8 +200,11 @@ await step('keyboard', async () => {
 });
 
 // 4. Layout at 390 and 320, light and dark.
-const layout = (page) =>
-  page.evaluate(() => {
+// Measure only once the current document has finished loading (its stylesheet included): a selector can appear while the
+// stylesheet is still pending, and unstyled controls measure ~17px tall.
+const layout = async (page) => {
+  await page.waitForFunction(() => document.readyState === 'complete');
+  return page.evaluate(() => {
     const ctl = [...document.querySelectorAll('button, a.button, a[href], [role=button], input:not([type=hidden])')];
     const hs = ctl.map((e) => e.getBoundingClientRect().height);
     return {
@@ -211,6 +215,7 @@ const layout = (page) =>
       small: hs.filter((h) => h < 44).length,
     };
   });
+};
 for (const [w, h] of [[390, 844], [320, 640]]) {
   for (const scheme of ['light', 'dark']) {
     await step(`layout ${w} ${scheme}`, async () => {
