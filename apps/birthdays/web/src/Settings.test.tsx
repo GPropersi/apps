@@ -111,6 +111,8 @@ function go(hash: string) {
 
 const nav = () => screen.getByRole("navigation", { name: "Main" });
 const destStatus = () => screen.getByTestId("destinations-status");
+// The "Where reminders go" list; the routing cards below it repeat each destination's label as a checkbox.
+const destList = () => within(screen.getByRole("list", { name: "Reminder destinations" }));
 const confirms = () => screen.queryAllByRole("group").filter((el) => el.classList.contains("confirm"));
 const root = () => document.documentElement;
 
@@ -127,14 +129,6 @@ const NO_PROMISE = /prompt|will (ask|warn|confirm)|before (closing|you close)/i;
 const secretSections = () => Array.from(document.querySelectorAll("section[data-secret]"));
 const NTFY_REGION = "Your phone notification password";
 const HOOK_REGION = (label: string) => `Signing secret for webhook: ${label}`;
-
-// Visit the Dates tab and wait for a name, so the app-level list is known to be loaded; then come back.
-async function loadListThenSettings(user: ReturnType<typeof userEvent.setup>, name: string) {
-  await user.click(within(nav()).getByRole("link", { name: /Dates/ }));
-  await screen.findAllByText(new RegExp(name));
-  await user.click(within(nav()).getByRole("link", { name: /Settings/ }));
-  await screen.findByLabelText("Dates view");
-}
 
 async function open(routes: Routes = {}, s: Settings = BASE, list?: Birthday[]) {
   go("#/settings");
@@ -360,8 +354,10 @@ describe("destinations", () => {
 
   it("Check again is aria-disabled while in flight, announces and focuses Remove on success", async () => {
     const d = deferred();
+    // The stale-changing check refetches the list once: the server then answers with the row fresh.
+    let fresh = false;
     const { user } = await open({
-      ...LIST_ROUTES,
+      "GET /api/notify/destinations": () => json({ destinations: [D_OK, fresh ? { ...D_STALE, stale: false } : D_STALE] }),
       "POST /api/notify/destinations/6/check": () => d.promise,
     }, WITH_DESTS);
     const check = await screen.findByRole("button", { name: "Check again: old-server" });
@@ -371,6 +367,7 @@ describe("destinations", () => {
     expect(check).toHaveFocus();
     await user.click(check);
     expect(count("POST /api/notify/destinations/6/check")).toBe(1);
+    fresh = true;
     await act(async () => {
       d.resolve(json({ destination: { ...D_STALE, stale: false }, settings: settings({ ntfy: false, destinations: 2, stale_destinations: 0 }) }));
     });
@@ -439,7 +436,7 @@ describe("destinations", () => {
     await waitFor(() => expect(destStatus()).toHaveTextContent("Couldn't remove family-server."));
     expect(confirms()).toHaveLength(0);
     expect(remove).toHaveFocus();
-    expect(screen.getByText("Discord: family-server")).toBeInTheDocument();
+    expect(destList().getByText("Discord: family-server")).toBeInTheDocument();
   });
 
   it("only one confirm is open at a time and focus follows the new one", async () => {
@@ -504,7 +501,8 @@ describe("destinations", () => {
   it("keeps a row added before the first destinations load answers, without duplicating it", async () => {
     const initial = deferred();
     const { user } = await open({
-      "GET /api/notify/destinations": () => initial.promise,
+      // The add refetches the list too: every caller reads its own copy of the one held answer.
+      "GET /api/notify/destinations": () => initial.promise.then((r) => r.clone()),
       "POST /api/notify/destinations": WEBHOOK_CREATED(9, "Hooks", HOOK_SECRET),
     });
     await fillAdd(user, "Hooks", "https://example.com/hook");
@@ -515,14 +513,14 @@ describe("destinations", () => {
     await act(async () => {
       initial.resolve(json({ destinations: [D_OK, created] }));
     });
-    await screen.findByText("Discord: family-server");
-    expect(screen.getAllByText("Webhook: Hooks")).toHaveLength(1);
+    await destList().findByText("Discord: family-server");
+    expect(destList().getAllByText("Webhook: Hooks")).toHaveLength(1);
   });
 
   it("does not let an earlier destinations load bring back a removed row or drop an added one", async () => {
     const initial = deferred();
     const { user } = await open({
-      "GET /api/notify/destinations": () => initial.promise,
+      "GET /api/notify/destinations": () => initial.promise.then((r) => r.clone()),
       "POST /api/notify/destinations": WEBHOOK_CREATED(9, "Hooks", HOOK_SECRET),
     });
     await fillAdd(user, "Hooks", "https://example.com/hook");
@@ -531,8 +529,8 @@ describe("destinations", () => {
     await act(async () => {
       initial.resolve(json({ destinations: [D_OK] }));
     });
-    await screen.findByText("Discord: family-server");
-    expect(screen.getAllByText("Webhook: Hooks")).toHaveLength(1);
+    await destList().findByText("Discord: family-server");
+    expect(destList().getAllByText("Webhook: Hooks")).toHaveLength(1);
   });
 });
 
@@ -849,7 +847,7 @@ describe("send test buttons", () => {
     });
   });
 
-  it("drops the row on a destination not_found, says so, focuses the heading and does not reload", async () => {
+  it("drops the row on a destination not_found, says so, focuses the heading and reloads once", async () => {
     const { user } = await open({ ...LIST_ROUTES, [DEST_TEST]: () => json({ error: "not_found" }, 404) }, WITH);
     await user.click(await screen.findByRole("button", { name: "Send test to family-server" }));
     await waitFor(() => expect(testStatus()).toHaveTextContent(GONE_COPY));
@@ -857,7 +855,8 @@ describe("send test buttons", () => {
     expect(testStatus().closest("li")).toBeNull();
     expect(screen.queryByText("Discord: family-server")).not.toBeInTheDocument();
     expect(heading()).toHaveFocus();
-    expect(count("GET /api/notify/destinations")).toBe(1);
+    // The App load plus the one refetch after the row was dropped.
+    await waitFor(() => expect(count("GET /api/notify/destinations")).toBe(2));
     expect(testStatus()).not.toHaveTextContent(/birthday/i);
     expect(destStatus()).toHaveTextContent("");
     await waitFor(() => expect(count("GET /api/me")).toBe(2));
@@ -915,7 +914,7 @@ describe("send test buttons", () => {
     await user.click(await screen.findByRole("button", { name: "Send test to family-server" }));
     await waitFor(() => expect(testStatus()).toHaveTextContent(GONE_COPY));
     await fillAdd(user, "Hooks", "https://example.com/hook");
-    await screen.findByText("Webhook: Hooks");
+    await destList().findByText("Webhook: Hooks");
     await waitFor(() => expect(testStatus()).toHaveTextContent(""));
     expect(screen.queryByText(GONE_COPY)).not.toBeInTheDocument();
   });
@@ -944,8 +943,8 @@ describe("send test buttons", () => {
       expect(destStatus()).toHaveTextContent("");
       expect(screen.queryByRole("button", { name: /Check again: old-server/ })).not.toBeInTheDocument();
       expect(heading()).toHaveFocus();
-      expect(count("GET /api/notify/destinations")).toBe(1);
-      expect(screen.getByText(/you haven't set up a destination/)).toBeInTheDocument();
+      await waitFor(() => expect(count("GET /api/notify/destinations")).toBe(2));
+      expect(screen.getByText(/^You haven't set up ntfy, so ntfy options send nothing yet/)).toBeInTheDocument();
     });
 
     it("Check again with a 404 drops the row with the same copy and refreshes counters", async () => {
@@ -982,7 +981,7 @@ describe("send test buttons", () => {
       await act(async () => {
         me.resolve(json({ email: EMAIL, settings: LAST }));
       });
-      expect(screen.getByText(/you haven't set up a destination/)).toBeInTheDocument();
+      expect(screen.getByText(/^You haven't set up ntfy, so ntfy options send nothing yet/)).toBeInTheDocument();
     });
 
     it("a non-session getMe failure keeps the removal, copy and focus", async () => {
@@ -1064,9 +1063,9 @@ describe("send test buttons", () => {
 
       it("applies the refreshed counters", async () => {
         const { user } = await open(meRoutes(() => json({ email: EMAIL, settings: LAST })), WITH);
-        expect(screen.queryByText(/you haven't set up a destination/)).not.toBeInTheDocument();
+        expect(screen.queryAllByText(/reminders have nowhere to go/)).toHaveLength(0);
         await sendTest(user);
-        expect(await screen.findByText(/you haven't set up a destination/)).toBeInTheDocument();
+        await waitFor(() => expect(screen.queryAllByText(/reminders have nowhere to go/)).toHaveLength(4));
         expect(testStatus()).toHaveTextContent(GONE_COPY);
         expect(destStatus()).toHaveTextContent("");
       });
@@ -1093,7 +1092,7 @@ describe("send test buttons", () => {
         await waitFor(() => expect(count("GET /api/me")).toBe(2));
         expect(testStatus()).toHaveTextContent(GONE_COPY);
         expect(heading()).toHaveFocus();
-        expect(screen.queryByText(/you haven't set up a destination/)).not.toBeInTheDocument();
+        expect(screen.queryAllByText(/reminders have nowhere to go/)).toHaveLength(0);
         await user.click(within(nav()).getByRole("link", { name: /Add/ }));
         await act(async () => {
           me.resolve(html(200));
@@ -1119,7 +1118,7 @@ describe("send test buttons", () => {
         within(screen.getByRole("group", { name: "Remove destination old-server?" })).getByRole("button", { name: "Yes, remove" }),
       );
       await waitFor(() => expect(destStatus()).toHaveTextContent("Removed old-server"));
-      expect(screen.queryByText(/you haven't set up a destination/)).not.toBeInTheDocument();
+      expect(screen.queryAllByText(/reminders have nowhere to go/)).toHaveLength(0);
       await act(async () => {
         (document.activeElement as HTMLElement | null)?.blur();
         d.resolve(goneBody());
@@ -1127,7 +1126,7 @@ describe("send test buttons", () => {
       expect(testStatus()).toHaveTextContent("");
       expect(heading()).not.toHaveFocus();
       expect(screen.queryByRole("button", { name: /Check again: old-server/ })).not.toBeInTheDocument();
-      expect(screen.getByText(/you haven't set up a destination/)).toBeInTheDocument();
+      expect(screen.getByText(/^You haven't set up ntfy, so ntfy options send nothing yet/)).toBeInTheDocument();
     });
 
     it("says nothing extra for a not_found on a row the user already removed", async () => {
@@ -1151,7 +1150,7 @@ describe("send test buttons", () => {
         (document.activeElement as HTMLElement | null)?.blur();
         d.resolve(json({ error: "not_found" }, 404));
       });
-      await waitFor(() => expect(screen.getByText(/you haven't set up a destination/)).toBeInTheDocument());
+      await waitFor(() => expect(screen.getByText(/^You haven't set up ntfy, so ntfy options send nothing yet/)).toBeInTheDocument());
       expect(testStatus()).toHaveTextContent("");
       expect(heading()).not.toHaveFocus();
       expect(screen.queryByRole("button", { name: /Check again: old-server/ })).not.toBeInTheDocument();
@@ -1261,7 +1260,6 @@ describe("send test buttons", () => {
     render(
       <SettingsTab
         settings={WITH}
-        list={[]}
         disabled
         saver={saver as unknown as SettingsSaver}
         onSessionFailure={() => false}
@@ -1347,41 +1345,44 @@ describe("send test buttons", () => {
   });
 });
 
-describe("the no-destination warning", () => {
+describe("the no-destination card notes", () => {
   const NONE = settings({ ntfy: false, destinations: 0, stale_destinations: 0 });
-  const warning = () => screen.queryByText("No place to send reminders yet.");
+  const nowhere = () => screen.queryAllByText(/reminders have nowhere to go/);
 
-  it("shows when a loaded birthday has reminders on and there is nowhere to send them", async () => {
+  it("no longer renders the old Settings alert", async () => {
     await open({}, NONE);
-    expect(await screen.findByText("No place to send reminders yet.")).toBeInTheDocument();
-    expect(screen.getByText(/Reminders are on for 1 date, but you haven't set up a destination/)).toBeInTheDocument();
+    await screen.findAllByText(/reminders have nowhere to go/);
+    expect(screen.queryByText("No place to send reminders yet.")).not.toBeInTheDocument();
+    expect(document.querySelector(".alert")).toBeNull();
   });
 
-  it("names the stale destinations when that is the cause", async () => {
+  it("every card says it has nowhere to go when nothing can receive reminders", async () => {
+    await open({}, NONE);
+    expect(await screen.findByText("Birthday reminders have nowhere to go yet. Add a place above or set up ntfy.")).toBeInTheDocument();
+    expect(screen.getByText("Other kinds reminders have nowhere to go yet. Add a place above or set up ntfy.")).toBeInTheDocument();
+    expect(nowhere()).toHaveLength(4);
+  });
+
+  it("names the removed-or-stopped cause when a destination is stale", async () => {
     await open({ "GET /api/notify/destinations": () => json({ destinations: [D_STALE] }) }, settings({ ntfy: false, destinations: 1, stale_destinations: 1 }));
-    expect(await screen.findByText(/old-server can't be reached/)).toBeInTheDocument();
+    expect(
+      await screen.findByText("Birthday reminders have nowhere to go: the places picked were removed or stopped working."),
+    ).toBeInTheDocument();
   });
 
-  it("is hidden when no birthday has reminders on", async () => {
-    const { user } = await open({}, NONE, [ADA]);
-    await loadListThenSettings(user, "Ada Lovelace");
-    expect(warning()).not.toBeInTheDocument();
+  it("shows no note when ntfy is set up", async () => {
+    await open({}, settings({ ntfy: true }));
+    await screen.findByRole("radiogroup", { name: "Birthday on ntfy" });
+    expect(nowhere()).toHaveLength(0);
   });
 
-  it("is hidden when ntfy is set up", async () => {
-    const { user } = await open({}, settings({ ntfy: true }));
-    await loadListThenSettings(user, "Sam Rivera");
-    expect(warning()).not.toBeInTheDocument();
-  });
-
-  it("is hidden when a non-stale destination exists", async () => {
-    const { user } = await open(
+  it("shows no note when a non-stale destination exists", async () => {
+    await open(
       { "GET /api/notify/destinations": () => json({ destinations: [D_OK, D_STALE] }) },
       settings({ ntfy: false, destinations: 2, stale_destinations: 1 }),
     );
-    await loadListThenSettings(user, "Sam Rivera");
-    await screen.findByText("Discord: family-server");
-    expect(warning()).not.toBeInTheDocument();
+    await screen.findByRole("radiogroup", { name: "Birthday on ntfy" });
+    expect(nowhere()).toHaveLength(0);
   });
 
   it("clears right after a destination is added, with no reload and no preference change", async () => {
@@ -1390,11 +1391,11 @@ describe("the no-destination warning", () => {
       "PATCH /api/settings": () => pending.promise,
       "POST /api/notify/destinations": WEBHOOK_CREATED(9, "Hooks", HOOK_SECRET, { ntfy: false, list_view: "upcoming", color_scheme: "confetti" }),
     }, NONE);
-    await screen.findByText("No place to send reminders yet.");
+    await screen.findAllByText(/reminders have nowhere to go/);
     await user.selectOptions(screen.getByLabelText("Dates view"), "month");
     await user.click(screen.getByRole("radio", { name: "Frosting" }));
     await fillAdd(user, "Hooks", "https://example.com/hook");
-    await waitFor(() => expect(warning()).not.toBeInTheDocument());
+    await waitFor(() => expect(nowhere()).toHaveLength(0));
     // The notify response carried older preference values: the pending ones stay.
     expect(screen.getByLabelText("Dates view")).toHaveValue("month");
     expect(screen.getByRole("radio", { name: "Frosting" })).toBeChecked();

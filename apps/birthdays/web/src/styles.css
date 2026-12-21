@@ -123,6 +123,11 @@ fieldset { border: 0; padding: 0; margin: 0; display: grid; gap: 0.5rem; min-wid
 .hint.notice a, .banner a { color: var(--text); font-weight: 700; }
 .banner { margin-bottom: 0.75rem; border-radius: 0.75rem; background: var(--accent-soft); padding: 0.5rem 0.875rem; }
 .banner .hint { color: var(--text); }
+.banner a { display: inline-flex; align-items: center; min-height: 2.75rem; }
+.banner li { overflow-wrap: anywhere; }
+.movebanner { display: flex; gap: 0.5rem; align-items: flex-start; }
+.movebanner p { margin: 0; flex: 1; min-width: 0; overflow-wrap: anywhere; }
+.movebanner button { flex: none; }
 .fielderr { font-size: 0.875rem; color: var(--error); margin: 0; font-weight: 600; overflow-wrap: anywhere; }
 .fielderr:empty { display: none; }
 .status { min-height: 1.5rem; font-size: 0.9375rem; margin: 0; overflow-wrap: anywhere; }
@@ -473,6 +478,19 @@ label.selrow { display: flex; flex: 1; min-width: 0; gap: 0.75rem; align-items: 
 .chip.builtin { background: var(--surface); border: 1px solid var(--border); color: var(--muted); font-size: 0.75rem; }
 .opts { display: grid; grid-template-columns: 1fr 1fr; gap: 0 0.75rem; margin-top: 0.5rem; padding-left: 1.75rem; border-top: 1px solid var(--border); }
 .opts .check { min-height: 2.75rem; }
+/* Settings > Where each kind goes: one routing card per kind */
+.routes { display: grid; gap: 0.75rem; }
+.route { border: 1px solid var(--border); border-radius: 0.875rem; padding: 0.75rem 0.875rem; display: grid; gap: 0.5rem; background: var(--surface); }
+.rhead { display: flex; align-items: center; gap: 0.5rem; flex-wrap: wrap; }
+.rhead h3 { flex: 1 1 8rem; display: flex; align-items: center; gap: 0.5rem; overflow-wrap: anywhere; min-width: 0; margin: 0; }
+.route .seg { max-width: 22rem; margin: 0; border: 0; }
+.route fieldset { margin: 0; min-width: 0; border: 0; padding: 0; }
+.route .rdests { display: grid; }
+.route .rdests .check { flex-wrap: wrap; }
+.topic { display: grid; gap: 0.25rem; padding: 0.625rem 0.75rem; border-radius: 0.75rem; background: var(--surface-2); }
+.topic .meta { margin: 0; }
+details.morekinds summary { min-height: 2.75rem; display: flex; align-items: center; gap: 0.5rem; cursor: pointer; font-weight: 700; color: var(--muted); }
+details.morekinds .routes { margin-top: 0.5rem; }
 /* The name + colour form (Settings add/edit, and the Add form's "+ New kind") */
 .kindform { display: grid; gap: 0.625rem; padding: 0.625rem 0 0.75rem; }
 .kindform .kfbtns { display: flex; flex-wrap: wrap; gap: 0.5rem; }

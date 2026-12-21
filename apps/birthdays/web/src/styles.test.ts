@@ -175,6 +175,12 @@ describe("kind badge, filter and Past styles", () => {
     expect(decl(bodyOf("details.past > summary"), "min-height")).toBe("2.75rem");
   });
 
+  it("keeps the More kinds summary 2.75rem tall and the routing card heading wrapping", () => {
+    expect(decl(bodyOf("details.morekinds summary"), "min-height")).toBe("2.75rem");
+    expect(decl(bodyOf(".rhead h3"), "overflow-wrap")).toBe("anywhere");
+    expect(decl(bodyOf(".rhead h3"), "min-width")).toBe("0");
+  });
+
   it("sets the badge, pressed filter and Past colours from tokens", () => {
     expect(decl(bodyOf(".chip.kind"), "color")).toBe("var(--text)");
     expect(decl(bodyOf(".filters button[aria-pressed=true]"), "background")).toBe("var(--accent-soft)");
@@ -230,6 +236,32 @@ describe("select mode styles", () => {
     ]) {
       expect(PAIRS.some(([fg, bg]) => fg === pair[0] && bg === pair[1]), pair.join(" on ")).toBe(true);
     }
+  });
+});
+
+describe("list banner styles", () => {
+  it("keeps both banners in normal flow, never fixed or sticky", () => {
+    expect(decl(bodyOf(".banner"), "position")).toBeUndefined();
+    expect(decl(bodyOf(".movebanner"), "position")).toBeUndefined();
+  });
+
+  it("wraps long kind names and the move text, and keeps the banner link 2.75rem tall", () => {
+    expect(decl(bodyOf(".banner li"), "overflow-wrap")).toBe("anywhere");
+    expect(decl(bodyOf(".movebanner p"), "min-width")).toBe("0");
+    expect(decl(bodyOf(".movebanner p"), "overflow-wrap")).toBe("anywhere");
+    expect(decl(bodyOf(".banner a"), "min-height")).toBe("2.75rem");
+    expect(decl(bodyOf(".banner a"), "display")).toBe("inline-flex");
+  });
+
+  it("lays the move banner out as a flex row with a fixed-size dismiss button", () => {
+    expect(decl(bodyOf(".movebanner"), "display")).toBe("flex");
+    expect(decl(bodyOf(".movebanner"), "align-items")).toBe("flex-start");
+    expect(decl(bodyOf(".movebanner p"), "flex")).toBe("1");
+    expect(decl(bodyOf(".movebanner button"), "flex")).toBe("none");
+  });
+
+  it("uses text on the soft accent, a pair that is already checked", () => {
+    expect(PAIRS.some(([fg, bg]) => fg === "--text" && bg === "--accent-soft")).toBe(true);
   });
 });
 
