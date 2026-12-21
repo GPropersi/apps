@@ -19,6 +19,8 @@ const info = JSON.parse(readFileSync(process.env.READY, 'utf8'));
 const HOST = 'admin.example.test';
 const BASE = `https://${HOST}`;
 
+// The per-engine total of rec() checks today; raise it when checks are added, so a silently dropped one fails the run.
+const EXPECTED_MIN_CHECKS = 94;
 const out = [];
 let phase = 'start';
 const t0 = Date.now();
@@ -118,13 +120,13 @@ await step('add-remove', async () => {
   rec('review page shows add confirm', (await page.locator('.diff').innerText()).includes('newperson@example.test'));
   await Promise.all([page.waitForURL((u) => u.pathname === '/'), page.click('button:has-text("Add newperson@example.test")')]);
   const banner = await bannerText(page);
-  rec('add banner', /added/i.test(banner), banner);
+  rec('add banner', banner.includes('Added newperson@example.test.'), banner);
   const a = last();
   rec('add audited', auditLines().length === n0 + 1 && a.action === 'add' && a.result === 'ok' && a.actor === 'portal:admin@example.test' && a.after === a.before + 1, `${a.actor} ${a.action} ${a.result} ${a.before}->${a.after}`);
   await Promise.all([page.waitForURL((u) => u.pathname === '/rm'), page.click('button[aria-label="Remove newperson@example.test"]')]);
   await Promise.all([page.waitForURL((u) => u.pathname === '/'), page.click('button:has-text("Remove newperson@example.test")')]);
   const banner2 = await bannerText(page);
-  rec('remove banner', /removed/i.test(banner2), banner2);
+  rec('remove banner', banner2.includes('Removed newperson@example.test.'), banner2);
   rec('removed email is gone from the list', !(await page.locator('body').innerText()).includes('Remove newperson@example.test') && (await page.locator('button[aria-label="Remove newperson@example.test"]').count()) === 0);
   const r = last();
   rec('remove audited', r.action === 'rm' && r.result === 'ok' && r.before === r.after + 1, `${r.actor} ${r.action} ${r.result} ${r.before}->${r.after}`);
@@ -174,7 +176,7 @@ await step('keyboard', async () => {
   t = await tabTo(page, (d) => d.startsWith('button') && d.includes('Add kbd@example.test'));
   rec('Tab reaches the Confirm add button', t.ok, t.seen.join(' > '));
   await Promise.all([page.waitForURL((u) => u.pathname === '/'), page.keyboard.press('Enter')]);
-  rec('Enter on Confirm lands on the list with a banner, focus on h1', /added/i.test(await page.locator('#result').innerText()) && (await desc(page)).startsWith('h1'), await desc(page));
+  rec('Enter on Confirm lands on the list with a banner, focus on h1', (await page.locator('#result').innerText()).includes('Added kbd@example.test.') && (await desc(page)).startsWith('h1'), await desc(page));
   t = await tabTo(page, (d) => d.includes('[Remove kbd@example.test]'));
   rec('Tab reaches Remove for the new person', t.ok, t.seen.join(' > '));
   await Promise.all([page.waitForURL((u) => u.pathname === '/rm'), page.keyboard.press('Enter')]);
@@ -282,4 +284,8 @@ clearTimeout(watchdog);
 const pass = out.filter(Boolean).length;
 const fail = out.length - pass;
 console.log(`SUMMARY ${engine} ${version} ${pass} pass, ${fail} fail in ${((Date.now() - t0) / 1000).toFixed(1)}s`);
+if (pass + fail < EXPECTED_MIN_CHECKS) {
+  console.log(`FAIL ${engine}: only ${pass + fail} checks ran, expected at least ${EXPECTED_MIN_CHECKS} (a step died early or checks were dropped)`);
+  process.exit(1);
+}
 process.exit(fail === 0 && pass > 0 ? 0 : 1);

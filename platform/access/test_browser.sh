@@ -17,12 +17,18 @@
 # Needs docker and the pinned Go toolchain (platform/jobs/go-env.sh); without a usable docker daemon it skips with a loud
 # notice and exits 0. REQUIRE_DOCKER=1 turns a skip into a failure (a skip is not a pass).
 #   REQUIRE_DOCKER=1 bash platform/access/test_browser.sh > /tmp/claude/portal-browser.txt 2>&1
+# The test's own STEP_TIMEOUT_MS and RUN_TIMEOUT_MS are fixed by this script (each engine container runs under
+# `timeout -k 10 240`); they are not passed through from the caller's environment.
 # Debug knobs: BROWSER_ENGINES="chromium" runs a subset; BROWSER_KEEP=1 keeps the work dir.
 set -uo pipefail
 
 here="$(cd "$(dirname "$0")" && pwd)"
 image="mcr.microsoft.com/playwright:v1.60.0-noble@sha256:9bd26ad900bb5e0f4dee75839e957a89ae89c2b7ab1e76050e559790e946b948"
 engines="${BROWSER_ENGINES:-webkit chromium firefox}"
+if [ -z "${engines//[[:space:]]/}" ]; then
+  echo "FAIL: test_browser: BROWSER_ENGINES is empty or whitespace-only; name at least one of: webkit chromium firefox"
+  exit 1
+fi
 
 skip() {
   if [ "${REQUIRE_DOCKER:-0}" = 1 ]; then
@@ -64,7 +70,8 @@ docker info > "$log" 2>&1 || skip "the docker daemon is not reachable by this us
 if ! docker image inspect "$image" > /dev/null 2>&1; then
   say "pulling the pinned Playwright image"
   start=$SECONDS
-  if timeout 600 docker pull --quiet "$image" > "$log" 2>&1; then
+  # Time budget against the 1800s TEST_FILE_TIMEOUT: 300 pull + 240 install + 240 harness wait + 3 x 240 engines = 1500s.
+  if timeout 300 docker pull --quiet "$image" > "$log" 2>&1; then
     say "pull ok in $((SECONDS - start))s"
   else
     rc=$?
@@ -101,7 +108,7 @@ say "phase harness: ready in $((SECONDS - start))s ($(tr -d '\n' < "$ready" | se
 # 2. Install the pinned playwright-core from the lockfile (scripts off: it downloads no browsers).
 cp "$here/browser/package.json" "$here/browser/package-lock.json" "$here/browser/portal-browser.test.mjs" "$work/app/"
 uid="$(id -u):$(id -g)"
-common=(--rm --init --memory 2g --memory-swap 2g --cpus 1 --read-only --tmpfs /tmp:rw,exec,size=512m -e HOME=/tmp
+common=(--rm --init --memory 2g --memory-swap 2g --cpus 1 --read-only --tmpfs "/tmp:rw,exec,size=512m" -e HOME=/tmp
   --cap-drop ALL --security-opt no-new-privileges --user "$uid" -v "$work:$work" -w "$work/app")
 say "phase install: npm ci --ignore-scripts"
 start=$SECONDS
