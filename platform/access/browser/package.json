@@ -1,0 +1,10 @@
+{
+  "name": "admin-portal-browser-test",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "description": "Real-browser test of the admin portal form flow (run by platform/access/test_browser.sh inside the pinned Playwright image).",
+  "dependencies": {
+    "playwright-core": "1.60.0"
+  }
+}
