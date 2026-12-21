@@ -74,7 +74,7 @@ if [ "${INSTALL_ADMIN_TESTING:-}" != "1" ]; then
 fi
 
 # shellcheck disable=SC2034 # maintained by make embed; this installer writes no stamp file (see the header)
-readonly INSTALLER_STAMP=fb0177b4a0e3b4b6
+readonly INSTALLER_STAMP=aba166fd6ef2c54c
 readonly ACCESS_GID=64325
 readonly PROJECT="platform-admin"
 readonly IMAGE_REPO="platform-admin"
@@ -1747,7 +1747,7 @@ ul.items { list-style: none; margin: 0; padding: 0; }
 ul.items > li { padding: 0.5rem 0; border-bottom: 1px solid var(--border); }
 ul.items > li:last-child { border-bottom: 0; }
 .row { display: flex; flex-wrap: wrap; gap: 0.25rem 0.75rem; align-items: center; justify-content: space-between; overflow-wrap: anywhere; }
-button { min-height: 2.75rem; min-width: 2.75rem; border: 0; border-radius: 0.375rem; padding: 0 1rem; font: inherit; background: var(--btn2-bg); color: var(--text); cursor: pointer; }
+button { min-height: 2.75rem; min-width: 2.75rem; max-width: 100%; border: 0; border-radius: 0.375rem; padding: 0.5rem 1rem; overflow-wrap: anywhere; font: inherit; background: var(--btn2-bg); color: var(--text); cursor: pointer; }
 button.primary { background: var(--btn-bg); color: var(--btn-text); }
 button.danger { font-weight: 600; border: 1px solid var(--error); background: var(--surface); color: var(--error); }
 form.add { display: flex; flex-wrap: wrap; gap: 0.5rem; align-items: center; }
