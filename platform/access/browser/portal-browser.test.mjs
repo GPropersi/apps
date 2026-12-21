@@ -193,7 +193,7 @@ await step('keyboard', async () => {
 // 4. Layout at 390 and 320, light and dark.
 const layout = (page) =>
   page.evaluate(() => {
-    const ctl = [...document.querySelectorAll('button, a.button, input:not([type=hidden])')];
+    const ctl = [...document.querySelectorAll('button, a.button, a[href], [role=button], input:not([type=hidden])')];
     const hs = ctl.map((e) => e.getBoundingClientRect().height);
     return {
       sw: document.documentElement.scrollWidth,
@@ -212,11 +212,29 @@ for (const [w, h] of [[390, 844], [320, 640]]) {
       const l1 = await layout(page);
       rec(`list ${w}px ${scheme}: no horizontal scroll`, l1.sw <= l1.iw, `scrollWidth ${l1.sw} <= ${l1.iw}`);
       rec(`list ${w}px ${scheme}: controls >= 44px`, l1.n > 0 && l1.small === 0, `controls ${l1.n}, min ${l1.min}, under44 ${l1.small}`);
-      await page.fill('#email', 'a'.repeat(58) + '@example.test');
+      const measure = async (label) => {
+        const l = await layout(page);
+        rec(`${label} ${w}px ${scheme}: no horizontal scroll`, l.sw <= l.iw, `scrollWidth ${l.sw} <= ${l.iw}`);
+        rec(`${label} ${w}px ${scheme}: controls >= 44px`, l.n > 0 && l.small === 0, `controls ${l.n}, min ${l.min}, under44 ${l.small}`);
+      };
+      const long = 'a'.repeat(58) + '@example.test';
+      await page.fill('#email', long);
       await Promise.all([page.waitForURL((u) => u.pathname === '/add'), page.click('text=Review add')]);
-      const l2 = await layout(page);
-      rec(`confirm ${w}px ${scheme}: long email, no horizontal scroll`, l2.sw <= l2.iw, `scrollWidth ${l2.sw} <= ${l2.iw}`);
-      rec(`confirm ${w}px ${scheme}: controls >= 44px`, l2.n > 0 && l2.small === 0, `controls ${l2.n}, min ${l2.min}, under44 ${l2.small}`);
+      await measure('confirm (long email)');
+      await Promise.all([page.waitForURL((u) => u.pathname === '/'), page.click(`button:has-text("Add ${long}")`)]);
+      await page.waitForSelector('#result');
+      await measure('list with banner');
+      await Promise.all([page.waitForURL((u) => u.pathname === '/rm'), page.click(`button[aria-label="Remove ${long}"]`)]);
+      await measure('remove confirm (long email)');
+      await Promise.all([page.waitForURL((u) => u.pathname === '/'), page.click(`button:has-text("Remove ${long}")`)]);
+      await measure('list with remove banner');
+      await Promise.all([page.waitForURL((u) => u.pathname === '/rm'), page.click('button[aria-label="Remove bob@example.test"]')]);
+      await measure('remove confirm (existing member)');
+      await page.goto(BASE + '/');
+      await page.fill('#email', 'bad');
+      await Promise.all([page.waitForResponse((r) => r.url() === BASE + '/add' && r.request().method() === 'POST'), page.click('text=Review add')]);
+      await page.waitForSelector('#email-err');
+      await measure('invalid email error');
       const dark = await page.evaluate(() => matchMedia('(prefers-color-scheme: dark)').matches);
       rec(`scheme ${scheme} applied (${w}px)`, dark === (scheme === 'dark'), `prefers-dark=${dark}`);
       await ctx.close();
