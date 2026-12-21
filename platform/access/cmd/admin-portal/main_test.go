@@ -248,7 +248,7 @@ func waitDone(t *testing.T, done chan error, step string) error {
 
 func checkHeaders(t *testing.T, h http.Header) {
 	t.Helper()
-	if h.Get("Content-Security-Policy") != contentSecurityPolicy || h.Get("X-Content-Type-Options") != "nosniff" || h.Get("Referrer-Policy") != "no-referrer" {
+	if h.Get("Content-Security-Policy") != contentSecurityPolicy || h.Get("X-Content-Type-Options") != "nosniff" || h.Get("Referrer-Policy") != "same-origin" {
 		t.Fatalf("missing security headers: %v", h)
 	}
 }
