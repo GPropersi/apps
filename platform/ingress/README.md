@@ -322,6 +322,9 @@ through a separate confirm page; nothing is written until you press Confirm.
 | `POST /add/confirm`, `POST /rm/confirm` | Makes the change, then redirects to `/` with a result banner. |
 | `GET /add`, `/rm`, `/add/confirm`, `/rm/confirm` | Landing after an expired sign-in re-submitted a form: redirects to `/` with the "sign-in expired" banner. |
 
+- **Expired session:** an unauthenticated or expired POST is answered by the Cloudflare edge with a 302 to the Access
+  login with `redirect_url` set to the posted path (no 401 or 403, and it never reaches the portal). After login the
+  browser does a GET to that path, which the portal answers through its expired handler (the GET landing above).
 - **Refused removals:** yourself, any platform admin, and the last member. Refusals and no-ops change nothing.
 - **Group changed:** if the group changed between review and confirm, nothing is written; review again.
 - **Admin check:** every change request re-reads the admins group fresh, so an admin removed from `admins` loses write
@@ -346,7 +349,9 @@ through a separate confirm page; nothing is written until you press Confirm.
 
 What the checks prove: a challenge from `verify-ingress` proves only "gated", because the wildcard app also challenges this
 name. The portal's own aud check proves the admin app is the one in front of it. The egress probe proves the portal can
-reach `api.cloudflare.com:443`.
+reach `api.cloudflare.com:443`. The real-browser test (`platform/access/test_browser.sh`, docker) drives the portal in
+WebKit, Chromium and Firefox with a fake Access and a fake Cloudflare, so the same-origin form POST (the `Origin` the
+browser really sends), the keyboard flow and the 390px and 320px layouts are checked on every `make test`.
 
 Install order: `install-admin.sh` places the route only after the container is healthy, so a first install that fails
 earlier leaves no `admin.yml` (on an installed host a failed recreate keeps the old route).

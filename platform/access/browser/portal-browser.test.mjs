@@ -1,0 +1,256 @@
+// Real-browser test of the admin portal form flow, one engine per run (ENGINE=chromium|firefox|webkit).
+// Run by platform/access/test_browser.sh inside the pinned Playwright image against the Go harness
+// (TestBrowserHarness in cmd/admin-portal), which has no Cloudflare Access and no Cloudflare API behind it.
+//
+// Env: READY = the harness ready file ({"port":N,"audit":"<path>"}), ENGINE, STEP_TIMEOUT_MS (default 20000),
+// RUN_TIMEOUT_MS (default 150000, a hard watchdog that names the phase it died in).
+//
+// Never asserts on DOM nodes or node lists: only short strings, counts and booleans leave the page.
+import { readFileSync } from 'node:fs';
+import { createServer } from 'node:http';
+import { connect } from 'node:net';
+import { chromium, firefox, webkit } from 'playwright-core';
+
+const engines = { chromium, firefox, webkit };
+const engine = process.env.ENGINE || 'chromium';
+const stepTimeout = Number(process.env.STEP_TIMEOUT_MS || 20000);
+const runTimeout = Number(process.env.RUN_TIMEOUT_MS || 150000);
+const info = JSON.parse(readFileSync(process.env.READY, 'utf8'));
+const HOST = 'admin.example.test';
+const BASE = `https://${HOST}`;
+
+const out = [];
+let phase = 'start';
+const t0 = Date.now();
+const log = (msg) => console.log(`[${((Date.now() - t0) / 1000).toFixed(1)}s] ${engine}: ${msg}`);
+const rec = (name, ok, detail = '') => {
+  out.push(ok);
+  log(`${ok ? 'PASS' : 'FAIL'} ${name}${detail ? ' :: ' + detail : ''}`);
+};
+
+// A hung engine must name its phase instead of stalling the suite.
+const watchdog = setTimeout(() => {
+  log(`FAIL watchdog: still in phase "${phase}" after ${runTimeout}ms`);
+  process.exit(3);
+}, runTimeout);
+
+const auditLines = () => {
+  try {
+    return readFileSync(info.audit, 'utf8').split('\n').filter(Boolean);
+  } catch {
+    return [];
+  }
+};
+const last = () => {
+  const l = auditLines();
+  return l.length ? JSON.parse(l[l.length - 1]) : {};
+};
+
+// A tiny CONNECT proxy sends HOST:443 to the harness port, so every engine reaches "https://admin.example.test" as-is.
+const proxy = createServer();
+proxy.on('connect', (req, sock, head) => {
+  const up = connect(info.port, '127.0.0.1', () => {
+    sock.write('HTTP/1.1 200 Connection Established\r\n\r\n');
+    up.write(head);
+    up.pipe(sock);
+    sock.pipe(up);
+  });
+  up.on('error', () => sock.destroy());
+  sock.on('error', () => up.destroy());
+});
+await new Promise((r) => proxy.listen(0, '127.0.0.1', r));
+
+async function step(name, fn) {
+  phase = name;
+  const s = Date.now();
+  log(`phase ${name}: start`);
+  try {
+    await fn();
+    log(`phase ${name}: end in ${Date.now() - s}ms`);
+  } catch (e) {
+    rec(name, false, 'threw ' + String(e.message).split('\n')[0].slice(0, 200));
+  }
+}
+
+const desc = (page) =>
+  page.evaluate(() => {
+    const e = document.activeElement;
+    if (!e) return 'none';
+    const al = e.getAttribute('aria-label');
+    return e.tagName.toLowerCase() + (e.id ? '#' + e.id : '') + (al ? '[' + al + ']' : '') + ':' + (e.textContent || '').trim().slice(0, 30);
+  });
+
+async function tabTo(page, pred, max = 15) {
+  const seen = [];
+  for (let i = 0; i < max; i++) {
+    await page.keyboard.press('Tab');
+    const d = await desc(page);
+    seen.push(d);
+    if (pred(d)) return { ok: true, seen };
+  }
+  return { ok: false, seen };
+}
+
+phase = 'launch';
+log(`launching ${engine}`);
+const browser = await engines[engine].launch({ proxy: { server: `http://127.0.0.1:${proxy.address().port}` }, timeout: stepTimeout });
+const version = browser.version();
+log(`version ${version}`);
+const newCtx = async (opts = {}) => {
+  const ctx = await browser.newContext({ ignoreHTTPSErrors: true, ...opts });
+  ctx.setDefaultTimeout(stepTimeout);
+  ctx.setDefaultNavigationTimeout(stepTimeout);
+  return ctx;
+};
+const bannerText = async (page) => (await page.locator('#result').innerText()).replace(/\s+/g, ' ').slice(0, 90);
+
+// 1. Real add and remove with the mouse (the original bug): same-origin form POSTs must reach the guard with a real Origin.
+await step('add-remove', async () => {
+  const ctx = await newCtx();
+  const page = await ctx.newPage();
+  const n0 = auditLines().length;
+  await page.goto(BASE + '/');
+  const title = await page.title();
+  rec('list loads', title.endsWith('Admin portal'), title);
+  await page.fill('#email', 'newperson@example.test');
+  const [review] = await Promise.all([page.waitForResponse((r) => r.url() === BASE + '/add' && r.request().method() === 'POST'), page.click('text=Review add')]);
+  rec('first same-origin add POST is accepted (a refusal here is the Origin: null case)', review.status() === 200, `status ${review.status()} origin-sent ${JSON.stringify((await review.request().allHeaders()).origin ?? null)}`);
+  rec('review page shows add confirm', (await page.locator('.diff').innerText()).includes('newperson@example.test'));
+  await Promise.all([page.waitForURL((u) => u.pathname === '/'), page.click('button:has-text("Add newperson@example.test")')]);
+  const banner = await bannerText(page);
+  rec('add banner', /added/i.test(banner), banner);
+  const a = last();
+  rec('add audited', auditLines().length === n0 + 1 && a.action === 'add' && a.result === 'ok' && a.actor === 'portal:admin@example.test' && a.after === a.before + 1, `${a.actor} ${a.action} ${a.result} ${a.before}->${a.after}`);
+  await Promise.all([page.waitForURL((u) => u.pathname === '/rm'), page.click('button[aria-label="Remove newperson@example.test"]')]);
+  await Promise.all([page.waitForURL((u) => u.pathname === '/'), page.click('button:has-text("Remove newperson@example.test")')]);
+  const banner2 = await bannerText(page);
+  rec('remove banner', /removed/i.test(banner2), banner2);
+  const r = last();
+  rec('remove audited', r.action === 'rm' && r.result === 'ok' && r.before === r.after + 1, `${r.actor} ${r.action} ${r.result} ${r.before}->${r.after}`);
+  await ctx.close();
+});
+
+// 2. A cross-site POST from another origin is refused and changes nothing.
+await step('cross-origin', async () => {
+  const ctx = await newCtx();
+  const page = await ctx.newPage();
+  await ctx.route('https://evil.example.test/**', (r) =>
+    r.fulfill({
+      contentType: 'text/html',
+      body: `<form id="f" method="post" action="${BASE}/add/confirm"><input name="email" value="attacker@example.test"><input name="n" value="3"></form><script>document.getElementById('f').submit()</script>`,
+    }),
+  );
+  const n0 = auditLines().length;
+  const [resp] = await Promise.all([page.waitForResponse((r) => r.url() === BASE + '/add/confirm' && r.request().method() === 'POST'), page.goto('https://evil.example.test/')]);
+  const body = (await resp.text()).trim().slice(0, 40);
+  rec('cross-origin POST refused', resp.status() === 403, `status ${resp.status()} body "${body}"`);
+  rec('cross-origin POST changed nothing', auditLines().length === n0);
+  await ctx.close();
+});
+
+// 3. Keyboard-only pass (Tab, Enter, Cancel, invalid-email focus).
+await step('keyboard', async () => {
+  const ctx = await newCtx();
+  const page = await ctx.newPage();
+  await page.goto(BASE + '/');
+  await page.waitForLoadState('load');
+  rec('focus starts on h1 after load', (await desc(page)).startsWith('h1'), await desc(page));
+  let t = await tabTo(page, (d) => d.startsWith('input#email'));
+  rec('Tab reaches the email input', t.ok, t.seen.join(' > '));
+  await page.keyboard.type('kbd@example.test');
+  await Promise.all([page.waitForURL((u) => u.pathname === '/add'), page.keyboard.press('Enter')]);
+  rec('focus on h1 on the confirm page', (await desc(page)).startsWith('h1'), await desc(page));
+  t = await tabTo(page, (d) => d.includes('Cancel'));
+  rec('Tab reaches Cancel', t.ok, t.seen.join(' > '));
+  await Promise.all([page.waitForURL((u) => u.pathname === '/'), page.keyboard.press('Enter')]);
+  rec('Enter on Cancel returns to the list, focus on h1', (await desc(page)).startsWith('h1'), await desc(page));
+  t = await tabTo(page, (d) => d.startsWith('input#email'));
+  await page.keyboard.type('kbd@example.test');
+  await Promise.all([page.waitForURL((u) => u.pathname === '/add'), page.keyboard.press('Enter')]);
+  t = await tabTo(page, (d) => d.startsWith('button') && d.includes('Add kbd@example.test'));
+  rec('Tab reaches the Confirm add button', t.ok, t.seen.join(' > '));
+  await Promise.all([page.waitForURL((u) => u.pathname === '/'), page.keyboard.press('Enter')]);
+  rec('Enter on Confirm lands on the list with a banner, focus on h1', /added/i.test(await page.locator('#result').innerText()) && (await desc(page)).startsWith('h1'), await desc(page));
+  t = await tabTo(page, (d) => d.includes('[Remove kbd@example.test]'));
+  rec('Tab reaches Remove for the new person', t.ok, t.seen.join(' > '));
+  await Promise.all([page.waitForURL((u) => u.pathname === '/rm'), page.keyboard.press('Enter')]);
+  t = await tabTo(page, (d) => d.startsWith('button') && d.includes('Remove kbd@example.test'));
+  rec('Tab reaches the Confirm remove button', t.ok, t.seen.join(' > '));
+  await Promise.all([page.waitForURL((u) => u.pathname === '/'), page.keyboard.press('Enter')]);
+  rec('keyboard remove audited', last().action === 'rm' && last().result === 'ok', `${last().action} ${last().result}`);
+  // Invalid email: focus goes to the input and aria-invalid is set.
+  t = await tabTo(page, (d) => d.startsWith('input#email'));
+  await page.keyboard.type('not-an-email');
+  await Promise.all([page.waitForResponse((r) => r.url() === BASE + '/add' && r.request().method() === 'POST'), page.keyboard.press('Enter')]);
+  await page.waitForLoadState('load');
+  await page.waitForSelector('#email-err');
+  const af = await desc(page);
+  const inv = await page.locator('#email').getAttribute('aria-invalid');
+  rec('invalid email: focus on the input, aria-invalid=true', af.startsWith('input#email') && inv === 'true', `${af} aria-invalid=${inv}`);
+  await ctx.close();
+});
+
+// 4. Layout at 390 and 320, light and dark.
+const layout = (page) =>
+  page.evaluate(() => {
+    const ctl = [...document.querySelectorAll('button, a.button, input:not([type=hidden])')];
+    const hs = ctl.map((e) => e.getBoundingClientRect().height);
+    return {
+      sw: document.documentElement.scrollWidth,
+      iw: window.innerWidth,
+      n: ctl.length,
+      min: hs.length ? Math.round(Math.min(...hs)) : -1,
+      small: hs.filter((h) => h < 44).length,
+    };
+  });
+for (const [w, h] of [[390, 844], [320, 640]]) {
+  for (const scheme of ['light', 'dark']) {
+    await step(`layout ${w} ${scheme}`, async () => {
+      const ctx = await newCtx({ viewport: { width: w, height: h }, colorScheme: scheme });
+      const page = await ctx.newPage();
+      await page.goto(BASE + '/');
+      const l1 = await layout(page);
+      rec(`list ${w}px ${scheme}: no horizontal scroll`, l1.sw <= l1.iw, `scrollWidth ${l1.sw} <= ${l1.iw}`);
+      rec(`list ${w}px ${scheme}: controls >= 44px`, l1.n > 0 && l1.small === 0, `controls ${l1.n}, min ${l1.min}, under44 ${l1.small}`);
+      await page.fill('#email', 'a'.repeat(58) + '@example.test');
+      await Promise.all([page.waitForURL((u) => u.pathname === '/add'), page.click('text=Review add')]);
+      const l2 = await layout(page);
+      rec(`confirm ${w}px ${scheme}: long email, no horizontal scroll`, l2.sw <= l2.iw, `scrollWidth ${l2.sw} <= ${l2.iw}`);
+      rec(`confirm ${w}px ${scheme}: controls >= 44px`, l2.n > 0 && l2.small === 0, `controls ${l2.n}, min ${l2.min}, under44 ${l2.small}`);
+      const dark = await page.evaluate(() => matchMedia('(prefers-color-scheme: dark)').matches);
+      rec(`scheme ${scheme} applied (${w}px)`, dark === (scheme === 'dark'), `prefers-dark=${dark}`);
+      await ctx.close();
+    });
+  }
+}
+
+// 5. Accessibility wiring (attributes and the accessibility tree), not a screen-reader check.
+await step('a11y', async () => {
+  const ctx = await newCtx();
+  const page = await ctx.newPage();
+  await page.goto(BASE + '/');
+  rec('result region is role=status', (await page.locator('#result').getAttribute('role')) === 'status');
+  rec('h1 is focusable (tabindex=-1)', (await page.locator('h1').getAttribute('tabindex')) === '-1');
+  rec('email input has a label', (await page.getByLabel('Email address').count()) === 1);
+  rec('email input described by the hint', (await page.locator('#email').getAttribute('aria-describedby')) === 'email-hint');
+  rec('every Remove button has an aria-label', (await page.locator('button.danger').evaluateAll((els) => els.filter((e) => !(e.getAttribute('aria-label') || '').startsWith('Remove ')).length)) === 0);
+  rec('sections are labelled', (await page.locator('section[aria-labelledby]').count()) === 2);
+  const tree = await page.locator('body').ariaSnapshot();
+  rec('accessibility tree has a level-1 heading and a main landmark', /- heading .*\[level=1\]/.test(tree) && /- main/.test(tree), tree.split('\n').slice(0, 3).join(' | ').slice(0, 120));
+  await page.fill('#email', 'bad');
+  await Promise.all([page.waitForResponse((r) => r.url() === BASE + '/add' && r.request().method() === 'POST'), page.click('text=Review add')]);
+  await page.waitForSelector('#email-err');
+  const d = await page.locator('#email').getAttribute('aria-describedby');
+  rec('invalid email: aria-describedby names the error', (d || '').includes('email-err'), d || '');
+  rec('invalid email: result region still role=status', (await page.locator('#result').getAttribute('role')) === 'status');
+  await ctx.close();
+});
+
+phase = 'close';
+await browser.close();
+proxy.close();
+clearTimeout(watchdog);
+const pass = out.filter(Boolean).length;
+const fail = out.length - pass;
+console.log(`SUMMARY ${engine} ${version} ${pass} pass, ${fail} fail in ${((Date.now() - t0) / 1000).toFixed(1)}s`);
+process.exit(fail === 0 && pass > 0 ? 0 : 1);
