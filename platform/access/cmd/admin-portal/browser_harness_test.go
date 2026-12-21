@@ -16,6 +16,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -23,7 +24,7 @@ import (
 )
 
 // harnessHost is the name the browser uses; the form guard compares Origin to "https://admin." + PLATFORM_DOMAIN.
-const harnessHost = "admin.example.test"
+var harnessHost = strings.TrimPrefix(testOrigin, "https://")
 
 // harnessTTL bounds how long the harness stays up when nobody stops it.
 const harnessTTL = 30 * time.Minute
@@ -62,6 +63,10 @@ func TestBrowserHarness(t *testing.T) {
 	if ready == "" {
 		t.Skip("set PORTAL_HARNESS_READY to run the browser harness")
 	}
+	// A stale stop file from an earlier run would end this one immediately.
+	if err := os.Remove(ready + ".stop"); err != nil && !os.IsNotExist(err) {
+		t.Fatal(err)
+	}
 	opts, sign := jwksAndSigner(t, nil)
 	f := newAdminFake(t, okAdmins)
 	f.SetStoredFor(gid, okMembers)
@@ -91,7 +96,11 @@ func TestBrowserHarness(t *testing.T) {
 	t.Cleanup(func() { _ = srv.Shutdown(context.Background()) })
 
 	info, _ := json.Marshal(map[string]any{"port": ln.Addr().(*net.TCPAddr).Port, "audit": auditPath})
-	if err := os.WriteFile(ready, info, 0o600); err != nil {
+	// Write then rename so a poller never reads a partial file.
+	if err := os.WriteFile(ready+".tmp", info, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Rename(ready+".tmp", ready); err != nil {
 		t.Fatal(err)
 	}
 	deadline := time.After(harnessTTL)

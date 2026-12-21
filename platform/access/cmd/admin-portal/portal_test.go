@@ -508,6 +508,9 @@ func TestPortalCSSContent(t *testing.T) {
 			t.Fatalf("%s lacks overflow-wrap: anywhere", sel)
 		}
 	}
+	if !strings.Contains(rule(t, portalCSS, "button"), "max-width: 100%") {
+		t.Fatal("button lacks max-width: 100%")
+	}
 	if strings.Contains(portalCSS, "<") {
 		t.Fatal("css holds markup")
 	}
