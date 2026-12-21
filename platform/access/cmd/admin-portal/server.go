@@ -8,6 +8,7 @@ import (
 	"log"
 	"net"
 	"net/http"
+	"strings"
 	"time"
 
 	"github.com/gpropersi/apps/platform/access/internal/adminset"
@@ -34,9 +35,16 @@ type deps struct {
 	Listener net.Listener
 	// WrapHandler, when set, wraps the finished handler (tests add a blocked route).
 	WrapHandler func(http.Handler) http.Handler
+	// LockPath and AuditPath, when set, replace the state-dir lock and audit files (tests only).
+	LockPath  string
+	AuditPath string
 	// BeforeCancelSrv, when set, runs after the stop signal and before the server-lifetime context is cancelled.
 	BeforeCancelSrv func()
 }
+
+// shutdownDrain is how long shutdown waits for in-flight requests, so a change under way finishes. It is above
+// requestBudget, so the request budget (not the drain) ends a slow change.
+const shutdownDrain = 13 * time.Second
 
 // requestBudget bounds the whole authenticated request (JWKS fetch plus admin fetch); it sits below writeTimeout so
 // the page is still delivered.
@@ -46,7 +54,18 @@ const requestBudget = 12 * time.Second
 type Server struct {
 	verifier *platform.AccessVerifier
 	adminset *adminset.Set
-	domain   string
+	// client reads the member group (lock-free); cfg names it. fs is the host file system the review and confirm handlers
+	// re-check the token against.
+	client *cfgroup.Client
+	cfg    hostfs.Config
+	fs     hostfs.FS
+	domain string
+	// origin is the configured "https://admin." + domain the form guard compares Origin to.
+	origin string
+	// mut applies member changes (mutate.go).
+	mut *mutator
+	// key signs the result tokens (32 random bytes per process).
+	key []byte
 	// budget overrides requestBudget when non-zero (tests only).
 	budget time.Duration
 	// life is the server-lifetime context; cancelling it ends every in-flight request's context. go-oidc detaches its
@@ -58,20 +77,40 @@ type Server struct {
 // then RequireAdmin. All of it except /healthz runs under the request budget.
 func (s *Server) Handler() http.Handler {
 	inner := http.NewServeMux()
-	inner.HandleFunc("GET /{$}", s.signedIn)
-	admin := platform.RequireAdmin(s.adminset.IsAdmin, s.pages(), inner)
+	inner.HandleFunc("GET /{$}", s.list)
+	inner.HandleFunc("GET /add", s.expired)
+	inner.HandleFunc("GET /rm", s.expired)
+	inner.Handle("POST /add", formGuard(s.origin, http.HandlerFunc(s.reviewAdd)))
+	inner.Handle("POST /rm", formGuard(s.origin, http.HandlerFunc(s.reviewRm)))
+	inner.HandleFunc("GET /add/confirm", s.expired)
+	inner.HandleFunc("GET /rm/confirm", s.expired)
+	inner.Handle("POST /add/confirm", formGuard(s.origin, http.HandlerFunc(s.confirmAdd)))
+	inner.Handle("POST /rm/confirm", formGuard(s.origin, http.HandlerFunc(s.confirmRm)))
+	// DenyPages receive no request, so each admin-check wrapper is built with its own flags: GET and every other
+	// method use the cached check; every POST re-reads the admins group (IsAdminFresh) and its denial pages say
+	// nothing was changed (the confirm routes also point back to the list).
+	cached := platform.RequireAdmin(s.adminset.IsAdmin, s.pages(false, false), inner)
+	freshReview := platform.RequireAdmin(s.adminset.IsAdminFresh, s.pages(true, false), inner)
+	freshConfirm := platform.RequireAdmin(s.adminset.IsAdminFresh, s.pages(true, true), inner)
 	routed := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.Method == http.MethodGet && r.URL.Path == "/assets/portal.css" {
+		switch {
+		case r.Method == http.MethodGet && r.URL.Path == "/assets/portal.css":
 			serveCSS(w, r)
-			return
+		case r.Method == http.MethodGet && r.URL.Path == "/assets/portal.js":
+			serveJS(w, r)
+		case r.Method != http.MethodPost:
+			cached.ServeHTTP(w, r)
+		case strings.HasSuffix(r.URL.Path, "/confirm"):
+			freshConfirm.ServeHTTP(w, r)
+		default:
+			freshReview.ServeHTTP(w, r)
 		}
-		admin.ServeHTTP(w, r)
 	})
 	budget := s.budget
 	if budget <= 0 {
 		budget = requestBudget
 	}
-	access := platform.RequireAccess(s.verifier, routed)
+	access := platform.RequireAccess(s.verifier, routed, platform.WithDenied(denyUnauthenticated))
 	protected := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		ctx, cancel := context.WithTimeout(r.Context(), budget)
 		defer cancel()
@@ -98,7 +137,7 @@ func (s *Server) Handler() http.Handler {
 }
 
 // RunServe loads every config source and returns the first error before it listens. On cancel of ctx it drains
-// in-flight requests for up to 5 s.
+// in-flight requests for up to shutdownDrain.
 func RunServe(ctx context.Context, getenv func(string) string, version string, d deps) error {
 	// The server-lifetime context is not derived from ctx: ctx is cancelled first and must not abort fetches before the drain.
 	srvCtx, cancelSrv := context.WithCancel(context.Background())
@@ -125,10 +164,15 @@ func RunServe(ctx context.Context, getenv func(string) string, version string, d
 	}
 	logf := func(s string) { log.Printf("admin-portal: %s", s) }
 	copts := append([]cfgroup.Option{cfgroup.WithLog(logf)}, d.CFOptions...)
-	set := adminset.New(cfgroup.NewClient(hc.Token, copts...), hc.AccountID, hc.AdminGroupID,
+	client := cfgroup.NewClient(hc.Token, copts...)
+	set := adminset.New(client, hc.AccountID, hc.AdminGroupID,
 		adminset.WithBaseContext(srvCtx), adminset.WithLog(logf))
 
-	s := &Server{verifier: v, adminset: set, domain: cfg.Domain, life: srvCtx}
+	key, err := newResultKey()
+	if err != nil {
+		return err
+	}
+	s := &Server{verifier: v, adminset: set, client: client, cfg: hc, fs: d.FS, mut: newMutator(client, hc, d.LockPath, d.AuditPath, logf), domain: cfg.Domain, origin: "https://admin." + cfg.Domain, key: key, life: srvCtx}
 	handler := s.Handler()
 	if d.WrapHandler != nil {
 		handler = d.WrapHandler(handler)
@@ -159,7 +203,7 @@ func RunServe(ctx context.Context, getenv func(string) string, version string, d
 			d.BeforeCancelSrv()
 		}
 		cancelSrv()
-		shutdown, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		shutdown, cancel := context.WithTimeout(context.Background(), shutdownDrain)
 		defer cancel()
 		if err := srv.Shutdown(shutdown); err != nil {
 			_ = srv.Close()

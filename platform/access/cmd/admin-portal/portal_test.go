@@ -9,6 +9,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -18,6 +19,7 @@ import (
 	"github.com/gpropersi/apps/platform/access/internal/adminset"
 	"github.com/gpropersi/apps/platform/access/internal/cfgroup"
 	"github.com/gpropersi/apps/platform/access/internal/cftest"
+	"github.com/gpropersi/apps/platform/access/internal/hostfs"
 	"github.com/gpropersi/apps/platform/access/internal/platform"
 )
 
@@ -65,14 +67,14 @@ func captureLog(t *testing.T) *syncBuf {
 	return b
 }
 
-// newAdminFake serves the admins group and, at cleanup, fails the test when any request was not a GET.
+// newAdminFake serves the admins group and, at cleanup, fails the test when any request to it was not a GET.
 func newAdminFake(t *testing.T, stored string) *cftest.Fake {
 	t.Helper()
 	f := cftest.New(t, sentinel, acct, adminGID, stored)
 	t.Cleanup(func() {
 		for _, r := range f.Requests() {
-			if r.Method != http.MethodGet {
-				t.Errorf("admin fake saw a %s request", r.Method)
+			if r.Method != http.MethodGet && strings.HasSuffix(r.Path, "/"+adminGID) {
+				t.Errorf("admin group saw a %s request", r.Method)
 			}
 		}
 	})
@@ -133,10 +135,17 @@ type portal struct {
 	done chan error
 }
 
-func startPortal(t *testing.T, stored string) *portal {
+// okMembers is the member group the default portal serves.
+var okMembers = adminGroup(emailRule(adminEmail)+","+emailRule(nonAdminEmail)+","+emailRule("bob@example.test"), "", "")
+
+func startPortal(t *testing.T, stored string) *portal { return startPortalWith(t, stored, okMembers) }
+
+// startPortalWith serves the admins group (stored) and the member group (members) from one fake.
+func startPortalWith(t *testing.T, stored, members string) *portal {
 	t.Helper()
 	opts, sign := jwksAndSigner(t, nil)
 	f := newAdminFake(t, stored)
+	f.SetStoredFor(gid, members)
 	base, stop, done := start(t, deps{AccessOptions: opts, CFOptions: []cfgroup.Option{cfgroup.WithBaseURL(f.URL())}})
 	return &portal{base, f, sign, stop, done}
 }
@@ -156,8 +165,10 @@ func (p *portal) shutdown(t *testing.T) {
 
 func noInline(t *testing.T, name, body string) {
 	t.Helper()
-	if strings.Contains(body, "<script") || strings.Contains(body, " style=") {
-		t.Fatalf("%s page has inline script or style", name)
+	// The one allowed script is the external portal.js tag; anything else is inline script.
+	body = strings.Replace(body, `<script src="/assets/portal.js" defer></script>`, "", 1)
+	if strings.Contains(body, "<script") || strings.Contains(body, " style=") || regexp.MustCompile(`(?i)\son[a-z]+\s*=`).MatchString(body) {
+		t.Fatalf("%s page has inline script, an on*= handler or style", name)
 	}
 }
 
@@ -190,8 +201,21 @@ func TestUnauthenticatedIs401EverywhereButHealthz(t *testing.T) {
 	p.shutdown(t)
 }
 
-func TestAdminSignedInPage(t *testing.T) {
-	p := startPortal(t, okAdmins)
+const secondAdmin = "second@example.test"
+
+// noMemberWrites fails when any request to the fake (either group) was not a GET.
+func noMemberWrites(t *testing.T, f *cftest.Fake) {
+	t.Helper()
+	for _, q := range f.Requests() {
+		if q.Method != http.MethodGet {
+			t.Fatalf("portal sent a %s to %s", q.Method, q.Path)
+		}
+	}
+}
+
+func TestMemberListPage(t *testing.T) {
+	admins := adminGroup(emailRule(adminEmail)+","+emailRule(secondAdmin), "", "")
+	p := startPortalWith(t, admins, adminGroup(emailRule("Bob@Example.test")+","+emailRule(adminEmail)+","+emailRule(secondAdmin)+","+emailRule(nonAdminEmail), "", ""))
 	r := p.get(t, "/", "Admin@Example.Test")
 	if r.status != 200 {
 		t.Fatalf("status %d: %s", r.status, r.body)
@@ -201,16 +225,128 @@ func TestAdminSignedInPage(t *testing.T) {
 		t.Fatalf("headers: %v", r.header)
 	}
 	checkTitle(t, r.body, "Access members")
-	for _, want := range []string{adminEmail, `href="/cdn-cgi/access/logout"`, `href="https://status.example.test/"`, `<html lang="en">`, `<h2 id="h-members">Members</h2>`, `name="viewport"`, `href="/assets/portal.css"`, "Adding and removing people here is not switched on yet. Until it is, use the CLI."} {
+	for _, want := range []string{
+		adminEmail, `href="/cdn-cgi/access/logout"`, `href="https://status.example.test/"`, `<html lang="en">`,
+		`name="viewport"`, `href="/assets/portal.css"`,
+		`<div role="status" id="result"></div>`,
+		`<h2 id="h-mem">Members (4)</h2>`,
+		`<form class="add" method="post" action="/add" novalidate>`, `<label for="email">Email address</label>`,
+		`<input type="email" id="email" name="email" autocomplete="off" aria-describedby="email-hint">`, `<button class="primary">Review add</button>`,
+		`<p class="hint" id="email-hint">`,
+		// The mixed-case JWT email still tags its row, and the stored mixed-case address is shown lowercased.
+		`admin@example.test <span class="tag">· you · admin</span></span><span class="tag">Remove with the CLI</span>`,
+		secondAdmin + ` <span class="tag">· admin</span></span><span class="tag">Remove with the CLI</span>`,
+		`<form method="post" action="/rm"><input type="hidden" name="email" value="alice@example.test"><button class="danger" aria-label="Remove alice@example.test">Remove</button></form>`,
+		`aria-label="Remove bob@example.test"`,
+	} {
 		if !strings.Contains(r.body, want) {
 			t.Fatalf("200 page lacks %q: %s", want, r.body)
 		}
 	}
-	if strings.Contains(r.body, "Admin@Example.Test") {
-		t.Fatal("email not lowercased")
+	for _, bad := range []string{"Admin@Example.Test", "Bob@Example", `aria-label="Remove ` + adminEmail, `aria-label="Remove ` + secondAdmin, `role="alert"`, "not switched on yet"} {
+		if strings.Contains(r.body, bad) {
+			t.Fatalf("200 page has %q: %s", bad, r.body)
+		}
+	}
+	if n := strings.Count(r.body, `<span class="tag">Remove with the CLI</span>`); n != 2 {
+		t.Fatalf("CLI tags = %d, want 2", n)
+	}
+	if n := strings.Count(r.body, `class="danger"`); n != 2 {
+		t.Fatalf("Remove buttons = %d, want 2", n)
 	}
 	noInline(t, "200", r.body)
+	noMemberWrites(t, p.fake)
 	p.shutdown(t)
+}
+
+func TestMemberListShowsNonEmailRuleWarnings(t *testing.T) {
+	p := startPortalWith(t, okAdmins, adminGroup(emailRule(adminEmail)+`,{"email_domain":{"domain":"example.test"}}`, `{"geo":{"country_code":"US"}}`, ""))
+	r := p.get(t, "/", adminEmail)
+	if r.status != 200 || !strings.Contains(r.body, `<h2 id="h-mem">Members (1)</h2>`) {
+		t.Fatalf("status %d: %s", r.status, r.body)
+	}
+	for _, want := range []string{`<p class="meta">include has a non-email rule (`, `<p class="meta">group has 1 exclude rule(s) that are kept as is</p>`} {
+		if !strings.Contains(r.body, want) {
+			t.Fatalf("page lacks %q: %s", want, r.body)
+		}
+	}
+	p.shutdown(t)
+}
+
+func TestEmptyGroupIsNotAReadFailure(t *testing.T) {
+	p := startPortalWith(t, okAdmins, adminGroup("", "", ""))
+	r := p.get(t, "/", adminEmail)
+	if r.status != 200 {
+		t.Fatalf("status %d: %s", r.status, r.body)
+	}
+	for _, want := range []string{`<h2 id="h-mem">Members (0)</h2>`, `<p class="empty">No one has been added yet. Add the first person above.</p>`, `<form class="add"`} {
+		if !strings.Contains(r.body, want) {
+			t.Fatalf("empty page lacks %q: %s", want, r.body)
+		}
+	}
+	for _, bad := range []string{"<ul", "could not be loaded", `role="alert"`} {
+		if strings.Contains(r.body, bad) {
+			t.Fatalf("empty page has %q: %s", bad, r.body)
+		}
+	}
+	p.shutdown(t)
+}
+
+func TestMemberReadFailuresAre502(t *testing.T) {
+	const tail = "The member list was left unchanged. Try again in a minute; if it keeps failing, use the CLI."
+	cases := map[string]struct {
+		reply *cftest.Reply
+		title string
+	}{
+		"401":         {&cftest.Reply{Status: 401, Body: fail500}, "Cloudflare refused the portal&#39;s token."},
+		"403":         {&cftest.Reply{Status: 403, Body: fail500}, "Cloudflare refused the portal&#39;s token."},
+		"404":         {&cftest.Reply{Status: 404, Body: fail500}, "The member group was not found."},
+		"500":         {&cftest.Reply{Status: 500, Body: fail500}, "Couldn&#39;t reach Cloudflare."},
+		"unparseable": {&cftest.Reply{Body: "not json"}, "Couldn&#39;t reach Cloudflare."},
+	}
+	for name, c := range cases {
+		t.Run(name, func(t *testing.T) {
+			logs := captureLog(t)
+			p := startPortal(t, okAdmins)
+			rep := c.reply
+			p.fake.SetIntercept(func(q cftest.Request) *cftest.Reply {
+				if strings.HasSuffix(q.Path, "/"+gid) {
+					return rep
+				}
+				return nil
+			})
+			r := p.get(t, "/", adminEmail)
+			if r.status != 502 {
+				t.Fatalf("status %d: %s", r.status, r.body)
+			}
+			checkHeaders(t, r.header)
+			checkTitle(t, r.body, "Access members")
+			result := strings.Index(r.body, `<div role="status" id="result"></div>`)
+			alert := strings.Index(r.body, `<div class="alert" role="alert"><strong>`+c.title+`</strong> `+tail+`</div>`)
+			if result < 0 || alert < result {
+				t.Fatalf("alert must follow the empty #result: result=%d alert=%d: %s", result, alert, r.body)
+			}
+			for _, want := range []string{`<form class="add"`, `<p class="empty">The member list could not be loaded.</p>`, `<h2 id="h-mem">Members</h2>`} {
+				if !strings.Contains(r.body, want) {
+					t.Fatalf("502 page lacks %q: %s", want, r.body)
+				}
+			}
+			for _, bad := range []string{"Members (", "<ul", `class="danger"`} {
+				if strings.Contains(r.body, bad) {
+					t.Fatalf("502 page has %q", bad)
+				}
+			}
+			if strings.Contains(r.body, ` data-focus`) {
+				t.Fatal("the read-failure page must not set data-focus")
+			}
+			if out := logs.String(); strings.Contains(out, adminEmail) || strings.Contains(out, sentinel) || !strings.Contains(out, "member list read failed") {
+				t.Fatalf("log: %s", out)
+			}
+			noInline(t, "502", r.body)
+			noMemberWrites(t, p.fake)
+			p.shutdown(t)
+		})
+	}
 }
 
 func TestNonAdmin403Page(t *testing.T) {
@@ -228,6 +364,14 @@ func TestNonAdmin403Page(t *testing.T) {
 	}
 	if strings.Contains(r.body, adminEmail) {
 		t.Fatal("403 page leaks an admin email")
+	}
+	if !strings.Contains(r.body, `<div role="status" id="result"></div>`) {
+		t.Fatal("403 page lacks the empty #result live region")
+	}
+	for _, q := range p.fake.Requests() {
+		if strings.HasSuffix(q.Path, "/"+gid) {
+			t.Fatal("a non-admin triggered a member-group read")
+		}
 	}
 	noInline(t, "403", r.body)
 
@@ -276,6 +420,12 @@ func TestAdminListFailuresAre503(t *testing.T) {
 				checkTitle(t, r.body, "Admin check unavailable")
 				if !strings.Contains(r.body, "Your admin access could not be confirmed.") || !strings.Contains(r.body, sentence503) {
 					t.Fatalf("503 body lacks the operator sentence: %s", r.body)
+				}
+				if i, j := strings.Index(r.body, `<div role="status" id="result"></div>`), strings.Index(r.body, `role="alert"`); i < 0 || j < i {
+					t.Fatalf("503 alert must follow the empty #result: %s", r.body)
+				}
+				if !strings.Contains(r.body, `<a class="button" href="/">Try again</a>`) {
+					t.Fatalf("503 page lacks the Try again link: %s", r.body)
 				}
 				noInline(t, "503", r.body)
 			}
@@ -360,30 +510,74 @@ func TestPortalCSSContent(t *testing.T) {
 }
 
 func TestConstantOrdering(t *testing.T) {
-	if !(adminset.DefaultFetchTimeout < adminset.MaxFetchTimeout && adminset.MaxFetchTimeout < requestBudget && requestBudget < writeTimeout) {
-		t.Fatalf("ordering broken: %v %v %v %v", adminset.DefaultFetchTimeout, adminset.MaxFetchTimeout, requestBudget, writeTimeout)
+	if !(portalLockWait < applyBudgetFloor && applyBudgetFloor < requestBudget) {
+		t.Fatalf("mutation ordering broken: %v %v %v", portalLockWait, applyBudgetFloor, requestBudget)
+	}
+	if !(portalLockWait < adminset.DefaultFetchTimeout && adminset.DefaultFetchTimeout < adminset.MaxFetchTimeout &&
+		adminset.MaxFetchTimeout < requestBudget && requestBudget < shutdownDrain && shutdownDrain < writeTimeout) {
+		t.Fatalf("ordering broken: %v %v %v %v %v %v", portalLockWait, adminset.DefaultFetchTimeout, adminset.MaxFetchTimeout, requestBudget, shutdownDrain, writeTimeout)
 	}
 }
 
 // direct builds a Server (no RunServe) so a test can pick the budget and the adminset options.
-func direct(t *testing.T, jwksOpts []platform.AccessOption, f *cftest.Fake, budget time.Duration, aopts ...adminset.Option) *httptest.Server {
+func direct(t *testing.T, jwksOpts []platform.AccessOption, f *cftest.Fake, budget time.Duration, opts func(*Server), aopts ...adminset.Option) *httptest.Server {
+	t.Helper()
+	return directRig(t, jwksOpts, f, budget, opts, aopts...).srv
+}
+
+// rig is a direct Server plus the state a review test inspects.
+type rig struct {
+	srv   *httptest.Server
+	audit string
+	fs    *fakeFS
+}
+
+// auditLines returns the audit file's lines (none when the file does not exist).
+func (g *rig) auditLines(t *testing.T) []string {
+	t.Helper()
+	b, err := os.ReadFile(g.audit)
+	if os.IsNotExist(err) {
+		return nil
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+	return strings.Split(strings.TrimSpace(string(b)), "\n")
+}
+
+// directRig is direct with the mutator wired to temp lock and audit files. mutate, when set, edits the Server before
+// its handler is built.
+func directRig(t *testing.T, jwksOpts []platform.AccessOption, f *cftest.Fake, budget time.Duration, mutate func(*Server), aopts ...adminset.Option) *rig {
 	t.Helper()
 	v, err := platform.NewAccessVerifier(context.Background(), team, wantAud, jwksOpts...)
 	if err != nil {
 		t.Fatal(err)
 	}
-	set := adminset.New(cfgroup.NewClient(sentinel, cfgroup.WithBaseURL(f.URL())), acct, adminGID, aopts...)
-	srv := httptest.NewServer((&Server{verifier: v, adminset: set, domain: "example.test", budget: budget}).Handler())
+	client := cfgroup.NewClient(sentinel, cfgroup.WithBaseURL(f.URL()))
+	set := adminset.New(client, acct, adminGID, aopts...)
+	cfg := hostfs.Config{Token: sentinel, AccountID: acct, GroupID: gid, AdminGroupID: adminGID}
+	dir := t.TempDir()
+	auditPath := filepath.Join(dir, "audit.log")
+	mut := newMutator(client, cfg, filepath.Join(dir, "lock"), auditPath, func(string) {})
+	mut.budgetFloor = 50 * time.Millisecond
+	gfs := goodFS()
+	s := &Server{verifier: v, adminset: set, client: client, cfg: cfg, fs: gfs, domain: "example.test", origin: testOrigin, key: testKey, budget: budget, mut: mut}
+	if mutate != nil {
+		mutate(s)
+	}
+	srv := httptest.NewServer(s.Handler())
 	t.Cleanup(srv.Close)
-	return srv
+	return &rig{srv: srv, audit: auditPath, fs: gfs}
 }
+
+const testOrigin = "https://admin.example.test"
 
 func TestHangingAdminFetchIs503AndNegativelyCached(t *testing.T) {
 	opts, sign := jwksAndSigner(t, nil)
 	f := newAdminFake(t, okAdmins)
 	hangAdmin(t, f)
 	const fetch = 300 * time.Millisecond
-	srv := direct(t, opts, f, 0, adminset.WithFetchTimeout(fetch))
+	srv := direct(t, opts, f, 0, nil, adminset.WithFetchTimeout(fetch))
 	tok := sign(adminEmail, wantAud)
 	start := time.Now()
 	r := do(t, http.MethodGet, srv.URL+"/", tok)
@@ -407,7 +601,7 @@ func TestBudgetCutsAdminFetch(t *testing.T) {
 	opts, sign := jwksAndSigner(t, func(*http.Request) { time.Sleep(jwksDelay) })
 	f := newAdminFake(t, okAdmins)
 	hangAdmin(t, f)
-	srv := direct(t, opts, f, budget)
+	srv := direct(t, opts, f, budget, nil)
 	start := time.Now()
 	r := do(t, http.MethodGet, srv.URL+"/", sign(adminEmail, wantAud))
 	took := time.Since(start)
@@ -444,7 +638,7 @@ func TestBudgetExpiryDuringJWKSIs401(t *testing.T) {
 	opts, sign, _ := blockedJWKS(t)
 	f := newAdminFake(t, okAdmins)
 	const budget = time.Second
-	srv := direct(t, opts, f, budget)
+	srv := direct(t, opts, f, budget, nil)
 	tok := sign(adminEmail, wantAud)
 	start := time.Now()
 	r := do(t, http.MethodGet, srv.URL+"/", tok)
@@ -464,7 +658,7 @@ func TestClientDisconnectDuringJWKSLogsCanceled(t *testing.T) {
 	logs := captureLog(t)
 	opts, sign, entered := blockedJWKS(t)
 	f := newAdminFake(t, okAdmins)
-	srv := direct(t, opts, f, 0)
+	srv := direct(t, opts, f, 0, nil)
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	req, _ := http.NewRequestWithContext(ctx, http.MethodGet, srv.URL+"/", nil)
@@ -584,13 +778,19 @@ func TestShutdownDuringSlowJWKS(t *testing.T) {
 	}
 }
 
-// TestNoMutationCode: until Step 6, nothing under cmd/admin-portal or internal/adminset may write a group.
-func TestNoMutationCode(t *testing.T) {
+// TestOnlyMemberGroupWritable guards where write access lives: only mutate.go may import internal/membership or call
+// .Put( in the portal, internal/adminset has neither, and mutate.go never names the admins group. This text scan is the
+// weak guard; the behavioural one is the "admin group only ever sees GET" check every mutation test runs against the
+// two-group fake.
+func TestOnlyMemberGroupWritable(t *testing.T) {
 	needles := []string{"." + "Put(", "internal/" + "membership"}
 	for _, dir := range []string{".", filepath.Join("..", "..", "internal", "adminset")} {
 		err := filepath.WalkDir(dir, func(p string, d fs.DirEntry, err error) error {
 			if err != nil || d.IsDir() || !strings.HasSuffix(p, ".go") || strings.HasSuffix(p, "_test.go") {
 				return err
+			}
+			if filepath.Base(p) == "mutate.go" && dir == "." {
+				return nil
 			}
 			b, err := os.ReadFile(p)
 			if err != nil {
@@ -598,7 +798,7 @@ func TestNoMutationCode(t *testing.T) {
 			}
 			for _, n := range needles {
 				if strings.Contains(string(b), n) {
-					t.Errorf("%s contains %q", p, n)
+					t.Errorf("%s contains %q (only cmd/admin-portal/mutate.go may)", p, n)
 				}
 			}
 			return nil
@@ -606,5 +806,15 @@ func TestNoMutationCode(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
+	}
+	b, err := os.ReadFile("mutate.go")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(b), "internal/"+"membership") {
+		t.Error("mutate.go no longer imports internal/membership: the guard above would pass vacuously")
+	}
+	if strings.Contains(string(b), "AdminGroupID") {
+		t.Error("mutate.go names AdminGroupID: a member change must never reach the admins group")
 	}
 }

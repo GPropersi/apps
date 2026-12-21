@@ -47,7 +47,7 @@ type Fake struct {
 
 	t         testing.TB
 	mu        sync.Mutex
-	result    map[string]json.RawMessage
+	groups    map[string]map[string]json.RawMessage // group id -> stored top-level fields; GroupID is the primary
 	reqs      []Request
 	intercept func(Request) *Reply
 	count     int
@@ -57,7 +57,7 @@ type Fake struct {
 // New starts a fake whose group result is the JSON object resultJSON (its id is forced to groupID).
 func New(t testing.TB, token, accountID, groupID, resultJSON string) *Fake {
 	t.Helper()
-	f := &Fake{t: t, Token: token, AccountID: accountID, GroupID: groupID, methods: map[string]int{}}
+	f := &Fake{t: t, Token: token, AccountID: accountID, GroupID: groupID, methods: map[string]int{}, groups: map[string]map[string]json.RawMessage{}}
 	f.SetStored(resultJSON)
 	f.Server = httptest.NewServer(http.HandlerFunc(f.handle))
 	t.Cleanup(f.Server.Close)
@@ -68,15 +68,18 @@ func New(t testing.TB, token, accountID, groupID, resultJSON string) *Fake {
 func (f *Fake) URL() string { return f.Server.URL }
 
 // SetStored replaces the stored group (a person editing in the dashboard); its id is forced to the group id.
-func (f *Fake) SetStored(resultJSON string) {
+func (f *Fake) SetStored(resultJSON string) { f.SetStoredFor(f.GroupID, resultJSON) }
+
+// SetStoredFor replaces (or creates) the stored group groupID; its id is forced to groupID.
+func (f *Fake) SetStoredFor(groupID, resultJSON string) {
 	m := map[string]json.RawMessage{}
 	if err := json.Unmarshal([]byte(resultJSON), &m); err != nil {
 		f.t.Fatalf("cftest: bad group JSON: %v", err)
 	}
-	m["id"] = json.RawMessage(strconv.Quote(f.GroupID))
+	m["id"] = json.RawMessage(strconv.Quote(groupID))
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	f.result = m
+	f.groups[groupID] = m
 }
 
 // SetIntercept installs a hook called (without the fake's lock held, so it may call the fake's accessors) for every
@@ -95,11 +98,18 @@ func (f *Fake) Requests() []Request {
 }
 
 // Stored returns the current stored group as raw top-level fields.
-func (f *Fake) Stored() map[string]json.RawMessage {
+func (f *Fake) Stored() map[string]json.RawMessage { return f.StoredFor(f.GroupID) }
+
+// StoredFor returns the stored group groupID as raw top-level fields (nil when the fake has no such group).
+func (f *Fake) StoredFor(groupID string) map[string]json.RawMessage {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	out := make(map[string]json.RawMessage, len(f.result))
-	for k, v := range f.result {
+	g, ok := f.groups[groupID]
+	if !ok {
+		return nil
+	}
+	out := make(map[string]json.RawMessage, len(g))
+	for k, v := range g {
 		out[k] = v
 	}
 	return out
@@ -136,7 +146,9 @@ func (f *Fake) handle(w http.ResponseWriter, r *http.Request) {
 			}
 			if rep.Apply && req.Method == http.MethodPut {
 				f.mu.Lock()
-				_, _, _ = f.applyPut(raw)
+				if g, ok := f.groups[groupFromPath(req.Path, f.AccountID)]; ok {
+					_, _, _ = f.applyPut(g, raw)
+				}
 				f.mu.Unlock()
 			}
 			if rep.Location != "" {
@@ -157,14 +169,15 @@ func (f *Fake) handle(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusUnauthorized, fail(10000, "Authentication error"))
 		return
 	}
-	if req.Path != "/accounts/"+f.AccountID+"/access/groups/"+f.GroupID {
+	group, ok := f.groups[groupFromPath(req.Path, f.AccountID)]
+	if !ok {
 		writeJSON(w, http.StatusNotFound, fail(7003, "No route"))
 		return
 	}
 	switch r.Method {
 	case http.MethodGet:
 	case http.MethodPut:
-		status, code, msg := f.applyPut(raw)
+		status, code, msg := f.applyPut(group, raw)
 		if status != http.StatusOK {
 			f.t.Errorf("cftest: malformed PUT: %s", msg)
 			writeJSON(w, status, fail(code, msg))
@@ -174,12 +187,21 @@ func (f *Fake) handle(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusMethodNotAllowed, fail(1000, "method not allowed"))
 		return
 	}
-	res, _ := json.Marshal(f.result)
+	res, _ := json.Marshal(group)
 	writeJSON(w, http.StatusOK, `{"success":true,"errors":[],"messages":[],"result":`+string(res)+`}`)
 }
 
-// applyPut validates and applies a PUT body to the stored group. The caller holds f.mu.
-func (f *Fake) applyPut(raw []byte) (status, code int, msg string) {
+// groupFromPath returns the group id of /accounts/{account}/access/groups/{id}, or "" for any other path.
+func groupFromPath(path, accountID string) string {
+	prefix := "/accounts/" + accountID + "/access/groups/"
+	if !strings.HasPrefix(path, prefix) {
+		return ""
+	}
+	return strings.TrimPrefix(path, prefix)
+}
+
+// applyPut validates a PUT body and applies it to the stored group g. The caller holds f.mu.
+func (f *Fake) applyPut(g map[string]json.RawMessage, raw []byte) (status, code int, msg string) {
 	var in map[string]json.RawMessage
 	if err := json.Unmarshal(raw, &in); err != nil {
 		return http.StatusBadRequest, 1001, "bad json"
@@ -199,12 +221,12 @@ func (f *Fake) applyPut(raw []byte) (status, code int, msg string) {
 			return http.StatusBadRequest, 1002, k + " must be an array"
 		}
 	}
-	f.result["name"] = name
+	g["name"] = name
 	for _, k := range []string{"include", "exclude", "require"} {
-		f.result[k] = in[k]
+		g[k] = in[k]
 	}
 	if v, ok := in["is_default"]; ok {
-		f.result["is_default"] = v
+		g["is_default"] = v
 	}
 	return http.StatusOK, 0, ""
 }

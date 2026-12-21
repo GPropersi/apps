@@ -5,7 +5,8 @@
 # The stages are split so the portal build needs only portal and shared sources: the host build context holds only the
 # files the installer embeds, and `make embed` names each payload by basename, so two payloads with the same basename
 # in one installer stop it (cmd/access-user/main.go would collide with cmd/admin-portal/main.go). The portal stage
-# therefore never copies a CLI file (cmd/access-user, internal/audit, internal/membership): no mutation code in it.
+# therefore never copies cmd/access-user. It does copy the shared add/remove and audit code (internal/audit,
+# internal/membership), which only cmd/admin-portal/mutate.go imports and which can write only the member group.
 # Both base images are pinned by multi-arch index digest; the builder must equal platform/jobs/Dockerfile's
 # (check-go.sh enforces it) and the distroless digest platform/status/Dockerfile's (test_admin_stack.sh enforces it).
 # The COPY lists are hand-kept and never copy a directory, so nothing else can enter the build context.
@@ -27,11 +28,13 @@ RUN CGO_ENABLED=0 GOOS=linux GOARCH=$GOARCH go build -trimpath -ldflags "-s -w -
 
 FROM build AS portal-build
 ARG VERSION=dev
-COPY cmd/admin-portal/config.go cmd/admin-portal/main.go cmd/admin-portal/pages.go cmd/admin-portal/server.go ./cmd/admin-portal/
+COPY cmd/admin-portal/config.go cmd/admin-portal/guard.go cmd/admin-portal/main.go cmd/admin-portal/mutate.go cmd/admin-portal/pages.go cmd/admin-portal/result.go cmd/admin-portal/server.go ./cmd/admin-portal/
 COPY cmd/admin-portal/templates/page.html ./cmd/admin-portal/templates/
-COPY cmd/admin-portal/static/portal.css ./cmd/admin-portal/static/
+COPY cmd/admin-portal/static/portal.css cmd/admin-portal/static/portal.js ./cmd/admin-portal/static/
 COPY internal/platform/access.go internal/platform/support.go ./internal/platform/
 COPY internal/adminset/adminset.go ./internal/adminset/
+COPY internal/audit/audit.go ./internal/audit/
+COPY internal/membership/membership.go ./internal/membership/
 RUN CGO_ENABLED=0 GOOS=linux go build -trimpath -ldflags "-s -w -X main.version=${VERSION}" -o /out/admin-portal ./cmd/admin-portal
 
 FROM scratch AS cli-export

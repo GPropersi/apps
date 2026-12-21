@@ -167,6 +167,38 @@ func TestRequireAccessRejectsWithNoData(t *testing.T) {
 	}
 }
 
+func TestRequireAccessWithDeniedWritesCustomDenial(t *testing.T) {
+	v, _ := newVerifier(t)
+	nextCalled, deniedCalled := false, false
+	h := RequireAccess(v, http.HandlerFunc(func(http.ResponseWriter, *http.Request) { nextCalled = true }),
+		WithDenied(func(w http.ResponseWriter, _ *http.Request) {
+			deniedCalled = true
+			w.WriteHeader(http.StatusUnauthorized)
+			_, _ = w.Write([]byte("custom denial"))
+		}))
+	_, restore := captureLog(t)
+	rec := serve(h, "not-a-jwt")
+	restore()
+	if !deniedCalled || nextCalled {
+		t.Fatalf("denied called %v, next called %v", deniedCalled, nextCalled)
+	}
+	if rec.Code != http.StatusUnauthorized || rec.Body.String() != "custom denial" {
+		t.Fatalf("got %d %q", rec.Code, rec.Body.String())
+	}
+}
+
+func TestRequireAccessWithoutDeniedIsPlainSignInRequired(t *testing.T) {
+	v, _ := newVerifier(t)
+	nextCalled := false
+	h := RequireAccess(v, http.HandlerFunc(func(http.ResponseWriter, *http.Request) { nextCalled = true }))
+	_, restore := captureLog(t)
+	rec := serve(h, "not-a-jwt")
+	restore()
+	if nextCalled || rec.Code != http.StatusUnauthorized || rec.Body.String() != SignInRequired {
+		t.Fatalf("next %v, got %d %q", nextCalled, rec.Code, rec.Body.String())
+	}
+}
+
 func TestNoDevIdentityHookInThePortalBuild(t *testing.T) {
 	entries, err := os.ReadDir(".")
 	if err != nil {
@@ -251,6 +283,17 @@ func TestRequireAdminBranches(t *testing.T) {
 	}
 	if !strings.Contains(logged, "access denied") {
 		t.Errorf("no identity: log %q", logged)
+	}
+}
+
+// The no-identity wiring branch stays plain text on a mutation POST: only RequireAccess's Verify failure is customizable.
+func TestRequireAdminNoIdentityOnMutationPostStaysPlainText(t *testing.T) {
+	h := RequireAdmin(func(context.Context, string) (bool, error) { return true, nil },
+		DenyPages{}, http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}))
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/add", nil))
+	if rec.Code != http.StatusUnauthorized || rec.Body.String() != SignInRequired || !strings.HasPrefix(rec.Header().Get("Content-Type"), "text/plain") {
+		t.Fatalf("no identity POST /add: %d %q %v", rec.Code, rec.Body.String(), rec.Header())
 	}
 }
 

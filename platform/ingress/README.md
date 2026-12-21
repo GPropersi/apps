@@ -310,7 +310,39 @@ does, and the ingress installer runs before the admin installer):
 5. `make host-ingress HOST=<alias> ARGS="install"`.
 6. `make host-admin HOST=<alias> ARGS="install"`.
 7. `make host-verify-ingress HOST=<alias> ARGS="--domain D"` and `make host-verify-egress HOST=<alias> ARGS="--probe"`.
-8. Sign in once at `https://admin.<domain>/` and confirm the "signed in as" page.
+8. Sign in once at `https://admin.<domain>/` and confirm the member list.
+
+**Managing members in the browser.** The portal lists the member group and adds or removes people. Every change goes
+through a separate confirm page; nothing is written until you press Confirm.
+
+| Route | What it does |
+|---|---|
+| `GET /` | Member list, the Add form and a Remove button per member. |
+| `POST /add`, `POST /rm` | Review: reads the group (no write) and shows the confirm page. |
+| `POST /add/confirm`, `POST /rm/confirm` | Makes the change, then redirects to `/` with a result banner. |
+| `GET /add`, `/rm`, `/add/confirm`, `/rm/confirm` | Landing after an expired sign-in re-submitted a form: redirects to `/` with the "sign-in expired" banner. |
+
+- **Refused removals:** yourself, any platform admin, and the last member. Refusals and no-ops change nothing.
+- **Group changed:** if the group changed between review and confirm, nothing is written; review again.
+- **Admin check:** every change request re-reads the admins group fresh, so an admin removed from `admins` loses write
+  access at once, not after the 60 s cache the list page uses.
+- **Lock wait:** a change waits up to 2 seconds for the host change lock; if it is busy the banner says another change is
+  in progress, so wait a few seconds and press the button again. A process restart rotates the result-token key, which
+  invalidates any outstanding result banner (the list simply shows with no banner).
+- **Audit actor:** each change and each refusal the portal decides is recorded as `portal:<email>` of the signed-in admin.
+- **Result messages:** added, removed, already a member / not a member (nothing changed), refused, group changed,
+  sign-in expired, request could not be processed. Alerts exist in add and remove variants: "another change is in
+  progress" (busy), "couldn't reach Cloudflare" (error, nothing changed), "could not take the change lock" (nothing
+  changed; run `make host-access-user HOST=<alias> ARGS="--check"`), and "added/removed, but the audit log could not be
+  written" (the change was made; tell the operator so the record can be fixed).
+- **"The change may or may not have been made":** Cloudflare did not confirm the write. Check the list before retrying.
+- **Reload behaviour:** the "may or may not have been made" and the audit-failed alerts re-appear on reload for up to 10
+  minutes. Following the Members or Cancel links (`/`) clears them. Other banners are removed from the URL after they
+  are announced.
+- **Removal is not instant:** a removed member keeps access until their current sign-in expires; to cut it off now use
+  "Revoke user session" in the Cloudflare dashboard.
+- **Recovery:** the CLI (`make host-access-user`) and the Cloudflare dashboard both still work when the portal is down or
+  the token is missing; the portal shows a 503 naming the token problem and writes nothing.
 
 What the checks prove: a challenge from `verify-ingress` proves only "gated", because the wildcard app also challenges this
 name. The portal's own aud check proves the admin app is the one in front of it. The egress probe proves the portal can

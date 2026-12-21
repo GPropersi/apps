@@ -770,8 +770,10 @@ expect_eq "the installer's build inputs are exactly the build and portal-build C
 for path in $inputs_list; do
   if [ -f "$access_src/$path" ]; then _pass; else _fail "build input $path exists in platform/access" "missing"; fi
 done
-cli_leak="$(grep -E '^cmd/access-user/|^internal/audit/|^internal/membership/' <<<"$inputs_list" || true)"
-expect_eq "no CLI source is a build input" "$cli_leak" ""
+cli_leak="$(grep -E '^cmd/access-user/' <<<"$inputs_list" || true)"
+expect_eq "no cmd/access-user source is a build input" "$cli_leak" ""
+mutation_inputs="$(grep -E '^internal/audit/audit\.go$|^internal/membership/membership\.go$|^cmd/admin-portal/mutate\.go$' <<<"$inputs_list" | tr '\n' ' ')"
+expect_eq "the shared audit and membership sources and mutate.go are build inputs" "$mutation_inputs" "cmd/admin-portal/mutate.go internal/audit/audit.go internal/membership/membership.go "
 
 # the embedded payloads equal their sources (the same property make lint checks, asserted here beside the build inputs)
 payload_diff="$(INSTALL_ADMIN_TESTING=1 INSTALL_ADMIN_SOURCE_ONLY=1 bash -c '

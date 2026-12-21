@@ -27,7 +27,7 @@
 # The payloads below (BEGIN-PAYLOAD/END-PAYLOAD) are embedded because the host has no checkout: `platform/lint/embed-payloads.sh`
 # regenerates them from the tracked sources (`make embed`), and `make lint` fails if they differ. The image tag is a hash of the
 # build inputs (exactly the files the Dockerfile's `build` and `portal-build` stages COPY, plus the Dockerfile; never
-# compose.yaml, which `compose up` applies, nor the route template, and never a CLI source, so the portal image has no mutation code).
+# compose.yaml, which `compose up` applies, nor the route template, and never cmd/access-user; the portal image does carry internal/audit and internal/membership, the shared member-change code).
 # This installer does NOT join the deploy gate (no stamp file is written, check-installer-stamps.sh is unchanged), as install-status.sh.
 #
 # Usage: install-admin.sh [install] [--host ALIAS]
@@ -74,7 +74,7 @@ if [ "${INSTALL_ADMIN_TESTING:-}" != "1" ]; then
 fi
 
 # shellcheck disable=SC2034 # maintained by make embed; this installer writes no stamp file (see the header)
-readonly INSTALLER_STAMP=ca0f07b5741bdb04
+readonly INSTALLER_STAMP=65b5a393b5a87f6a
 readonly ACCESS_GID=64325
 readonly PROJECT="platform-admin"
 readonly IMAGE_REPO="platform-admin"
@@ -215,7 +215,8 @@ payload_Dockerfile() {
 # The stages are split so the portal build needs only portal and shared sources: the host build context holds only the
 # files the installer embeds, and `make embed` names each payload by basename, so two payloads with the same basename
 # in one installer stop it (cmd/access-user/main.go would collide with cmd/admin-portal/main.go). The portal stage
-# therefore never copies a CLI file (cmd/access-user, internal/audit, internal/membership): no mutation code in it.
+# therefore never copies cmd/access-user. It does copy the shared add/remove and audit code (internal/audit,
+# internal/membership), which only cmd/admin-portal/mutate.go imports and which can write only the member group.
 # Both base images are pinned by multi-arch index digest; the builder must equal platform/jobs/Dockerfile's
 # (check-go.sh enforces it) and the distroless digest platform/status/Dockerfile's (test_admin_stack.sh enforces it).
 # The COPY lists are hand-kept and never copy a directory, so nothing else can enter the build context.
@@ -237,11 +238,13 @@ RUN CGO_ENABLED=0 GOOS=linux GOARCH=$GOARCH go build -trimpath -ldflags "-s -w -
 
 FROM build AS portal-build
 ARG VERSION=dev
-COPY cmd/admin-portal/config.go cmd/admin-portal/main.go cmd/admin-portal/pages.go cmd/admin-portal/server.go ./cmd/admin-portal/
+COPY cmd/admin-portal/config.go cmd/admin-portal/guard.go cmd/admin-portal/main.go cmd/admin-portal/mutate.go cmd/admin-portal/pages.go cmd/admin-portal/result.go cmd/admin-portal/server.go ./cmd/admin-portal/
 COPY cmd/admin-portal/templates/page.html ./cmd/admin-portal/templates/
-COPY cmd/admin-portal/static/portal.css ./cmd/admin-portal/static/
+COPY cmd/admin-portal/static/portal.css cmd/admin-portal/static/portal.js ./cmd/admin-portal/static/
 COPY internal/platform/access.go internal/platform/support.go ./internal/platform/
 COPY internal/adminset/adminset.go ./internal/adminset/
+COPY internal/audit/audit.go ./internal/audit/
+COPY internal/membership/membership.go ./internal/membership/
 RUN CGO_ENABLED=0 GOOS=linux go build -trimpath -ldflags "-s -w -X main.version=${VERSION}" -o /out/admin-portal ./cmd/admin-portal
 
 FROM scratch AS cli-export
@@ -340,6 +343,100 @@ PLATFORM_PAYLOAD_EOF
 }
 # END-PAYLOAD platform/access/cmd/admin-portal/config.go
 
+# BEGIN-PAYLOAD platform/access/cmd/admin-portal/guard.go
+payload_guard_go() {
+  cat <<'PLATFORM_PAYLOAD_EOF'
+package main
+
+import (
+	"errors"
+	"io"
+	"mime"
+	"net/http"
+)
+
+// maxFormBody caps every form POST body.
+const maxFormBody = 4 << 10
+
+// plain writes a short text/plain, no-store refusal.
+func plain(w http.ResponseWriter, status int, msg string) {
+	h := w.Header()
+	h.Set("Content-Type", "text/plain; charset=utf-8")
+	h.Set("Cache-Control", "no-store")
+	w.WriteHeader(status)
+	_, _ = io.WriteString(w, msg)
+}
+
+// formGuard guards every form POST route (a port of templates/go-htmx's guard). Fail closed, in this order:
+//  1. an Origin header, when present, must be origin (always checked, whatever Sec-Fetch-Site says);
+//  2. Sec-Fetch-Site must be same-origin, or absent with a passing Origin (both headers missing is refused);
+//  3. the body must be application/x-www-form-urlencoded (415), so an oversized JSON body is 415, not 413;
+//  4. the body is capped at 4 KiB (413), by Content-Length up front or by the capped reader for a chunked body.
+//
+// origin is the configured "https://admin.<domain>", not r.Host. The guard parses the form itself: handlers read
+// r.PostForm only and never parse the body. A refusal is a short text/plain no-store reply that never reaches the handler.
+func formGuard(origin string, next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if crossSite(r, origin) || !sameOriginProven(r) {
+			plain(w, http.StatusForbidden, "forbidden")
+			return
+		}
+		if mt, _, err := mime.ParseMediaType(r.Header.Get("Content-Type")); err != nil || mt != "application/x-www-form-urlencoded" {
+			plain(w, http.StatusUnsupportedMediaType, "unsupported media type")
+			return
+		}
+		if r.ContentLength > maxFormBody {
+			plain(w, http.StatusRequestEntityTooLarge, "too large")
+			return
+		}
+		// ParseForm also parses the URL query; handlers read PostForm only, so a stray or malformed query must not
+		// turn a valid body into a 400. Parse against a URL copy without the query.
+		u := *r.URL
+		u.RawQuery = ""
+		r.URL = &u
+		r.Body = http.MaxBytesReader(w, r.Body, maxFormBody)
+		if err := r.ParseForm(); err != nil {
+			var tooLarge *http.MaxBytesError
+			if errors.As(err, &tooLarge) {
+				plain(w, http.StatusRequestEntityTooLarge, "too large")
+				return
+			}
+			plain(w, http.StatusBadRequest, "bad request")
+			return
+		}
+		next.ServeHTTP(w, r)
+	})
+}
+
+// crossSite is true for a cross-site fetch or any Origin header that is not exactly origin (every Origin header is checked).
+func crossSite(r *http.Request, origin string) bool {
+	if r.Header.Get("Sec-Fetch-Site") == "cross-site" {
+		return true
+	}
+	for _, o := range r.Header.Values("Origin") {
+		if o != origin {
+			return true
+		}
+	}
+	return false
+}
+
+// sameOriginProven is the positive half of the check (crossSite has already refused a foreign Origin or a cross-site
+// fetch): Sec-Fetch-Site is same-origin, or it is absent and an Origin header was present. Both missing is false.
+func sameOriginProven(r *http.Request) bool {
+	switch r.Header.Get("Sec-Fetch-Site") {
+	case "same-origin":
+		return true
+	case "":
+		return len(r.Header.Values("Origin")) > 0
+	default:
+		return false
+	}
+}
+PLATFORM_PAYLOAD_EOF
+}
+# END-PAYLOAD platform/access/cmd/admin-portal/guard.go
+
 # BEGIN-PAYLOAD platform/access/cmd/admin-portal/main.go
 payload_main_go() {
   cat <<'PLATFORM_PAYLOAD_EOF'
@@ -390,6 +487,359 @@ PLATFORM_PAYLOAD_EOF
 }
 # END-PAYLOAD platform/access/cmd/admin-portal/main.go
 
+# BEGIN-PAYLOAD platform/access/cmd/admin-portal/mutate.go
+payload_mutate_go() {
+  cat <<'PLATFORM_PAYLOAD_EOF'
+package main
+
+import (
+	"context"
+	"errors"
+	"log"
+	"net/http"
+	"net/url"
+	"slices"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/gpropersi/apps/platform/access/internal/cfgroup"
+	"github.com/gpropersi/apps/platform/access/internal/hostfs"
+	"github.com/gpropersi/apps/platform/access/internal/membership"
+	"github.com/gpropersi/apps/platform/access/internal/platform"
+)
+
+// This file is the only place in the portal that names internal/membership. It holds the member-group mutation
+// plumbing, the review handlers and the confirm handlers.
+
+// portalLockWait is how long a change waits for the state-dir lock. It is short so a busy lock answers inside the
+// request budget (the CLI waits longer).
+const portalLockWait = 2 * time.Second
+
+// applyBudgetFloor is the least request budget that must remain before a change starts. Below it the handler reports
+// a failure without taking the lock or calling Apply.
+const applyBudgetFloor = 3 * time.Second
+
+// mutator holds everything a member change needs. It embeds membership.Deps; it writes only the member group named by
+// the Config (the admins group is never passed to it).
+type mutator struct {
+	membership.Deps
+	// budgetFloor overrides applyBudgetFloor when non-zero (only the test helper direct() sets it).
+	budgetFloor time.Duration
+}
+
+// newMutator builds the mutator. An empty lockPath or auditPath selects the host state-dir default.
+func newMutator(client *cfgroup.Client, cfg hostfs.Config, lockPath, auditPath string, logf func(string)) *mutator {
+	if lockPath == "" {
+		lockPath = hostfs.LockFile
+	}
+	if auditPath == "" {
+		auditPath = hostfs.AuditFile
+	}
+	return &mutator{Deps: membership.Deps{
+		Client:    client,
+		Config:    cfg,
+		LockPath:  lockPath,
+		AuditPath: auditPath,
+		LockWait:  portalLockWait,
+		Log:       logf,
+	}}
+}
+
+// floor is the remaining-budget minimum before a change starts.
+func (m *mutator) floor() time.Duration {
+	if m.budgetFloor > 0 {
+		return m.budgetFloor
+	}
+	return applyBudgetFloor
+}
+
+// maxConfirmBody is the largest urlencoded confirm form the review step will emit; it sits under the form guard's
+// 4 KiB cap so a confirm POST never meets a 413.
+const maxConfirmBody = 3584
+
+// maxEmailField is the longest raw email value that is validated; a longer one counts as invalid.
+const maxEmailField = 1024
+
+// redirect answers a mutation with a 303 to the list carrying the signed result token.
+func (s *Server) redirect(w http.ResponseWriter, res result) {
+	h := w.Header()
+	h.Set("Location", "/?r="+signResult(s.key, res, time.Now()))
+	h.Set("Cache-Control", "no-store")
+	w.WriteHeader(http.StatusSeeOther)
+}
+
+// expired is the landing for a form re-submitted after Access redirected its POST to a GET: it changes and reads
+// nothing and sends the "sign-in expired" banner.
+func (s *Server) expired(w http.ResponseWriter, _ *http.Request) {
+	s.redirect(w, result{Code: codeExpired})
+}
+
+// reviewAdd and reviewRm are the two review routes (read-only previews).
+func (s *Server) reviewAdd(w http.ResponseWriter, r *http.Request) { s.review(w, r, membership.OpAdd) }
+func (s *Server) reviewRm(w http.ResponseWriter, r *http.Request)  { s.review(w, r, membership.OpRm) }
+
+// refuse audits a refusal the portal decided itself. A failed append is logged only.
+func (s *Server) refuse(op membership.Op, email, actor string, before int, detail string) {
+	if err := membership.Refuse(s.mut.Deps, op, email, actor, before, detail); err != nil {
+		log.Printf("admin-portal: audit append for a refusal failed op=%s: %v", op, err)
+	}
+}
+
+// tokenFailure is the 503 page for a token that is missing or has loose permissions: the list kind with the alert
+// right after #result. If the member list itself cannot be read the 502 read-failure page wins.
+func (s *Server) tokenFailure(w http.ResponseWriter, r *http.Request, id platform.Identity, keep string, confirm bool) {
+	d, status, err := s.listPage(r, id, keep)
+	if err != nil {
+		log.Printf("admin-portal: admin list during a review failed: %v", err)
+		s.pages(true, confirm).Unavailable(w, id.Email)
+		return
+	}
+	if status == http.StatusOK {
+		status = http.StatusServiceUnavailable
+		d.AlertTitle = "The portal's Cloudflare token is missing or has loose permissions."
+		d.AlertBody = `Nothing was changed. Fix it on the host (make host-access-user ARGS="--check").`
+	}
+	renderPage(w, status, d)
+}
+
+// gate is the prelude both review and confirm run first: identity lookup, nil-mutator guard, actor, raw and kept email,
+// host file system check and the token re-check. When ok is false it has already written the response.
+func (s *Server) gate(w http.ResponseWriter, r *http.Request, op membership.Op, confirm bool) (id platform.Identity, actor, raw, keep string, ok bool) {
+	id, found := platform.IdentityFrom(r.Context())
+	if !found {
+		platform.WriteSignInRequired(w)
+		return id, "", "", "", false
+	}
+	if s.mut == nil {
+		plain(w, http.StatusInternalServerError, "internal error")
+		return id, "", "", "", false
+	}
+	actor = "portal:" + id.Email
+	raw = r.PostForm.Get("email")
+	if op == membership.OpAdd { // only the add routes keep the entered email: on /rm it is the removal target
+		keep = raw
+	}
+	stage := "review"
+	if confirm {
+		stage = "confirm"
+	}
+	if s.fs == nil {
+		log.Printf("admin-portal: %s %s: no host file system", op, stage)
+		s.tokenFailure(w, r, id, keep, confirm)
+		return id, actor, raw, keep, false
+	}
+	if _, err := hostfs.LoadPortalConfig(s.fs); err != nil {
+		log.Printf("admin-portal: %s %s: token re-check failed: %v", op, stage, err)
+		s.tokenFailure(w, r, id, keep, confirm)
+		return id, actor, raw, keep, false
+	}
+	return id, actor, raw, keep, true
+}
+
+// review is the read-only preview for /add and /rm. Order (a host fault before a user typo): token re-check, email
+// validation, refusals, Plan, then no-op, size and the confirm page. It never writes to Cloudflare.
+func (s *Server) review(w http.ResponseWriter, r *http.Request, op membership.Op) {
+	id, actor, raw, keep, ok := s.gate(w, r, op, false)
+	if !ok {
+		return
+	}
+
+	email, verr := "", error(cfgroup.ErrInvalidEmail)
+	if len(raw) <= maxEmailField {
+		email, verr = cfgroup.NormalizeEmail(raw)
+	}
+	if verr != nil {
+		if op == membership.OpRm {
+			s.redirect(w, result{Code: codeRejected})
+			return
+		}
+		d, status, err := s.listPage(r, id, raw)
+		if err != nil {
+			log.Printf("admin-portal: admin list during a review failed: %v", err)
+			s.pages(true, false).Unavailable(w, id.Email)
+			return
+		}
+		if status == http.StatusOK {
+			status, d.FieldErr = http.StatusUnprocessableEntity, true
+		}
+		renderPage(w, status, d)
+		return
+	}
+
+	if op == membership.OpRm {
+		if code, refused, err := s.removalRefusal(r, id, email); err != nil {
+			log.Printf("admin-portal: admin list during a review failed: %v", err)
+			s.pages(true, false).Unavailable(w, id.Email)
+			return
+		} else if refused {
+			before := s.countBefore(r, op, email)
+			s.refuse(op, email, actor, before, "refused at review: "+code)
+			s.redirect(w, result{Code: code, Email: email})
+			return
+		}
+	}
+
+	p, err := membership.Plan(r.Context(), s.mut.Client, s.cfg, op, email)
+	switch {
+	case errors.Is(err, membership.ErrWouldEmpty):
+		s.refuse(op, email, actor, len(p.Before), "refused at review: would leave the group with no email members")
+		s.redirect(w, result{Code: codeRefusedLast, Email: email})
+		return
+	case err != nil:
+		d := s.readFailurePage(pageData{Kind: kindList, Heading: "Access members", Email: id.Email, StatusURL: s.statusURL(), ShowStatusLink: true, AddEmail: keep}, err)
+		renderPage(w, http.StatusBadGateway, d)
+		return
+	case !p.Changed:
+		code := codeNoopAdd
+		if op == membership.OpRm {
+			code = codeNoopRm
+		}
+		s.redirect(w, result{Code: code, Email: email})
+		return
+	}
+
+	form := url.Values{"email": {email}, "n": {strconv.Itoa(len(p.Before))}, "before": p.Before}
+	if len(form.Encode()) > maxConfirmBody {
+		s.redirect(w, result{Code: codeTooBig})
+		return
+	}
+	d := pageData{Email: id.Email, StatusURL: s.statusURL(), Target: email, Before: p.Before, AfterN: len(p.After)}
+	if op == membership.OpAdd {
+		d.Kind, d.Heading = kindConfirmAdd, "Confirm: add a person"
+	} else {
+		d.Kind, d.Heading = kindConfirmRm, "Confirm: remove a person"
+	}
+	renderPage(w, http.StatusOK, d)
+}
+
+// removalRefusal reports the refusal for removing email, decided before Plan: the signed-in admin first, then any
+// address in the admins group. An error means the admins group could not be read (nothing is decided).
+func (s *Server) removalRefusal(r *http.Request, id platform.Identity, email string) (code string, refused bool, err error) {
+	if self, nerr := cfgroup.NormalizeEmail(id.Email); nerr == nil && self == email {
+		return codeRefusedSelf, true, nil
+	}
+	admins, err := s.adminset.Admins(r.Context())
+	if err != nil {
+		return "", false, err
+	}
+	if slices.Contains(admins, email) {
+		return codeRefusedAdmin, true, nil
+	}
+	return "", false, nil
+}
+
+// confirmAdd and confirmRm are the two confirm routes (the only handlers that write to Cloudflare).
+func (s *Server) confirmAdd(w http.ResponseWriter, r *http.Request) {
+	s.confirm(w, r, membership.OpAdd)
+}
+func (s *Server) confirmRm(w http.ResponseWriter, r *http.Request) { s.confirm(w, r, membership.OpRm) }
+
+// opCode picks the add or rm variant of a result code.
+func opCode(op membership.Op, add, rm string) string {
+	if op == membership.OpAdd {
+		return add
+	}
+	return rm
+}
+
+// lockFailedPrefix is the fixed start of membership.Apply's Detail for a lock failure that is not a busy lock.
+const lockFailedPrefix = "lock failed"
+
+// outcomeCode maps an Apply outcome to its result code and count. Rows are evaluated in order and the first match
+// wins; the last row is the fail-closed default. ctxErr is the apply context's error read after Apply.
+func outcomeCode(op membership.Op, res membership.Result, err error, ctxErr error) (string, int) {
+	switch {
+	case errors.Is(err, membership.ErrBusy):
+		return opCode(op, codeBusyAdd, codeBusyRm), 0
+	case err != nil:
+		return codeUnknown, 0
+	case res.Code == membership.CodeError && strings.HasPrefix(res.Detail, lockFailedPrefix):
+		return opCode(op, codeErrorLockAdd, codeErrorLockRm), 0
+	case ctxErr != nil && (res.Code == membership.CodeError || res.Code == membership.CodeMismatch):
+		return codeUnknown, 0
+	case res.Code == membership.CodeOK:
+		return opCode(op, codeAdded, codeRemoved), res.After
+	case res.Code == membership.CodeNoop:
+		return opCode(op, codeNoopAdd, codeNoopRm), 0
+	case res.Code == membership.CodeStale:
+		return codeStale, 0
+	case res.Code == membership.CodeRefused:
+		return codeRefusedLast, 0
+	case res.Code == membership.CodeError:
+		return opCode(op, codeErrorAdd, codeErrorRm), 0
+	case res.Code == membership.CodeMismatch:
+		return codeUnknown, 0
+	case res.Code == membership.CodeAuditFailed:
+		return opCode(op, codeAuditFailedAdd, codeAuditFailedRm), 0
+	}
+	return codeUnknown, 0
+}
+
+// confirm applies the change a review page proposed. Order (a host fault before a user typo): token re-check, hidden
+// field parsing, email normalization, refusals, remaining budget, then Apply under the lock.
+func (s *Server) confirm(w http.ResponseWriter, r *http.Request, op membership.Op) {
+	id, actor, raw, _, ok := s.gate(w, r, op, true)
+	if !ok {
+		return
+	}
+
+	// The reviewed member list. A missing or mismatched n is a malformed form: no member-group call.
+	before := r.PostForm["before"]
+	n, nerr := strconv.Atoi(r.PostForm.Get("n"))
+	if nerr != nil || n != len(before) {
+		plain(w, http.StatusBadRequest, "bad request")
+		return
+	}
+	if before == nil {
+		before = []string{} // Apply skips the stale check for nil
+	}
+	if len(raw) > maxEmailField {
+		plain(w, http.StatusBadRequest, "bad request")
+		return
+	}
+	email, verr := cfgroup.NormalizeEmail(raw)
+	if verr != nil {
+		plain(w, http.StatusBadRequest, "bad request")
+		return
+	}
+
+	if op == membership.OpRm {
+		if code, refused, err := s.removalRefusal(r, id, email); err != nil {
+			log.Printf("admin-portal: admin list during a confirm failed: %v", err)
+			s.pages(true, true).Unavailable(w, id.Email)
+			return
+		} else if refused {
+			s.refuse(op, email, actor, s.countBefore(r, op, email), "refused at confirm: "+code)
+			s.redirect(w, result{Code: code, Email: email})
+			return
+		}
+	}
+
+	dl, hasDL := r.Context().Deadline()
+	if !hasDL || time.Until(dl) < s.mut.floor() {
+		log.Printf("admin-portal: %s confirm: budget-floor: too little request budget left, nothing attempted", op)
+		s.redirect(w, result{Code: opCode(op, codeErrorAdd, codeErrorRm), Email: email})
+		return
+	}
+	// Apply is not cancelled by server shutdown, only bounded by the request's own deadline.
+	applyCtx, cancel := context.WithDeadline(context.WithoutCancel(r.Context()), dl)
+	defer cancel()
+	res, err := membership.Apply(applyCtx, s.mut.Deps, op, email, actor, before)
+	code, count := outcomeCode(op, res, err, applyCtx.Err())
+	log.Printf("admin-portal: %s confirm: code=%s apply=%s ctxErr=%v err=%v", op, code, res.Code, applyCtx.Err(), err)
+	s.redirect(w, result{Code: code, Email: email, Count: count})
+}
+
+// countBefore is the member count for a refusal's audit line, from one lock-free read; 0 when that read fails.
+func (s *Server) countBefore(r *http.Request, op membership.Op, email string) int {
+	p, _ := membership.Plan(r.Context(), s.mut.Client, s.cfg, op, email)
+	return len(p.Before)
+}
+PLATFORM_PAYLOAD_EOF
+}
+# END-PAYLOAD platform/access/cmd/admin-portal/mutate.go
+
 # BEGIN-PAYLOAD platform/access/cmd/admin-portal/pages.go
 payload_pages_go() {
   cat <<'PLATFORM_PAYLOAD_EOF'
@@ -398,11 +848,14 @@ package main
 import (
 	"bytes"
 	_ "embed"
+	"errors"
 	"html/template"
 	"io"
 	"log"
 	"net/http"
+	"time"
 
+	"github.com/gpropersi/apps/platform/access/internal/cfgroup"
 	"github.com/gpropersi/apps/platform/access/internal/platform"
 )
 
@@ -412,14 +865,33 @@ var pageSource string
 //go:embed static/portal.css
 var portalCSS string
 
+//go:embed static/portal.js
+var portalJS string
+
 var pageTemplate = template.Must(template.New("page").Parse(pageSource))
 
 // Page kinds. The template switches on them.
 const (
-	kindSignedIn    = "signed-in"
+	kindList        = "list"
 	kindForbidden   = "forbidden"
 	kindUnavailable = "unavailable"
+	kindSignin      = "signin"
+	kindConfirmAdd  = "confirm-add"
+	kindConfirmRm   = "confirm-rm"
 )
+
+// mutationPaths are the four POST routes whose missing or invalid sign-in gets the HTML "Sign in again" page.
+var mutationPaths = map[string]bool{"/add": true, "/rm": true, "/add/confirm": true, "/rm/confirm": true}
+
+// denyUnauthenticated is the RequireAccess denial writer: the HTML 401 for a POST to a mutation path, plain text
+// for everything else.
+func denyUnauthenticated(w http.ResponseWriter, r *http.Request) {
+	if r.Method == http.MethodPost && mutationPaths[r.URL.Path] {
+		renderPage(w, http.StatusUnauthorized, pageData{Kind: kindSignin, Heading: "Sign in again"})
+		return
+	}
+	platform.WriteSignInRequired(w)
+}
 
 type pageData struct {
 	Kind           string
@@ -427,6 +899,41 @@ type pageData struct {
 	Email          string
 	StatusURL      string
 	ShowStatusLink bool
+
+	// List page only.
+	Rows       []memberRow
+	Count      int
+	Warnings   []string
+	ReadFailed bool
+	// AlertTitle and AlertBody render a role=alert block right after the empty #result live region.
+	AlertTitle string
+	AlertBody  string
+	// AddEmail re-fills the Add input.
+	AddEmail string
+	// Banner is the status-region message for a valid result token (nil otherwise). ClearR sets data-clear-r="true".
+	Banner *banner
+	ClearR bool
+	// FieldErr marks the Add input invalid (the 422 page): aria-invalid, the error text and autofocus.
+	FieldErr bool
+
+	// Post marks a denial page reached from a POST ("Nothing was changed."); Confirm adds the review sentence for the
+	// two confirm routes.
+	Post, Confirm bool
+
+	// Confirm pages only. Target is the normalized email; Before is the member list in Preview.Before order.
+	Target string
+	Before []string
+	AfterN int
+}
+
+// BeforeN is the member count before the change.
+func (d pageData) BeforeN() int { return len(d.Before) }
+
+// memberRow is one member of the group; Admin and Self rows cannot be removed here.
+type memberRow struct {
+	Email string
+	Admin bool
+	Self  bool
 }
 
 // renderPage renders into a buffer first so a template error is a clean 500 instead of a half-written page.
@@ -452,26 +959,116 @@ func renderPage(w http.ResponseWriter, status int, d pageData) {
 
 func (s *Server) statusURL() string { return "https://status." + s.domain + "/" }
 
-// pages is the set of denial pages RequireAdmin needs.
-func (s *Server) pages() platform.DenyPages {
+// pages is the set of denial pages RequireAdmin needs. post marks pages reached from a POST (they add "Nothing was
+// changed."); confirm adds the review sentence for the confirm routes. DenyPages receive no request, so the caller
+// that builds each RequireAdmin wrapper picks the flags.
+func (s *Server) pages(post, confirm bool) platform.DenyPages {
 	return platform.DenyPages{
 		Forbidden: func(w http.ResponseWriter, email string) {
-			renderPage(w, http.StatusForbidden, pageData{Kind: kindForbidden, Heading: "Not an admin", Email: email, StatusURL: s.statusURL()})
+			renderPage(w, http.StatusForbidden, pageData{Kind: kindForbidden, Heading: "Not an admin", Email: email, StatusURL: s.statusURL(), Post: post, Confirm: confirm})
 		},
 		Unavailable: func(w http.ResponseWriter, email string) {
-			renderPage(w, http.StatusServiceUnavailable, pageData{Kind: kindUnavailable, Heading: "Admin check unavailable", Email: email, StatusURL: s.statusURL()})
+			renderPage(w, http.StatusServiceUnavailable, pageData{Kind: kindUnavailable, Heading: "Admin check unavailable", Email: email, StatusURL: s.statusURL(), Post: post, Confirm: confirm})
 		},
 	}
 }
 
-// signedIn serves the admin's page. It is reached only after RequireAccess and RequireAdmin.
-func (s *Server) signedIn(w http.ResponseWriter, r *http.Request) {
+// readFailure maps a failed member-group read to the alert title and the HTTP-status class for the log. A Cloudflare
+// 401 or 403 means the token is refused, 404 a missing group, anything else (other statuses, transport, timeout,
+// unparseable) an unreachable Cloudflare.
+func readFailure(err error) (title, class string) {
+	var api *cfgroup.APIError
+	if errors.As(err, &api) {
+		switch api.Status {
+		case http.StatusUnauthorized, http.StatusForbidden:
+			return "Cloudflare refused the portal's token.", "refused"
+		case http.StatusNotFound:
+			return "The member group was not found.", "not-found"
+		}
+	}
+	return "Couldn't reach Cloudflare.", "unreachable"
+}
+
+const readFailureBody = "The member list was left unchanged. Try again in a minute; if it keeps failing, use the CLI."
+
+// list serves the member list. It is reached only after RequireAccess and RequireAdmin.
+func (s *Server) list(w http.ResponseWriter, r *http.Request) {
 	id, ok := platform.IdentityFrom(r.Context())
 	if !ok {
 		platform.WriteSignInRequired(w)
 		return
 	}
-	renderPage(w, http.StatusOK, pageData{Kind: kindSignedIn, Heading: "Access members", Email: id.Email, StatusURL: s.statusURL(), ShowStatusLink: true})
+	d, status, err := s.listPage(r, id, "")
+	if err != nil {
+		// Same as RequireAdmin: an admin list that cannot be read denies.
+		log.Printf("admin-portal: admin list for the member page failed: %v", err)
+		s.pages(false, false).Unavailable(w, id.Email)
+		return
+	}
+	if status == http.StatusOK {
+		s.applyResult(r, &d)
+	}
+	renderPage(w, status, d)
+}
+
+// listPage reads the member group (lock-free) and builds the list page data: status 200, or 502 with the read-failure
+// page when the member read fails. A non-nil error means the admins group could not be read and the caller must render
+// the 503 admin-check page. addEmail re-fills the Add input.
+func (s *Server) listPage(r *http.Request, id platform.Identity, addEmail string) (pageData, int, error) {
+	base := pageData{Kind: kindList, Heading: "Access members", Email: id.Email, StatusURL: s.statusURL(), ShowStatusLink: true, AddEmail: addEmail}
+	g, err := s.client.Get(r.Context(), s.cfg.AccountID, s.cfg.GroupID)
+	if err != nil {
+		return s.readFailurePage(base, err), http.StatusBadGateway, nil
+	}
+	admins, err := s.adminset.Admins(r.Context())
+	if err != nil {
+		return pageData{}, 0, err
+	}
+	isAdmin := make(map[string]bool, len(admins))
+	for _, a := range admins {
+		isAdmin[a] = true
+	}
+	self, _ := cfgroup.NormalizeEmail(id.Email)
+
+	emails := cfgroup.Emails(g)
+	base.Rows = make([]memberRow, 0, len(emails))
+	for _, e := range emails {
+		base.Rows = append(base.Rows, memberRow{Email: e, Admin: isAdmin[e], Self: self != "" && e == self})
+	}
+	base.Count = len(emails)
+	base.Warnings = cfgroup.Warnings(g)
+	return base, http.StatusOK, nil
+}
+
+// readFailurePage turns a failed member-group read into the read-failure list data (the caller sends 502) and logs the
+// class, status and codes only.
+func (s *Server) readFailurePage(base pageData, err error) pageData {
+	title, class := readFailure(err)
+	var api *cfgroup.APIError
+	status, codes := 0, []int(nil)
+	if errors.As(err, &api) {
+		status, codes = api.Status, api.Codes
+	}
+	log.Printf("admin-portal: member list read failed class=%s status=%d codes=%v", class, status, codes)
+	base.ReadFailed, base.AlertTitle, base.AlertBody = true, title, readFailureBody
+	return base
+}
+
+// applyResult adds the banner or alert for a valid r token to the list page. A missing token adds nothing; a bad,
+// expired or unknown one adds nothing and logs the class only. At most one banner per response.
+func (s *Server) applyResult(r *http.Request, d *pageData) {
+	token := r.URL.Query().Get("r")
+	if token == "" {
+		return
+	}
+	res, ok := readResult(s.key, token, time.Now())
+	if !ok {
+		log.Printf("admin-portal: result token rejected class=invalid")
+		return
+	}
+	v := viewOf(res)
+	d.Banner, d.ClearR, d.AddEmail = v.Banner, v.ClearR, v.AddEmail
+	d.AlertTitle, d.AlertBody = v.AlertTitle, v.AlertBody
 }
 
 func serveCSS(w http.ResponseWriter, _ *http.Request) {
@@ -480,9 +1077,268 @@ func serveCSS(w http.ResponseWriter, _ *http.Request) {
 	h.Set("Cache-Control", "no-cache")
 	_, _ = io.WriteString(w, portalCSS)
 }
+
+func serveJS(w http.ResponseWriter, _ *http.Request) {
+	h := w.Header()
+	h.Set("Content-Type", "text/javascript; charset=utf-8")
+	h.Set("Cache-Control", "no-cache")
+	_, _ = io.WriteString(w, portalJS)
+}
 PLATFORM_PAYLOAD_EOF
 }
 # END-PAYLOAD platform/access/cmd/admin-portal/pages.go
+
+# BEGIN-PAYLOAD platform/access/cmd/admin-portal/result.go
+payload_result_go() {
+  cat <<'PLATFORM_PAYLOAD_EOF'
+package main
+
+import (
+	"crypto/hmac"
+	"crypto/rand"
+	"crypto/sha256"
+	"encoding/base64"
+	"fmt"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/gpropersi/apps/platform/access/internal/cfgroup"
+)
+
+// The result carrier: a mutation answers with a 303 to /?r=<token>, where the token is a signed, short-lived record of
+// what happened. There are no cookies. A forged, tampered, expired or unknown token shows no banner.
+
+const (
+	// resultTTL is how long a token is accepted after it was signed.
+	resultTTL = 10 * time.Minute
+	// resultSkew is how far in the future a token's timestamp may be (clock drift inside one process is nil; this is slack).
+	resultSkew = time.Minute
+	// resultKeyLen is the HMAC key size.
+	resultKeyLen = 32
+)
+
+// Result codes. The set is closed: readResult rejects anything else.
+const (
+	codeAdded          = "added"
+	codeRemoved        = "removed"
+	codeNoopAdd        = "noop-add"
+	codeNoopRm         = "noop-rm"
+	codeRefusedSelf    = "refused-self"
+	codeRefusedAdmin   = "refused-admin"
+	codeRefusedLast    = "refused-last"
+	codeTooBig         = "too-big"
+	codeStale          = "stale"
+	codeExpired        = "expired"
+	codeRejected       = "rejected"
+	codeBusyAdd        = "busy-add"
+	codeBusyRm         = "busy-rm"
+	codeErrorAdd       = "error-add"
+	codeErrorRm        = "error-rm"
+	codeErrorLockAdd   = "error-lock-add"
+	codeErrorLockRm    = "error-lock-rm"
+	codeUnknown        = "unknown"
+	codeAuditFailedAdd = "audit-failed-add"
+	codeAuditFailedRm  = "audit-failed-rm"
+)
+
+// clearCodes are the codes whose banner is spent once announced: portal.js removes r from the URL for them.
+var clearCodes = []string{
+	codeAdded, codeRemoved, codeNoopAdd, codeNoopRm, codeRefusedSelf, codeRefusedAdmin, codeRefusedLast, codeTooBig,
+	codeStale, codeExpired, codeRejected, codeBusyAdd, codeBusyRm, codeErrorAdd, codeErrorRm, codeErrorLockAdd,
+	codeErrorLockRm,
+}
+
+// keepCodes are the alerts the user must act on: r stays in the URL so a reload still shows them until the TTL.
+var keepCodes = []string{codeUnknown, codeAuditFailedAdd, codeAuditFailedRm}
+
+// resultCodes is the allowlist, built from the two lists so a code cannot exist without choosing a side.
+var resultCodes = func() map[string]bool {
+	m := make(map[string]bool, len(clearCodes)+len(keepCodes))
+	for _, c := range clearCodes {
+		m[c] = true
+	}
+	for _, c := range keepCodes {
+		m[c] = true
+	}
+	return m
+}()
+
+// clearsR reports whether r is removed from the URL after the banner is announced. Only an explicit clear-list entry
+// is true; everything else (a code added later, a bogus code, the empty string) keeps r.
+func clearsR(code string) bool {
+	for _, c := range clearCodes {
+		if c == code {
+			return true
+		}
+	}
+	return false
+}
+
+// result is what a mutation reports to the next GET /.
+type result struct {
+	Code  string
+	Email string
+	Count int
+}
+
+// newResultKey returns 32 random bytes for one process. An error means the portal must not listen.
+func newResultKey() ([]byte, error) {
+	k := make([]byte, resultKeyLen)
+	if _, err := rand.Read(k); err != nil {
+		return nil, fmt.Errorf("result key: %w", err)
+	}
+	return k, nil
+}
+
+var tokenEnc = base64.RawURLEncoding
+
+func macOf(key, payload []byte) []byte {
+	m := hmac.New(sha256.New, key)
+	m.Write(payload)
+	return m.Sum(nil)
+}
+
+// signResult encodes r as base64url(payload) + "." + base64url(HMAC-SHA256(key, payload)).
+func signResult(key []byte, r result, now time.Time) string {
+	payload := []byte(r.Code + "\n" + r.Email + "\n" + strconv.Itoa(r.Count) + "\n" + strconv.FormatInt(now.Unix(), 10))
+	return tokenEnc.EncodeToString(payload) + "." + tokenEnc.EncodeToString(macOf(key, payload))
+}
+
+// readResult verifies token and returns the result it carries. Any defect (malformed, bad MAC, unknown code, bad
+// email, expired, from the future) is ok == false. The email is returned normalized.
+func readResult(key []byte, token string, now time.Time) (result, bool) {
+	if len(key) == 0 {
+		return result{}, false
+	}
+	p, m, found := strings.Cut(token, ".")
+	if !found || p == "" || m == "" {
+		return result{}, false
+	}
+	payload, err := tokenEnc.DecodeString(p)
+	if err != nil {
+		return result{}, false
+	}
+	mac, err := tokenEnc.DecodeString(m)
+	if err != nil || !hmac.Equal(mac, macOf(key, payload)) {
+		return result{}, false
+	}
+	parts := strings.Split(string(payload), "\n")
+	if len(parts) != 4 || !resultCodes[parts[0]] {
+		return result{}, false
+	}
+	email := parts[1]
+	if email != "" {
+		n, err := cfgroup.NormalizeEmail(email)
+		if err != nil {
+			return result{}, false
+		}
+		email = n
+	}
+	count, err := strconv.Atoi(parts[2])
+	if err != nil || count < 0 {
+		return result{}, false
+	}
+	secs, err := strconv.ParseInt(parts[3], 10, 64)
+	if err != nil {
+		return result{}, false
+	}
+	at := time.Unix(secs, 0)
+	if now.Sub(at) > resultTTL || at.Sub(now) > resultSkew {
+		return result{}, false
+	}
+	return result{Code: parts[0], Email: email, Count: count}, true
+}
+
+// banner is a status-region message; Class is "", "ok" or "warn".
+type banner struct {
+	Class string
+	Title string
+	Body  string
+}
+
+// resultView is the page content for one valid result.
+type resultView struct {
+	Banner *banner
+	// AlertTitle and AlertBody are set instead of Banner for the role=alert codes.
+	AlertTitle, AlertBody string
+	// AddEmail re-fills the Add input (busy-add, error-add, error-lock-add only).
+	AddEmail string
+	ClearR   bool
+}
+
+func members(n int) string {
+	if n == 1 {
+		return "1 member."
+	}
+	return strconv.Itoa(n) + " members."
+}
+
+const (
+	cliHint       = "Use the CLI (make host-access-user)"
+	lockTitle     = "The portal could not take the change lock."
+	lockBody      = `Nothing was changed. Tell the platform operator, who can check the host with make host-access-user ARGS="--check".`
+	unchangedBody = "The member list was left unchanged. "
+)
+
+// viewOf maps a valid result to its copy. The copy comes only from this table, never from the token's text beyond
+// the validated email and count. An unrecognised code (unreachable past readResult) renders as unknown.
+func viewOf(r result) resultView {
+	e := r.Email
+	v := resultView{ClearR: clearsR(r.Code)}
+	warn := func(title, body string) { v.Banner = &banner{Class: "warn", Title: title, Body: body} }
+	alert := func(title, body string) { v.AlertTitle, v.AlertBody = title, body }
+	switch r.Code {
+	case codeAdded:
+		v.Banner = &banner{Class: "ok", Title: "Added " + e + ".", Body: "They can sign in now. " + members(r.Count)}
+	case codeRemoved:
+		v.Banner = &banner{Class: "ok", Title: "Removed " + e + ".", Body: members(r.Count) + ` Their access ends when their current sign-in expires; to cut it off now, use "Revoke user session" in the Cloudflare dashboard.`}
+	case codeNoopAdd:
+		v.Banner = &banner{Title: e + " is already a member.", Body: "Nothing was changed."}
+	case codeNoopRm:
+		v.Banner = &banner{Title: e + " is not a member.", Body: "Nothing was changed."}
+	case codeRefusedSelf:
+		warn("You can't remove yourself here.", "Nothing was changed. Use the CLI (make host-access-user) to change your own access.")
+	case codeRefusedAdmin:
+		warn(e+" is a platform admin and can't be removed here.", "Nothing was changed. Use the CLI (make host-access-user) to remove an admin's member access.")
+	case codeRefusedLast:
+		warn(e+" is the last member.", "The portal never empties the group, so nothing was changed. Use the CLI (make host-access-user) if the group really must be emptied.")
+	case codeTooBig:
+		warn("The member list is too long to change here.", "Nothing was changed. "+cliHint+".")
+	case codeStale:
+		warn("The member list changed since you reviewed it.", "Nothing was changed. Review the list and try again.")
+	case codeExpired:
+		warn("Your sign-in expired before the change was made.", "Nothing was changed. Review it again.")
+	case codeRejected:
+		warn("That request could not be processed.", "Nothing was changed. Review it again from the list.")
+	case codeBusyAdd:
+		alert("Another change is in progress.", unchangedBody+"Wait a few seconds, then press Review add again.")
+		v.AddEmail = e
+	case codeBusyRm:
+		alert("Another change is in progress.", unchangedBody+"Wait a few seconds, then press Remove again.")
+	case codeErrorAdd:
+		alert("Couldn't reach Cloudflare.", readFailureBody)
+		v.AddEmail = e
+	case codeErrorRm:
+		alert("Couldn't reach Cloudflare.", readFailureBody)
+	case codeErrorLockAdd:
+		alert(lockTitle, lockBody)
+		v.AddEmail = e
+	case codeErrorLockRm:
+		alert(lockTitle, lockBody)
+	case codeAuditFailedAdd:
+		alert("Added "+e+", but the audit log could not be written.", "The change was made. Tell the platform operator so the record can be fixed.")
+	case codeAuditFailedRm:
+		alert("Removed "+e+", but the audit log could not be written.", "The change was made. Tell the platform operator so the record can be fixed.")
+	default:
+		v.ClearR = false
+		alert("The change may or may not have been made.", "Cloudflare did not confirm it. Check the list below before trying again.")
+	}
+	return v
+}
+PLATFORM_PAYLOAD_EOF
+}
+# END-PAYLOAD platform/access/cmd/admin-portal/result.go
 
 # BEGIN-PAYLOAD platform/access/cmd/admin-portal/server.go
 payload_server_go() {
@@ -497,6 +1353,7 @@ import (
 	"log"
 	"net"
 	"net/http"
+	"strings"
 	"time"
 
 	"github.com/gpropersi/apps/platform/access/internal/adminset"
@@ -523,9 +1380,16 @@ type deps struct {
 	Listener net.Listener
 	// WrapHandler, when set, wraps the finished handler (tests add a blocked route).
 	WrapHandler func(http.Handler) http.Handler
+	// LockPath and AuditPath, when set, replace the state-dir lock and audit files (tests only).
+	LockPath  string
+	AuditPath string
 	// BeforeCancelSrv, when set, runs after the stop signal and before the server-lifetime context is cancelled.
 	BeforeCancelSrv func()
 }
+
+// shutdownDrain is how long shutdown waits for in-flight requests, so a change under way finishes. It is above
+// requestBudget, so the request budget (not the drain) ends a slow change.
+const shutdownDrain = 13 * time.Second
 
 // requestBudget bounds the whole authenticated request (JWKS fetch plus admin fetch); it sits below writeTimeout so
 // the page is still delivered.
@@ -535,7 +1399,18 @@ const requestBudget = 12 * time.Second
 type Server struct {
 	verifier *platform.AccessVerifier
 	adminset *adminset.Set
-	domain   string
+	// client reads the member group (lock-free); cfg names it. fs is the host file system the review and confirm handlers
+	// re-check the token against.
+	client *cfgroup.Client
+	cfg    hostfs.Config
+	fs     hostfs.FS
+	domain string
+	// origin is the configured "https://admin." + domain the form guard compares Origin to.
+	origin string
+	// mut applies member changes (mutate.go).
+	mut *mutator
+	// key signs the result tokens (32 random bytes per process).
+	key []byte
 	// budget overrides requestBudget when non-zero (tests only).
 	budget time.Duration
 	// life is the server-lifetime context; cancelling it ends every in-flight request's context. go-oidc detaches its
@@ -547,20 +1422,40 @@ type Server struct {
 // then RequireAdmin. All of it except /healthz runs under the request budget.
 func (s *Server) Handler() http.Handler {
 	inner := http.NewServeMux()
-	inner.HandleFunc("GET /{$}", s.signedIn)
-	admin := platform.RequireAdmin(s.adminset.IsAdmin, s.pages(), inner)
+	inner.HandleFunc("GET /{$}", s.list)
+	inner.HandleFunc("GET /add", s.expired)
+	inner.HandleFunc("GET /rm", s.expired)
+	inner.Handle("POST /add", formGuard(s.origin, http.HandlerFunc(s.reviewAdd)))
+	inner.Handle("POST /rm", formGuard(s.origin, http.HandlerFunc(s.reviewRm)))
+	inner.HandleFunc("GET /add/confirm", s.expired)
+	inner.HandleFunc("GET /rm/confirm", s.expired)
+	inner.Handle("POST /add/confirm", formGuard(s.origin, http.HandlerFunc(s.confirmAdd)))
+	inner.Handle("POST /rm/confirm", formGuard(s.origin, http.HandlerFunc(s.confirmRm)))
+	// DenyPages receive no request, so each admin-check wrapper is built with its own flags: GET and every other
+	// method use the cached check; every POST re-reads the admins group (IsAdminFresh) and its denial pages say
+	// nothing was changed (the confirm routes also point back to the list).
+	cached := platform.RequireAdmin(s.adminset.IsAdmin, s.pages(false, false), inner)
+	freshReview := platform.RequireAdmin(s.adminset.IsAdminFresh, s.pages(true, false), inner)
+	freshConfirm := platform.RequireAdmin(s.adminset.IsAdminFresh, s.pages(true, true), inner)
 	routed := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.Method == http.MethodGet && r.URL.Path == "/assets/portal.css" {
+		switch {
+		case r.Method == http.MethodGet && r.URL.Path == "/assets/portal.css":
 			serveCSS(w, r)
-			return
+		case r.Method == http.MethodGet && r.URL.Path == "/assets/portal.js":
+			serveJS(w, r)
+		case r.Method != http.MethodPost:
+			cached.ServeHTTP(w, r)
+		case strings.HasSuffix(r.URL.Path, "/confirm"):
+			freshConfirm.ServeHTTP(w, r)
+		default:
+			freshReview.ServeHTTP(w, r)
 		}
-		admin.ServeHTTP(w, r)
 	})
 	budget := s.budget
 	if budget <= 0 {
 		budget = requestBudget
 	}
-	access := platform.RequireAccess(s.verifier, routed)
+	access := platform.RequireAccess(s.verifier, routed, platform.WithDenied(denyUnauthenticated))
 	protected := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		ctx, cancel := context.WithTimeout(r.Context(), budget)
 		defer cancel()
@@ -587,7 +1482,7 @@ func (s *Server) Handler() http.Handler {
 }
 
 // RunServe loads every config source and returns the first error before it listens. On cancel of ctx it drains
-// in-flight requests for up to 5 s.
+// in-flight requests for up to shutdownDrain.
 func RunServe(ctx context.Context, getenv func(string) string, version string, d deps) error {
 	// The server-lifetime context is not derived from ctx: ctx is cancelled first and must not abort fetches before the drain.
 	srvCtx, cancelSrv := context.WithCancel(context.Background())
@@ -614,10 +1509,15 @@ func RunServe(ctx context.Context, getenv func(string) string, version string, d
 	}
 	logf := func(s string) { log.Printf("admin-portal: %s", s) }
 	copts := append([]cfgroup.Option{cfgroup.WithLog(logf)}, d.CFOptions...)
-	set := adminset.New(cfgroup.NewClient(hc.Token, copts...), hc.AccountID, hc.AdminGroupID,
+	client := cfgroup.NewClient(hc.Token, copts...)
+	set := adminset.New(client, hc.AccountID, hc.AdminGroupID,
 		adminset.WithBaseContext(srvCtx), adminset.WithLog(logf))
 
-	s := &Server{verifier: v, adminset: set, domain: cfg.Domain, life: srvCtx}
+	key, err := newResultKey()
+	if err != nil {
+		return err
+	}
+	s := &Server{verifier: v, adminset: set, client: client, cfg: hc, fs: d.FS, mut: newMutator(client, hc, d.LockPath, d.AuditPath, logf), domain: cfg.Domain, origin: "https://admin." + cfg.Domain, key: key, life: srvCtx}
 	handler := s.Handler()
 	if d.WrapHandler != nil {
 		handler = d.WrapHandler(handler)
@@ -648,7 +1548,7 @@ func RunServe(ctx context.Context, getenv func(string) string, version string, d
 			d.BeforeCancelSrv()
 		}
 		cancelSrv()
-		shutdown, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		shutdown, cancel := context.WithTimeout(context.Background(), shutdownDrain)
 		defer cancel()
 		if err := srv.Shutdown(shutdown); err != nil {
 			_ = srv.Close()
@@ -697,23 +1597,78 @@ payload_page_html() {
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>{{.Heading}} - Admin portal</title>
 <link rel="stylesheet" href="/assets/portal.css">
+<script src="/assets/portal.js" defer></script>
 </head>
 <body>
-<header><div class="bar"><h1 tabindex="-1">{{.Heading}}</h1><span class="who">{{.Email}}{{if .ShowStatusLink}} · <a href="{{.StatusURL}}">Status page</a>{{end}} · <a href="/cdn-cgi/access/logout">Sign out</a></span></div></header>
+<header><div class="bar"><h1 tabindex="-1"{{if or (eq .Kind "confirm-add") (eq .Kind "confirm-rm")}} data-focus{{end}}>{{.Heading}}</h1>{{if .Email}}<span class="who">{{.Email}}{{if .ShowStatusLink}} · <a href="{{.StatusURL}}">Status page</a>{{end}} · <a href="/cdn-cgi/access/logout">Sign out</a></span>{{end}}</div></header>
 <main>
-{{- if eq .Kind "signed-in"}}
-  <section aria-labelledby="h-members"><h2 id="h-members">Members</h2>
-    <p class="empty">Adding and removing people here is not switched on yet. Until it is, use the CLI.</p></section>
+<div role="status" id="result"{{if .ClearR}} data-clear-r="true"{{end}}>{{with .Banner}}<div class="banner{{if .Class}} {{.Class}}{{end}}"><strong>{{.Title}}</strong> {{.Body}}</div>{{end}}</div>
+{{- if eq .Kind "list"}}
+{{- if .AlertTitle}}
+  <div class="alert" role="alert"><strong>{{.AlertTitle}}</strong> {{.AlertBody}}</div>
+{{- end}}
+  <section aria-labelledby="h-add"><h2 id="h-add">Add a person</h2>
+    <form class="add" method="post" action="/add" novalidate><label for="email">Email address</label>
+      <input type="email" id="email" name="email" autocomplete="off"{{if .FieldErr}} aria-invalid="true" aria-describedby="email-err email-hint" autofocus data-focus{{else}} aria-describedby="email-hint"{{end}}{{if .AddEmail}} value="{{.AddEmail}}"{{end}}>
+      <button class="primary">Review add</button>
+{{- if .FieldErr}}
+      <p class="fielderr" id="email-err">Enter one full email address, like name@example.com.</p>
+{{- end}}
+      <p class="hint" id="email-hint">They can sign in to every family app once added. You confirm on the next page.</p></form></section>
+{{- if .ReadFailed}}
+  <section aria-labelledby="h-mem"><h2 id="h-mem">Members</h2>
+    <p class="empty">The member list could not be loaded.</p></section>
+{{- else}}
+  <section aria-labelledby="h-mem"><h2 id="h-mem">Members ({{.Count}})</h2>
+{{- range .Warnings}}
+    <p class="meta">{{.}}</p>
+{{- end}}
+{{- if .Rows}}
+    <ul class="items">
+{{- range .Rows}}
+      <li><div class="row"><span>{{.Email}}{{if .Self}} <span class="tag">· you · admin</span>{{else if .Admin}} <span class="tag">· admin</span>{{end}}</span>
+{{- if or .Self .Admin}}<span class="tag">Remove with the CLI</span>
+{{- else}}<form method="post" action="/rm"><input type="hidden" name="email" value="{{.Email}}"><button class="danger" aria-label="Remove {{.Email}}">Remove</button></form>
+{{- end}}</div></li>
+{{- end}}
+    </ul>
+    <p class="meta">Removing someone ends their access when their current sign-in expires. For an urgent removal also use "Revoke user session" in the Cloudflare dashboard.</p>
+{{- else}}
+    <p class="empty">No one has been added yet. Add the first person above.</p>
+{{- end}}</section>
+{{- end}}
+{{- else if eq .Kind "signin"}}
+  <section aria-labelledby="h-e"><h2 id="h-e">Your sign-in expired</h2>
+    <p>Nothing was changed. Sign in again, then review the change once more.</p>
+    <p><a class="button" href="/">Back to the member list</a></p></section>
+{{- else if eq .Kind "confirm-add"}}
+  <section aria-labelledby="h-c"><h2 id="h-c">This change</h2>
+    <p class="diff"><span class="plus"><span aria-hidden="true">+</span> <span class="sr-only">Add: </span>{{.Target}}</span></p>
+    <p>Members go from {{.BeforeN}} to {{.AfterN}}.</p>
+    <form class="actions" method="post" action="/add/confirm"><input type="hidden" name="email" value="{{.Target}}"><input type="hidden" name="n" value="{{.BeforeN}}">
+{{- range .Before}}<input type="hidden" name="before" value="{{.}}">{{end}}
+      <button class="primary">Add {{.Target}}</button><a class="button" href="/">Cancel</a></form></section>
+{{- else if eq .Kind "confirm-rm"}}
+  <section aria-labelledby="h-c"><h2 id="h-c">This change</h2>
+    <p class="diff"><span class="minus"><span aria-hidden="true">&minus;</span> <span class="sr-only">Remove: </span>{{.Target}}</span></p>
+    <p>Members go from {{.BeforeN}} to {{.AfterN}}.</p>
+    <div class="banner warn"><strong>Access does not end immediately.</strong> {{.Target}} keeps access until their current sign-in expires. To cut it off now, also use "Revoke user session" in the Cloudflare dashboard.</div>
+    <form class="actions" method="post" action="/rm/confirm"><input type="hidden" name="email" value="{{.Target}}"><input type="hidden" name="n" value="{{.BeforeN}}">
+{{- range .Before}}<input type="hidden" name="before" value="{{.}}">{{end}}
+      <button class="danger">Remove {{.Target}}</button><a class="button" href="/">Cancel</a></form></section>
 {{- else if eq .Kind "forbidden"}}
   <section aria-labelledby="h-f"><h2 id="h-f">This page is for platform admins</h2>
+{{- if .Post}}
+    <p>Nothing was changed.{{if .Confirm}} Review the change again from the list.{{end}}</p>
+{{- end}}
     <p>You are signed in as {{.Email}}, which is not on the admin list. Nothing here is available to you.</p>
     <p class="meta">If you were just added, wait a minute and reload.</p>
     <p><a class="button" href="{{.StatusURL}}">Go to the status page</a></p></section>
 {{- else}}
-  <div class="alert" role="alert"><strong>Your admin access could not be confirmed.</strong> The admin list could not be read, so nothing here is available right now.</div>
+  <div class="alert" role="alert"><strong>Your admin access could not be confirmed.</strong> The admin list could not be read, so nothing here is available right now.{{if .Post}} Nothing was changed.{{if .Confirm}} Review the change again from the list.{{end}}{{end}}</div>
   <section aria-labelledby="h-u"><h2 id="h-u">What to do</h2>
     <p>Try again in a minute. If it keeps failing, the admins group may need fixing by the platform operator; check the portal logs. The CLI still works for member changes.</p>
-    <p><a class="button" href="{{.StatusURL}}">Go to the status page</a></p></section>
+    <p class="actions"><a class="button" href="/">Try again</a><a class="button" href="{{.StatusURL}}">Go to the status page</a></p></section>
 {{- end}}
 </main>
 </body>
@@ -750,9 +1705,160 @@ p { margin: 0.25rem 0; overflow-wrap: anywhere; }
 .empty { color: var(--muted); }
 .alert { border: 1px solid var(--error); border-radius: 0.5rem; padding: 0.75rem 1rem; background: var(--surface); overflow-wrap: anywhere; }
 a.button { display: inline-flex; align-items: center; min-height: 2.75rem; padding: 0 1rem; border-radius: 0.375rem; background: var(--btn2-bg); color: var(--text); text-decoration: none; }
+.banner { border: 1px solid var(--border); border-radius: 0.5rem; padding: 0.75rem 1rem; background: var(--surface); overflow-wrap: anywhere; }
+.banner.ok { border-color: var(--ok); }
+.banner.warn { border-color: var(--warn); }
+ul.items { list-style: none; margin: 0; padding: 0; }
+ul.items > li { padding: 0.5rem 0; border-bottom: 1px solid var(--border); }
+ul.items > li:last-child { border-bottom: 0; }
+.row { display: flex; flex-wrap: wrap; gap: 0.25rem 0.75rem; align-items: center; justify-content: space-between; overflow-wrap: anywhere; }
+button { min-height: 2.75rem; min-width: 2.75rem; border: 0; border-radius: 0.375rem; padding: 0 1rem; font: inherit; background: var(--btn2-bg); color: var(--text); cursor: pointer; }
+button.primary { background: var(--btn-bg); color: var(--btn-text); }
+button.danger { font-weight: 600; border: 1px solid var(--error); background: var(--surface); color: var(--error); }
+form.add { display: flex; flex-wrap: wrap; gap: 0.5rem; align-items: center; }
+label { flex-basis: 100%; font-weight: 600; }
+input[type=email] { flex: 1 1 12rem; min-width: 0; min-height: 2.75rem; font-size: 1rem; padding: 0.5rem 0.75rem; border: 1px solid var(--border); border-radius: 0.375rem; background: var(--bg); color: var(--text); }
+input[aria-invalid=true] { border-color: var(--error); }
+.hint { flex-basis: 100%; margin: 0; font-size: 0.875rem; color: var(--muted); }
+.fielderr { flex-basis: 100%; margin: 0; font-size: 0.875rem; color: var(--error); }
+.tag { font-size: 0.8125rem; color: var(--muted); }
+.diff { font-family: ui-monospace, monospace; font-size: 0.9375rem; overflow-wrap: anywhere; }
+.diff .plus { color: var(--ok); }
+.diff .minus { color: var(--error); }
+.actions { display: flex; flex-wrap: wrap; gap: 0.5rem; margin-top: 0.75rem; }
+.sr-only { position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden; clip: rect(0, 0, 0, 0); white-space: nowrap; border: 0; }
+div[role=status]:empty { display: none; }
 PLATFORM_PAYLOAD_EOF
 }
 # END-PAYLOAD platform/access/cmd/admin-portal/static/portal.css
+
+# BEGIN-PAYLOAD platform/access/cmd/admin-portal/static/portal.js
+payload_portal_js() {
+  cat <<'PLATFORM_PAYLOAD_EOF'
+// portal.js: moves focus and re-announces results on the admin portal. Every page works without it: it only adds
+// focus placement, a live-region re-announcement, a double-submit lock and the removal of the signed `r` result
+// parameter from the URL. It never uses innerHTML; it only moves existing nodes.
+(function (root) {
+  'use strict';
+
+  function create(env) {
+    var doc = env.document;
+
+    // focusTarget: [data-focus] wins, else the page heading.
+    function focusTarget() {
+      var el = doc.querySelector('[data-focus]') || doc.querySelector('h1[tabindex="-1"]');
+      if (el && typeof el.focus === 'function') { el.focus(); }
+    }
+
+    // reinsert empties each live region now and puts its children back on the next tick, so assistive tech announces
+    // the content as new.
+    function reinsert(el) {
+      if (!el || !el.childNodes || !el.childNodes.length) { return function () {}; }
+      var kids = Array.prototype.slice.call(el.childNodes);
+      el.replaceChildren();
+      return function () { el.replaceChildren.apply(el, kids); };
+    }
+
+    // splitR returns the query string without the `r` parameter (every other parameter kept byte for byte) and
+    // whether `r` was present.
+    function splitR(search) {
+      var had = false;
+      var kept = String(search || '').replace(/^\?/, '').split('&').filter(function (kv) {
+        if (kv === '') { return false; }
+        var name = kv.split('=')[0];
+        try { name = decodeURIComponent(name.replace(/\+/g, ' ')); } catch (e) { /* keep the raw name */ }
+        if (name === 'r') { had = true; return false; }
+        return true;
+      });
+      return { had: had, query: kept.length ? '?' + kept.join('&') : '' };
+    }
+
+    // clearR strips `r` only when the server marked the result as clearable with exactly data-clear-r="true".
+    function clearR(result) {
+      var loc = env.location;
+      var hist = env.history;
+      if (!result || !loc || !hist || typeof hist.replaceState !== 'function') { return; }
+      if (result.getAttribute('data-clear-r') !== 'true') { return; }
+      var sp = splitR(loc.search);
+      if (!sp.had) { return; }
+      hist.replaceState(null, '', loc.pathname + sp.query + String(loc.hash || ''));
+    }
+
+    function announce() {
+      var result = doc.getElementById('result');
+      var restores = [reinsert(result)];
+      Array.prototype.slice.call(doc.querySelectorAll('[role=alert]')).forEach(function (a) { restores.push(reinsert(a)); });
+      env.setTimeout(function () {
+        restores.forEach(function (f) { f(); });
+        clearR(result);
+      }, 0);
+    }
+
+    function lockForms() {
+      Array.prototype.slice.call(doc.querySelectorAll('form')).forEach(function (form) {
+        form.addEventListener('submit', function (ev) {
+          var btn = form.querySelector('button');
+          if (!btn) { return; }
+          if (btn.getAttribute('aria-disabled') === 'true') {
+            ev.preventDefault();
+            return;
+          }
+          btn.setAttribute('aria-disabled', 'true');
+        });
+      });
+    }
+
+    function unlock() {
+      Array.prototype.slice.call(doc.querySelectorAll('button[aria-disabled]')).forEach(function (b) {
+        b.removeAttribute('aria-disabled');
+      });
+    }
+
+    function init() {
+      focusTarget();
+      announce();
+      lockForms();
+      if (env.window && typeof env.window.addEventListener === 'function') {
+        env.window.addEventListener('pageshow', function (ev) {
+          if (ev && ev.persisted) {
+            unlock();
+            focusTarget();
+          }
+        });
+        // A submit that never leaves the page (network failure, aborted navigation) must not leave the button locked:
+        // clear on pagehide, and when the tab becomes visible again without a navigation.
+        env.window.addEventListener('pagehide', unlock);
+      }
+      if (typeof doc.addEventListener === 'function') {
+        doc.addEventListener('visibilitychange', function () {
+          if (doc.visibilityState === 'visible') { unlock(); }
+        });
+      }
+    }
+
+    function start() {
+      if (doc.readyState === 'loading') {
+        doc.addEventListener('DOMContentLoaded', init);
+      } else {
+        init();
+      }
+    }
+
+    return { start: start, init: init, focusTarget: focusTarget, announce: announce, unlock: unlock };
+  }
+
+  if (typeof module !== 'undefined' && module.exports) {
+    module.exports = { create: create };
+  } else {
+    create({
+      document: root.document, window: root, history: root.history, location: root.location,
+      setTimeout: root.setTimeout.bind(root)
+    }).start();
+  }
+})(typeof window !== 'undefined' ? window : globalThis);
+PLATFORM_PAYLOAD_EOF
+}
+# END-PAYLOAD platform/access/cmd/admin-portal/static/portal.js
 
 # BEGIN-PAYLOAD platform/access/internal/platform/access.go
 payload_access_go() {
@@ -1026,10 +2132,27 @@ func WriteSignInRequired(w http.ResponseWriter) {
 	_, _ = w.Write([]byte(SignInRequired))
 }
 
+// RequireOption configures RequireAccess.
+type RequireOption func(*requireConfig)
+
+type requireConfig struct {
+	denied func(w http.ResponseWriter, r *http.Request)
+}
+
+// WithDenied sets the writer for a missing or invalid JWT (the Verify-failure branch only; the budget-expired or
+// cancelled denial stays plain text). It must write a 401 with no member data.
+func WithDenied(f func(w http.ResponseWriter, r *http.Request)) RequireOption {
+	return func(c *requireConfig) { c.denied = f }
+}
+
 // RequireAccess answers 401 "Sign-in required" with no data on any Verify error (a service token with no email is
 // ReasonNoEmail and is a 401 too), and otherwise puts the validated Identity in the request context. Only the reason
 // class is logged, never the token or the email.
-func RequireAccess(v *AccessVerifier, next http.Handler) http.Handler {
+func RequireAccess(v *AccessVerifier, next http.Handler, opts ...RequireOption) http.Handler {
+	var cfg requireConfig
+	for _, o := range opts {
+		o(&cfg)
+	}
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		// Verify runs in a goroutine so the request context bounds the JWKS fetch even though the key set was built
 		// with the server-lifetime context. The buffered channel lets an abandoned goroutine end on its own.
@@ -1075,6 +2198,10 @@ func RequireAccess(v *AccessVerifier, next http.Handler) http.Handler {
 				reason = ae.Reason
 			}
 			log.Printf("admin-portal: access denied path=%q reason=%q", r.URL.Path, reason)
+			if cfg.denied != nil {
+				cfg.denied(w, r)
+				return
+			}
 			WriteSignInRequired(w)
 			return
 		}
@@ -1144,6 +2271,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
+	"slices"
 	"sync"
 	"time"
 
@@ -1274,28 +2403,48 @@ func (s *Set) IsAdmin(ctx context.Context, email string) (bool, error) {
 	if err != nil {
 		return false, nil
 	}
+	admins, err := s.load(ctx)
+	if err != nil {
+		return false, err
+	}
+	_, ok := admins[norm]
+	return ok, nil
+}
+
+// Admins returns the normalized, sorted admin emails. It shares IsAdmin's cache, singleflight and failure classes;
+// any error means the caller must deny.
+func (s *Set) Admins(ctx context.Context) ([]string, error) {
+	admins, err := s.load(ctx)
+	if err != nil {
+		return nil, err
+	}
+	return slices.Sorted(maps.Keys(admins)), nil
+}
+
+// load returns the cached admin set, or fetches it (one fetch shared by concurrent callers). The map is never mutated.
+func (s *Set) load(ctx context.Context) (map[string]struct{}, error) {
 	s.mu.Lock()
 	now := s.now()
 	if s.hasCache && now.Before(s.fetchedAt.Add(s.ttl)) {
-		_, ok := s.admins[norm]
+		a := s.admins
 		s.mu.Unlock()
-		return ok, nil
+		return a, nil
 	}
 	if s.negErr != nil && now.Before(s.negUntil) {
 		e := s.negErr
 		s.mu.Unlock()
-		return false, e
+		return nil, e
 	}
 	if s.base.Err() != nil {
 		s.mu.Unlock()
-		return false, &Error{class: ClassCanceled, err: s.base.Err()}
+		return nil, &Error{class: ClassCanceled, err: s.base.Err()}
 	}
 	c := s.inflight
 	if c == nil {
 		d, full := s.deadline(ctx)
 		if d <= 0 {
 			s.mu.Unlock()
-			return false, &Error{class: ClassTimeout, err: errors.New("request budget spent before the admin fetch")}
+			return nil, &Error{class: ClassTimeout, err: errors.New("request budget spent before the admin fetch")}
 		}
 		c = &call{done: make(chan struct{})}
 		s.inflight = c
@@ -1306,15 +2455,14 @@ func (s *Set) IsAdmin(ctx context.Context, email string) (bool, error) {
 	select {
 	case <-c.done:
 	case <-ctx.Done():
-		return false, ctx.Err()
+		return nil, ctx.Err()
 	case <-s.base.Done():
-		return false, &Error{class: ClassCanceled, err: s.base.Err()}
+		return nil, &Error{class: ClassCanceled, err: s.base.Err()}
 	}
 	if c.err != nil {
-		return false, c.err
+		return nil, c.err
 	}
-	_, ok := c.admins[norm]
-	return ok, nil
+	return c.admins, nil
 }
 
 // deadline returns the fetch deadline and whether it is the full fetch timeout. It uses real time for the caller's
@@ -1329,23 +2477,31 @@ func (s *Set) deadline(ctx context.Context) (time.Duration, bool) {
 	return d, true
 }
 
-func (s *Set) fetch(c *call, d time.Duration, full bool) {
-	started := s.now()
+// outcome is the classified result of one admins-group read.
+type outcome struct {
+	admins map[string]struct{}
+	err    *Error
+	class  string
+}
+
+// read performs one admins-group Get under timeout d, derived from parent and from the server-lifetime context, and
+// classifies the result. It logs the two phase lines and touches no Set state.
+func (s *Set) read(parent context.Context, d time.Duration) outcome {
 	t0 := time.Now()
 	s.logf(fmt.Sprintf("admin group read: start timeout=%s", d.Round(time.Millisecond)))
-	fctx, cancel := context.WithTimeout(s.base, d)
+	fctx, cancel := context.WithTimeout(parent, d)
+	stop := context.AfterFunc(s.base, cancel)
 	g, err := s.getter.Get(fctx, s.accountID, s.groupID)
 	fctxErr := fctx.Err()
+	stop()
 	cancel()
 
-	var admins map[string]struct{}
-	var out error
-	var outClass string
-	fail := func(class string, e error) { out, outClass = &Error{class: class, err: e}, class }
+	var o outcome
+	fail := func(class string, e error) { o.err, o.class = &Error{class: class, err: e}, class }
 	switch {
 	case err != nil:
 		switch {
-		case s.base.Err() != nil:
+		case s.base.Err() != nil || errors.Is(fctxErr, context.Canceled):
 			fail(ClassCanceled, err)
 		case errors.Is(err, context.DeadlineExceeded) || errors.Is(fctxErr, context.DeadlineExceeded):
 			fail(ClassTimeout, err)
@@ -1359,37 +2515,80 @@ func (s *Set) fetch(c *call, d time.Duration, full bool) {
 		if len(emails) == 0 {
 			fail(ClassNoAdmins, ErrNoAdmins)
 		} else {
-			admins = make(map[string]struct{}, len(emails))
+			o.admins = make(map[string]struct{}, len(emails))
 			for _, e := range emails {
-				admins[e] = struct{}{}
+				o.admins[e] = struct{}{}
 			}
 		}
 	}
 
 	// The error text is logged as is: the cfgroup client already scrubs the token from its errors.
-	class, count, detail := "ok", len(admins), ""
-	if out != nil {
-		class = outClass
-		errText := out.Error()
+	class, detail := "ok", ""
+	if o.err != nil {
+		class = o.class
+		errText := o.err.Error()
 		if err != nil {
 			errText = err.Error()
 		}
 		detail = " error=" + errText
 	}
-	s.logf(fmt.Sprintf("admin group read: end class=%s admins=%d %s%s", class, count, time.Since(t0).Round(time.Millisecond), detail))
+	s.logf(fmt.Sprintf("admin group read: end class=%s admins=%d %s%s", class, len(o.admins), time.Since(t0).Round(time.Millisecond), detail))
+	return o
+}
+
+// IsAdminFresh is IsAdmin without the cache: it always performs its own admins-group read (never joining an earlier
+// fetch) under the same timeout and failure classes. Any error means deny. On success it refreshes the cache unless
+// a newer read already did; on failure it leaves the cache, negative cache and in-flight call untouched.
+func (s *Set) IsAdminFresh(ctx context.Context, email string) (bool, error) {
+	norm, err := cfgroup.NormalizeEmail(email)
+	if err != nil {
+		return false, nil
+	}
+	if s.base.Err() != nil {
+		return false, &Error{class: ClassCanceled, err: s.base.Err()}
+	}
+	d, _ := s.deadline(ctx)
+	if d <= 0 {
+		return false, &Error{class: ClassTimeout, err: errors.New("request budget spent before the admin fetch")}
+	}
+	started := s.now()
+	o := s.read(ctx, d)
+	if o.err != nil {
+		return false, o.err
+	}
+	s.mu.Lock()
+	if !started.Before(s.fetchedAt) {
+		s.admins, s.fetchedAt, s.hasCache = o.admins, started, true
+		s.negErr = nil
+	}
+	s.mu.Unlock()
+	_, ok := o.admins[norm]
+	return ok, nil
+}
+
+func (s *Set) fetch(c *call, d time.Duration, full bool) {
+	started := s.now()
+	o := s.read(s.base, d)
 
 	s.mu.Lock()
-	if out == nil {
-		s.admins, s.fetchedAt, s.hasCache = admins, started, true
-		s.negErr = nil
-	} else {
-		s.hasCache, s.admins = false, nil
-		cls := outClass
-		if cls != ClassCanceled && (cls != ClassTimeout || full) {
-			s.negErr, s.negUntil = out, s.now().Add(s.negTTL)
+	// An older read never overwrites or clears what a newer one stored.
+	if !started.Before(s.fetchedAt) {
+		if o.err == nil {
+			s.admins, s.fetchedAt, s.hasCache = o.admins, started, true
+			s.negErr = nil
+		} else {
+			s.hasCache, s.admins = false, nil
+			cls := o.class
+			if cls != ClassCanceled && (cls != ClassTimeout || full) {
+				s.negErr, s.negUntil = o.err, s.now().Add(s.negTTL)
+			}
 		}
 	}
-	c.admins, c.err = admins, out
+	if o.err != nil {
+		c.admins, c.err = nil, o.err
+	} else {
+		c.admins, c.err = o.admins, nil
+	}
 	s.inflight = nil
 	s.mu.Unlock()
 	close(c.done)
@@ -1397,6 +2596,408 @@ func (s *Set) fetch(c *call, d time.Duration, full bool) {
 PLATFORM_PAYLOAD_EOF
 }
 # END-PAYLOAD platform/access/internal/adminset/adminset.go
+
+# BEGIN-PAYLOAD platform/access/internal/audit/audit.go
+payload_audit_go() {
+  cat <<'PLATFORM_PAYLOAD_EOF'
+// Package audit holds the flock-based writer lock and the append-only JSON-lines audit log.
+package audit
+
+import (
+	"encoding/json"
+	"errors"
+	"fmt"
+	"os"
+	"sync"
+	"syscall"
+	"time"
+)
+
+// ErrBusy means the lock could not be taken within the wait bound.
+var ErrBusy = errors.New("busy: another access change holds the lock")
+
+const (
+	fileMode = os.FileMode(0o660)
+	pollStep = 100 * time.Millisecond
+)
+
+// Entry is one audit line. Detail must never contain the token.
+type Entry struct {
+	Time   string `json:"time"`
+	Actor  string `json:"actor"`
+	Action string `json:"action"`
+	Email  string `json:"email"`
+	Before int    `json:"before"`
+	After  int    `json:"after"`
+	Result string `json:"result"`
+	Detail string `json:"detail"`
+}
+
+// openOrCreate opens path with flag, creating it 0660 (explicit chmod, umask-independent) when absent. It never
+// follows a symlink.
+func openOrCreate(path string, flag int) (*os.File, error) {
+	f, err := os.OpenFile(path, flag|os.O_CREATE|os.O_EXCL|syscall.O_NOFOLLOW, fileMode)
+	if err == nil {
+		if err := f.Chmod(fileMode); err != nil {
+			f.Close()
+			return nil, fmt.Errorf("chmod %s: %w", path, err)
+		}
+		return f, nil
+	}
+	if !errors.Is(err, os.ErrExist) {
+		return nil, err
+	}
+	// O_NONBLOCK keeps a FIFO swapped in by a group member from hanging the open; regular files ignore it.
+	f, err = os.OpenFile(path, flag|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0)
+	if err != nil {
+		return nil, err
+	}
+	if fi, err := f.Stat(); err != nil || !fi.Mode().IsRegular() {
+		f.Close()
+		return nil, fmt.Errorf("%s is not a regular file", path)
+	}
+	return f, nil
+}
+
+// sameInode reports whether the open fd is still the file at path (the dir is group-writable, so a member could
+// have replaced the lock file after we opened it).
+func sameInode(f *os.File, path string) bool {
+	a, err := f.Stat()
+	if err != nil {
+		return false
+	}
+	b, err := os.Lstat(path)
+	return err == nil && os.SameFile(a, b)
+}
+
+// Lock takes an exclusive flock on path, polling every 100 ms for at most wait, then returns ErrBusy.
+func Lock(path string, wait time.Duration) (unlock func(), err error) {
+	deadline := time.Now().Add(wait)
+	var f *os.File
+	for {
+		var err error
+		f, err = openOrCreate(path, os.O_RDWR)
+		if err != nil {
+			return nil, fmt.Errorf("open lock %s: %w", path, err)
+		}
+		err = syscall.Flock(int(f.Fd()), syscall.LOCK_EX|syscall.LOCK_NB)
+		if err == nil {
+			// Held; only valid if it is still the file at path, else we hold a stale inode and must retry.
+			if sameInode(f, path) {
+				break
+			}
+			_ = syscall.Flock(int(f.Fd()), syscall.LOCK_UN)
+			f.Close()
+			if !time.Now().Before(deadline) {
+				return nil, ErrBusy
+			}
+			time.Sleep(pollStep)
+			continue
+		}
+		f.Close()
+		if !errors.Is(err, syscall.EWOULDBLOCK) && !errors.Is(err, syscall.EINTR) {
+			return nil, fmt.Errorf("flock %s: %w", path, err)
+		}
+		if !time.Now().Before(deadline) {
+			return nil, ErrBusy
+		}
+		time.Sleep(pollStep)
+	}
+	var once sync.Once
+	return func() {
+		once.Do(func() {
+			_ = syscall.Flock(int(f.Fd()), syscall.LOCK_UN)
+			_ = f.Close()
+		})
+	}, nil
+}
+
+// Append writes one JSON line with a single write(2) on an O_APPEND fd. An empty Time is filled with now (UTC).
+func Append(path string, e Entry) error {
+	if e.Time == "" {
+		e.Time = time.Now().UTC().Format(time.RFC3339)
+	}
+	b, err := json.Marshal(e)
+	if err != nil {
+		return fmt.Errorf("marshal audit entry: %w", err)
+	}
+	b = append(b, '\n')
+	f, err := openOrCreate(path, os.O_WRONLY|os.O_APPEND)
+	if err != nil {
+		return fmt.Errorf("open audit log %s: %w", path, err)
+	}
+	n, werr := f.Write(b)
+	cerr := f.Close()
+	switch {
+	case werr != nil:
+		return fmt.Errorf("write audit log %s: %w", path, werr)
+	case n != len(b):
+		return fmt.Errorf("write audit log %s: short write", path)
+	case cerr != nil:
+		return fmt.Errorf("close audit log %s: %w", path, cerr)
+	}
+	return nil
+}
+PLATFORM_PAYLOAD_EOF
+}
+# END-PAYLOAD platform/access/internal/audit/audit.go
+
+# BEGIN-PAYLOAD platform/access/internal/membership/membership.go
+payload_membership_go() {
+  cat <<'PLATFORM_PAYLOAD_EOF'
+// Package membership is the one apply-a-membership-change routine shared by the access-user CLI and the portal:
+// lock, re-read, write, verify, audit. It never installs signal handlers (process-global state belongs to callers).
+package membership
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"slices"
+	"strings"
+	"time"
+
+	"github.com/gpropersi/apps/platform/access/internal/audit"
+	"github.com/gpropersi/apps/platform/access/internal/cfgroup"
+	"github.com/gpropersi/apps/platform/access/internal/hostfs"
+)
+
+// Op is a membership operation.
+type Op string
+
+// The two operations.
+const (
+	OpAdd Op = "add"
+	OpRm  Op = "rm"
+)
+
+// ResultCode is the outcome of Apply.
+type ResultCode string
+
+// Outcomes. All but ErrBusy are reported here with a nil error.
+const (
+	CodeOK          ResultCode = "ok"
+	CodeNoop        ResultCode = "noop"
+	CodeRefused     ResultCode = "refused"
+	CodeStale       ResultCode = "stale"
+	CodeError       ResultCode = "error"
+	CodeMismatch    ResultCode = "mismatch"
+	CodeAuditFailed ResultCode = "audit_failed"
+)
+
+// ErrBusy is the one busy sentinel (the lock was not taken within LockWait).
+var ErrBusy = audit.ErrBusy
+
+// ErrWouldEmpty means the change would leave zero email include rules.
+var ErrWouldEmpty = errors.New("refusing: this would leave the group with no email members")
+
+// LockWaitDefault is the production lock wait.
+const LockWaitDefault = 30 * time.Second
+
+const redacted = "[redacted]"
+
+// Client is the part of cfgroup.Client this package uses.
+type Client interface {
+	Get(ctx context.Context, accountID, groupID string) (cfgroup.Group, error)
+	Put(ctx context.Context, accountID, groupID string, g cfgroup.Group) (cfgroup.Group, error)
+}
+
+// Deps carries everything Apply needs; all of it is injectable.
+type Deps struct {
+	Client    Client
+	Config    hostfs.Config
+	LockPath  string
+	AuditPath string
+	LockWait  time.Duration
+	Now       func() time.Time
+	Log       func(string)
+}
+
+func (d Deps) now() time.Time {
+	if d.Now != nil {
+		return d.Now()
+	}
+	return time.Now()
+}
+
+func (d Deps) logf(format string, a ...any) {
+	if d.Log != nil {
+		d.Log(d.scrub(fmt.Sprintf(format, a...)))
+	}
+}
+
+// scrub removes the token from any text that may be logged or audited.
+func (d Deps) scrub(s string) string {
+	if d.Config.Token == "" {
+		return s
+	}
+	return strings.ReplaceAll(s, d.Config.Token, redacted)
+}
+
+// Preview is what Plan shows.
+type Preview struct {
+	Before, After []string
+	Changed       bool
+	Warnings      []string
+}
+
+// Result is the outcome of Apply.
+type Result struct {
+	Code          ResultCode
+	Before, After int
+	Detail        string
+	AuditErr      error
+}
+
+func applyOp(g cfgroup.Group, op Op, email string) (cfgroup.Group, bool) {
+	switch op {
+	case OpAdd:
+		return cfgroup.WithEmail(g, email)
+	case OpRm:
+		return cfgroup.WithoutEmail(g, email)
+	}
+	return g, false // fail closed: an unknown op changes nothing
+}
+
+// Plan reads the group (read-only) and computes the change. A removal that would leave no email member returns the
+// preview together with ErrWouldEmpty.
+func Plan(ctx context.Context, c Client, cfg hostfs.Config, op Op, email string) (Preview, error) {
+	n, err := cfgroup.NormalizeEmail(email)
+	if err != nil {
+		return Preview{}, err
+	}
+	g, err := c.Get(ctx, cfg.AccountID, cfg.GroupID)
+	if err != nil {
+		return Preview{}, err
+	}
+	want, changed := applyOp(g, op, n)
+	p := Preview{Before: cfgroup.Emails(g), After: cfgroup.Emails(want), Changed: changed, Warnings: cfgroup.Warnings(g)}
+	if changed && len(p.After) == 0 {
+		return p, ErrWouldEmpty
+	}
+	return p, nil
+}
+
+func sameGroup(a, b cfgroup.Group) bool {
+	return slices.Equal(cfgroup.Emails(a), cfgroup.Emails(b)) && cfgroup.SameExceptEmails(a, b)
+}
+
+// Apply makes one change under the lock, in this order: take the lock, read the group, compute the change (no-op,
+// stale and would-empty checks), put it, re-read to verify, append the audit line. err is non-nil only for ErrBusy.
+func Apply(ctx context.Context, d Deps, op Op, email, actor string, expectedBefore []string) (Result, error) {
+	n, nerr := cfgroup.NormalizeEmail(email)
+	if nerr != nil {
+		return Result{Code: CodeRefused, Detail: "invalid email"}, nil
+	}
+	unlock, err := audit.Lock(d.LockPath, d.LockWait)
+	if err != nil {
+		if errors.Is(err, ErrBusy) {
+			d.logf("apply %s: lock busy after %s", op, d.LockWait)
+			return Result{}, ErrBusy
+		}
+		d.logf("apply %s: lock failed: %v", op, err)
+		return Result{Code: CodeError, Detail: d.scrub("lock failed: " + err.Error())}, nil
+	}
+	defer unlock()
+
+	finish := func(r Result) (Result, error) {
+		r.Detail = d.scrub(r.Detail)
+		auditResult := string(r.Code)
+		if r.Code == CodeAuditFailed {
+			auditResult = string(CodeOK)
+		}
+		aerr := audit.Append(d.AuditPath, audit.Entry{
+			Time: d.now().UTC().Format(time.RFC3339), Actor: actor, Action: string(op), Email: n,
+			Before: r.Before, After: r.After, Result: auditResult, Detail: r.Detail,
+		})
+		if aerr != nil {
+			r.AuditErr = errors.New(d.scrub(aerr.Error()))
+			d.logf("apply %s: audit append failed: %v", op, r.AuditErr)
+			if r.Code == CodeOK {
+				r.Code = CodeAuditFailed
+			}
+		}
+		d.logf("apply %s: result=%s before=%d after=%d", op, r.Code, r.Before, r.After)
+		return r, nil
+	}
+
+	pre, err := d.Client.Get(ctx, d.Config.AccountID, d.Config.GroupID)
+	if err != nil {
+		return finish(Result{Code: CodeError, Detail: "read failed: " + err.Error()})
+	}
+	before := cfgroup.Emails(pre)
+	want, changed := applyOp(pre, op, n)
+	if !changed {
+		return finish(Result{Code: CodeNoop, Before: len(before), After: len(before), Detail: "no change needed"})
+	}
+	wantEmails := cfgroup.Emails(want)
+	res := Result{Before: len(before), After: len(wantEmails)}
+	if expectedBefore != nil && !slices.Equal(before, expectedBefore) {
+		res.After = res.Before
+		res.Code, res.Detail = CodeStale, "group changed since the preview"
+		return finish(res)
+	}
+	if len(wantEmails) == 0 {
+		res.After = res.Before
+		res.Code, res.Detail = CodeRefused, "would leave the group with no email members"
+		return finish(res)
+	}
+
+	_, perr := d.Client.Put(ctx, d.Config.AccountID, d.Config.GroupID, want)
+	var reread cfgroup.Group
+	var rerr error
+	if perr == nil {
+		reread, rerr = d.Client.Get(ctx, d.Config.AccountID, d.Config.GroupID)
+	}
+	if perr == nil && rerr == nil {
+		if slices.Equal(cfgroup.Emails(reread), wantEmails) && cfgroup.SameExceptEmails(pre, reread) {
+			res.Code, res.Detail = CodeOK, "verified"
+			return finish(res)
+		}
+		res.Code, res.Detail = CodeMismatch, "the re-read did not match the intended group"
+		return finish(res)
+	}
+	cause := perr
+	if cause == nil {
+		cause = rerr
+	}
+	again, gerr := d.Client.Get(ctx, d.Config.AccountID, d.Config.GroupID)
+	res.After = res.Before
+	if gerr == nil && sameGroup(pre, again) {
+		if perr != nil {
+			res.Code, res.Detail = CodeError, "write failed, group unchanged: "+cause.Error()
+		} else {
+			res.Code, res.Detail = CodeMismatch, "write accepted but not visible, group unchanged: "+cause.Error()
+		}
+		return finish(res)
+	}
+	res.Code, res.Detail = CodeMismatch, "write state unknown: "+cause.Error()
+	return finish(res)
+}
+
+// Refuse appends one `refused` audit line under a short lock (the CLI uses it for refusals after Plan). A lock
+// timeout counts as a failed append.
+func Refuse(d Deps, op Op, email, actor string, before int, detail string) error {
+	n, err := cfgroup.NormalizeEmail(email)
+	if err != nil {
+		n = strings.TrimSpace(email)
+	}
+	unlock, err := audit.Lock(d.LockPath, d.LockWait)
+	if err != nil {
+		return errors.New(d.scrub(err.Error()))
+	}
+	defer unlock()
+	if err := audit.Append(d.AuditPath, audit.Entry{
+		Time: d.now().UTC().Format(time.RFC3339), Actor: actor, Action: string(op), Email: n,
+		Before: before, After: before, Result: string(CodeRefused), Detail: d.scrub(detail),
+	}); err != nil {
+		return errors.New(d.scrub(err.Error()))
+	}
+	return nil
+}
+PLATFORM_PAYLOAD_EOF
+}
+# END-PAYLOAD platform/access/internal/membership/membership.go
 
 # BEGIN-PAYLOAD platform/access/internal/cfgroup/client.go
 payload_client_go() {
@@ -2545,8 +4146,8 @@ payload_compose_yaml() {
 # - /etc/platform/access-token holds the Cloudflare API token and group.env (root:64325 0750, files 0640), read-only,
 #   read through group_add 64325 (the only extra group). The portal reads it once at startup, so the installer
 #   recreates the container when the token or group.env changes.
-# - /var/lib/platform/access is the access state dir (root:64325 2770). It is read-write NOW so that Step 6 (the
-#   mutations) needs no compose change; the portal image has no mutation code until then.
+# - /var/lib/platform/access is the access state dir (root:64325 2770), read-write: the portal takes the change lock
+#   and appends the audit log there when it adds or removes a member.
 #
 # Rules this file keeps (platform/access/test_admin_stack.sh enforces them):
 # - It stays inside the small YAML subset (block style only) so the tests can read it without a YAML library.
@@ -2575,6 +4176,7 @@ services:
     networks:
       - platform
     restart: unless-stopped
+    stop_grace_period: 20s
     mem_limit: 48m
     cap_drop:
       - ALL
@@ -2625,21 +4227,27 @@ PLATFORM_PAYLOAD_EOF
 
 # image_inputs: "<path under platform/access> <payload function>" for every image BUILD INPUT: exactly the files the
 # Dockerfile's `build` and `portal-build` stages COPY (plus the Dockerfile and its go.mod/go.sum). compose.yaml and the route
-# template are applied, not built into the image, so they are not here; no CLI source is. The image tag is a hash of exactly these files.
+# template are applied, not built into the image, so they are not here; no cmd/access-user source is. The image tag is a hash of exactly these files.
 image_inputs() {
   cat <<'LIST'
 go.mod payload_go_mod
 go.sum payload_go_sum
 Dockerfile payload_Dockerfile
 cmd/admin-portal/config.go payload_config_go
+cmd/admin-portal/guard.go payload_guard_go
 cmd/admin-portal/main.go payload_main_go
+cmd/admin-portal/mutate.go payload_mutate_go
 cmd/admin-portal/pages.go payload_pages_go
+cmd/admin-portal/result.go payload_result_go
 cmd/admin-portal/server.go payload_server_go
 cmd/admin-portal/templates/page.html payload_page_html
 cmd/admin-portal/static/portal.css payload_portal_css
+cmd/admin-portal/static/portal.js payload_portal_js
 internal/platform/access.go payload_access_go
 internal/platform/support.go payload_support_go
 internal/adminset/adminset.go payload_adminset_go
+internal/audit/audit.go payload_audit_go
+internal/membership/membership.go payload_membership_go
 internal/cfgroup/client.go payload_client_go
 internal/cfgroup/email.go payload_email_go
 internal/cfgroup/group.go payload_group_go
