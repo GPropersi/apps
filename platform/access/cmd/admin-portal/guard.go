@@ -32,8 +32,13 @@ func formGuard(origin string, logf func(string), next http.Handler) http.Handler
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		refuse := func(status int, reason, msg string) {
 			if logf != nil {
-				logf(fmt.Sprintf("form guard refused: %s %s status=%d reason=%s origin=%q sec-fetch-site=%q want-origin=%q content-type=%q",
-					r.Method, r.URL.Path, status, reason, r.Header.Values("Origin"), r.Header.Get("Sec-Fetch-Site"), origin, r.Header.Get("Content-Type")))
+				origins := r.Header.Values("Origin")
+				clipped := make([]string, len(origins))
+				for i, o := range origins {
+					clipped[i] = clipLog(o)
+				}
+				logf(fmt.Sprintf("form guard refused: %q %q status=%d reason=%s origin=%q sec-fetch-site=%q want-origin=%q content-type=%q",
+					r.Method, r.URL.Path, status, reason, clipped, r.Header.Get("Sec-Fetch-Site"), origin, clipLog(r.Header.Get("Content-Type"))))
 			}
 			plain(w, status, msg)
 		}
@@ -70,6 +75,17 @@ func formGuard(origin string, logf func(string), next http.Handler) http.Handler
 		}
 		next.ServeHTTP(w, r)
 	})
+}
+
+// maxLoggedHeader bounds each client-controlled header value written to the refusal log.
+const maxLoggedHeader = 200
+
+// clipLog cuts s to maxLoggedHeader bytes, appending "..." when it cut.
+func clipLog(s string) string {
+	if len(s) <= maxLoggedHeader {
+		return s
+	}
+	return s[:maxLoggedHeader] + "..."
 }
 
 // crossSite is true for a cross-site fetch or any Origin header that is not exactly origin (every Origin header is checked).

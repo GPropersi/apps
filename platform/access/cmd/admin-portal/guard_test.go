@@ -208,28 +208,45 @@ func TestFormGuardLogsRefusalReason(t *testing.T) {
 		name    string
 		headers map[string]string
 		want    []string
+		body    string
+		clen    int64
 	}{
 		{"foreign origin", formHeaders(map[string]string{"Origin": "https://evil.test"}),
-			[]string{"status=403", "reason=cross-site", `origin=["https://evil.test"]`, `sec-fetch-site="same-origin"`, `want-origin="` + guardOrigin + `"`}},
+			[]string{"status=403", "reason=cross-site", `origin=["https://evil.test"]`, `sec-fetch-site="same-origin"`, `want-origin="` + guardOrigin + `"`}, "", 0},
 		{"both headers missing", formHeaders(map[string]string{"Origin": "", "Sec-Fetch-Site": ""}),
-			[]string{"status=403", "reason=same-origin-unproven", "origin=[]", `sec-fetch-site=""`}},
+			[]string{"status=403", "reason=same-origin-unproven", "origin=[]", `sec-fetch-site=""`}, "", 0},
 		{"same-site fetch", formHeaders(map[string]string{"Sec-Fetch-Site": "same-site"}),
-			[]string{"status=403", "reason=same-origin-unproven", `sec-fetch-site="same-site"`}},
+			[]string{"status=403", "reason=same-origin-unproven", `sec-fetch-site="same-site"`}, "", 0},
 		{"wrong content type", formHeaders(map[string]string{"Content-Type": "application/json"}),
-			[]string{"status=415", "reason=content-type", `content-type="application/json"`}},
+			[]string{"status=415", "reason=content-type", `content-type="application/json"`}, "", 0},
 		{"newline in origin stays on one line", formHeaders(map[string]string{"Origin": "https://evil.test\nforged: line"}),
-			[]string{"reason=cross-site", `\nforged: line`}},
+			[]string{"reason=cross-site", `\nforged: line`}, "", 0},
+		{"declared content length too large", formHeaders(nil),
+			[]string{"status=413", "reason=content-length"}, "text=" + strings.Repeat("a", maxFormBody), 0},
+		{"body larger than declared", formHeaders(nil),
+			[]string{"status=413", "reason=body-too-large"}, "text=" + strings.Repeat("a", maxFormBody), 10},
+		{"unparsable body", formHeaders(nil),
+			[]string{"status=400", "reason=body-parse"}, "text=%zz", 0},
+		{"huge origin is truncated", formHeaders(map[string]string{"Origin": "https://" + strings.Repeat("e", 5000)}),
+			[]string{"reason=cross-site", `eeee..."`}, "", 0},
 	}
 	for _, c := range cases {
 		var lines []string
 		h := formGuard(guardOrigin, func(s string) { lines = append(lines, s) }, http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}))
-		r := httptest.NewRequest(http.MethodPost, "/add", strings.NewReader("text=a"))
+		body := c.body
+		if body == "" {
+			body = "text=a"
+		}
+		r := httptest.NewRequest(http.MethodPost, "/add", strings.NewReader(body))
+		if c.clen != 0 {
+			r.ContentLength = c.clen
+		}
 		for k, v := range c.headers {
 			r.Header.Set(k, v)
 		}
 		h.ServeHTTP(httptest.NewRecorder(), r)
-		if len(lines) != 1 || strings.Contains(lines[0], "\n") {
-			t.Errorf("%s: want exactly one single-line log entry, got %q", c.name, lines)
+		if len(lines) != 1 || strings.Contains(lines[0], "\n") || len(lines[0]) > 1024 {
+			t.Errorf("%s: want exactly one single-line log entry under 1 KiB, got %q", c.name, lines)
 			continue
 		}
 		for _, w := range c.want {
