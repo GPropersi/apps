@@ -742,6 +742,12 @@ describe("no-destination notice", () => {
   it("shows the banner on Birthdays only when a loaded birthday has a reminder on", async () => {
     go("#/birthdays");
     mount({ "GET /api/me": ME(NONE) });
+    expect(await screen.findByTestId("route-banner")).toHaveTextContent("Some reminders have nowhere to go:");
+  });
+
+  it("shows the counter banner on Birthdays when routing fails to load", async () => {
+    go("#/birthdays");
+    mount({ "GET /api/me": ME(NONE), "GET /api/routing": () => html(500) });
     expect(await screen.findByText(/Reminders have nowhere to go yet\./)).toBeInTheDocument();
   });
 

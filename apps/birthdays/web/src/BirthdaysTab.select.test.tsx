@@ -3,6 +3,7 @@ import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { ApiResult, Birthday, KindsInfo, ListView } from "./api";
 import { BirthdaysTab } from "./BirthdaysTab";
+import { routingStub } from "./test-helpers";
 import { useCalendar } from "./useCalendar";
 import type * as SelectMode from "./useSelectMode";
 
@@ -20,6 +21,7 @@ afterEach(() => {
 });
 
 const TODAY = "2026-11-16";
+const ROUTING = routingStub([]);
 const KINDS: KindsInfo = { kinds: [], status: "ok", refetch: () => Promise.resolve() };
 
 function bd(id: number, name: string, day: number): Birthday {
@@ -98,6 +100,8 @@ function Harness({ list, view, filter, today = TODAY, pastOpen = false, onBulkKi
         setPastOpen={() => undefined}
         onBulkKind={onBulkKind ?? (() => Promise.resolve({ kind: "ok" as const, data: undefined }))}
         onNotice={onNotice ?? (() => undefined)}
+        routingInfo={ROUTING}
+        targetHost=""
       />
     </>
   );

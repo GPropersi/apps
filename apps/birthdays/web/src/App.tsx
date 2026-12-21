@@ -754,6 +754,8 @@ export function App() {
           cal={cal}
           onBulkKind={onBulkKind}
           onNotice={onNotice}
+          routingInfo={routingInfo}
+          targetHost={me.s === "ok" ? me.targetHost : ""}
         />
       );
     }
