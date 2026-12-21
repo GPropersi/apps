@@ -761,7 +761,6 @@ export function App() {
       return (
         <SettingsTab
           settings={settings}
-          list={list}
           disabled={pageDown}
           saver={saver}
           onSessionFailure={sessionFailure}

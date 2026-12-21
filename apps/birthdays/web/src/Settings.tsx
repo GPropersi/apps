@@ -11,7 +11,6 @@ import {
   postNtfyTest,
 } from "./api";
 import type {
-  Birthday,
   CalendarZoom,
   ColorScheme,
   Destination,
@@ -22,11 +21,12 @@ import type {
   Settings,
   StartTab,
 } from "./api";
-import { noDestination } from "./format";
+import { destLabel } from "./format";
 import type { KindBusy } from "./kindBusy";
 import { KindsSettings } from "./KindsSettings";
 import { failureText, goneText } from "./messages";
 import { ConfirmPrompt } from "./parts";
+import { RoutingSettings } from "./RoutingSettings";
 import type { NewSecret } from "./Secrets";
 import { SendTimeSettings } from "./SendTimeSettings";
 import { TimingPicker } from "./TimingPicker";
@@ -81,15 +81,10 @@ const removeSel = (id: number) => `[data-remove="${id}"]`;
 const checkSel = (id: number) => `[data-check="${id}"]`;
 const find = (sel: string) => document.querySelector<HTMLElement>(sel);
 
-function destLabel(d: Destination): string {
-  return `${d.kind === "discord" ? "Discord" : "Webhook"}: ${d.label}`;
-}
-
 // The Settings tab. Preference changes all go through the shared settings saver; notify responses only ever update the
 // app-level counters (applyCounters), never the preference fields.
 export function SettingsTab({
   settings,
-  list,
   disabled,
   saver,
   onSessionFailure,
@@ -106,7 +101,6 @@ export function SettingsTab({
 }: {
   routingInfo: RoutingInfo;
   settings: Settings | null;
-  list: Birthday[] | null;
   disabled: boolean;
   saver: SettingsSaver;
   onSessionFailure: SessionFail;
@@ -133,7 +127,11 @@ export function SettingsTab({
     removeDest,
     replaceDest,
     isRemoved,
+    refetch: refetchRouting,
   } = routingInfo;
+  // The latest destinations list, readable from async callbacks without a stale closure.
+  const destsRef = useRef(dests);
+  destsRef.current = dests;
   const [status, setStatus] = useState("");
   const [confirm, setConfirm] = useState<Confirm | null>(null);
   const [confirmBusy, setConfirmBusy] = useState(false);
@@ -257,6 +255,7 @@ export function SettingsTab({
     }
     if (res.kind === "ok" || res.kind === "not_found") {
       removeDest(c.id);
+      void refetchRouting();
     }
     if (!live.current) {
       return;
@@ -384,15 +383,19 @@ export function SettingsTab({
 
   // A destination that no longer exists: drop its row everywhere and close a remove confirm opened for it (the
   // functional updater matters: the closure's confirm is stale after an await).
-  function dropGoneRow(id: number) {
+  function dropGoneRow(id: number, reload = true) {
     removeDest(id);
+    if (reload) {
+      void refetchRouting();
+    }
     setConfirm((c) => (c !== null && c.k === "remove" && c.id === id ? null : c));
   }
 
   // Drop a gone row; announce it and move focus only the first time (a concurrent path may have already done so).
   function reportGoneRow(id: number, label: string) {
     const already = isRemoved(id);
-    dropGoneRow(id);
+    // A second path reporting the same gone row must not start a second refetch round.
+    dropGoneRow(id, !already);
     if (!already) {
       sayTest("list", goneText(label), "err");
       destH.current?.focus();
@@ -500,7 +503,11 @@ export function SettingsTab({
     if (!fresh.stale) {
       pendingFocus.current = fresh.id;
     }
+    const held = destsRef.current?.find((x) => x.id === fresh.id);
     replaceDest(fresh);
+    if (held !== undefined && held.stale !== fresh.stale) {
+      void refetchRouting();
+    }
     say(fresh.stale ? `${fresh.label} still can't be reached` : `${fresh.label} is deliverable again`);
   }
 
@@ -528,6 +535,7 @@ export function SettingsTab({
     if (res.kind === "ok") {
       applyCounters(res.data.settings);
       addDest(res.data.destination);
+      void refetchRouting();
       if (res.data.signing_secret !== null) {
         addSecret(
           {
@@ -569,9 +577,6 @@ export function SettingsTab({
     say(`Added ${created.label}`);
   }
 
-  const noDest = noDestination(settings);
-  const remindersOn = list === null ? 0 : list.filter((b) => b.reminder_offsets.length > 0).length;
-  const staleNames = (dests ?? []).filter((d) => d.stale).map((d) => d.label);
   const setupHref = ntfySetup === null ? null : safeHref(ntfySetup);
 
   return (
@@ -904,20 +909,15 @@ export function SettingsTab({
         </p>
       </section>
 
-      {noDest !== null && remindersOn > 0 && (
-        <div className="alert" role="alert">
-          <strong>No place to send reminders yet.</strong>
-          <span>
-            {`Reminders are on for ${remindersOn} ${remindersOn === 1 ? "date" : "dates"}, but ${
-              noDest === "stale"
-                ? staleNames.length > 0
-                  ? `${staleNames.join(", ")} can't be reached, so nothing will be sent.`
-                  : "your destinations can't be reached, so nothing will be sent."
-                : "you haven't set up a destination, so nothing will be sent."
-            }`}
-          </span>
-        </div>
-      )}
+      <RoutingSettings
+        kinds={kindsInfo.kinds}
+        routingInfo={routingInfo}
+        hasNtfy={settings?.ntfy === true}
+        loaded={settings !== null && (kindsInfo.status === "ok" || kindsInfo.kinds.length > 0)}
+        kindBusy={kindBusy}
+        disabled={disabled}
+        refetchKinds={kindsInfo.refetch}
+      />
     </>
   );
 }
