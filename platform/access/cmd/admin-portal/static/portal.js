@@ -88,6 +88,14 @@
             focusTarget();
           }
         });
+        // A submit that never leaves the page (network failure, aborted navigation) must not leave the button locked:
+        // clear on pagehide, and when the tab becomes visible again without a navigation.
+        env.window.addEventListener('pagehide', unlock);
+      }
+      if (typeof doc.addEventListener === 'function') {
+        doc.addEventListener('visibilitychange', function () {
+          if (doc.visibilityState === 'visible') { unlock(); }
+        });
       }
     }
 

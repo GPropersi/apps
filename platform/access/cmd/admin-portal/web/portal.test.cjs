@@ -157,6 +157,26 @@ test('pageshow with persisted clears the lock and refocuses; a fresh pageshow do
   assert.strictEqual(form.fire('submit').prevented, false);
 });
 
+test('pagehide, and becoming visible again, clear the lock; a hidden visibilitychange does not', () => {
+  const btn = new El('button');
+  const form = new El('form');
+  form.queries.button = btn;
+  const doc = page({ h1: new El('h1'), forms: [form], buttons: [btn], result: new El('div') });
+  const t = envFor(doc);
+  create(t.env).start();
+  form.fire('submit');
+  doc.visibilityState = 'hidden';
+  doc.fire('visibilitychange');
+  assert.strictEqual(btn.getAttribute('aria-disabled'), 'true');
+  doc.visibilityState = 'visible';
+  doc.fire('visibilitychange');
+  assert.strictEqual(btn.getAttribute('aria-disabled'), null);
+  form.fire('submit');
+  assert.strictEqual(btn.getAttribute('aria-disabled'), 'true');
+  t.win.fire('pagehide', {});
+  assert.strictEqual(btn.getAttribute('aria-disabled'), null);
+});
+
 function withR(attr, search, extra) {
   const result = new El('div', { id: 'result' });
   if (attr !== undefined) { result.setAttribute('data-clear-r', attr); }

@@ -111,33 +111,45 @@ func (s *Server) tokenFailure(w http.ResponseWriter, r *http.Request, id platfor
 	renderPage(w, status, d)
 }
 
-// review is the read-only preview for /add and /rm. Order (a host fault before a user typo): token re-check, email
-// validation, refusals, Plan, then no-op, size and the confirm page. It never writes to Cloudflare.
-func (s *Server) review(w http.ResponseWriter, r *http.Request, op membership.Op) {
-	id, ok := platform.IdentityFrom(r.Context())
-	if !ok {
+// gate is the prelude both review and confirm run first: identity lookup, nil-mutator guard, actor, raw and kept email,
+// host file system check and the token re-check. When ok is false it has already written the response.
+func (s *Server) gate(w http.ResponseWriter, r *http.Request, op membership.Op, confirm bool) (id platform.Identity, actor, raw, keep string, ok bool) {
+	id, found := platform.IdentityFrom(r.Context())
+	if !found {
 		platform.WriteSignInRequired(w)
-		return
+		return id, "", "", "", false
 	}
 	if s.mut == nil {
 		plain(w, http.StatusInternalServerError, "internal error")
-		return
+		return id, "", "", "", false
 	}
-	actor := "portal:" + id.Email
-	raw := r.PostForm.Get("email")
-	keep := "" // only the add routes keep the entered email: on /rm it is the removal target, not a typed address
-	if op == membership.OpAdd {
+	actor = "portal:" + id.Email
+	raw = r.PostForm.Get("email")
+	if op == membership.OpAdd { // only the add routes keep the entered email: on /rm it is the removal target
 		keep = raw
 	}
-
+	stage := "review"
+	if confirm {
+		stage = "confirm"
+	}
 	if s.fs == nil {
-		log.Printf("admin-portal: %s review: no host file system", op)
-		s.tokenFailure(w, r, id, keep, false)
-		return
+		log.Printf("admin-portal: %s %s: no host file system", op, stage)
+		s.tokenFailure(w, r, id, keep, confirm)
+		return id, actor, raw, keep, false
 	}
 	if _, err := hostfs.LoadPortalConfig(s.fs); err != nil {
-		log.Printf("admin-portal: %s review: token re-check failed: %v", op, err)
-		s.tokenFailure(w, r, id, keep, false)
+		log.Printf("admin-portal: %s %s: token re-check failed: %v", op, stage, err)
+		s.tokenFailure(w, r, id, keep, confirm)
+		return id, actor, raw, keep, false
+	}
+	return id, actor, raw, keep, true
+}
+
+// review is the read-only preview for /add and /rm. Order (a host fault before a user typo): token re-check, email
+// validation, refusals, Plan, then no-op, size and the confirm page. It never writes to Cloudflare.
+func (s *Server) review(w http.ResponseWriter, r *http.Request, op membership.Op) {
+	id, actor, raw, keep, ok := s.gate(w, r, op, false)
+	if !ok {
 		return
 	}
 
@@ -275,30 +287,8 @@ func outcomeCode(op membership.Op, res membership.Result, err error, ctxErr erro
 // confirm applies the change a review page proposed. Order (a host fault before a user typo): token re-check, hidden
 // field parsing, email normalization, refusals, remaining budget, then Apply under the lock.
 func (s *Server) confirm(w http.ResponseWriter, r *http.Request, op membership.Op) {
-	id, ok := platform.IdentityFrom(r.Context())
+	id, actor, raw, _, ok := s.gate(w, r, op, true)
 	if !ok {
-		platform.WriteSignInRequired(w)
-		return
-	}
-	if s.mut == nil {
-		plain(w, http.StatusInternalServerError, "internal error")
-		return
-	}
-	actor := "portal:" + id.Email
-	raw := r.PostForm.Get("email")
-	keep := ""
-	if op == membership.OpAdd {
-		keep = raw
-	}
-
-	if s.fs == nil {
-		log.Printf("admin-portal: %s confirm: no host file system", op)
-		s.tokenFailure(w, r, id, keep, true)
-		return
-	}
-	if _, err := hostfs.LoadPortalConfig(s.fs); err != nil {
-		log.Printf("admin-portal: %s confirm: token re-check failed: %v", op, err)
-		s.tokenFailure(w, r, id, keep, true)
 		return
 	}
 

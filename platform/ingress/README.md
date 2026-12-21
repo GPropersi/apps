@@ -344,20 +344,6 @@ through a separate confirm page; nothing is written until you press Confirm.
 - **Recovery:** the CLI (`make host-access-user`) and the Cloudflare dashboard both still work when the portal is down or
   the token is missing; the portal shows a 503 naming the token problem and writes nothing.
 
-**Operator checklist (real session; the first two items complete the install checks above).**
-
-- [ ] After `make host-admin HOST=<alias> ARGS="install"` and `make host-verify-ingress`, sign in, add and remove a test
-  address end to end, then confirm the banners, the audit line actor (`portal:<email>`) and
-  `make host-access-user HOST=<alias> ARGS="ls"`.
-- [ ] Let the admin session expire, submit a confirm form and record Cloudflare's real response (login redirect landing
-  as GET, or 401/403) here and in the design doc's open question.
-- [ ] Keyboard-only pass: Tab order, Enter on Review, Remove, Confirm and Cancel, focus on the heading after each
-  redirect and on the input after an invalid email; then a screen-reader spot check of the result announcement.
-- [ ] At 390px and 320px wide: no horizontal scroll, long emails wrap, every control at least 44px tall, in light and
-  dark schemes.
-- [ ] Confirm Traefik forwards the `Origin` the guard expects: a real add succeeds and the same form posted from another
-  origin is refused.
-
 What the checks prove: a challenge from `verify-ingress` proves only "gated", because the wildcard app also challenges this
 name. The portal's own aud check proves the admin app is the one in front of it. The egress probe proves the portal can
 reach `api.cloudflare.com:443`.
