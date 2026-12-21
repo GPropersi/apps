@@ -7,7 +7,6 @@ import {
   compareNames,
   countLabel,
   heroTitle,
-  noDestination,
   plural,
   sortUpcoming,
   splitPast,
@@ -16,10 +15,12 @@ import {
 } from "./format";
 import type { Dated } from "./format";
 import { MSG_GENERIC, MSG_UNAVAILABLE } from "./messages";
-import { Avatar, BirthdayRow, Chevron, DestinationNotice, Phrases } from "./parts";
+import { Avatar, BirthdayRow, Chevron, Phrases } from "./parts";
 import type { OpenDetail } from "./parts";
+import { ReminderBanners } from "./ReminderBanners";
 import { SelectBar } from "./SelectBar";
 import type { Calendar } from "./useCalendar";
+import type { RoutingInfo } from "./useRouting";
 import { useSelectMode } from "./useSelectMode";
 
 const ZOOMS: { value: CalendarZoom; label: string }[] = [
@@ -218,7 +219,11 @@ export function BirthdaysTab({
   setPastOpen,
   onBulkKind,
   onNotice,
+  routingInfo,
+  targetHost,
 }: {
+  routingInfo: RoutingInfo;
+  targetHost: string;
   onBulkKind: (ids: number[], kindId: number) => Promise<ApiResult<undefined>>;
   onNotice: (message: string) => void;
   kinds: KindsInfo;
@@ -299,9 +304,6 @@ export function BirthdaysTab({
     setFilter(next);
   }
 
-  const dest = noDestination(settings);
-  // The banner waits for the list and shows only when a loaded birthday actually has a reminder on.
-  const showBanner = dest !== null && list !== null && list.some((b) => b.reminder_offsets.length > 0);
   const todayMonth = parseDate(today).m;
 
   function body() {
@@ -430,11 +432,14 @@ export function BirthdaysTab({
           Switch to a list view to select dates.
         </p>
       )}
-      {showBanner && dest !== null && (
-        <div className="banner">
-          <DestinationNotice kind={dest} />
-        </div>
-      )}
+      <ReminderBanners
+        list={list}
+        settings={settings}
+        routingInfo={routingInfo}
+        today={today}
+        targetHost={targetHost}
+        onDismissed={() => headingRef.current?.focus()}
+      />
       {list !== null && list.length > 0 && (
         <div className="toolbar">
           <fieldset className="seg">
