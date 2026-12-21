@@ -125,6 +125,7 @@ await step('add-remove', async () => {
   await Promise.all([page.waitForURL((u) => u.pathname === '/'), page.click('button:has-text("Remove newperson@example.test")')]);
   const banner2 = await bannerText(page);
   rec('remove banner', /removed/i.test(banner2), banner2);
+  rec('removed email is gone from the list', !(await page.locator('body').innerText()).includes('Remove newperson@example.test') && (await page.locator('button[aria-label="Remove newperson@example.test"]').count()) === 0);
   const r = last();
   rec('remove audited', r.action === 'rm' && r.result === 'ok' && r.before === r.after + 1, `${r.actor} ${r.action} ${r.result} ${r.before}->${r.after}`);
   await ctx.close();
@@ -145,6 +146,8 @@ await step('cross-origin', async () => {
   const body = (await resp.text()).trim().slice(0, 40);
   rec('cross-origin POST refused', resp.status() === 403, `status ${resp.status()} body "${body}"`);
   rec('cross-origin POST changed nothing', auditLines().length === n0);
+  await page.goto(BASE + '/');
+  rec('group unchanged after the refused POST (attacker absent)', !(await page.locator('body').innerText()).includes('attacker@example.test'));
   await ctx.close();
 });
 
@@ -165,6 +168,7 @@ await step('keyboard', async () => {
   await Promise.all([page.waitForURL((u) => u.pathname === '/'), page.keyboard.press('Enter')]);
   rec('Enter on Cancel returns to the list, focus on h1', (await desc(page)).startsWith('h1'), await desc(page));
   t = await tabTo(page, (d) => d.startsWith('input#email'));
+  rec('Tab reaches the email input after Cancel', t.ok, t.seen.join(' > '));
   await page.keyboard.type('kbd@example.test');
   await Promise.all([page.waitForURL((u) => u.pathname === '/add'), page.keyboard.press('Enter')]);
   t = await tabTo(page, (d) => d.startsWith('button') && d.includes('Add kbd@example.test'));
@@ -180,10 +184,12 @@ await step('keyboard', async () => {
   rec('keyboard remove audited', last().action === 'rm' && last().result === 'ok', `${last().action} ${last().result}`);
   // Invalid email: focus goes to the input and aria-invalid is set.
   t = await tabTo(page, (d) => d.startsWith('input#email'));
+  rec('Tab reaches the email input again', t.ok, t.seen.join(' > '));
   await page.keyboard.type('not-an-email');
   await Promise.all([page.waitForResponse((r) => r.url() === BASE + '/add' && r.request().method() === 'POST'), page.keyboard.press('Enter')]);
   await page.waitForLoadState('load');
   await page.waitForSelector('#email-err');
+  await page.waitForFunction(() => document.activeElement && document.activeElement.id === 'email');
   const af = await desc(page);
   const inv = await page.locator('#email').getAttribute('aria-invalid');
   rec('invalid email: focus on the input, aria-invalid=true', af.startsWith('input#email') && inv === 'true', `${af} aria-invalid=${inv}`);
@@ -251,7 +257,9 @@ await step('a11y', async () => {
   rec('h1 is focusable (tabindex=-1)', (await page.locator('h1').getAttribute('tabindex')) === '-1');
   rec('email input has a label', (await page.getByLabel('Email address').count()) === 1);
   rec('email input described by the hint', (await page.locator('#email').getAttribute('aria-describedby')) === 'email-hint');
-  rec('every Remove button has an aria-label', (await page.locator('button.danger').evaluateAll((els) => els.filter((e) => !(e.getAttribute('aria-label') || '').startsWith('Remove ')).length)) === 0);
+  const nRemove = await page.locator('button.danger').count();
+  const nUnlabelled = await page.locator('button.danger').evaluateAll((els) => els.filter((e) => !(e.getAttribute('aria-label') || '').startsWith('Remove ')).length);
+  rec('every Remove button has an aria-label', nRemove > 0 && nUnlabelled === 0, `buttons ${nRemove}, unlabelled ${nUnlabelled}`);
   rec('sections are labelled', (await page.locator('section[aria-labelledby]').count()) === 2);
   const tree = await page.locator('body').ariaSnapshot();
   rec('accessibility tree has a level-1 heading and a main landmark', /- heading .*\[level=1\]/.test(tree) && /- main/.test(tree), tree.split('\n').slice(0, 3).join(' | ').slice(0, 120));
@@ -260,6 +268,9 @@ await step('a11y', async () => {
   await page.waitForSelector('#email-err');
   const d = await page.locator('#email').getAttribute('aria-describedby');
   rec('invalid email: aria-describedby names the error', (d || '').includes('email-err'), d || '');
+  const ai = await page.locator('#email').getAttribute('aria-invalid');
+  const errText = (await page.locator('#email-err').innerText()).trim();
+  rec('invalid email: aria-invalid=true and the error text is non-empty', ai === 'true' && errText.length > 0, `aria-invalid=${ai} text "${errText.slice(0, 40)}"`);
   rec('invalid email: result region still role=status', (await page.locator('#result').getAttribute('role')) === 'status');
   await ctx.close();
 });
