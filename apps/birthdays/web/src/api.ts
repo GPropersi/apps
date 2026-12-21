@@ -20,7 +20,12 @@ export type Prefs = {
   list_view: ListView;
   calendar_zoom: CalendarZoom;
   color_scheme: ColorScheme;
+  send_hour: number;
+  time_zone: string;
 };
+
+export const DEFAULT_SEND_HOUR = 7;
+export const DEFAULT_TIME_ZONE = "America/Los_Angeles";
 
 // Server-derived counters; only a response may change them (HTTP API merge rule).
 export type Counters = { ntfy: boolean; destinations: number; stale_destinations: number };
@@ -100,6 +105,10 @@ const SERVER_CODES = [
   "builtin_kind_immutable",
   "invalid_kind_target",
   "too_many_ids",
+  "invalid_rule",
+  "destination_not_found",
+  "invalid_zone",
+  "invalid_hour",
 ] as const;
 export type ServerCode = (typeof SERVER_CODES)[number];
 
@@ -152,6 +161,11 @@ export function toSettings(v: unknown): Settings | null {
     list_view: oneOf(LIST_VIEWS, v.list_view, "upcoming"),
     calendar_zoom: oneOf(CALENDAR_ZOOMS, v.calendar_zoom, "month"),
     color_scheme: oneOf(COLOR_SCHEMES, v.color_scheme, "confetti"),
+    send_hour:
+      typeof v.send_hour === "number" && Number.isInteger(v.send_hour) && v.send_hour >= 0 && v.send_hour <= 23
+        ? v.send_hour
+        : DEFAULT_SEND_HOUR,
+    time_zone: typeof v.time_zone === "string" && v.time_zone.trim() !== "" ? v.time_zone : DEFAULT_TIME_ZONE,
     ntfy: v.ntfy,
     destinations: v.destinations,
     stale_destinations: v.stale_destinations,
@@ -250,14 +264,68 @@ function isDestination(v: unknown): v is Destination {
   );
 }
 
-export type Me = { email: string; settings: Settings };
+export type Me = { email: string; target_host: string; settings: Settings };
 
 export const validateMe: Validate<Me> = (b) => {
   if (!isRecord(b) || typeof b.email !== "string" || b.email === "") {
     return null;
   }
   const settings = toSettings(b.settings);
-  return settings === null ? null : { email: b.email, settings };
+  return settings === null
+    ? null
+    : { email: b.email, target_host: typeof b.target_host === "string" ? b.target_host : "", settings };
+};
+
+export type NtfyMode = "off" | "main" | "own";
+export type Rule = { ntfy: NtfyMode; destination_ids: number[] };
+export type KindRule = Rule & { kind_id: number };
+export type DateRule = Rule & { birthday_id: number };
+export type Routing = { kind_rules: KindRule[]; date_rules: DateRule[]; setup_url: string | null };
+
+const NTFY_MODES: readonly string[] = ["off", "main", "own"];
+
+function isPosInt(v: unknown): v is number {
+  return typeof v === "number" && Number.isInteger(v) && v > 0;
+}
+
+function toRule(v: unknown, idKey: "kind_id" | "birthday_id"): { id: number; rule: Rule } | null {
+  if (
+    !isRecord(v) ||
+    !isPosInt(v[idKey]) ||
+    typeof v.ntfy !== "string" ||
+    !NTFY_MODES.includes(v.ntfy) ||
+    !Array.isArray(v.destination_ids) ||
+    !v.destination_ids.every(isPosInt)
+  ) {
+    return null;
+  }
+  return { id: v[idKey], rule: { ntfy: v.ntfy as NtfyMode, destination_ids: [...v.destination_ids] } };
+}
+
+export const validateRouting: Validate<Routing> = (b) => {
+  if (!isRecord(b) || !Array.isArray(b.kind_rules) || !Array.isArray(b.date_rules)) {
+    return null;
+  }
+  if (b.setup_url !== null && typeof b.setup_url !== "string") {
+    return null;
+  }
+  const kindRules: KindRule[] = [];
+  for (const r of b.kind_rules) {
+    const ok = toRule(r, "kind_id");
+    if (ok === null) {
+      return null;
+    }
+    kindRules.push({ kind_id: ok.id, ...ok.rule });
+  }
+  const dateRules: DateRule[] = [];
+  for (const r of b.date_rules) {
+    const ok = toRule(r, "birthday_id");
+    if (ok === null) {
+      return null;
+    }
+    dateRules.push({ birthday_id: ok.id, ...ok.rule });
+  }
+  return { kind_rules: kindRules, date_rules: dateRules, setup_url: b.setup_url };
 };
 
 export const validateSettings: Validate<Settings> = (b) => toSettings(b);
@@ -474,6 +542,19 @@ export function getMe(): Promise<ApiResult<Me>> {
 
 export function patchSettings(patch: Partial<Prefs>): Promise<ApiResult<Settings>> {
   return send("PATCH", "/api/settings", patch, validateSettings);
+}
+
+export function getRouting(): Promise<ApiResult<Routing>> {
+  return get("/api/routing", validateRouting);
+}
+
+export function putKindRouting(kindId: number, rule: Rule): Promise<ApiResult<Routing>> {
+  const body = { ntfy: rule.ntfy, destination_ids: rule.destination_ids };
+  return send("PUT", `/api/kinds/${kindId}/routing`, body, validateRouting);
+}
+
+export function deleteKindRouting(kindId: number): Promise<ApiResult<undefined>> {
+  return send("DELETE", `/api/kinds/${kindId}/routing`, {}, NO_BODY);
 }
 
 export function getBirthdays(): Promise<ApiResult<Birthday[]>> {

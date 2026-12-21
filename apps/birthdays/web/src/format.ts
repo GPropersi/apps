@@ -1,6 +1,25 @@
-import { ANNIVERSARY_KIND_ID, BIRTHDAY_KIND_ID, OTHER_KINDS_ID } from "./api";
-import type { Birthday, Settings } from "./api";
+import { ANNIVERSARY_KIND_ID, BIRTHDAY_KIND_ID, DEFAULT_SEND_HOUR, DEFAULT_TIME_ZONE, OTHER_KINDS_ID } from "./api";
+import type { Birthday, Destination, Settings } from "./api";
 import { daysUntil, formatDate, nextOccurrence, observedDay, parseDate, shortDate, weekdayShort } from "./dates";
+
+// 0..23 on a 12-hour clock: 0 and 12 read as 12.
+export function hour12(h: number): number {
+  return h % 12 === 0 ? 12 : h % 12;
+}
+
+// "Discord: label" or "Webhook: label".
+export function destLabel(d: Destination): string {
+  return `${d.kind === "discord" ? "Discord" : "Webhook"}: ${d.label}`;
+}
+
+// "Sent at 7am Pacific" for the viewer's own send hour and zone; null settings read as the defaults.
+export function sentAtText(settings: Settings | null): string {
+  const hour = settings === null ? DEFAULT_SEND_HOUR : settings.send_hour;
+  const zone = settings === null ? DEFAULT_TIME_ZONE : settings.time_zone;
+  const clock = `${hour12(hour)}${hour < 12 ? "am" : "pm"}`;
+  const zoneText = zone === DEFAULT_TIME_ZONE ? "Pacific" : `${zone.replace(/_/g, " ")} time`;
+  return `Sent at ${clock} ${zoneText}`;
+}
 
 export type Dated = { b: Birthday; occ: string; days: number };
 

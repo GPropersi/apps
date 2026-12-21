@@ -37,6 +37,8 @@ const SETTINGS: Settings = {
   list_view: "upcoming",
   calendar_zoom: "month",
   color_scheme: "confetti",
+  send_hour: 7,
+  time_zone: "America/Los_Angeles",
   ntfy: true,
   destinations: 0,
   stale_destinations: 0,
@@ -1427,6 +1429,14 @@ describe("Add timing picker", () => {
     expect(follows(hint, notice)).toBe(true);
     expect(picker()).toHaveAttribute("aria-describedby", "add-err add-timing-hint add-remind-hint");
     expect(remindBox()).toHaveAttribute("aria-describedby", "add-remind-hint");
+  });
+
+  it("words the Add hint with the viewer's send hour and zone", async () => {
+    go("#/add");
+    mount({ "GET /api/me": remindOn({ ntfy: false, send_hour: 21, time_zone: "Asia/Tokyo" }) });
+    await waitFor(() => expect(remindBox()).toBeChecked());
+    const hint = screen.getByText(/A time that has already passed this year starts next year\./);
+    expect(hint).toHaveTextContent("Sent at 9pm Asia/Tokyo time. Your choice is kept for next time.");
   });
 
   it("describes the picker without the notice when a destination exists", async () => {

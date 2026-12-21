@@ -10,10 +10,12 @@ const PREF_KEYS: (keyof Prefs)[] = [
   "list_view",
   "calendar_zoom",
   "color_scheme",
+  "send_hour",
+  "time_zone",
 ];
 
-const MSG_SAVING = "Saving…";
-const MSG_SAVED = "Saved.";
+export const MSG_SAVING = "Saving…";
+export const MSG_SAVED ="Saved.";
 const MSG_SAVE_FAILED = "Couldn't save that. It is changed on this screen only.";
 
 // The one helper behind every PATCH /api/settings in the app. Local state changes at once; a single PATCH is in
