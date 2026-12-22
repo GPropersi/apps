@@ -39,6 +39,9 @@
 #      `if: steps.live.outputs.go == 'true'`, no continue-on-error, no `|| true`, `|| :` or `set +e` in its run:, the
 #      literal `check-installer-stamps.sh "$rc" "$out"` call carrying no `||` after it on its line, and the `|| rc=$?`
 #      capture.
+#  15. in ci.yml the `ci` job has exactly `if: always()`, needs both `lint` and `test`, and requires both results to equal
+#      `success`; the `test` job's matrix `shard:` list is exactly 1..N, `TEST_SHARD:` is `${{ matrix.shard }}/N` with the
+#      same N, and the job `name:` shows `/N`.
 # Comment lines are ignored. The parse is line-based and assumes the repo's 2-space YAML (jobs at 2 spaces, job keys
 # at 4); a job with `environment:` it cannot pair with a guard fails closed.
 set -uo pipefail
@@ -47,7 +50,7 @@ root=""
 while [ $# -gt 0 ]; do
   case "$1" in
     --root) [ $# -ge 2 ] || { echo "missing value for --root" >&2; exit 2; }; root="$2"; shift 2 ;;
-    -h | --help) sed -n '2,44p' "$0"; exit 0 ;;
+    -h | --help) sed -n '2,47p' "$0"; exit 0 ;;
     *) echo "unknown argument: $1" >&2; exit 2 ;;
   esac
 done
@@ -297,6 +300,67 @@ if [ -f "$root/.github/workflows/app-deploy-one.yml" ] && grep -qx '.github/work
         print path ": the host installer gate run: must capture the ssh status with || rc=$?"
     }
   ' "$root/.github/workflows/app-deploy-one.yml")" || exit 2
+  if [ -n "$out" ]; then
+    echo "$out"
+    problems=$((problems + $(printf '%s\n' "$out" | wc -l)))
+  fi
+fi
+
+# Rule 15, ci.yml only: the required `ci` aggregator and the test shard count. Comment lines are dropped first; the `ci`
+# job is read at 4-space keys, its run: and env: text as every line past them, the `test` job's matrix and name by key.
+if grep -qx '.github/workflows/ci.yml' <<< "$files" && [ -f "$root/.github/workflows/ci.yml" ]; then
+  out="$(awk -v path=".github/workflows/ci.yml" '
+    function indent(s,   t) { t = s; sub(/[^ ].*$/, "", t); return length(t) }
+    function trim(s) { sub(/^[ \t]+/, "", s); sub(/[ \t]+$/, "", s); return s }
+    function addlist(v,   n, a, i) {
+      sub(/^[ ]*-[ ]+/, "", v); gsub(/[][,]/, " ", v)
+      n = split(v, a, /[ ]+/)
+      for (i = 1; i <= n; i++) if (a[i] != "") list = list " " a[i]
+    }
+    /^[ ]*#/ { next }
+    {
+      line = $0; sub(/\r$/, "", line)
+      if (line ~ /^[ ]*$/) next
+      ind = indent(line)
+      if (ind == 0) { job = "" }
+      if (ind == 2) { job = (line ~ /^  [A-Za-z0-9_-]+:/) ? line : ""; sub(/^  /, "", job); sub(/:.*$/, "", job); inneeds = 0; inshard = 0; next }
+      if (job == "ci") {
+        ci = ci "\n" line
+        if (ind == 4) {
+          inneeds = 0
+          if (line ~ /^    if:/) { v = line; sub(/^    if:[ ]*/, "", v); sub(/[ \t]+#.*$/, "", v); ciif = trim(v); sawif = 1 }
+          if (line ~ /^    needs:/) {
+            v = line; sub(/^    needs:[ ]*/, "", v); sub(/[ \t]+#.*$/, "", v)
+            if (v == "") inneeds = 1; else { list = ""; addlist(v); cineeds = cineeds list }
+          }
+        } else if (inneeds && line ~ /^[ ]*-[ ]/) { list = ""; addlist(line); cineeds = cineeds list }
+      }
+      if (job == "test") {
+        if (ind == 4 && line ~ /^    name:/) { v = line; sub(/^    name:[ ]*/, "", v); tname = v }
+        if (ind == 4) inshard = 0
+        if (line ~ /^[ ]*shard:/) {
+          sawshard = 1; v = line; sub(/^[ ]*shard:[ ]*/, "", v); sub(/[ \t]+#.*$/, "", v)
+          if (v == "") inshard = 1; else { list = ""; addlist(v); shards = shards list }
+        } else if (inshard && line ~ /^[ ]*-[ ]/) { list = ""; addlist(line); shards = shards list }
+        else if (inshard && line !~ /^[ ]*-[ ]/) inshard = 0
+        if (line ~ /^[ ]*TEST_SHARD:/) { v = line; sub(/^[ ]*TEST_SHARD:[ ]*/, "", v); sub(/[ \t]+#.*$/, "", v); gsub(/["\047]/, "", v); tshard = v; sawts = 1 }
+      }
+    }
+    END {
+      if (!sawif || ciif != "always()") print path ": the ci job needs exactly if: always() (a skipped required check counts as passing)"
+      if (index(" " cineeds " ", " lint ") == 0) print path ": the ci job must need lint"
+      if (index(" " cineeds " ", " test ") == 0) print path ": the ci job must need test"
+      if (!index(ci, "LINT_RESULT: ${{ needs.lint.result }}") || !index(ci, "TEST_RESULT: ${{ needs.test.result }}") ||
+          !index(ci, "[ \"$LINT_RESULT\" = success ]") || !index(ci, "[ \"$TEST_RESULT\" = success ]"))
+        print path ": the ci job step must require both needs.lint.result and needs.test.result to equal success"
+      if (!sawts || tshard !~ /^\$\{\{ matrix\.shard \}\}\/[0-9]+$/) { print path ": the test job needs TEST_SHARD: ${{ matrix.shard }}/<N>"; exit }
+      n = tshard; sub(/^.*\//, "", n)
+      if (!sawshard) { print path ": the test job needs a matrix shard: list"; exit }
+      want = ""; for (i = 1; i <= n; i++) want = want " " i
+      if (shards != want) print path ": the test job matrix shard: list must be exactly 1.." n " (TEST_SHARD says /" n ")"
+      if (!index(tname, "/" n)) print path ": the test job name must show /" n " (the shard count)"
+    }
+  ' "$root/.github/workflows/ci.yml")" || exit 2
   if [ -n "$out" ]; then
     echo "$out"
     problems=$((problems + $(printf '%s\n' "$out" | wc -l)))

@@ -434,6 +434,28 @@ expect_fail "the combined actions/cache action" "the combined actions/cache acti
 real_root; mut ci.yml "s#actions/cache/restore@#actions/cache@#"; run_check
 expect_fail "the combined actions/cache action as the restore" "the combined actions/cache action is forbidden"
 
+# Rule 15: the `ci` aggregator and the shard count. The real ci.yml passes (the first real_root case above).
+real_root; mut ci.yml "s#^    if: always\\(\\)\$#    if: success()#"; run_check
+expect_fail "ci job without always()" "the ci job needs exactly if: always\\(\\)"
+
+real_root; mut ci.yml "s#^    needs: \\[lint, test\\]\$#    needs: [test]#"; run_check
+expect_fail "ci job not needing lint" "the ci job must need lint"
+
+real_root; mut ci.yml "s#^    needs: \\[lint, test\\]\$#    needs: [lint]#"; run_check
+expect_fail "ci job not needing test" "the ci job must need test"
+
+real_root; mut ci.yml "s#\\[ \"\\\$TEST_RESULT\" = success \\]#true#"; run_check
+expect_fail "ci step not requiring the test result" "must require both needs.lint.result and needs.test.result"
+
+real_root; mut ci.yml "s#shard: \\[1, 2, 3, 4\\]#shard: [1, 2, 3, 4, 5]#"; run_check
+expect_fail "a 5-entry matrix with /4" "matrix shard: list must be exactly 1\\.\\.4"
+
+real_root; mut ci.yml "s#matrix\\.shard \\}\\}/4#matrix.shard }}/3#"; run_check
+expect_fail "/3 with a 4-entry matrix" "matrix shard: list must be exactly 1\\.\\.3"
+
+real_root; mut ci.yml "s#test \\(\\$\\{\\{ matrix\\.shard \\}\\}/4\\)#test (\${{ matrix.shard }})#"; run_check
+expect_fail "test job name without the shard count" "the test job name must show /4"
+
 real_root; run_check
 if grep -q 'actions/cache/save@' "$root/.github/workflows/ci.yml" && [ "$rc" -eq 0 ]; then passed=$((passed + 1)); else failed=$((failed + 1)); echo "FAIL: the real ci.yml has the guarded cache/save step and passes (rc=$rc)"; echo "$out"; fi
 

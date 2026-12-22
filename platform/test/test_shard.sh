@@ -131,6 +131,30 @@ expect_eq "--weights-from stops at the -- total line" "$(grep -v '^#' <<< "$out"
 run_cmd bash "$SH" 1/1 < /dev/null
 expect_rc "the tracked weights.txt parses" 0
 
+# The real 4-shard partition: the files and classes are discovered the way run.sh does (the same find calls and the
+# `# test-class:` marker in the first 10 lines), then split by the real shard.sh and the tracked weights.txt.
+repo="$(cd "$here/../.." && pwd)"
+{
+  find "$repo/platform" -name 'test_*.sh' | LC_ALL=C sort
+  find "$repo/apps" -mindepth 2 -maxdepth 2 -name 'test_*.sh' 2> /dev/null | LC_ALL=C sort
+  find "$repo/templates" -mindepth 2 -maxdepth 2 -name 'test_*.sh' 2> /dev/null | LC_ALL=C sort
+} | sed "s#^$repo/##" > "$T_TMP/real_files"
+: > "$T_TMP/real_in"
+while IFS= read -r f; do
+  cls=mocked
+  m="$(head -n 10 -- "$repo/$f" | sed -n -E 's/^[[:space:]]*#[[:space:]]*test-class:[[:space:]]*(docker|heavy)[[:space:]]*$/\1/p' | head -n 1)"
+  [ -n "$m" ] && cls="$m"
+  echo "$cls $f" >> "$T_TMP/real_in"
+done < "$T_TMP/real_files"
+: > "$T_TMP/real_union"
+for i in 1 2 3 4; do bash "$SH" "$i/4" < "$T_TMP/real_in" >> "$T_TMP/real_union"; done
+expect_eq "real partition: the sorted union of 4 shards is the sorted input" \
+  "$(LC_ALL=C sort "$T_TMP/real_union" | md5sum)" "$(LC_ALL=C sort "$T_TMP/real_files" | md5sum)"
+expect_eq "real partition: the file count matches (no overlap, no gap)" \
+  "$(wc -l < "$T_TMP/real_union" | tr -d ' ')" "$(wc -l < "$T_TMP/real_files" | tr -d ' ')"
+expect_eq "real partition: at least one test file was discovered" "$([ -s "$T_TMP/real_files" ] && echo yes || echo no)" "yes"
+expect_eq "weights.txt has no duplicate paths" "$(awk '!/^#/ && NF { c[$2]++ } END { for (p in c) if (c[p] > 1) print p }' "$here/weights.txt" | tr '\n' ' ')" ""
+
 # --- run.sh TEST_SHARD ------------------------------------------------------------------------------------------------
 S="$T_TMP/repo"
 mkdir -p "$S/platform/test" "$S/platform/a"
