@@ -66,6 +66,8 @@ export type Birthday = {
   kind: Kind;
   owner_kind_name: string;
   kind_source: KindSource;
+  // The viewer's own send hour for this date (0..23), or null when it follows Settings.
+  send_hour: number | null;
 };
 
 export type Gift = { id: number; text: string; shared: boolean; author_email: string; mine: boolean };
@@ -207,7 +209,8 @@ function toBirthday(v: unknown): Birthday | null {
     typeof v.is_mine !== "boolean" ||
     typeof v.owner_email !== "string" ||
     !isIntArray(v.reminder_offsets) ||
-    typeof v.owner_kind_name !== "string"
+    typeof v.owner_kind_name !== "string" ||
+    !(v.send_hour === null || isHour(v.send_hour))
   ) {
     return null;
   }
@@ -228,8 +231,16 @@ function toBirthday(v: unknown): Birthday | null {
     kind,
     owner_kind_name: v.owner_kind_name,
     kind_source: oneOf(KIND_SOURCES, v.kind_source, "default"),
+    send_hour: v.send_hour,
   };
 }
+
+function isHour(v: unknown): v is number {
+  return typeof v === "number" && Number.isInteger(v) && v >= 0 && v <= 23;
+}
+
+const validateSendHour: Validate<{ send_hour: number }> = (b) =>
+  isRecord(b) && isHour(b.send_hour) ? { send_hour: b.send_hour } : null;
 
 function isGift(v: unknown): v is Gift {
   return (
@@ -555,6 +566,33 @@ export function putKindRouting(kindId: number, rule: Rule): Promise<ApiResult<Ro
 
 export function deleteKindRouting(kindId: number): Promise<ApiResult<undefined>> {
   return send("DELETE", `/api/kinds/${kindId}/routing`, {}, NO_BODY);
+}
+
+export function putDateRouting(id: number, rule: Rule): Promise<ApiResult<Routing>> {
+  const body = { ntfy: rule.ntfy, destination_ids: rule.destination_ids };
+  return send("PUT", `/api/birthdays/${id}/routing`, body, validateRouting);
+}
+
+export function deleteDateRouting(id: number): Promise<ApiResult<undefined>> {
+  return send("DELETE", `/api/birthdays/${id}/routing`, {}, NO_BODY);
+}
+
+export function putDateSendHour(id: number, hour: number): Promise<ApiResult<{ send_hour: number }>> {
+  return send("PUT", `/api/birthdays/${id}/send-hour`, { send_hour: hour }, validateSendHour);
+}
+
+export function deleteDateSendHour(id: number): Promise<ApiResult<undefined>> {
+  return send("DELETE", `/api/birthdays/${id}/send-hour`, {}, NO_BODY);
+}
+
+export function putBirthdayKind(id: number, kindId: number): Promise<ApiResult<Birthday>> {
+  return send("PUT", `/api/birthdays/${id}/kind`, { kind_id: kindId }, (b) =>
+    isRecord(b) ? toBirthday(b.birthday) : null,
+  );
+}
+
+export function deleteBirthdayKind(id: number): Promise<ApiResult<undefined>> {
+  return send("DELETE", `/api/birthdays/${id}/kind`, {}, NO_BODY);
 }
 
 export function getBirthdays(): Promise<ApiResult<Birthday[]>> {

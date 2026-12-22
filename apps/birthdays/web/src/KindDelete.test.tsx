@@ -70,6 +70,7 @@ function dateOf(id: number, kind: ReturnType<typeof kd>) {
     kind: { id: kind.id, name: kind.name, built_in: kind.built_in, tint: kind.tint, gift_ideas: true, notes: true },
     owner_kind_name: "",
     kind_source: "owner",
+    send_hour: null,
   };
 }
 

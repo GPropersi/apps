@@ -1,5 +1,6 @@
 import type { Birthday, Destination, Routing, Rule } from "./api";
 import { nextOccurrence } from "./dates";
+import { destLabel } from "./format";
 
 export type AffectedKind = { kindId: number; name: string; count: number; next: string; stale: boolean };
 
@@ -25,6 +26,53 @@ export function effectiveRule(
     return { rule: { ntfy: stored.ntfy, destination_ids: [...stored.destination_ids] }, custom: true };
   }
   return { rule: defaultRule(dests), custom: false };
+}
+
+// The stored per-date rule for a date, else null.
+export function dateRule(id: number, routing: Routing): Rule | null {
+  const r = routing.date_rules.find((d) => d.birthday_id === id);
+  return r === undefined ? null : { ntfy: r.ntfy, destination_ids: [...r.destination_ids] };
+}
+
+// What a date with no rule of its own inherits: its kind's stored rule as stored, else the default with live ids only.
+export function inheritedDateRule(kindId: number, routing: Routing, dests: Destination[]): Rule {
+  const stored = routing.kind_rules.find((r) => r.kind_id === kindId);
+  if (stored !== undefined) {
+    return { ntfy: stored.ntfy, destination_ids: [...stored.destination_ids] };
+  }
+  const d = defaultRule(dests);
+  return { ntfy: d.ntfy, destination_ids: liveIds(d, dests) };
+}
+
+// The rule a date's card shows: its own rule (custom), else the inherited one.
+export function effectiveDateRule(
+  id: number,
+  kindId: number,
+  routing: Routing,
+  dests: Destination[],
+): { rule: Rule; custom: boolean } {
+  const own = dateRule(id, routing);
+  return own === null ? { rule: inheritedDateRule(kindId, routing, dests), custom: false } : { rule: own, custom: true };
+}
+
+// "Main topic, Discord: x" for a rule: the ntfy part (only with ntfy), then each picked live destination in list order.
+export function ruleSummary(rule: Rule, dests: Destination[], hasNtfy: boolean, kindName: string): string {
+  const parts: string[] = [];
+  if (hasNtfy && rule.ntfy === "main") {
+    parts.push("Main topic");
+  } else if (hasNtfy && rule.ntfy === "own") {
+    parts.push(`Own topic (${kindName})`);
+  }
+  const live = new Set(liveIds(rule, dests));
+  for (const d of dests) {
+    if (live.has(d.id)) {
+      parts.push(destLabel(d));
+    }
+  }
+  if (parts.length === 0) {
+    return isMute(rule) ? "Nowhere: reminders for this date are off" : "Nowhere yet";
+  }
+  return parts.join(", ");
 }
 
 // A deliberate mute: No ntfy and nothing picked.

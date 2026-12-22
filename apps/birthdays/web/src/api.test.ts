@@ -5,6 +5,12 @@ import {
   deleteGift,
   deleteKind,
   deleteKindRouting,
+  deleteBirthdayKind,
+  deleteDateRouting,
+  deleteDateSendHour,
+  putBirthdayKind,
+  putDateRouting,
+  putDateSendHour,
   getRouting,
   putKindRouting,
   deleteNote,
@@ -71,6 +77,7 @@ const BIRTHDAY = {
   kind: { id: 1, name: "Birthday", built_in: true, tint: 0, gift_ideas: true, notes: true },
   owner_kind_name: "",
   kind_source: "owner",
+  send_hour: null,
 };
 const GIFT = { id: 3, text: "Socks", shared: false, author_email: "a@example.com", mine: true };
 const DEST = { id: 4, kind: "discord", label: "Family", hint: "abc", stale: false };
@@ -382,6 +389,101 @@ describe("api payloads", () => {
     expect(await deleteShare(1, "b@example.com")).toEqual({ kind: "ok" });
     respond(null, 204, {});
     expect(await deleteGift(3)).toEqual({ kind: "ok" });
+  });
+});
+
+describe("per-date override calls", () => {
+  const ROUTING = { kind_rules: [], date_rules: [{ birthday_id: 5, ntfy: "own", destination_ids: [2] }], setup_url: null };
+
+  it("putDateRouting sends the rule and validates the routing view", async () => {
+    const f = respond(JSON.stringify(ROUTING), 200, JSON_CT);
+    expect(await putDateRouting(5, { ntfy: "own", destination_ids: [2] })).toEqual({ kind: "ok", data: ROUTING });
+    const [url, init] = f.mock.calls[0];
+    expect(url).toBe("/api/birthdays/5/routing");
+    expect(init.method).toBe("PUT");
+    expect(new Headers(init.headers).get("Content-Type")).toBe("application/json");
+    expect(JSON.parse(init.body)).toEqual({ ntfy: "own", destination_ids: [2] });
+    respond(JSON.stringify({ kind_rules: [] }), 200, JSON_CT);
+    expect(await putDateRouting(5, { ntfy: "own", destination_ids: [] })).toEqual({ kind: "generic" });
+  });
+
+  it("deleteDateRouting sends an empty JSON body and maps 204 to ok", async () => {
+    const f = respond(null, 204, {});
+    expect(await deleteDateRouting(5)).toEqual({ kind: "ok" });
+    const [url, init] = f.mock.calls[0];
+    expect(url).toBe("/api/birthdays/5/routing");
+    expect(init.method).toBe("DELETE");
+    expect(init.body).toBe("{}");
+    expect(new Headers(init.headers).get("Content-Type")).toBe("application/json");
+  });
+
+  it("putDateSendHour sends the hour and validates the answer", async () => {
+    const f = respond(JSON.stringify({ send_hour: 9 }), 200, JSON_CT);
+    expect(await putDateSendHour(5, 9)).toEqual({ kind: "ok", data: { send_hour: 9 } });
+    const [url, init] = f.mock.calls[0];
+    expect(url).toBe("/api/birthdays/5/send-hour");
+    expect(init.method).toBe("PUT");
+    expect(new Headers(init.headers).get("Content-Type")).toBe("application/json");
+    expect(JSON.parse(init.body)).toEqual({ send_hour: 9 });
+    for (const bad of [{ send_hour: 24 }, { send_hour: 1.5 }, { send_hour: "9" }, {}]) {
+      respond(JSON.stringify(bad), 200, JSON_CT);
+      expect(await putDateSendHour(5, 9)).toEqual({ kind: "generic" });
+    }
+  });
+
+  it("deleteDateSendHour sends an empty JSON body and maps 204 to ok", async () => {
+    const f = respond(null, 204, {});
+    expect(await deleteDateSendHour(5)).toEqual({ kind: "ok" });
+    const [url, init] = f.mock.calls[0];
+    expect(url).toBe("/api/birthdays/5/send-hour");
+    expect(init.method).toBe("DELETE");
+    expect(init.body).toBe("{}");
+    expect(new Headers(init.headers).get("Content-Type")).toBe("application/json");
+  });
+
+  it("putBirthdayKind unwraps the birthday and rejects a missing or invalid one", async () => {
+    const f = respond(JSON.stringify({ birthday: { ...BIRTHDAY, send_hour: 9 } }), 200, JSON_CT);
+    expect(await putBirthdayKind(5, 7)).toEqual({ kind: "ok", data: { ...BIRTHDAY, send_hour: 9 } });
+    const [url, init] = f.mock.calls[0];
+    expect(url).toBe("/api/birthdays/5/kind");
+    expect(init.method).toBe("PUT");
+    expect(new Headers(init.headers).get("Content-Type")).toBe("application/json");
+    expect(JSON.parse(init.body)).toEqual({ kind_id: 7 });
+    for (const bad of [{}, { birthday: { id: 1 } }, { birthday: { ...BIRTHDAY, send_hour: 24 } }]) {
+      respond(JSON.stringify(bad), 200, JSON_CT);
+      expect(await putBirthdayKind(5, 7)).toEqual({ kind: "generic" });
+    }
+  });
+
+  it("deleteBirthdayKind sends an empty JSON body and maps 204 to ok", async () => {
+    const f = respond(null, 204, {});
+    expect(await deleteBirthdayKind(5)).toEqual({ kind: "ok" });
+    const [url, init] = f.mock.calls[0];
+    expect(url).toBe("/api/birthdays/5/kind");
+    expect(init.method).toBe("DELETE");
+    expect(init.body).toBe("{}");
+    expect(new Headers(init.headers).get("Content-Type")).toBe("application/json");
+  });
+});
+
+describe("send_hour on dates", () => {
+  const load = async (b: unknown) => {
+    respond(JSON.stringify({ birthday: b, gifts: [] }), 200, JSON_CT);
+    return getBirthday(1);
+  };
+
+  it("keeps null, 0 and 23", async () => {
+    for (const h of [null, 0, 23]) {
+      const r = await load({ ...BIRTHDAY, send_hour: h });
+      expect(r.kind === "ok" && r.data.birthday.send_hour).toBe(h);
+    }
+  });
+
+  it("fails as generic when missing, out of range, fractional or a string", async () => {
+    const { send_hour: _h, ...missing } = BIRTHDAY;
+    for (const b of [missing, { ...BIRTHDAY, send_hour: 24 }, { ...BIRTHDAY, send_hour: 1.5 }, { ...BIRTHDAY, send_hour: "7" }]) {
+      expect(await load(b)).toEqual({ kind: "generic" });
+    }
   });
 });
 

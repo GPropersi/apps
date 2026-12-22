@@ -382,6 +382,11 @@ describe("Settings kind cards", () => {
     expect(decl(bodyOf(".kindform .kfbtns"), "flex-wrap")).toBe("wrap");
   });
 
+  it("gives an invalid select the same --error border as an invalid input", () => {
+    expect(decl(bodyOf('select[aria-invalid="true"]'), "border-color")).toBe("var(--error)");
+    expect(decl(bodyOf('input[aria-invalid="true"]'), "border-color")).toBe("var(--error)");
+  });
+
   it("draws the field error in --error, a pair that passes on --surface and on --surface-2 (inside .kindform)", () => {
     expect(decl(bodyOf(".fielderr"), "color")).toBe("var(--error)");
     expect(PAIRS.some(([fg, bg]) => fg === "--error" && bg === "--surface")).toBe(true);
@@ -420,6 +425,35 @@ describe("notes styles", () => {
     expect(decl(bodyOf(".offnote"), "background")).toBe("var(--accent-soft)");
     expect(PAIRS.some(([fg, bg]) => fg === "--muted" && bg === "--surface")).toBe(true);
     expect(PAIRS.some(([fg, bg]) => fg === "--text" && bg === "--accent-soft")).toBe(true);
+  });
+});
+
+describe("detail override block styles", () => {
+  it("lays .override out as a padded --surface-2 grid that can shrink", () => {
+    const body = bodyOf(".override");
+    expect(decl(body, "display")).toBe("grid");
+    expect(decl(body, "gap")).toBe("0.5rem");
+    expect(decl(body, "background")).toBe("var(--surface-2)");
+    expect(decl(body, "border-radius")).toBe("0.75rem");
+    expect(decl(body, "padding")).toBe("0.75rem");
+    expect(decl(body, "min-width")).toBe("0");
+  });
+
+  it("draws the select and the chip on --surface inside it, and wraps the places line", () => {
+    expect(decl(bodyOf(".override select"), "background")).toBe("var(--surface)");
+    expect(decl(bodyOf(".override .rhead .chip"), "background")).toBe("var(--surface)");
+    expect(decl(bodyOf(".kindgoes"), "overflow-wrap")).toBe("anywhere");
+    expect(/:has\(/.test(strippedCss)).toBe(false);
+    expect(PAIRS.some(([fg, bg]) => fg === "--text" && bg === "--surface-2")).toBe(true);
+    expect(PAIRS.some(([fg, bg]) => fg === "--text" && bg === "--surface")).toBe(true);
+  });
+
+  it("keeps the override and re-file buttons 2.75rem tall and the chip row wrapping at 390px", () => {
+    expect(decl(bodyOf("button"), "min-height")).toBe("2.75rem");
+    expect(decl(bodyOf("button"), "min-width")).toBe("2.75rem");
+    expect(decl(bodyOf(".rhead"), "flex-wrap")).toBe("wrap");
+    expect(decl(bodyOf(".override .rhead strong"), "flex")).toBe("1 1 8rem");
+    expect(/\.refile\s*[{,]/.test(strippedCss)).toBe(false);
   });
 });
 

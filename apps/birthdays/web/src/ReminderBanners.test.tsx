@@ -57,6 +57,7 @@ function bd(id: number, name: string, month: number, day: number, kindId = 1, of
     kind: { id: k.id, name: k.name, built_in: k.built_in, tint: k.tint, gift_ideas: true, notes: true },
     owner_kind_name: "",
     kind_source: "owner",
+    send_hour: null,
   };
 }
 
