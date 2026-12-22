@@ -1,6 +1,6 @@
 import { configure, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { App } from "./App";
 import type { Destination, KindWithCount, Routing, Settings } from "./api";
 import { failureText } from "./messages";
@@ -87,13 +87,25 @@ const nowhere = () => screen.queryAllByText(/reminders have nowhere to go/);
 async function fillAdd(user: ReturnType<typeof userEvent.setup>, label: string, url: string) {
   const labelInput = await screen.findByLabelText(/^Label/);
   await waitFor(() => expect(labelInput).toBeEnabled());
-  await user.type(labelInput, label);
-  await user.type(screen.getByLabelText(/webhook URL/i), url);
+  // Paste, not type: each keystroke re-renders all of <App/>, and ~40 of them per add timed tests out under CPU contention.
+  await user.click(labelInput);
+  await user.paste(label);
+  await user.click(screen.getByLabelText(/webhook URL/i));
+  await user.paste(url);
   await user.click(document.querySelector('[data-trigger="add-destination"]') as HTMLElement);
 }
 
 const CREATED = (id: number, label: string): Handler => () =>
   json({ destination: { id, kind: "webhook", label, hint: "Webhook ending …abc", stale: false }, settings: settings({ destinations: 1 }) }, 201);
+
+// Most cases mount all of <App/> and wait for its five loads before the first card shows. With 6 workers on 1 CPU that
+// took 1.4-2.7 s (about 60 ms alone), past the 1000 ms findBy/waitFor default; the 5000 ms test timeout still bounds it.
+beforeAll(() => {
+  configure({ asyncUtilTimeout: 3000 });
+});
+afterAll(() => {
+  configure({ asyncUtilTimeout: 1000 });
+});
 
 beforeEach(() => {
   window.sessionStorage.clear();
