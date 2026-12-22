@@ -10,12 +10,14 @@ FROM node:24.21.0-bookworm-slim@sha256:d6aa754f16b3197301076f047b5def2f02ea1dbbc
 FROM node-base AS deps
 WORKDIR /app
 COPY package.json package-lock.json ./
-RUN npm ci --omit=dev --ignore-scripts
+# Cache mounts (here and below) keep the npm download cache across builds on the same builder; they never land in a
+# layer, so the image content is unchanged. BuildKit only (every build path here uses it).
+RUN --mount=type=cache,target=/root/.npm npm ci --omit=dev --ignore-scripts
 
 FROM node-base AS node-dev
 WORKDIR /app
 COPY package.json package-lock.json ./
-RUN npm ci --ignore-scripts
+RUN --mount=type=cache,target=/root/.npm npm ci --ignore-scripts
 
 # build: compiles the server to /app/dist. An explicit COPY set (never `COPY . .`), so the dev server, the tests and the
 # children config cannot reach the image even if .dockerignore drifts.
@@ -30,7 +32,7 @@ RUN node_modules/.bin/tsc -p tsconfig.build.json
 FROM node-base AS web
 WORKDIR /src/web
 COPY web/package.json web/package-lock.json ./
-RUN npm ci --ignore-scripts
+RUN --mount=type=cache,target=/root/.npm npm ci --ignore-scripts
 COPY web/ ./
 # vite.config.ts writes the build to ../app/static, that is /src/app/static here; the final stage copies it to
 # /app/app/static.

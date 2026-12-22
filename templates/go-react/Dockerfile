@@ -8,7 +8,9 @@
 FROM node:24.21.0-bookworm-slim@sha256:d6aa754f16b3197301076f047b5def2f02ea1dbbc2ca920407d46d7ec7f87b20 AS web
 WORKDIR /src/web
 COPY web/package.json web/package-lock.json ./
-RUN npm ci
+# Cache mounts (here and below) keep the npm and Go download and build caches across builds on the same builder; they
+# never land in a layer, so the image content is unchanged. BuildKit only (every build path here uses it).
+RUN --mount=type=cache,target=/root/.npm npm ci
 COPY web/ ./
 # vite.config.ts writes the build to ../internal/app/static, that is /src/internal/app/static here.
 RUN npm run build
@@ -23,13 +25,13 @@ ARG VERSION=dev
 ENV GOTOOLCHAIN=local
 WORKDIR /src
 COPY go.mod go.sum ./
-RUN go mod download
+RUN --mount=type=cache,target=/go/pkg/mod go mod download
 COPY appmeta.go app.yaml ./
 COPY cmd/ ./cmd/
 COPY internal/ ./internal/
 COPY migrations/ ./migrations/
 COPY --from=web /src/internal/app/static/ ./internal/app/static/
-RUN CGO_ENABLED=0 go build -trimpath -ldflags "-s -w -X main.version=${VERSION}" -o /server ./cmd/server
+RUN --mount=type=cache,target=/go/pkg/mod --mount=type=cache,target=/root/.cache/go-build CGO_ENABLED=0 go build -trimpath -ldflags "-s -w -X main.version=${VERSION}" -o /server ./cmd/server
 
 FROM gcr.io/distroless/static-debian12:nonroot@sha256:afa5c872c891853ca7fcf1f12c3edb23f7eeef36189728842dd51042ff57f7ab
 COPY --from=build /server /server

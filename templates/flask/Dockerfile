@@ -15,7 +15,10 @@ COPY --from=uv /uv /bin/uv
 ENV UV_PROJECT_ENVIRONMENT=/venv UV_PYTHON_DOWNLOADS=never UV_PYTHON=/usr/local/bin/python3 UV_LINK_MODE=copy
 WORKDIR /build
 COPY pyproject.toml uv.lock ./
-RUN uv sync --frozen --no-dev
+# Cache mounts (here and below) keep the uv download cache across builds on the same builder; they never land in a
+# layer (UV_LINK_MODE=copy: /venv holds copies, not links into the cache), so the image content is unchanged. BuildKit
+# only (every build path here uses it).
+RUN --mount=type=cache,target=/root/.cache/uv uv sync --frozen --no-dev
 
 # Runtime plus the dev group (pytest), for the Python tests.
 FROM py-base AS py-test
@@ -23,7 +26,7 @@ COPY --from=uv /uv /bin/uv
 ENV UV_PROJECT_ENVIRONMENT=/venv UV_PYTHON_DOWNLOADS=never UV_PYTHON=/usr/local/bin/python3 UV_LINK_MODE=copy
 WORKDIR /build
 COPY pyproject.toml uv.lock ./
-RUN uv sync --frozen
+RUN --mount=type=cache,target=/root/.cache/uv uv sync --frozen
 
 # The shipped image. It MUST stay the last stage: the deploy build uses no --target. Only app/, appplatform/ and app.yaml
 # are copied (never devserver.py or any tests/), and every .py under /app and /venv is compiled here because
