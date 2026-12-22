@@ -4,12 +4,13 @@
 #                                       stdout: the files of shard i (1-based), in input order
 #   shard.sh --weights-from LOG         stdout: a weights file built from the `-- timings` section of a run.sh output
 # Every shard computes the same partition from the same input. Files are first gathered into cache groups: every
-# apps/<name>/test_*.sh is one group and every templates/<name>/test_*.sh another (their image, web and unit tests build
-# the same docker context, so on one runner they share the daemon's layer cache), and platform/access/** is one group (its
-# Go, image and browser tests share the host Go build cache); any other file is a group of its own. Groups sorted by
-# weight (heaviest first, then by key) are each placed on the least-loaded shard (lowest index on a tie). A file's
-# weight is its seconds in the weights file (default platform/test/weights.txt: `<secs> <file>` lines, `#` comments); a
-# file missing there weighs its class default
+# templates/<name>/test_*.sh is one group (their image, web and unit tests build the same docker context, so on one runner
+# they share the daemon's layer cache), and platform/access/** is one group (its Go, image and browser tests share the
+# host Go build cache); any other file is a group of its own. apps/<name>/ files are not grouped: an app's image, Go -race
+# and web tests are among the heaviest files, run.sh starts the heaviest first, and together on one 4-CPU runner they
+# starved the app's vitest past its per-test timeout. Groups sorted by weight (heaviest first, then by key) are each
+# placed on the least-loaded shard (lowest index on a tie). A file's weight is its seconds in the weights file (default
+# platform/test/weights.txt: `<secs> <file>` lines, `#` comments); a file missing there weighs its class default
 # (docker 90, heavy 45, mocked 5), so a new test still lands somewhere sensible. Stale weights only unbalance the shards;
 # every file still runs on exactly one shard. Refresh the file from a full `make test` log after the suite shifts:
 #   platform/test/shard.sh --weights-from <log> > platform/test/weights.txt
@@ -62,7 +63,7 @@ awk -v idx="$idx" -v total="$total" '
     file[n] = $2
     if ($2 in w) wt = w[$2]
     else wt = ($1 == "docker") ? 900 : ($1 == "heavy") ? 450 : 50
-    if (match($2, /^(apps|templates)\/[^\/]+\//)) key = substr($2, 1, RLENGTH - 1)
+    if (match($2, /^templates\/[^\/]+\//)) key = substr($2, 1, RLENGTH - 1)
     else if ($2 ~ /^platform\/access\//) key = "platform/access"
     else key = $2
     grp[n] = key

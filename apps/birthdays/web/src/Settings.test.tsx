@@ -146,9 +146,13 @@ function destAdd(): HTMLElement {
   return el;
 }
 
+// Pastes rather than types: every keystroke re-renders the whole App, and a two-webhook test typed ~50 of them, which
+// ran past the 5 s test timeout on a loaded CI runner. No caller checks per-keystroke behaviour.
 async function fillAdd(user: ReturnType<typeof userEvent.setup>, label: string, url: string) {
-  await user.type(screen.getByLabelText(/^Label/), label);
-  await user.type(screen.getByLabelText(/webhook URL/i), url);
+  await user.click(screen.getByLabelText(/^Label/));
+  await user.paste(label);
+  await user.click(screen.getByLabelText(/webhook URL/i));
+  await user.paste(url);
   await user.click(destAdd());
 }
 

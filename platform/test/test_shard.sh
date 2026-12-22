@@ -43,17 +43,19 @@ printf 'mocked z\nmocked w\nmocked y\nmocked x\n' > "$T_TMP/in_tie2"
 expect_eq "ties: same partition whatever the input order" \
   "$(shard_of 1/2 "$T_TMP/in_tie1" | LC_ALL=C sort | tr '\n' ' ')" "$(shard_of 1/2 "$T_TMP/in_tie2" | LC_ALL=C sort | tr '\n' ' ')"
 
-# Cache groups pack whole: templates/<name>/, apps/<name>/ and platform/access/ files stay on one shard, other platform
-# areas split per file. Groups: templates/t1 60, apps/a1 45, platform/access 30, platform/h/test_1 25, platform/h/test_2 20.
+# Cache groups pack whole: templates/<name>/ and platform/access/ files stay on one shard; apps/<name>/ and other platform
+# files split per file. Groups: templates/t1 60, apps/a1/test_a 40, platform/access 30, platform/h/test_1 25,
+# platform/h/test_2 20, apps/a1/test_b 5.
 printf '50.0 templates/t1/test_a.sh\n10.0 templates/t1/test_b.sh\n40.0 apps/a1/test_a.sh\n5.0 apps/a1/test_b.sh\n' > "$W"
 printf '15.0 platform/access/test_a.sh\n15.0 platform/access/sub/test_b.sh\n' >> "$W"
 printf '25.0 platform/h/test_1.sh\n20.0 platform/h/test_2.sh\n' >> "$W"
 awk '!/^#/ { print "mocked", $2 }' "$W" > "$T_TMP/in_grp"
-# t1(60)->1, a1(45)->2, access(30)->2 (75), h1(25)->1 (85), h2(20)->2 (95).
+# t1(60)->1, a1/test_a(40)->2, access(30)->2 (70), h1(25)->1 (85), h2(20)->2 (90), a1/test_b(5)->1 (90): the app's two
+# files land on different shards.
 expect_eq "groups: shard 1" "$(shard_of 1/2 "$T_TMP/in_grp" | tr '\n' ' ')" \
-  "templates/t1/test_a.sh templates/t1/test_b.sh platform/h/test_1.sh "
+  "templates/t1/test_a.sh templates/t1/test_b.sh apps/a1/test_b.sh platform/h/test_1.sh "
 expect_eq "groups: shard 2" "$(shard_of 2/2 "$T_TMP/in_grp" | tr '\n' ' ')" \
-  "apps/a1/test_a.sh apps/a1/test_b.sh platform/access/test_a.sh platform/access/sub/test_b.sh platform/h/test_2.sh "
+  "apps/a1/test_a.sh platform/access/test_a.sh platform/access/sub/test_b.sh platform/h/test_2.sh "
 
 # A file missing from the weights weighs its class default (docker 90 > heavy 45 > mocked 5).
 printf '# none\n' > "$W"
