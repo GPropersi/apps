@@ -11,8 +11,8 @@ set -uo pipefail
 here="$(cd "$(dirname "$0")" && pwd)"
 # shellcheck source=../test/lib.sh
 . "$here/../test/lib.sh"
-# shellcheck source=../lib/yaml-subset.sh
-. "$here/../lib/yaml-subset.sh"
+# shellcheck source=../lib/yaml-subset-mem.sh
+. "$here/../lib/yaml-subset-mem.sh"
 
 t_init
 
@@ -47,7 +47,7 @@ pg_ranged=" max_connections shared_buffers "
 # Explicit exclusions for the hostname shape (a dotted name whose last label is letters only).
 host_registry="docker.io"
 host_label="platform.app"
-host_files=" README.md lib.sh yaml-subset.sh install-data.sh install-jobs.sh redis-entrypoint.sh test_data_stack.sh test_redis_entrypoint.sh "
+host_files=" README.md lib.sh yaml-subset.sh yaml-subset-mem.sh install-data.sh install-jobs.sh redis-entrypoint.sh test_data_stack.sh test_redis_entrypoint.sh "
 host_files="$host_files data-live.txt test_traefik_dynamic.sh 127.x State.OOMKilled postgres.public com.docker.compose.project platform.sh test_data_live.sh memory.current memory.stat memory.peak memory.max memory.events pg.log fill.txt up.txt up2.txt up3.txt pull-err compose.reversed postgres-admin.password redis-admin.password "
 host_files="$host_files notifs-key.sh test_notifs_key.sh locked.lock platform-notifs-key.sh test_platform_notifs_key.sh platform-notifs.lock "
 host_files="$host_files deploy.sh new-db.sh test_new_db.sh reserved-names.txt logger.log stdin.log APP.lock myapp.lock other.lock docker.real c1.out c2.out State.Status State.Health State.Health.Status users.acl.tmp postgres-admin.password redis-admin.password Config.Env rm-db.sh test_rm_db.sh login-shell.sh foo.lock f.new images.new example.test ghcr.io -ghcr.io redis.call restore.sh "
@@ -98,6 +98,8 @@ run_checks() {
   cf="$T_TMP/c-flat"
   local err
   err="$(ys_flatten < "$dir/compose.yaml" 2>&1 > "$cf")" || { r "compose.yaml is outside the YAML subset the test understands: $err"; : > "$cf"; }
+  # Read the flat file once; the getters below answer from memory (yaml-subset-mem.sh).
+  ys_load "$cf" || r "cannot load the flattened compose.yaml"
 
   # -- service set
   got="$(ys_children "$cf" services | sort | tr '\n' ' ')"
