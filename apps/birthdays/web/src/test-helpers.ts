@@ -24,6 +24,7 @@ export function routingStub(dests: Destination[] | null = [], over: Partial<Rout
     destsStatus: held === null ? "loading" : "ok",
     destsError: "",
     writingKinds: new Set(),
+    writingDates: new Set(),
     settling: false,
     reloadDests: () => Promise.resolve(true),
     addDest: (d) => {
@@ -37,10 +38,10 @@ export function routingStub(dests: Destination[] | null = [], over: Partial<Rout
     },
     isRemoved: () => false,
     refetch: () => Promise.resolve(),
-    beginWrite: (kindId) => ({ kindId, seq: 1 }),
+    beginWrite: (key) => ({ key, seq: 1 }),
     endWrite: () => undefined,
     adopt: () => undefined,
-    dropKindRule: () => undefined,
+    dropRule: () => undefined,
     ...over,
   };
   return info;
