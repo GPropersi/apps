@@ -17,7 +17,7 @@
 # every real YAML in the repo and on crafted edge cases.
 
 _ys_mem_here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-# shellcheck source=yaml-subset.sh
+# shellcheck source=yaml-subset.sh disable=SC1091
 . "$_ys_mem_here/yaml-subset.sh"
 
 # Keep the awk getters under new names (their exact bodies), then wrap the public names.

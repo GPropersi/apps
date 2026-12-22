@@ -4,7 +4,8 @@
 # order, nested children, lines without a tab, numeric-looking keys, odd slashes, no trailing newline), every getter is
 # called on every key, every parent path and a set of missing paths, and stdout plus exit status must be byte-identical.
 # A corrupted cache must be caught, so the comparison cannot pass vacuously.
-# shellcheck disable=SC1091
+# SC1091: sourced by relative path. SC2016: a crafted key holds a literal $x on purpose.
+# shellcheck disable=SC1091,SC2016
 set -uo pipefail
 
 here="$(cd "$(dirname "$0")" && pwd)"
