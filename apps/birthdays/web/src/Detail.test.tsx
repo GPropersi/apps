@@ -67,6 +67,7 @@ function bd(id: number, name: string, month: number, day: number, over: Partial<
     kind: { id: 1, name: "Birthday", built_in: true, tint: 0, gift_ideas: true, notes: true },
     owner_kind_name: "",
     kind_source: "owner",
+    send_hour: null,
     ...over,
   };
 }
@@ -1235,24 +1236,18 @@ describe("My reminders", () => {
     mount(OWNER_DETAIL, { ...SETTINGS, send_hour: 21, time_zone: "Asia/Tokyo" });
     const group = await screen.findByRole("group", { name: "My reminders" });
     expect(document.getElementById("rm-hint")).toHaveTextContent(
-      "Only you get these. Sent at 9pm Asia/Tokyo time to the places in Settings.",
+      "Only you get these. Sent at 9pm Asia/Tokyo time.",
     );
-    expect(group).toHaveAccessibleDescription(
-      /^\s*Only you get these\. Sent at 9pm Asia\/Tokyo time to the places in Settings\.\s*$/,
-    );
+    expect(group).toHaveAccessibleDescription(/^\s*Only you get these\. Sent at 9pm Asia\/Tokyo time\.\s*$/);
   });
 
   it("words the owner hint for default settings", async () => {
     go("#/b/1");
     mount(OWNER_DETAIL);
     const group = await screen.findByRole("group", { name: "My reminders" });
-    expect(document.getElementById("rm-hint")).toHaveTextContent(
-      "Only you get these. Sent at 7am Pacific to the places in Settings.",
-    );
+    expect(document.getElementById("rm-hint")).toHaveTextContent("Only you get these. Sent at 7am Pacific.");
     // The group is described by "rm-err rm-hint"; rm-err is empty, so the description has a leading space.
-    expect(group).toHaveAccessibleDescription(
-      /^\s*Only you get these\. Sent at 7am Pacific to the places in Settings\.\s*$/,
-    );
+    expect(group).toHaveAccessibleDescription(/^\s*Only you get these\. Sent at 7am Pacific\.\s*$/);
   });
 
   it("unticking the last reminder sends an empty list and turns the list's bell off", async () => {

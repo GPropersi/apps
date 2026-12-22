@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { DEFAULT_SEND_HOUR, patchSettings } from "./api";
 import type { SessionFail, Settings } from "./api";
-import { hour12 } from "./format";
+import { HOURS, hourLabel } from "./format";
 import { failureText } from "./messages";
 import { MSG_SAVED, MSG_SAVING } from "./useSettingsSaver";
 import type { SettingsSaver } from "./useSettingsSaver";
@@ -51,12 +51,6 @@ export const TIME_ZONES: { id: string; label: string }[] = [
 ];
 
 const NO_BROWSER_ZONE = "Your browser didn't share a time zone. Pick one from the list.";
-
-function hourLabel(h: number): string {
-  return `${hour12(h)} ${h < 12 ? "AM" : "PM"}`;
-}
-
-const HOURS: number[] = Array.from({ length: 24 }, (_, i) => i);
 
 // The dropdown choices: the major zones, plus the saved zone and the current draft when they are not in that list
 // (shown by their IANA name, first), so a select never has a value with no option.

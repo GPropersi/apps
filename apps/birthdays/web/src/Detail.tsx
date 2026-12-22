@@ -18,6 +18,7 @@ import { EditForm } from "./EditForm";
 import { countLabel, feb29Text, isPassed, withDates } from "./format";
 import { MSG_GENERIC, MSG_UNAVAILABLE, failureText } from "./messages";
 import { Avatar, Chip, ConfirmPrompt, KindBadge } from "./parts";
+import { DateHour } from "./DateHour";
 import { MyGifts, OthersGifts, Reminders } from "./DetailSections";
 import type { Track } from "./DetailSections";
 import { NotesSection, noteState } from "./NotesSection";
@@ -100,6 +101,7 @@ export function Detail({
   const alertBox = useRef<HTMLDivElement>(null);
   const headingRef = useRef<HTMLHeadingElement>(null);
   const alive = useRef(true);
+  const passedRef = useRef(false); // read at settle time by the send-hour writer
   const confirmRef = useRef<Confirm | null>(null);
   const nonce = useRef(0);
   const busyRef = useRef(false);
@@ -578,6 +580,7 @@ export function Detail({
         ? countLabel(dated.b, parseDate(dated.occ).y)
         : "one-off";
   const passed = dated !== undefined && dated !== null && isPassed(dated);
+  passedRef.current = passed;
   const feb = b === null || dated === undefined || dated === null ? null : feb29Text(b, dated.occ);
   const heading = b !== null ? b.name : load.k === "notfound" ? "Date not found" : "Date";
   const label = origin === "add" ? "Add" : "Dates";
@@ -700,6 +703,7 @@ export function Detail({
           id={b.id}
           offsets={b.reminder_offsets}
           owner={b.is_mine}
+          sendHour={b.send_hour}
           passed={passed}
           settings={settings}
           disabled={disabled}
@@ -712,7 +716,24 @@ export function Detail({
             onChanged({ ...(latest.current ?? b), reminder_offsets: offsets });
           }}
           fail={fail}
-        />
+        >
+          <DateHour
+            id={b.id}
+            sendHour={b.send_hour}
+            settings={settings}
+            disabled={disabled}
+            passedRef={passedRef}
+            track={track}
+            say={say}
+            fail={fail}
+            onSaved={(sendHour) => {
+              if (alive.current) {
+                patch((d) => ({ ...d, birthday: { ...d.birthday, send_hour: sendHour } }));
+              }
+              onChanged({ ...(latest.current ?? b), send_hour: sendHour });
+            }}
+          />
+        </Reminders>
       )}
       {b !== null && (
         <p className={notesLoading ? "loading" : "sr-only"} role="status">

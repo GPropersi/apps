@@ -12,9 +12,18 @@ export function destLabel(d: Destination): string {
   return `${d.kind === "discord" ? "Discord" : "Webhook"}: ${d.label}`;
 }
 
-// "Sent at 7am Pacific" for the viewer's own send hour and zone; null settings read as the defaults.
-export function sentAtText(settings: Settings | null): string {
-  const hour = settings === null ? DEFAULT_SEND_HOUR : settings.send_hour;
+// "9 AM" / "12 PM" label for an hour 0..23.
+export function hourLabel(h: number): string {
+  return `${hour12(h)} ${h < 12 ? "AM" : "PM"}`;
+}
+
+export const HOURS: number[] = Array.from({ length: 24 }, (_, i) => i);
+
+// "Sent at 7am Pacific" for the viewer's own send hour and zone; null settings read as the defaults. A non-null `hourOverride`
+// (a per-date override) replaces the settings hour.
+export function sentAtText(settings: Settings | null, hourOverride?: number | null): string {
+  const base = settings === null ? DEFAULT_SEND_HOUR : settings.send_hour;
+  const hour = hourOverride ?? base;
   const zone = settings === null ? DEFAULT_TIME_ZONE : settings.time_zone;
   const clock = `${hour12(hour)}${hour < 12 ? "am" : "pm"}`;
   const zoneText = zone === DEFAULT_TIME_ZONE ? "Pacific" : `${zone.replace(/_/g, " ")} time`;
@@ -184,6 +193,18 @@ export function addedText(b: Birthday, today: string): string {
   }
   const when = d.days === 0 ? "today" : d.days === 1 ? "tomorrow" : `in ${d.days} days`;
   return `${head}${shortDate(d.occ)}, ${when}.`;
+}
+
+// How a shared date's kind was chosen for the viewer: "name" (their same-named custom kind), "other" (the Other kinds
+// fallback), or "none" (own date, an explicit re-file, a built-in owner kind, or filed under Other kinds by the owner).
+export function kindMatch(b: Birthday): "none" | "name" | "other" {
+  if (b.is_mine || b.kind_source !== "default" || b.owner_kind_name === "") {
+    return "none";
+  }
+  if (b.kind.id === OTHER_KINDS_ID) {
+    return b.owner_kind_name !== b.kind.name ? "other" : "none";
+  }
+  return b.kind.built_in === false ? "name" : "none";
 }
 
 // No usable place to send a reminder: no ntfy and no non-stale destination. "stale" when destinations exist but all
