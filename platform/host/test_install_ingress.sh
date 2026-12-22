@@ -29,6 +29,9 @@ export STATE
 # mkstub / mkstub_bash <name>: body from stdin under /bin/sh / bash; the stub first logs "<name> <argv...>" to the call log.
 # shellcheck source=stub-lib.sh
 . "$here/stub-lib.sh"
+priv_watch chown docker
+# chk_deploy_dir restores dynamic.yml inside `perm_run root sh -c '... chown root:root "$2" ...'`: the sh carries the prefix.
+priv_watch_exempt '^chown root:root .*/dynamic/\.zz-perm-restore-[0-9]+$' "chown inside a privileged sh -c"
 
 # fakesudo: `test` runs as the shell builtin (the installer's many `priv test -e/-f/-d/-L/-s` probes), sparing an exec.
 mkstub fakesudo <<'EOF'
@@ -1552,6 +1555,9 @@ expect_rc "verify on an empty host" 1
 
 # ---- verify --live ----
 
+# live_run's privilege is the remote `sudo -n` in its ssh command; INSTALL_INGRESS_LIVE_LOCAL runs the command bare here.
+priv_watch_off "verify --live runs its sudo -n commands locally without the prefix"
+
 APP_HOST="ingress-livetest.example.test"
 header_variants() { awk '/^# variants-begin$/ { on = 1; next } /^# variants-end$/ { on = 0 } on && !/^# variant \| code$/' "$REPO_DYNAMIC" | sed 's/^# //'; }
 live_fresh() {
@@ -2021,4 +2027,5 @@ expect_rc "hold fails: the traefik log cannot be read after the hold" 1
 expect_out_has "hold failure message: the log read" "FAIL: hold: cannot read the traefik log after the hold"
 removed_all "after the log read failure"
 
+priv_watch_finish
 t_finish

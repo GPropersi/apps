@@ -27,6 +27,7 @@ export STATE
 # mkstub / mkstub_bash <name>: body from stdin under /bin/sh / bash; the stub first logs "<name> <argv...>" to the call log.
 # shellcheck source=stub-lib.sh
 . "$here/stub-lib.sh"
+priv_watch chown install docker
 
 # fakesudo: `test` runs as the shell builtin (the installer's many `priv test -e/-f/-d/-L/-s` probes), sparing an exec.
 mkstub fakesudo <<'EOF'
@@ -1198,4 +1199,5 @@ if [ -n "$jobs_snippet" ] && [ "$jobs_snippet" = "$data_snippet" ]; then _pass; 
 expect_calls_has "snippet: redis-cli runs as admin without printing the warning" "redis-cli --user admin --no-auth-warning ping"
 expect_calls_lacks "snippet: the password is not in redis-cli's argv" "secret"
 
+priv_watch_finish
 t_finish

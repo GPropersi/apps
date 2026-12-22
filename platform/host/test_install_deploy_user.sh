@@ -21,6 +21,7 @@ export STATE
 # mkstub / mkstub_bash <name>: body from stdin under /bin/sh / bash; the stub first logs "<name> <argv...>" to the call log.
 # shellcheck source=stub-lib.sh
 . "$here/stub-lib.sh"
+priv_watch chown systemctl useradd usermod passwd sshd
 
 # fakesudo: `test` runs as the shell builtin (the installer's many `priv test -e/-f/-d/-L/-s` probes), sparing an exec.
 mkstub fakesudo <<'EOF'
@@ -801,9 +802,11 @@ tamper_case "deploy in sudo" "deploy is in the sudo group"
 
 fresh; inst install --pubkey-file "$T_TMP/key.pub" >/dev/null
 # the realistic regression: sudo smuggled in through the comma-separated useradd/usermod group list
+t_reset_calls
 "$STUB_BIN/useradd" --groups docker,sudo deploy
 expect_eq "the group stub splits on commas like id -nG" "$(cat "$STATE/user_groups")" "deploy docker sudo"
-t_reset_calls
+# The direct stub call above is the fixture, not installer behaviour: clear it without the priv_watch sweep.
+: > "$CALL_LOG"
 tamper_case "useradd --groups docker,sudo" "deploy is in the sudo group"
 
 fresh; inst install --pubkey-file "$T_TMP/key.pub" >/dev/null
@@ -863,4 +866,5 @@ printf '%s\n' "$KEY" > "$T_TMP/elsewhere"
 ln -s "$T_TMP/elsewhere" "$(root $KEYFILE_PATH)"
 tamper_case "key file is a symlink" "key file is a symlink"
 
+priv_watch_finish
 t_finish

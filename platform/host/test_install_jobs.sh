@@ -26,6 +26,7 @@ export STATE
 # mkstub / mkstub_bash <name>: body from stdin under /bin/sh / bash; the stub first logs "<name> <argv...>" to the call log.
 # shellcheck source=stub-lib.sh
 . "$here/stub-lib.sh"
+priv_watch chown install docker
 
 # fakesudo: `test` runs as the shell builtin (the installer's many `priv test -e/-f/-d/-L/-s` probes), sparing an exec.
 mkstub fakesudo <<'EOF'
@@ -964,4 +965,5 @@ ins "$retired-down"
 expect_rc "the retired down verb is an unknown argument" 2
 if grep -q "$retired" "$script"; then _fail "the installer no longer mentions the retired test app"; else _pass; fi
 
+priv_watch_finish
 t_finish

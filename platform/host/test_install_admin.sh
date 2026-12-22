@@ -26,6 +26,7 @@ export STATE
 # mkstub / mkstub_bash <name>: body from stdin under /bin/sh / bash; the stub first logs "<name> <argv...>" to the call log.
 # shellcheck source=stub-lib.sh
 . "$here/stub-lib.sh"
+priv_watch chown install mv docker
 
 # fakesudo: `test` runs as the shell builtin (the installer's many `priv test -e/-f/-d/-L/-s` probes), sparing an exec.
 mkstub fakesudo <<'EOF'
@@ -377,6 +378,17 @@ expect_eq "no container was created on the second run" "$(wc -c < "$STATE/create
 expect_eq "the image was not rebuilt" "$(wc -l < "$STATE/build_log" | tr -d ' ')" "1"
 expect_calls_lacks "no recreate on the second run" "--force-recreate"
 expect_calls_lacks "the hostname is never curled on a rerun" "curl"
+
+# ---- a drifted install directory is corrected, with privilege ----
+
+chmod 700 "$IDIR"
+setowner "$IDIR" "1001:1001"
+t_reset_calls
+ins install
+expect_rc "install over a drifted install directory" 0
+expect_out_has "the drift is reported with the old and new owner and mode" "changed: $IDIR/ (was '1001:1001 700', now '0:0 755')"
+expect_eq "the install directory is root:root 0755 again" "$(meta "$IDIR")" "0:0 755"
+expect_privileged "the owner correction" chown
 
 # ---- install preconditions fail before any mutation ----
 
@@ -793,4 +805,5 @@ expect_rc "install over --host" 0
 expect_calls_has "one ssh call carries the install" "ssh -o BatchMode=yes -- alias bash -s -- install"
 expect_eq "exactly one ssh call" "$(grep -c '^ssh ' "$CALL_LOG" || true)" "1"
 
+priv_watch_finish
 t_finish

@@ -22,6 +22,7 @@ export STATE
 # mkstub / mkstub_bash <name>: body from stdin under /bin/sh / bash; the stub first logs "<name> <argv...>" to the call log.
 # shellcheck source=stub-lib.sh
 . "$here/stub-lib.sh"
+priv_watch chown systemctl visudo useradd usermod passwd sshd
 
 # fakesudo: `test` runs as the shell builtin (the installer's many `priv test -e/-f/-d/-L/-s` probes), sparing an exec.
 mkstub fakesudo <<'EOF'
@@ -1056,4 +1057,5 @@ run_cmd bash "$script" verify --host pi-test --identity "$IDENT"
 expect_rc "verify --host without --live only streams" 0
 expect_calls_lacks "no container is created without --live" "docker run"
 
+priv_watch_finish
 t_finish

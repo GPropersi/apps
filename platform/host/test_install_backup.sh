@@ -26,6 +26,7 @@ export STATE
 # mkstub / mkstub_bash <name>: body from stdin under /bin/sh / bash; the stub first logs "<name> <argv...>" to the call log.
 # shellcheck source=stub-lib.sh
 . "$here/stub-lib.sh"
+priv_watch chown install mv systemctl systemd-run
 
 # fakesudo: `test` runs as the shell builtin (the installer's many `priv test -e/-f/-d/-L/-s` probes), sparing an exec.
 mkstub fakesudo <<'EOF'
@@ -57,7 +58,7 @@ src="${args[0]}"
 dst="${args[1]}"
 if [ -f "$STATE/owner/${src//\//_}" ]; then
   mkdir -p "$STATE/owner"
-  mv -f -- "$STATE/owner/${src//\//_}" "$STATE/owner/${dst//\//_}"
+  /usr/bin/mv -f -- "$STATE/owner/${src//\//_}" "$STATE/owner/${dst//\//_}"
 fi
 exec /usr/bin/mv -f -- "$src" "$dst"
 EOF
@@ -279,13 +280,13 @@ c_env_missing() { rm -f "$R/etc/platform/backup.env"; }
 c_env_mode() { chmod 644 "$R/etc/platform/backup.env"; }
 c_env_owner() { echo "1000:1000" > "$STATE/owner/${R//\//_}_etc_platform_backup.env"; }
 c_env_retired_key() { printf '%s=https://retired.example.test/hook\n' "$RETIRED_KEY" >> "$R/etc/platform/backup.env"; }
-c_env_missing_key() { grep -v '^AWS_DEFAULT_REGION=' "$R/etc/platform/backup.env" > "$R/etc/platform/backup.new"; mv "$R/etc/platform/backup.new" "$R/etc/platform/backup.env"; chmod 600 "$R/etc/platform/backup.env"; }
+c_env_missing_key() { grep -v '^AWS_DEFAULT_REGION=' "$R/etc/platform/backup.env" > "$R/etc/platform/backup.new"; /usr/bin/mv "$R/etc/platform/backup.new" "$R/etc/platform/backup.env"; chmod 600 "$R/etc/platform/backup.env"; }
 c_env_empty_value() { sed -i 's/^RESTIC_PASSWORD=.*/RESTIC_PASSWORD=/' "$R/etc/platform/backup.env"; }
 c_env_quoted() { sed -i 's/^AWS_DEFAULT_REGION=.*/AWS_DEFAULT_REGION="auto"/' "$R/etc/platform/backup.env"; }
 c_env_duplicate() { printf 'AWS_DEFAULT_REGION=auto\n' >> "$R/etc/platform/backup.env"; }
 c_env_unknown() { printf 'EXTRA_KEY=1\n' >> "$R/etc/platform/backup.env"; }
 c_env_cr() { printf 'RESTIC_REPOSITORY=s3:x\r\n' > "$R/etc/platform/backup.env"; chmod 600 "$R/etc/platform/backup.env"; }
-c_env_symlink() { mv "$R/etc/platform/backup.env" "$R/etc/platform/real.env"; ln -s real.env "$R/etc/platform/backup.env"; }
+c_env_symlink() { /usr/bin/mv "$R/etc/platform/backup.env" "$R/etc/platform/real.env"; ln -s real.env "$R/etc/platform/backup.env"; }
 c_no_stack() { rm -rf "$R/opt/platform/data"; }
 c_no_secrets_root() { rmdir "$R/var/lib/platform/secrets"; }
 c_no_job_secrets_root() { rmdir "$R/var/lib/platform/job-secrets"; }
@@ -766,4 +767,5 @@ for p in platform/backup/backup.sh platform/backup/restore.sh platform/backup/wi
   if grep -qxF "# BEGIN-PAYLOAD $p" "$script"; then _pass; else _fail "install-backup.sh embeds $p"; fi
 done
 
+priv_watch_finish
 t_finish

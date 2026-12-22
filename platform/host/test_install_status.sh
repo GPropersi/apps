@@ -25,6 +25,7 @@ export STATE
 # mkstub / mkstub_bash <name>: body from stdin under /bin/sh / bash; the stub first logs "<name> <argv...>" to the call log.
 # shellcheck source=stub-lib.sh
 . "$here/stub-lib.sh"
+priv_watch chown install mv systemctl docker
 
 # fakesudo: `test` runs as the shell builtin (the installer's many `priv test -e/-f/-d/-L/-s` probes), sparing an exec.
 mkstub fakesudo <<'EOF'
@@ -636,4 +637,5 @@ ins install --host alias
 expect_rc "install over --host" 0
 expect_calls_has "one ssh call carries the install" "ssh -o BatchMode=yes -- alias bash -s -- install"
 
+priv_watch_finish
 t_finish
