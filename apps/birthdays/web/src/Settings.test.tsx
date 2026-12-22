@@ -147,9 +147,12 @@ function destAdd(): HTMLElement {
   return el;
 }
 
+// Paste, not type: each keystroke re-renders all of <App/>, and ~40 of them per add timed tests out under CPU contention.
 async function fillAdd(user: ReturnType<typeof userEvent.setup>, label: string, url: string) {
-  await user.type(screen.getByLabelText(/^Label/), label);
-  await user.type(screen.getByLabelText(/webhook URL/i), url);
+  await user.click(screen.getByLabelText(/^Label/));
+  await user.paste(label);
+  await user.click(screen.getByLabelText(/webhook URL/i));
+  await user.paste(url);
   await user.click(destAdd());
 }
 
@@ -493,7 +496,8 @@ describe("destinations", () => {
 
   it("focuses the URL field when only the URL is missing", async () => {
     const { user } = await open();
-    await user.type(screen.getByLabelText(/^Label/), "Family");
+    await user.click(screen.getByLabelText(/^Label/));
+    await user.paste("Family");
     await user.click(destAdd());
     expect(screen.getByLabelText(/webhook URL/i)).toHaveFocus();
     expect(destStatus()).toHaveTextContent("That address doesn't look right. Check it and try again.");
