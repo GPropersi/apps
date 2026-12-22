@@ -80,6 +80,23 @@ expect_rc "a malformed weights line exits 2" 2
 expect_out_has "a malformed weights line is named" "malformed weights line"
 run_cmd bash "$SH" 1/2 --weights "$T_TMP/nope" < "$T_TMP/in_cls"
 expect_rc "a missing weights file exits 2" 2
+: > "$T_TMP/w_empty"
+run_cmd bash "$SH" 1/2 --weights "$T_TMP/w_empty" < "$T_TMP/in_cls"
+expect_rc "an empty weights file exits 2" 2
+expect_out_has "an empty weights file is named" "is empty"
+run_cmd bash "$SH" 1/2 --weights < "$T_TMP/in_cls"
+expect_rc "--weights without a file exits 2" 2
+printf '0.05 x\n' > "$T_TMP/w_2dec"
+run_cmd bash "$SH" 1/2 --weights "$T_TMP/w_2dec" < "$T_TMP/in_cls"
+expect_rc "a weight with two decimals exits 2" 2
+
+# Boundaries: the largest spec is valid, and one file lands on shard 1 whatever n is.
+printf 'mocked solo\n' > "$T_TMP/in_solo"
+printf '0.1 solo\n' > "$W"
+expect_eq "99 shards: the file is on shard 1" "$(shard_of 1/99 "$T_TMP/in_solo")" "solo"
+run_cmd bash "$SH" 99/99 --weights "$W" < "$T_TMP/in_solo"
+expect_rc "99/99 is a valid spec" 0
+expect_eq "99/99 holds no file here" "$out" ""
 
 # --- --weights-from ---------------------------------------------------------------------------------------------------
 cat > "$T_TMP/ci.log" <<'EOF'
@@ -98,6 +115,17 @@ grep -v '^#' <<< "$out" > "$T_TMP/w_from"
 printf 'mocked platform/a/test_x.sh\nmocked apps/foo/test_y.sh\n' > "$T_TMP/in_from"
 run_cmd bash "$SH" 1/1 --weights "$T_TMP/w_from" < "$T_TMP/in_from"
 expect_rc "a --weights-from file is readable by shard.sh" 0
+run_cmd bash "$SH" --weights-from "$T_TMP/nope.log"
+expect_rc "--weights-from with a missing log exits 2" 2
+run_cmd bash "$SH" --weights-from
+expect_rc "--weights-from with no argument exits 2" 2
+printf 'ci\tTest\t12.5s platform/a/test_x.sh\n' > "$T_TMP/notimings.log"
+run_cmd bash "$SH" --weights-from "$T_TMP/notimings.log"
+expect_rc "--weights-from on a log without timings exits 0" 0
+expect_eq "--weights-from on a log without timings prints only the header" "$(grep -vc '^#' <<< "$out")" "0"
+printf -- '-- timings (slowest first)\n2.0s a/test_1.sh\n-- total 2.0s wall, 1 files, 0 failed\n9.9s b/test_2.sh\n' > "$T_TMP/total.log"
+run_cmd bash "$SH" --weights-from "$T_TMP/total.log"
+expect_eq "--weights-from stops at the -- total line" "$(grep -v '^#' <<< "$out" | tr '\n' ' ')" "2.0 a/test_1.sh "
 
 # The real weights file parses (every line well formed).
 run_cmd bash "$SH" 1/1 < /dev/null
@@ -129,6 +157,23 @@ expect_eq "an empty shard runs nothing" "$(cat "$T_TMP/ran")" ""
 run_cmd "${ENVU[@]}" TEST_SHARD=3/2 bash "$R"
 expect_rc "a bad TEST_SHARD exits 2" 2
 expect_out_has "a bad TEST_SHARD is named" "TEST_SHARD must be"
+for spec in 0/2 1/100 abc; do
+  run_cmd "${ENVU[@]}" TEST_SHARD="$spec" bash "$R" platform/a/test_3.sh
+  expect_rc "TEST_SHARD=$spec exits 2" 2
+done
+
+# A root without shard.sh refuses a sharded run and names it.
+S2="$T_TMP/repo_noshard"
+mkdir -p "$S2/platform/test" "$S2/platform/a"
+cp -- "$here/run.sh" "$S2/platform/test/"
+cp -- "$S/platform/a/test_3.sh" "$S2/platform/a/"
+run_cmd "${ENVU[@]}" TEST_SHARD=1/2 bash "$S2/platform/test/run.sh" platform/a/test_3.sh
+expect_rc "TEST_SHARD without shard.sh exits 2" 2
+expect_out_has "the missing shard.sh is named" "shard.sh"
+
+# ENVU strips an outer TEST_SHARD so it never leaks into a suite.
+TEST_SHARD=2/4 run_cmd "${ENVU[@]}" bash -c 'echo "[${TEST_SHARD:-}]"'
+expect_eq "ENVU unsets TEST_SHARD" "$out" "[]"
 
 # The children never see TEST_SHARD, so a nested runner cannot shard again.
 printf '#!/usr/bin/env bash\necho "child shard=[${TEST_SHARD:-}]"\n' > "$S/platform/a/test_1.sh"

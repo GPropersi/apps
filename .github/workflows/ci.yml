@@ -124,6 +124,7 @@ jobs:
           path: |
             ~/go/pkg/mod
             ~/.cache/go-build
+          # `key` is required, but nothing saves `-lint` (this job only restores): the restore-keys always supply the cache.
           key: go-${{ runner.os }}-${{ hashFiles('platform/jobs/GO_VERSION') }}-${{ hashFiles('platform/jobs/go.sum', 'platform/status/go.sum', 'platform/access/go.sum', 'templates/*/go.sum', 'apps/*/go.sum') }}-lint
           restore-keys: |
             go-${{ runner.os }}-${{ hashFiles('platform/jobs/GO_VERSION') }}-${{ hashFiles('platform/jobs/go.sum', 'platform/status/go.sum', 'platform/access/go.sum', 'templates/*/go.sum', 'apps/*/go.sum') }}-

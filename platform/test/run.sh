@@ -138,7 +138,6 @@ shard_note=""
 if [ -n "${TEST_SHARD:-}" ]; then
   [[ "$TEST_SHARD" =~ ^([1-9][0-9]?)/([1-9][0-9]?)$ ]] && [ "${BASH_REMATCH[1]}" -le "${BASH_REMATCH[2]}" ] ||
     die "TEST_SHARD must be <i>/<n> with 1 <= i <= n <= 99, got '$TEST_SHARD'"
-  [ -f "$here/shard.sh" ] || die "TEST_SHARD is set but $here/shard.sh is missing"
   shard_out="$(for i in "${!files[@]}"; do echo "${classes[$i]} ${files[$i]}"; done | bash "$here/shard.sh" "$TEST_SHARD")" ||
     die "shard.sh failed for TEST_SHARD=$TEST_SHARD"
   declare -A in_shard=()

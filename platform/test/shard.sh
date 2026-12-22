@@ -7,12 +7,15 @@
 # apps/<name>/test_*.sh is one group and every templates/<name>/test_*.sh another (their image, web and unit tests build
 # the same docker context, so on one runner they share the daemon's layer cache), and platform/access/** is one group (its
 # Go, image and browser tests share the host Go build cache); any other file is a group of its own. Groups sorted by
-# weight (heaviest first, then by key) are each placed on the least-loaded shard (lowest index on a tie). A file's weight is its seconds in the weights file
-# (default platform/test/weights.txt: `<secs> <file>` lines, `#` comments); a file missing there weighs its class default
+# weight (heaviest first, then by key) are each placed on the least-loaded shard (lowest index on a tie). A file's
+# weight is its seconds in the weights file (default platform/test/weights.txt: `<secs> <file>` lines, `#` comments); a
+# file missing there weighs its class default
 # (docker 90, heavy 45, mocked 5), so a new test still lands somewhere sensible. Stale weights only unbalance the shards;
 # every file still runs on exactly one shard. Refresh the file from a full `make test` log after the suite shifts:
 #   platform/test/shard.sh --weights-from <log> > platform/test/weights.txt
-# Exit status: 2 on a bad argument, an unreadable weights file or a malformed input line.
+# A test path must not contain whitespace (run.sh discovers only test_*.sh under repo paths that never do); a malformed
+# input line exits 2 naming it.
+# Exit status: 2 on a bad argument, an unreadable or empty weights file or a malformed input line.
 set -uo pipefail
 
 here="$(cd "$(dirname "$0")" && pwd)"
@@ -41,6 +44,8 @@ if [ "$#" -gt 0 ]; then
   weights="$2"
 fi
 [ -r "$weights" ] || { echo "shard.sh: cannot read weights file $weights" >&2; exit 2; }
+# A zero-byte file would make awk read the input as the weights (FNR == NR below), so refuse it by name.
+[ -s "$weights" ] || { echo "shard.sh: weights file $weights is empty" >&2; exit 2; }
 
 # Tenths of a second keep the arithmetic integral. Pass 1 reads the weights, pass 2 the input lines, then the groups are
 # sorted heaviest first and placed; the chosen shard's files print in input order.
