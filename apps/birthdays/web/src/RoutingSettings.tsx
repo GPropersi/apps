@@ -2,165 +2,33 @@ import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import type { KeyboardEvent } from "react";
 import { OTHER_KINDS_ID } from "./api";
 import type { Destination, KindWithCount, NtfyMode, Routing } from "./api";
-import { destLabel } from "./format";
 import type { KindBusy } from "./kindBusy";
 import { failureText } from "./messages";
-import { defaultRule, deliverable, effectiveRule, isMute } from "./routing";
-import { RuleQueue } from "./ruleQueue";
+import { defaultRule, effectiveRule } from "./routing";
+import { describe, radioKey, RuleCard } from "./RuleCard";
+import type { Shown } from "./RuleCard";
+import { kindAdapter, RuleQueue } from "./ruleQueue";
 import type { Overlay } from "./ruleQueue";
 import type { RoutingInfo } from "./useRouting";
-import { announce, safeHref } from "./util";
+import { announce } from "./util";
 
 // With more cards than this, the first DIRECT_CARDS render directly and the rest go in "More kinds".
 const MAX_DIRECT = 4;
 const DIRECT_CARDS = 3;
 
-const NTFY_CHOICES: { value: NtfyMode; label: string }[] = [
-  { value: "off", label: "No ntfy" },
-  { value: "main", label: "Main topic" },
-  { value: "own", label: "Own topic" },
-];
-
 type Card = { id: number; name: string; tint: number | null };
 
-type Shown = {
-  card: Card;
-  custom: boolean;
-  ntfy: NtfyMode;
-  rows: { id: number; dest: Destination | null; ticked: boolean }[];
-  note: string | null;
-  nowhere: boolean;
-};
+type CardShown = { card: Card; s: Shown };
 
-// Everything one card shows, derived from the two loaded lists (never called with a missing list).
-function describe(
-  card: Card,
-  routing: Routing,
-  dests: Destination[],
-  hasNtfy: boolean,
-  overlay: Overlay | undefined,
-): Shown {
-  const { rule, custom } =
+// The rule a kind's card shows: the pending overlay, else the stored rule, else the default.
+function kindShown(card: Card, routing: Routing, dests: Destination[], hasNtfy: boolean, overlay: Overlay | undefined): CardShown {
+  const base =
     overlay === undefined
       ? effectiveRule(card.id, routing, dests)
       : overlay.t === "rule"
         ? { rule: { ntfy: overlay.rule.ntfy, destination_ids: [...overlay.rule.destination_ids] }, custom: true }
         : { rule: defaultRule(dests), custom: false };
-  const inRule = new Set(rule.destination_ids);
-  const rows: Shown["rows"] = dests.map((d) => ({ id: d.id, dest: d, ticked: custom ? inRule.has(d.id) : !d.stale }));
-  const known = new Set(dests.map((d) => d.id));
-  for (const id of rule.destination_ids) {
-    if (!known.has(id)) {
-      rows.push({ id, dest: null, ticked: true });
-    }
-  }
-  let note: string | null = null;
-  let nowhere = false;
-  if (custom && isMute(rule)) {
-    note = `${card.name} reminders are off: nothing is picked. Choose a place or an ntfy option to turn them back on.`;
-  } else if (!deliverable(rule, dests, hasNtfy)) {
-    nowhere = true;
-    note =
-      rule.destination_ids.length > 0
-        ? `${card.name} reminders have nowhere to go: the places picked were removed or stopped working.`
-        : `${card.name} reminders have nowhere to go yet. Add a place above or set up ntfy.`;
-  }
-  return { card, custom, ntfy: rule.ntfy, rows, note, nowhere };
-}
-
-type CardActions = {
-  onNtfy: (kindId: number, value: NtfyMode) => void;
-  onToggle: (kindId: number, destId: number) => void;
-  onReset: (kindId: number) => void;
-  onKey: (e: KeyboardEvent<HTMLFieldSetElement>, kindId: number) => void;
-};
-
-function RouteCard({
-  shown,
-  setupUrl,
-  linkHeld,
-  busy,
-  err,
-  act,
-}: {
-  shown: Shown;
-  setupUrl: string | null;
-  linkHeld: boolean;
-  busy: boolean;
-  err: string;
-  act: CardActions;
-}) {
-  const { card, custom, ntfy, rows, note } = shown;
-  const ad = busy ? true : undefined;
-  const href = setupUrl === null ? null : safeHref(setupUrl);
-  return (
-    <div className="route">
-      <div className="rhead">
-        <h3>
-          <i className={card.tint === null ? "kdot" : `kdot tint${card.tint}`} aria-hidden="true"></i>
-          {card.name}
-        </h3>
-        <span className="chip">{custom ? "Custom" : "Default"}</span>
-        {custom && (
-          <button className="secondary" type="button" aria-disabled={ad} onClick={() => act.onReset(card.id)}>
-            Reset to default
-          </button>
-        )}
-      </div>
-      <fieldset className="seg" role="radiogroup" onKeyDown={(e) => act.onKey(e, card.id)}>
-        <legend className="sr-only">{card.name} on ntfy</legend>
-        {NTFY_CHOICES.map((c) => (
-          <label key={c.value} className={ntfy === c.value ? "on" : undefined}>
-            <input
-              type="radio"
-              name={`ntfy-${card.id}`}
-              value={c.value}
-              checked={ntfy === c.value}
-              aria-disabled={ad}
-              onChange={() => act.onNtfy(card.id, c.value)}
-            />
-            <span>{c.label}</span>
-          </label>
-        ))}
-      </fieldset>
-      {ntfy === "own" && (
-        <div className="topic">
-          <span>
-            Own topic: <b>{card.name}</b>
-          </span>
-          <span className="meta">Subscribe on your phone, or these reminders won't show up there.</span>
-          {!linkHeld && href !== null && (
-            <a href={href} target="_blank" rel="noopener noreferrer">
-              Subscribe on the setup page
-            </a>
-          )}
-          {!linkHeld && setupUrl === null && <p className="offnote">The own topic sends nothing until you set up ntfy.</p>}
-        </div>
-      )}
-      {rows.length === 0 && <p className="meta">No places yet. Add one under Where reminders go.</p>}
-      {rows.length > 0 && (
-        <fieldset className="rdests">
-          <legend className="sr-only">{card.name} destinations</legend>
-          {rows.map((r) => (
-            <label key={r.id} className="check">
-              <input type="checkbox" checked={r.ticked} aria-disabled={ad} onChange={() => act.onToggle(card.id, r.id)} />
-              <span>
-                {r.dest === null ? "Removed destination" : destLabel(r.dest)}
-                {r.dest === null && <span className="meta"> untick to drop it</span>}
-                {r.dest !== null && r.dest.stale && <span className="meta"> stopped working</span>}
-              </span>
-            </label>
-          ))}
-        </fieldset>
-      )}
-      {note !== null && <p className="offnote">{note}</p>}
-      {err !== "" && (
-        <p className="fielderr" data-testid={`routing-err-${card.id}`}>
-          {err}
-        </p>
-      )}
-    </div>
-  );
+  return { card, s: describe(base, dests, hasNtfy, { t: "kind", name: card.name }, false) };
 }
 
 // Settings > Where each kind goes: one routing card per kind plus Other kinds, each editable (writes go through the RuleQueue).
@@ -208,6 +76,8 @@ export function RoutingSettings({
             disabled: l.disabled,
             kindBusy: l.kindBusy,
             writingKinds: l.routingInfo.writingKinds,
+            writingDates: l.routingInfo.writingDates,
+            passed: false,
             hasNtfy: l.hasNtfy,
             hook: l.routingInfo,
             kindName: (id) => l.cards.find((c) => c.id === id)?.name ?? "This kind",
@@ -226,16 +96,17 @@ export function RoutingSettings({
             }),
           announce: (message) => announce(setStatusText, message),
           clearStatus: () => setStatusText(""),
-          kindErr: (id, text) => setErrs((e) => (text === "" && e[id] === undefined ? e : { ...e, [id]: text })),
+          ruleErr: (id, text) => setErrs((e) => (text === "" && e[id] === undefined ? e : { ...e, [id]: text })),
           clearAllErrs: () => setErrs({}),
           focusCard: (id) => {
             focusKind.current = id;
           },
-          kindGone: () => {
+          ruleGone: () => {
             void latest.current.refetchKinds();
             rootRef.current?.querySelector<HTMLElement>("#rk-h")?.focus();
           },
         },
+        kindAdapter,
       ),
   );
   useEffect(() => {
@@ -251,51 +122,22 @@ export function RoutingSettings({
     }
   });
 
-  const act: CardActions = {
-    onNtfy: (id, value) => queue.submitRule(id, (b) => ({ ntfy: value, destination_ids: b.destination_ids })),
-    onToggle: (id, destId) =>
-      queue.submitRule(id, (b) => ({
-        ntfy: b.ntfy,
-        destination_ids: b.destination_ids.includes(destId)
-          ? b.destination_ids.filter((x) => x !== destId)
-          : [...b.destination_ids, destId],
-      })),
-    onReset: (id) => queue.submitReset(id),
-    onKey: (e, id) => {
-      const target = e.target as HTMLInputElement;
-      if (target.type !== "radio" || e.altKey || e.ctrlKey || e.metaKey) {
-        return;
-      }
-      const at = NTFY_CHOICES.findIndex((c) => c.value === target.value);
-      const last = NTFY_CHOICES.length - 1;
-      let to: number;
-      if (e.key === "ArrowRight" || e.key === "ArrowDown") {
-        to = at === last ? 0 : at + 1;
-      } else if (e.key === "ArrowLeft" || e.key === "ArrowUp") {
-        to = at === 0 ? last : at - 1;
-      } else if (e.key === "Home") {
-        to = 0;
-      } else if (e.key === "End") {
-        to = last;
-      } else {
-        return;
-      }
-      e.preventDefault();
-      if (at < 0 || queue.blocked(id)) {
-        return;
-      }
-      const choice = NTFY_CHOICES[to];
-      e.currentTarget.querySelector<HTMLInputElement>(`input[value="${choice.value}"]`)?.focus();
-      act.onNtfy(id, choice.value);
-    },
-  };
+  const onNtfy = (id: number, value: NtfyMode) =>
+    queue.submitRule(id, (b) => ({ ntfy: value, destination_ids: b.destination_ids }));
+  const onToggle = (id: number, destId: number) =>
+    queue.submitRule(id, (b) => ({
+      ntfy: b.ntfy,
+      destination_ids: b.destination_ids.includes(destId)
+        ? b.destination_ids.filter((x) => x !== destId)
+        : [...b.destination_ids, destId],
+    }));
 
   const ready = loaded && status === "ok" && routing !== null && dests !== null;
-  const shown = ready ? cards.map((c) => describe(c, routing, dests, hasNtfy, overlays.get(c.id))) : [];
+  const shown = ready ? cards.map((c) => kindShown(c, routing, dests, hasNtfy, overlays.get(c.id))) : [];
   const split = shown.length > MAX_DIRECT;
   const direct = split ? shown.slice(0, DIRECT_CARDS) : shown;
   const more = split ? shown.slice(DIRECT_CARDS) : [];
-  const moreNowhere = more.some((s) => s.nowhere);
+  const moreNowhere = more.some((x) => x.s.nowhere);
 
   // The group's open state is the user's: it starts open when a card inside has the note, opens when one newly gains
   // it, follows the user's own toggles and is never closed from here.
@@ -308,15 +150,35 @@ export function RoutingSettings({
     hadNowhere.current = moreNowhere;
   }, [moreNowhere]);
 
-  const card = (s: Shown) => (
-    <RouteCard
-      key={s.card.id}
+  const card = ({ card: c, s }: CardShown) => (
+    <RuleCard
+      key={c.id}
+      name={`ntfy-${c.id}`}
+      title={
+        <h3>
+          <i className={c.tint === null ? "kdot" : `kdot tint${c.tint}`} aria-hidden="true"></i>
+          {c.name}
+        </h3>
+      }
+      legendSubject={c.name}
+      topicName={c.name}
+      emptyText="No places yet. Add one under Where reminders go."
       shown={s}
       setupUrl={routing === null ? null : routing.setup_url}
-      linkHeld={settling || writingKinds.has(s.card.id) || overlays.get(s.card.id)?.t === "rule"}
-      busy={queue.blocked(s.card.id)}
-      err={errs[s.card.id] ?? ""}
-      act={act}
+      linkHeld={settling || writingKinds.has(c.id) || overlays.get(c.id)?.t === "rule"}
+      busy={queue.blocked(c.id)}
+      err={errs[c.id] ?? ""}
+      errTestId={`routing-err-${c.id}`}
+      onNtfy={(v) => onNtfy(c.id, v)}
+      onToggle={(d) => onToggle(c.id, d)}
+      onReset={() => queue.submitReset(c.id)}
+      onKey={(e: KeyboardEvent<HTMLFieldSetElement>) =>
+        radioKey(
+          e,
+          () => queue.blocked(c.id),
+          (v) => onNtfy(c.id, v),
+        )
+      }
     />
   );
 

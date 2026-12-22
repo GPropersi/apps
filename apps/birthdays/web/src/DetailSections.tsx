@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import type { FormEvent } from "react";
+import type { FormEvent, ReactNode } from "react";
 import { deleteGift, patchGift, postGift, putReminders } from "./api";
 import type { Failure, Gift, Settings } from "./api";
 import { noDestination, sentAtText } from "./format";
@@ -19,20 +19,26 @@ export function Reminders({
   id,
   offsets,
   owner,
+  sendHour,
   passed,
   settings,
   disabled,
   onSaved,
   fail,
+  children,
 }: {
   id: number;
   offsets: number[];
+  // The date's saved send-hour override (null follows Settings).
+  sendHour: number | null;
   owner: boolean;
   passed: boolean;
   settings: Settings | null;
   disabled: boolean;
   onSaved: (offsets: number[]) => void;
   fail: Fail;
+  // The per-date override blocks; rendered only in the not-passed branch.
+  children?: ReactNode;
 }) {
   const [checked, setChecked] = useState<number[]>(offsets);
   const [status, setStatus] = useState("");
@@ -88,7 +94,7 @@ export function Reminders({
     return (
       <section aria-labelledby="rm-h">
         <h2 id="rm-h">My reminders</h2>
-        <p className="hint" id="rm-passed">
+        <p className="hint" id="rm-passed" tabIndex={-1}>
           {owner
             ? "This date has passed, so no reminders are sent. Change its date or make it repeat to get reminders again."
             : "This date has passed, so no reminders are sent."}
@@ -100,7 +106,7 @@ export function Reminders({
     <section aria-labelledby="rm-h">
       <h2 id="rm-h">My reminders</h2>
       <p className="hint" id="rm-hint">
-        {owner ? `Only you get these. ${sentAtText(settings)} to the places in Settings.` : "Only you get these."}
+        {`Only you get these. ${sentAtText(settings, sendHour)}.`}
       </p>
       {dest !== null && <DestinationNotice kind={dest} />}
       <TimingPicker
@@ -116,6 +122,7 @@ export function Reminders({
         Clear every time to turn reminders off for this date. A time that has already passed this year starts next
         year.
       </p>
+      {children}
       <p className="status ok" role="status" data-testid="reminders-status">
         {status}
       </p>

@@ -1,6 +1,15 @@
 import { describe, expect, it } from "vitest";
 import type { Birthday, Destination, Routing, Rule } from "./api";
-import { affectedKinds, deliverable, effectiveRule, isMute, liveIds, resolveDate } from "./routing";
+import {
+  affectedKinds,
+  dateRule as findDateRule,
+  deliverable,
+  effectiveRule,
+  isMute,
+  liveIds,
+  resolveDate,
+  ruleSummary,
+} from "./routing";
 
 const TODAY = "2026-11-16";
 const EMPTY: Routing = { kind_rules: [], date_rules: [], setup_url: null };
@@ -27,6 +36,7 @@ function bd(id: number, over: Partial<Birthday> = {}): Birthday {
     kind: kind(1, "Birthday"),
     owner_kind_name: "",
     kind_source: "owner",
+    send_hour: null,
     ...over,
   };
 }
@@ -43,6 +53,38 @@ describe("liveIds", () => {
   });
   it("a stale and a removed id are not live", () => {
     expect(liveIds(rule("off", [6, 99]), DESTS)).toEqual([]);
+  });
+});
+
+describe("dateRule", () => {
+  it("returns a copy of the matching date rule, else null", () => {
+    const r = routing({ date_rules: [dateRule(4, rule("own", [5]))] });
+    expect(findDateRule(4, r)).toEqual(rule("own", [5]));
+    expect(findDateRule(4, r) === r.date_rules[0]).toBe(false);
+    expect(findDateRule(5, r)).toBeNull();
+  });
+});
+
+describe("ruleSummary", () => {
+  it("names the main topic, then picked destinations in list order", () => {
+    expect(ruleSummary(rule("main", [7, 5]), DESTS, true, "Birthday")).toBe("Main topic, Discord: family, Webhook: ops");
+  });
+  it("names the own topic after the kind", () => {
+    expect(ruleSummary(rule("own", []), DESTS, true, "Anniversary")).toBe("Own topic (Anniversary)");
+  });
+  it("lists only destinations for ntfy off", () => {
+    expect(ruleSummary(rule("off", [5]), DESTS, true, "Birthday")).toBe("Discord: family");
+  });
+  it("never says a topic without ntfy", () => {
+    expect(ruleSummary(rule("main", [5]), DESTS, false, "Birthday")).toBe("Discord: family");
+    expect(ruleSummary(rule("own", []), DESTS, false, "Birthday")).toBe("Nowhere yet");
+  });
+  it("skips stale and removed destinations", () => {
+    expect(ruleSummary(rule("main", [6, 99, 5]), DESTS, true, "Birthday")).toBe("Main topic, Discord: family");
+  });
+  it("says the date is off for a mute and Nowhere yet otherwise", () => {
+    expect(ruleSummary(rule("off", []), DESTS, true, "Birthday")).toBe("Nowhere: reminders for this date are off");
+    expect(ruleSummary(rule("off", [6, 99]), DESTS, true, "Birthday")).toBe("Nowhere yet");
   });
 });
 

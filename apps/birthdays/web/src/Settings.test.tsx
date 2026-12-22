@@ -62,6 +62,7 @@ function bd(id: number, name: string, over: Partial<Birthday> = {}): Birthday {
     kind: { id: 1, name: "Birthday", built_in: true, tint: 0, gift_ideas: true, notes: true },
     owner_kind_name: "",
     kind_source: "owner",
+    send_hour: null,
     ...over,
   };
 }
@@ -146,8 +147,7 @@ function destAdd(): HTMLElement {
   return el;
 }
 
-// Pastes rather than types: every keystroke re-renders the whole App, and a two-webhook test typed ~50 of them, which
-// ran past the 5 s test timeout on a loaded CI runner. No caller checks per-keystroke behaviour.
+// Paste, not type: each keystroke re-renders all of <App/>, and ~40 of them per add timed tests out under CPU contention.
 async function fillAdd(user: ReturnType<typeof userEvent.setup>, label: string, url: string) {
   await user.click(screen.getByLabelText(/^Label/));
   await user.paste(label);
@@ -496,7 +496,8 @@ describe("destinations", () => {
 
   it("focuses the URL field when only the URL is missing", async () => {
     const { user } = await open();
-    await user.type(screen.getByLabelText(/^Label/), "Family");
+    await user.click(screen.getByLabelText(/^Label/));
+    await user.paste("Family");
     await user.click(destAdd());
     expect(screen.getByLabelText(/webhook URL/i)).toHaveFocus();
     expect(destStatus()).toHaveTextContent("That address doesn't look right. Check it and try again.");

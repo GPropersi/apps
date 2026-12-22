@@ -108,6 +108,7 @@ section[data-notes] { display: grid; gap: 0.5rem; }
 .notetext { margin: 0.25rem 0 0; white-space: pre-wrap; overflow-wrap: anywhere; }
 .offnote { margin: 0; padding: 0.625rem 0.875rem; border-radius: 0.75rem; background: var(--accent-soft); color: var(--text); font-size: 0.9375rem; overflow-wrap: anywhere; }
 input[aria-invalid=true] { border-color: var(--error); }
+select[aria-invalid=true] { border-color: var(--error); }
 fieldset { border: 0; padding: 0; margin: 0; display: grid; gap: 0.5rem; min-width: 0; }
 .check { display: flex; align-items: center; gap: 0.625rem; min-height: 2.75rem; font-weight: 400; }
 .check input { width: 1.25rem; height: 1.25rem; flex: none; accent-color: var(--accent); }
@@ -489,6 +490,12 @@ label.selrow { display: flex; flex: 1; min-width: 0; gap: 0.75rem; align-items: 
 .route .rdests .check { flex-wrap: wrap; }
 .topic { display: grid; gap: 0.25rem; padding: 0.625rem 0.75rem; border-radius: 0.75rem; background: var(--surface-2); }
 .topic .meta { margin: 0; }
+/* Detail > My reminders: per-date override blocks (where this date's reminders go) */
+.override { display: grid; gap: 0.5rem; margin-top: 0.75rem; padding: 0.75rem; border-radius: 0.75rem; background: var(--surface-2); min-width: 0; }
+.override .rhead strong { flex: 1 1 8rem; min-width: 0; overflow-wrap: anywhere; font-size: 0.9375rem; }
+.override select, .override .rhead .chip { background: var(--surface); }
+.kindgoes { margin: 0; overflow-wrap: anywhere; font-size: 0.9375rem; }
+.override > button.secondary { justify-self: start; background: var(--surface); }
 details.morekinds summary { min-height: 2.75rem; display: flex; align-items: center; gap: 0.5rem; cursor: pointer; font-weight: 700; color: var(--muted); }
 details.morekinds .routes { margin-top: 0.5rem; }
 /* The name + colour form (Settings add/edit, and the Add form's "+ New kind") */

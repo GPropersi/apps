@@ -38,6 +38,7 @@ function bd(id: number, name: string, day: number): Birthday {
     kind: { id: 1, name: "Birthday", built_in: true, tint: 0, gift_ideas: true, notes: true },
     owner_kind_name: "",
     kind_source: "owner",
+    send_hour: null,
   };
 }
 

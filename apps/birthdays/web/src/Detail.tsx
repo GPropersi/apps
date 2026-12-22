@@ -18,11 +18,15 @@ import { EditForm } from "./EditForm";
 import { countLabel, feb29Text, isPassed, withDates } from "./format";
 import { MSG_GENERIC, MSG_UNAVAILABLE, failureText } from "./messages";
 import { Avatar, Chip, ConfirmPrompt, KindBadge } from "./parts";
+import { DateHour } from "./DateHour";
+import { DateRouting } from "./DateRouting";
 import { MyGifts, OthersGifts, Reminders } from "./DetailSections";
 import type { Track } from "./DetailSections";
 import { NotesSection, noteState } from "./NotesSection";
+import { Refile } from "./Refile";
 import type { NoteDraft, NoteResult } from "./NotesSection";
 import type { Origin } from "./route";
+import type { RoutingInfo } from "./useRouting";
 import { announce } from "./util";
 
 type Load =
@@ -31,6 +35,24 @@ type Load =
   | { k: "notfound" }
   | { k: "error"; unavailable: boolean }
   | { k: "session" }; // the App's banner owns this state; no skeleton behind it
+
+const OWNER_KEEP: (keyof Birthday)[] = ["send_hour", "reminder_offsets"];
+const REFILE_TAKE: (keyof Birthday)[] = ["kind", "kind_source", "owner_kind_name"];
+
+// Every field except the three the server decides on a re-file/Match stays as the current birthday has it.
+function refileKeep(cur: Birthday): (keyof Birthday)[] {
+  return (Object.keys(cur) as (keyof Birthday)[]).filter((k) => !REFILE_TAKE.includes(k));
+}
+
+// The answer, with the named fields kept from the current birthday.
+function mergeKept(cur: Birthday, ans: Birthday, keep: (keyof Birthday)[]): Birthday {
+  const out: Birthday = { ...ans };
+  const target = out as Record<keyof Birthday, unknown>;
+  for (const k of keep) {
+    target[k] = cur[k];
+  }
+  return out;
+}
 
 // Only one confirm is open at a time: opening another replaces the first.
 // `n` is a nonce so re-opening the same confirm remounts the prompt and refocuses Cancel.
@@ -44,6 +66,7 @@ export function Detail({
   settings,
   disabled,
   kinds,
+  routing,
   edit,
   setEdit,
   onBack,
@@ -59,6 +82,7 @@ export function Detail({
   settings: Settings | null;
   disabled: boolean;
   kinds: KindsInfo;
+  routing: RoutingInfo;
   edit: EditDraft | undefined;
   setEdit: (id: number, d: EditDraft | null) => void;
   onBack: (e: MouseEvent<HTMLAnchorElement>) => void;
@@ -79,6 +103,7 @@ export function Detail({
   const [refreshFailed, setRefreshFailed] = useState(false);
   const [giftsAwaited, setGiftsAwaited] = useState(false);
   const [reloading, setReloading] = useState(false);
+  const [refetchingLink, setRefetchingLink] = useState(false); // the post re-file routing reload is pending
   // null follows the saved note; the draft lives here so no refresh, kind change or Reload can drop it.
   const [notesDraft, setNotesDraft] = useState<NoteDraft | null>(null);
   const [noteBusy, setNoteBusy] = useState<"save" | "delete" | null>(null);
@@ -86,6 +111,7 @@ export function Detail({
   const knownNotes = useRef<Note[] | undefined>(undefined);
   const focusNoteHint = useRef(false);
   const noteHintRef = useRef<HTMLParagraphElement>(null);
+  const linkHolds = useRef(0); // post re-file routing refetches in flight
   const seq = useRef(0);
   const pendingRef = useRef(0);
   const writeSeq = useRef(0);
@@ -100,6 +126,7 @@ export function Detail({
   const alertBox = useRef<HTMLDivElement>(null);
   const headingRef = useRef<HTMLHeadingElement>(null);
   const alive = useRef(true);
+  const passedRef = useRef(false); // read at settle time by the send-hour writer
   const confirmRef = useRef<Confirm | null>(null);
   const nonce = useRef(0);
   const busyRef = useRef(false);
@@ -278,6 +305,48 @@ export function Detail({
       } else {
         focusNoteHint.current = true;
       }
+    }
+  }
+
+  // The one kind-change tail (owner save, re-file, Match). The answer is a whole-date snapshot that can carry a stale
+  // `send_hour`/`reminder_offsets`, so it is merged onto the current birthday: a re-file/Match takes only the kind
+  // fields from the answer, an owner save keeps the current hour and offsets and takes the rest.
+  function applyKindChange(next: Birthday, announcement: string | undefined, mode: "owner" | "refile") {
+    const merge = (cur: Birthday): Birthday => mergeKept(cur, next, mode === "owner" ? OWNER_KEEP : refileKeep(cur));
+    const was = (latest.current ?? next).kind;
+    const toggled = was.gift_ideas !== next.kind.gift_ideas || was.notes !== next.kind.notes;
+    if (!next.kind.gift_ideas) {
+      noteFocusLeaving();
+    }
+    if (!was.gift_ideas && next.kind.gift_ideas) {
+      setGiftsAwaited(true);
+    }
+    // The list row updates even when this Detail was left mid-request; only the local state writes are skipped.
+    if (alive.current) {
+      patch((d) => ({ ...d, birthday: merge(d.birthday) }));
+    }
+    onChanged(merge(latest.current ?? next));
+    if (!alive.current) {
+      return;
+    }
+    if (mode === "refile") {
+      // The routing view follows the new effective kind; hold the date card's setup link until it lands (a counter,
+      // so overlapping refetches never clear the hold early).
+      linkHolds.current++;
+      setRefetchingLink(true);
+      void routing.refetch().finally(() => {
+        linkHolds.current--;
+        if (alive.current && linkHolds.current === 0) {
+          setRefetchingLink(false);
+        }
+      });
+    }
+    if (toggled) {
+      void refreshDetail("sections");
+    }
+    // Last: `say` flushes synchronously, so the pending refresh and the awaited gifts must already be recorded.
+    if (announcement !== undefined && !(mode === "refile" && passedRef.current)) {
+      say(announcement);
     }
   }
 
@@ -578,6 +647,23 @@ export function Detail({
         ? countLabel(dated.b, parseDate(dated.occ).y)
         : "one-off";
   const passed = dated !== undefined && dated !== null && isPassed(dated);
+  passedRef.current = passed;
+  // A date that turns past while open removes the focused override control; park focus on the passed note, silently.
+  // prevPassed only moves while a date is loaded, so the first load of an already-past date never triggers it.
+  const prevPassed = useRef<boolean | null>(null);
+  useEffect(() => {
+    if (b === null) {
+      return;
+    }
+    const was = prevPassed.current;
+    prevPassed.current = passed;
+    if (was === false && passed) {
+      const at = document.activeElement;
+      if (at === null || at === document.body) {
+        document.getElementById("rm-passed")?.focus();
+      }
+    }
+  }, [b, passed]);
   const feb = b === null || dated === undefined || dated === null ? null : feb29Text(b, dated.occ);
   const heading = b !== null ? b.name : load.k === "notfound" ? "Date not found" : "Date";
   const label = origin === "add" ? "Add" : "Dates";
@@ -673,25 +759,29 @@ export function Detail({
             kindsStatus={kinds.status}
             refetchKinds={kinds.refetch}
             onSaved={(saved) => {
-              const was = (latest.current ?? b).kind;
-              const toggled = was.gift_ideas !== saved.kind.gift_ideas || was.notes !== saved.kind.notes;
-              if (!saved.kind.gift_ideas) {
-                noteFocusLeaving();
-              }
-              if (!was.gift_ideas && saved.kind.gift_ideas) {
-                setGiftsAwaited(true);
-              }
-              patch((d) => ({ ...d, birthday: saved }));
-              onChanged(saved);
-              if (toggled) {
-                void refreshDetail("sections");
-              }
+              const prev = (latest.current ?? b).kind;
+              applyKindChange(
+                saved,
+                saved.kind.id !== prev.id ? `Now filed under ${saved.kind.name}.` : undefined,
+                "owner",
+              );
             }}
             fail={fail}
           />
         )}
         {b !== null && !b.is_mine && (
           <p className="meta sharedby">Shared with you by {b.owner_email}. Only they can edit it.</p>
+        )}
+        {b !== null && !b.is_mine && !passed && (
+          <Refile
+            b={b}
+            kinds={kinds}
+            disabled={disabled}
+            passedRef={passedRef}
+            track={track}
+            fail={fail}
+            apply={(next, announcement) => applyKindChange(next, announcement, "refile")}
+          />
         )}
       </section>
 
@@ -700,6 +790,7 @@ export function Detail({
           id={b.id}
           offsets={b.reminder_offsets}
           owner={b.is_mine}
+          sendHour={b.send_hour}
           passed={passed}
           settings={settings}
           disabled={disabled}
@@ -712,7 +803,39 @@ export function Detail({
             onChanged({ ...(latest.current ?? b), reminder_offsets: offsets });
           }}
           fail={fail}
-        />
+        >
+          {b.reminder_offsets.length === 0 && (
+            <p className="hint" data-testid="no-offsets-hint">
+              No reminders are on for this date, so these choices apply once you turn one on.
+            </p>
+          )}
+          <DateHour
+            id={b.id}
+            sendHour={b.send_hour}
+            settings={settings}
+            disabled={disabled}
+            passedRef={passedRef}
+            track={track}
+            say={say}
+            fail={fail}
+            onSaved={(sendHour) => {
+              if (alive.current) {
+                patch((d) => ({ ...d, birthday: { ...d.birthday, send_hour: sendHour } }));
+              }
+              onChanged({ ...(latest.current ?? b), send_hour: sendHour });
+            }}
+          />
+          <DateRouting
+            b={b}
+            routingInfo={routing}
+            linkHeldExtra={refetchingLink}
+            settings={settings}
+            disabled={disabled}
+            track={track}
+            say={say}
+            onGone={() => void fail({ kind: "not_found" })}
+          />
+        </Reminders>
       )}
       {b !== null && (
         <p className={notesLoading ? "loading" : "sr-only"} role="status">

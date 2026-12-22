@@ -1,13 +1,14 @@
 import { configure, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { App } from "./App";
 import type { Destination, KindWithCount, Routing, Settings } from "./api";
 import { failureText } from "./messages";
 import { RoutingSettings } from "./RoutingSettings";
-import { RuleQueue } from "./ruleQueue";
+import { kindAdapter, RuleQueue } from "./ruleQueue";
 import type { QueueCtx } from "./ruleQueue";
 import { routingStub } from "./test-helpers";
+import type { RuleKey } from "./useRouting";
 
 type Handler = (init?: RequestInit) => Response | Promise<Response>;
 type Routes = Record<string, Handler>;
@@ -86,13 +87,25 @@ const nowhere = () => screen.queryAllByText(/reminders have nowhere to go/);
 async function fillAdd(user: ReturnType<typeof userEvent.setup>, label: string, url: string) {
   const labelInput = await screen.findByLabelText(/^Label/);
   await waitFor(() => expect(labelInput).toBeEnabled());
-  await user.type(labelInput, label);
-  await user.type(screen.getByLabelText(/webhook URL/i), url);
+  // Paste, not type: each keystroke re-renders all of <App/>, and ~40 of them per add timed tests out under CPU contention.
+  await user.click(labelInput);
+  await user.paste(label);
+  await user.click(screen.getByLabelText(/webhook URL/i));
+  await user.paste(url);
   await user.click(document.querySelector('[data-trigger="add-destination"]') as HTMLElement);
 }
 
 const CREATED = (id: number, label: string): Handler => () =>
   json({ destination: { id, kind: "webhook", label, hint: "Webhook ending …abc", stale: false }, settings: settings({ destinations: 1 }) }, 201);
+
+// Most cases mount all of <App/> and wait for its five loads before the first card shows. With 6 workers on 1 CPU that
+// took 1.4-2.7 s (about 60 ms alone), past the 1000 ms findBy/waitFor default; the 5000 ms test timeout still bounds it.
+beforeAll(() => {
+  configure({ asyncUtilTimeout: 3000 });
+});
+afterAll(() => {
+  configure({ asyncUtilTimeout: 1000 });
+});
 
 beforeEach(() => {
   window.sessionStorage.clear();
@@ -908,19 +921,19 @@ describe("routing card keyboard", () => {
 describe("routing write gate", () => {
   const notBusy = { ids: new Set<number>(), has: () => false, begin: () => undefined, end: () => undefined };
   const hook = {
-    beginWrite: vi.fn((kindId: number) => ({ kindId, seq: 1 })),
+    beginWrite: vi.fn((key: RuleKey) => ({ key, seq: 1 })),
     endWrite: vi.fn(),
     adopt: vi.fn(),
-    dropKindRule: vi.fn(),
+    dropRule: vi.fn(),
   };
   const ui = {
     overlay: vi.fn(),
     announce: vi.fn(),
     clearStatus: vi.fn(),
-    kindErr: vi.fn(),
+    ruleErr: vi.fn(),
     clearAllErrs: vi.fn(),
     focusCard: vi.fn(),
-    kindGone: vi.fn(),
+    ruleGone: vi.fn(),
   };
   const queue = (over: Partial<QueueCtx>) =>
     new RuleQueue(
@@ -930,12 +943,15 @@ describe("routing write gate", () => {
         disabled: false,
         kindBusy: notBusy,
         writingKinds: new Set<number>(),
+        writingDates: new Set<number>(),
+        passed: false,
         hasNtfy: true,
         hook,
         kindName: () => "Birthday",
         ...over,
       }),
       ui,
+      kindAdapter,
     );
 
   beforeEach(() => {
