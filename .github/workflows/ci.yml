@@ -26,7 +26,7 @@ concurrency:
 jobs:
   # After a merge to main: which apps changed, then app-deploy.yml tests, builds and deploys each one on its own. Neither
   # job exists for a pull request (the push+main guard), so a fork PR never reaches a build, a secret or an environment.
-  # The `ci` job below runs the full suite on the same push; its failure reports red but never blocks a deploy.
+  # The `ci` job below reports the full suite on the same push; its failure reports red but never blocks a deploy.
   detect:
     name: detect
     if: github.event_name == 'push' && github.ref == 'refs/heads/main'
@@ -60,7 +60,7 @@ jobs:
           fi
 
   # packages: write here is the ceiling for every job app-deploy.yml reaches (a called workflow's token can only be
-  # narrower than its caller's); it also covers the deploy job's packages: read. The ci job keeps contents: read only.
+  # narrower than its caller's); it also covers the deploy job's packages: read. The gate jobs keep contents: read only.
   app-deploy:
     name: app-deploy
     needs: detect
@@ -74,21 +74,81 @@ jobs:
     with:
       apps: ${{ needs.detect.outputs.apps }}
 
+  # The required check. It passes only when lint and every test shard passed; `always()` makes it run (and fail) when
+  # one of them failed or was cancelled, because a skipped required check would count as passing.
   ci:
     name: ci
+    needs: [lint, test]
+    if: always()
     runs-on: ubuntu-latest
-    timeout-minutes: 60
+    timeout-minutes: 5
+    steps:
+      - name: Lint and every test shard passed
+        env:
+          LINT_RESULT: ${{ needs.lint.result }}
+          TEST_RESULT: ${{ needs.test.result }}
+        run: |
+          echo "ci: lint=$LINT_RESULT test=$TEST_RESULT"
+          [ "$LINT_RESULT" = success ] && [ "$TEST_RESULT" = success ]
+
+  lint:
+    name: lint
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0 # check-notifs-ids.sh compares against the merge base with origin/main
+      # The runner image's shellcheck is an older apt build that differs from local, so pin one exact release.
+      # The version lives in platform/lint/SHELLCHECK_VERSION (make lint enforces it); bumping it means updating
+      # SHELLCHECK_SHA256 (here and in the test job) to the new linux.x86_64 tarball's checksum. Both pinned-tool downloads
+      # retry on any error (--retry-all-errors) because GitHub's release CDN sometimes answers a single request with a
+      # transient odd status (HTTP 618 failed a run); the SHA-256 check still gates what is installed.
+      - name: Install pinned shellcheck
+        env:
+          SHELLCHECK_SHA256: 8c3be12b05d5c177a04c29e3c78ce89ac86f1595681cab149b65b97c4e227198
+        run: |
+          version="$(cat platform/lint/SHELLCHECK_VERSION)"
+          archive="shellcheck-v${version}.linux.x86_64.tar.xz"
+          curl -fsSL --retry 5 --retry-delay 3 --retry-all-errors --connect-timeout 10 --max-time 120 -o "${RUNNER_TEMP}/${archive}" "https://github.com/koalaman/shellcheck/releases/download/v${version}/${archive}"
+          echo "${SHELLCHECK_SHA256}  ${RUNNER_TEMP}/${archive}" | sha256sum -c -
+          mkdir -p "${RUNNER_TEMP}/shellcheck-bin"
+          tar -xJf "${RUNNER_TEMP}/${archive}" -C "${RUNNER_TEMP}/shellcheck-bin" --strip-components=1 "shellcheck-v${version}/shellcheck"
+          echo "${RUNNER_TEMP}/shellcheck-bin" >> "${GITHUB_PATH}"
+      # Restore only: the test shards save the Go cache (see there); lint's go vet reads the newest one.
+      - name: Restore Go cache
+        uses: actions/cache/restore@27d5ce7f107fe9357f9df03efb73ab90386fccae # v5.0.5
+        with:
+          path: |
+            ~/go/pkg/mod
+            ~/.cache/go-build
+          key: go-${{ runner.os }}-${{ hashFiles('platform/jobs/GO_VERSION') }}-${{ hashFiles('platform/jobs/go.sum', 'platform/status/go.sum', 'platform/access/go.sum', 'templates/*/go.sum', 'apps/*/go.sum') }}-lint
+          restore-keys: |
+            go-${{ runner.os }}-${{ hashFiles('platform/jobs/GO_VERSION') }}-${{ hashFiles('platform/jobs/go.sum', 'platform/status/go.sum', 'platform/access/go.sum', 'templates/*/go.sum', 'apps/*/go.sum') }}-
+            go-${{ runner.os }}-${{ hashFiles('platform/jobs/GO_VERSION') }}-
+      - name: Lint
+        run: make lint
+
+  # The suite, split into four shards that run side by side (TEST_SHARD, platform/test/shard.sh): one 4-CPU runner was
+  # CPU-bound at about 27 minutes for the whole suite. Every shard computes the same partition, so each test file runs on
+  # exactly one shard. Raising the count means editing the matrix and TEST_SHARD's denominator together.
+  test:
+    name: test (${{ matrix.shard }}/4)
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3, 4]
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
           fetch-depth: 0 # make test-changed diffs against the pull request base sha
-      # The runner image's shellcheck is an older apt build that differs from local, so pin one exact release.
-      # The version lives in platform/lint/SHELLCHECK_VERSION (make lint enforces it); bumping it means updating
-      # SHELLCHECK_SHA256 to the new linux.x86_64 tarball's checksum. Both pinned-tool downloads retry on any error
-      # (--retry-all-errors) because GitHub's release CDN sometimes answers a single request with a transient odd
-      # status (HTTP 618 failed a run); the SHA-256 check still gates what is installed.
+      # Same pinned shellcheck as the lint job: test files that drive the checkers under platform/lint run it too.
       - name: Install pinned shellcheck
         env:
           SHELLCHECK_SHA256: 8c3be12b05d5c177a04c29e3c78ce89ac86f1595681cab149b65b97c4e227198
@@ -120,19 +180,21 @@ jobs:
           chmod 0755 "${RUNNER_TEMP}/restic-bin/restic"
           echo "${RUNNER_TEMP}/restic-bin" >> "${GITHUB_PATH}"
       # Go modules and the build cache are restored on every run (the pinned toolchain lives in the module cache) and
-      # saved only by a push to main, so pull-request code never writes a cache. The key follows the pinned Go version
-      # and go.sum; the prefix restore-key falls back to the newest cache of the same Go version.
+      # saved only by a push to main, so pull-request code never writes a cache. A cache key is immutable, so the saved key
+      # ends in the run id: every main push saves a fresh build cache per shard (a key without it was written once per
+      # go.sum change and then never refreshed). The restore falls back from this shard's newest cache to any shard's
+      # cache of the same go.sum, then to any cache of the same Go version.
       - name: Restore Go cache
         uses: actions/cache/restore@27d5ce7f107fe9357f9df03efb73ab90386fccae # v5.0.5
         with:
           path: |
             ~/go/pkg/mod
             ~/.cache/go-build
-          key: go-${{ runner.os }}-${{ hashFiles('platform/jobs/GO_VERSION') }}-${{ hashFiles('platform/jobs/go.sum', 'platform/status/go.sum', 'platform/access/go.sum', 'templates/*/go.sum', 'apps/*/go.sum') }}
+          key: go-${{ runner.os }}-${{ hashFiles('platform/jobs/GO_VERSION') }}-${{ hashFiles('platform/jobs/go.sum', 'platform/status/go.sum', 'platform/access/go.sum', 'templates/*/go.sum', 'apps/*/go.sum') }}-s${{ matrix.shard }}-${{ github.run_id }}
           restore-keys: |
+            go-${{ runner.os }}-${{ hashFiles('platform/jobs/GO_VERSION') }}-${{ hashFiles('platform/jobs/go.sum', 'platform/status/go.sum', 'platform/access/go.sum', 'templates/*/go.sum', 'apps/*/go.sum') }}-s${{ matrix.shard }}-
+            go-${{ runner.os }}-${{ hashFiles('platform/jobs/GO_VERSION') }}-${{ hashFiles('platform/jobs/go.sum', 'platform/status/go.sum', 'platform/access/go.sum', 'templates/*/go.sum', 'apps/*/go.sum') }}-
             go-${{ runner.os }}-${{ hashFiles('platform/jobs/GO_VERSION') }}-
-      - name: Lint
-        run: make lint
       # Real-Redis checks must run (not skip) in CI: REQUIRE_DOCKER=1 turns a missing docker or image into a failure.
       # The script prints "cannot pull <image>" when the registry was unreachable (not a code failure) and
       # "(build or test failure, not an image pull)" for a build or test failure against the pinned Redis; read the
@@ -140,14 +202,15 @@ jobs:
       # test_jobs_image.sh builds both images from the installer's embedded sources alone, so a broken payload fails here.
       # make test runs test_jobs_live.sh and test_jobs_image.sh too, so the flag is set on this one step (no second run).
       # A pull request runs only the tests its diff needs (platform/test/areas.map); every push to main runs the whole
-      # suite, which catches a wrong map. A change under .github/** alone selects only the lint and ci tests. run.sh
-      # prewarms the selected files' images and the Go toolchain once before they run side by side. The job is always
-      # `ci`, so the required check reports on every pull request.
+      # suite, which catches a wrong map. A change under .github/** alone selects only the lint and ci tests. Either way
+      # this shard runs its share of the selection (TEST_SHARD); run.sh prewarms that share's images and the Go toolchain
+      # once before they run side by side.
       - name: Test
         env:
           REQUIRE_DOCKER: "1"
           EVENT_NAME: ${{ github.event_name }}
           BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          TEST_SHARD: ${{ matrix.shard }}/4
         run: |
           if [ "$EVENT_NAME" = "pull_request" ]; then
             make test-changed BASE="$BASE_SHA"
@@ -162,4 +225,4 @@ jobs:
           path: |
             ~/go/pkg/mod
             ~/.cache/go-build
-          key: go-${{ runner.os }}-${{ hashFiles('platform/jobs/GO_VERSION') }}-${{ hashFiles('platform/jobs/go.sum', 'platform/status/go.sum', 'platform/access/go.sum', 'templates/*/go.sum', 'apps/*/go.sum') }}
+          key: go-${{ runner.os }}-${{ hashFiles('platform/jobs/GO_VERSION') }}-${{ hashFiles('platform/jobs/go.sum', 'platform/status/go.sum', 'platform/access/go.sum', 'templates/*/go.sum', 'apps/*/go.sum') }}-s${{ matrix.shard }}-${{ github.run_id }}

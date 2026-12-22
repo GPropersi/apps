@@ -35,6 +35,10 @@
 #   TEST_VERBOSE      1: print every file's buffered output, not only failures'
 #   TEST_FILE_TIMEOUT per-file limit in seconds, 1-3600 (default 1800): TERM, then KILL after the 20 s kill grace
 #   TEST_LOG_DIR      keep the per-file logs there (default: a temp dir, removed after an all-pass run)
+#   TEST_SHARD        <i>/<n> (1 <= i <= n <= 99): run only shard i of the selected files, as platform/test/shard.sh
+#                     splits them (CI runs n shards side by side). The decision line then adds ` shard=<i>/<n> of=<all>`
+#                     and `files=` counts this shard's files; a shard with none prints `run.sh: no files in this shard`
+#                     and exits 0. Unset for the children, so a nested runner never shards.
 # A file's class is read from a `# test-class: docker|heavy` marker in its first 10 lines (unmarked = mocked; any other
 # value is an error naming the file). Docker and heavy files are queued ahead of mocked ones, each group in the given
 # order, so TEST_JOBS=1 runs unmarked files in the given order, after any docker/heavy-marked files (themselves in the
@@ -127,6 +131,27 @@ for f in "${files[@]}"; do
   done < <(head -n 10 -- "$f" 2>/dev/null)
   classes+=("$cls")
 done
+
+# Sharding: keep only this shard's files (platform/test/shard.sh), in the given order. Read here and not passed on, so a
+# nested runner never shards again.
+shard_note=""
+if [ -n "${TEST_SHARD:-}" ]; then
+  [[ "$TEST_SHARD" =~ ^([1-9][0-9]?)/([1-9][0-9]?)$ ]] && [ "${BASH_REMATCH[1]}" -le "${BASH_REMATCH[2]}" ] ||
+    die "TEST_SHARD must be <i>/<n> with 1 <= i <= n <= 99, got '$TEST_SHARD'"
+  [ -f "$here/shard.sh" ] || die "TEST_SHARD is set but $here/shard.sh is missing"
+  shard_out="$(for i in "${!files[@]}"; do echo "${classes[$i]} ${files[$i]}"; done | bash "$here/shard.sh" "$TEST_SHARD")" ||
+    die "shard.sh failed for TEST_SHARD=$TEST_SHARD"
+  declare -A in_shard=()
+  while IFS= read -r f; do [ -n "$f" ] && in_shard[$f]=1; done <<< "$shard_out"
+  kept_files=() kept_classes=()
+  for i in "${!files[@]}"; do
+    if [ -n "${in_shard[${files[$i]}]:-}" ]; then kept_files+=("${files[$i]}"); kept_classes+=("${classes[$i]}"); fi
+  done
+  shard_note=" shard=$TEST_SHARD of=${#files[@]}"
+  files=("${kept_files[@]}")
+  classes=("${kept_classes[@]}")
+fi
+unset TEST_SHARD
 
 # --- Job counts from the host (TEST_JOBS / TEST_DOCKER_JOBS = auto) ---
 mem_reserve=1024 # MiB kept free for the rest of the host
@@ -322,7 +347,11 @@ resolve_jobs() {
 resolve_jobs
 mem_field="n/a"
 [ "$mem_s" != "n/a" ] && mem_field="${mem_s}MiB"
-echo "run.sh: jobs=$jobs docker_jobs=$djobs cpus=$cpus_s mem_usable=$mem_field binding=$binding files=${#files[@]}$clamp_note${unreadable:+ unreadable=$unreadable}"
+echo "run.sh: jobs=$jobs docker_jobs=$djobs cpus=$cpus_s mem_usable=$mem_field binding=$binding files=${#files[@]}$shard_note$clamp_note${unreadable:+ unreadable=$unreadable}"
+if [ "${#files[@]}" -eq 0 ]; then
+  echo "run.sh: no files in this shard"
+  exit 0
+fi
 
 # us_to_secs <microseconds>: seconds with one decimal.
 us_to_secs() { printf '%d.%d' "$(($1 / 1000000))" "$(($1 % 1000000 / 100000))"; }

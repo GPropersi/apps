@@ -8,7 +8,7 @@
 # A test that reads another area (../<area>/ or ../lib/) needs that area's row to list the test's own area;
 # test_areas_map.sh enforces it.
 # Why each row is what it is:
-#   platform/test/lib.sh, prewarm.sh, run.sh -> all: lib.sh is sourced by every test, run.sh is the runner of every test,
+#   platform/test/lib.sh, prewarm.sh, run.sh, shard.sh -> all: lib.sh is sourced by every test, run.sh is the runner of every test (shard.sh picks which files a CI shard runs),
 #     and its marker parsing, group kill, admission and prewarm selection only show their defects on real docker and
 #     heavy files; prewarm.sh is called by run.sh. They sit above the platform/test/** row (first match wins).
 #   platform/test/** -> test,host,lint: the other test-directory files. `host` holds test_make_targets.sh; `lint` holds
@@ -61,7 +61,7 @@ platform/registry/README.md platform/data/README.md	status
 platform/host/README.md platform/ingress/README.md	ingress
 README.md **/README.md docs/** .claude/**	none
 CLAUDE.md	host
-platform/test/lib.sh platform/test/prewarm.sh platform/test/run.sh	all
+platform/test/lib.sh platform/test/prewarm.sh platform/test/run.sh platform/test/shard.sh	all
 platform/test/**	test,host,lint,scaffold,templates,status
 .github/**	lint,ci
 Makefile	test,host,lint,registry,scaffold,templates
