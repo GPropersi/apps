@@ -19,11 +19,13 @@ import { countLabel, feb29Text, isPassed, withDates } from "./format";
 import { MSG_GENERIC, MSG_UNAVAILABLE, failureText } from "./messages";
 import { Avatar, Chip, ConfirmPrompt, KindBadge } from "./parts";
 import { DateHour } from "./DateHour";
+import { DateRouting } from "./DateRouting";
 import { MyGifts, OthersGifts, Reminders } from "./DetailSections";
 import type { Track } from "./DetailSections";
 import { NotesSection, noteState } from "./NotesSection";
 import type { NoteDraft, NoteResult } from "./NotesSection";
 import type { Origin } from "./route";
+import type { RoutingInfo } from "./useRouting";
 import { announce } from "./util";
 
 type Load =
@@ -45,6 +47,7 @@ export function Detail({
   settings,
   disabled,
   kinds,
+  routing,
   edit,
   setEdit,
   onBack,
@@ -60,6 +63,7 @@ export function Detail({
   settings: Settings | null;
   disabled: boolean;
   kinds: KindsInfo;
+  routing: RoutingInfo;
   edit: EditDraft | undefined;
   setEdit: (id: number, d: EditDraft | null) => void;
   onBack: (e: MouseEvent<HTMLAnchorElement>) => void;
@@ -717,6 +721,11 @@ export function Detail({
           }}
           fail={fail}
         >
+          {b.reminder_offsets.length === 0 && (
+            <p className="hint" data-testid="no-offsets-hint">
+              No reminders are on for this date, so these choices apply once you turn one on.
+            </p>
+          )}
           <DateHour
             id={b.id}
             sendHour={b.send_hour}
@@ -732,6 +741,15 @@ export function Detail({
               }
               onChanged({ ...(latest.current ?? b), send_hour: sendHour });
             }}
+          />
+          <DateRouting
+            b={b}
+            routingInfo={routing}
+            settings={settings}
+            disabled={disabled}
+            track={track}
+            say={say}
+            onGone={() => void fail({ kind: "not_found" })}
           />
         </Reminders>
       )}

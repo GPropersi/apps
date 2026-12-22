@@ -792,6 +792,7 @@ export function App() {
         settings={settings}
         disabled={pageDown}
         kinds={kindsInfo}
+        routing={routingInfo}
         edit={route.id === null ? undefined : edits[route.id]}
         setEdit={setEdit}
         onBack={detailBack}
