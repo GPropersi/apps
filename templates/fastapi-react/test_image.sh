@@ -47,6 +47,25 @@ skip() {
   exit 0
 }
 
+# TEST_IMAGE_SKIP_FLAG_ON=1 skips only the flag-on (`notifs: true`) second image build and its checks; anything but 0
+# or 1 fails. Only platform/scaffold/test_template_*_live.sh sets it, on the nested run over a freshly scaffolded copy.
+# Why that copy may skip it (the flag-on result is rename-invariant): the flag-on image is the default image plus one
+# appended app.yaml line, and app-new changes only names and the notifs_id value (validate-app-yaml.sh checks the new
+# id), never the notifs code. The flag-on checks (healthy with no notifs secrets, the notify routes' auth and presence)
+# do not depend on the name or the id, so this file's own run in templates/<name>/ proves them for every scaffold, and
+# the copy's default build already proves the renamed code builds and serves. A template's own run refuses the knob,
+# so an exported value can never drop these checks from the template's test.
+skip_flag_on=0
+case "${TEST_IMAGE_SKIP_FLAG_ON:-0}" in
+  0) ;;
+  1) skip_flag_on=1 ;;
+  *) echo "FAIL: TEST_IMAGE_SKIP_FLAG_ON must be 0 or 1 (got '$TEST_IMAGE_SKIP_FLAG_ON')"; exit 1 ;;
+esac
+if [ "$skip_flag_on" = 1 ] && [ "$(basename "$(dirname "$here")")" = templates ]; then
+  echo "FAIL: TEST_IMAGE_SKIP_FLAG_ON=1 is only for a scaffolded copy; a template's own test_image.sh always builds the flag-on image"
+  exit 1
+fi
+
 command -v docker > /dev/null 2>&1 || skip "docker is not installed"
 docker info > /dev/null 2>&1 || skip "the docker daemon is not reachable by this user"
 command -v curl > /dev/null 2>&1 || { echo "FAIL: test_image: curl is not installed"; exit 1; }
@@ -541,51 +560,55 @@ if [[ "$live_passed" =~ ^[0-9]+$ ]] && [ "$live_passed" -ge 4 ]; then _pass; els
 # here only the 401 and the healthy start are asserted, plus /api/me reporting the flag.
 
 docker rm -fv "$APPC" > /dev/null 2>&1
-mkdir -p "$flagdir"
-tar -C "$here" --exclude=node_modules -cf - . | tar -C "$flagdir" -xf - || { echo "FAIL: copying the template for the flag-on image"; exit 1; }
-# The copy is made under the caller's umask (the suite runner may use 077); the files are baked into the image with these
-# modes and the container runs as 65532, so make them world-readable like a checkout.
-chmod -R a+rX "$flagdir" || { echo "FAIL: chmod of the flag-on copy"; exit 1; }
-printf '\nnotifs: true\n' >> "$flagdir/app.yaml"
-echo "test_image: docker build (flag-on, notifs: true)"
-if timeout 900 docker build --tag "$FLAGIMG" "$flagdir" > "$T_TMP/build-flag.txt" 2>&1; then
-  _pass
+if [ "$skip_flag_on" = 1 ]; then
+  echo "test_image: flag-on build (notifs: true) SKIPPED: TEST_IMAGE_SKIP_FLAG_ON=1 (a live scaffold test's nested run)"
 else
-  echo "FAIL: docker build of the flag-on image"
-  tail -n 60 "$T_TMP/build-flag.txt"
-  exit 1
-fi
-IMG_DEFAULT="$IMG"
-IMG="$FLAGIMG"
-if ! run_app "$FLAGC" yes -e "ACCESS_AUD=$fake_aud" > "$T_TMP/run-flag-out" 2>&1; then
+  mkdir -p "$flagdir"
+  tar -C "$here" --exclude=node_modules -cf - . | tar -C "$flagdir" -xf - || { echo "FAIL: copying the template for the flag-on image"; exit 1; }
+  # The copy is made under the caller's umask (the suite runner may use 077); the files are baked into the image with these
+  # modes and the container runs as 65532, so make them world-readable like a checkout.
+  chmod -R a+rX "$flagdir" || { echo "FAIL: chmod of the flag-on copy"; exit 1; }
+  printf '\nnotifs: true\n' >> "$flagdir/app.yaml"
+  echo "test_image: docker build (flag-on, notifs: true)"
+  if timeout 900 docker build --tag "$FLAGIMG" "$flagdir" > "$T_TMP/build-flag.txt" 2>&1; then
+    _pass
+  else
+    echo "FAIL: docker build of the flag-on image"
+    tail -n 60 "$T_TMP/build-flag.txt"
+    exit 1
+  fi
+  IMG_DEFAULT="$IMG"
+  IMG="$FLAGIMG"
+  if ! run_app "$FLAGC" yes -e "ACCESS_AUD=$fake_aud" > "$T_TMP/run-flag-out" 2>&1; then
+    IMG="$IMG_DEFAULT"
+    echo "FAIL: docker run of the flag-on app"; cat "$T_TMP/run-flag-out"; exit 1
+  fi
   IMG="$IMG_DEFAULT"
-  echo "FAIL: docker run of the flag-on app"; cat "$T_TMP/run-flag-out"; exit 1
+  flaghost="$(docker port "$FLAGC" "$port/tcp" | head -n 1)"
+  [ -n "$flaghost" ] || { echo "FAIL: no published port for the flag-on container"; exit 1; }
+  flagbase="http://$flaghost"
+  started=$SECONDS
+  healthy=0
+  while [ $((SECONDS - started)) -lt 60 ]; do
+    if [ "$(curl -s -o /dev/null -w '%{http_code}' --max-time 2 "$flagbase/healthz")" = 200 ]; then healthy=1; break; fi
+    if [ "$(docker inspect --format '{{.State.Status}}' "$FLAGC" 2> /dev/null)" != running ]; then break; fi
+    sleep 1
+  done
+  if [ "$healthy" -eq 1 ]; then
+    _pass
+  else
+    _fail "the flag-on container (notifs: true, no secret files) is healthy within 60 s" "state: $(docker inspect --format '{{.State.Status}} exit={{.State.ExitCode}}' "$FLAGC" 2>&1); $(docker logs "$FLAGC" 2>&1 | tail -n 20)"
+  fi
+  expect_eq "POST /api/notify/ntfy without a JWT is 401 (flag on, no notifs secrets)" \
+    "$(curl -s -o /dev/null -w '%{http_code}' --max-time 5 -X POST -H "$json_ct" -d '{}' "$flagbase/api/notify/ntfy")" 401
+  expect_eq "GET /api/me without a JWT is 401 (flag on)" "$(curl -s -o /dev/null -w '%{http_code}' --max-time 5 "$flagbase/api/me")" 401
+  # With a JWT the notify routes exist (JSON 404 with the flag off). Reading the phone state needs no notifier, so
+  # /api/me answers 200 and reports the flag even with no notifs secret files.
+  flag_me="$(curl -s -w '\n%{http_code}' --max-time 10 -H "$jwt_h" "$flagbase/api/me")"
+  expect_eq "GET /api/me with a JWT is 200 (flag on, no notifs secrets)" "$(tail -n 1 <<< "$flag_me")" 200
+  expect_out_has_text "$flag_me" '"notifs":true' "GET /api/me reports notifs true"
+  docker rm -fv "$FLAGC" > /dev/null 2>&1
 fi
-IMG="$IMG_DEFAULT"
-flaghost="$(docker port "$FLAGC" "$port/tcp" | head -n 1)"
-[ -n "$flaghost" ] || { echo "FAIL: no published port for the flag-on container"; exit 1; }
-flagbase="http://$flaghost"
-started=$SECONDS
-healthy=0
-while [ $((SECONDS - started)) -lt 60 ]; do
-  if [ "$(curl -s -o /dev/null -w '%{http_code}' --max-time 2 "$flagbase/healthz")" = 200 ]; then healthy=1; break; fi
-  if [ "$(docker inspect --format '{{.State.Status}}' "$FLAGC" 2> /dev/null)" != running ]; then break; fi
-  sleep 1
-done
-if [ "$healthy" -eq 1 ]; then
-  _pass
-else
-  _fail "the flag-on container (notifs: true, no secret files) is healthy within 60 s" "state: $(docker inspect --format '{{.State.Status}} exit={{.State.ExitCode}}' "$FLAGC" 2>&1); $(docker logs "$FLAGC" 2>&1 | tail -n 20)"
-fi
-expect_eq "POST /api/notify/ntfy without a JWT is 401 (flag on, no notifs secrets)" \
-  "$(curl -s -o /dev/null -w '%{http_code}' --max-time 5 -X POST -H "$json_ct" -d '{}' "$flagbase/api/notify/ntfy")" 401
-expect_eq "GET /api/me without a JWT is 401 (flag on)" "$(curl -s -o /dev/null -w '%{http_code}' --max-time 5 "$flagbase/api/me")" 401
-# With a JWT the notify routes exist (JSON 404 with the flag off). Reading the phone state needs no notifier, so
-# /api/me answers 200 and reports the flag even with no notifs secret files.
-flag_me="$(curl -s -w '\n%{http_code}' --max-time 10 -H "$jwt_h" "$flagbase/api/me")"
-expect_eq "GET /api/me with a JWT is 200 (flag on, no notifs secrets)" "$(tail -n 1 <<< "$flag_me")" 200
-expect_out_has_text "$flag_me" '"notifs":true' "GET /api/me reports notifs true"
-docker rm -fv "$FLAGC" > /dev/null 2>&1
 
 # ---- missing Access settings make the container exit, not serve ----
 

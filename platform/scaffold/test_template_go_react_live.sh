@@ -93,7 +93,9 @@ step "running ${#files[@]} nested file(s) under timeout $inner_timeout s: ${file
 log="$T_TMP/nested.txt"
 start=$SECONDS
 nested_rc=0
-timeout -k 20 "$inner_timeout" "$S/platform/test/run.sh" "${files[@]}" > "$log" 2>&1 || nested_rc=$?
+# TEST_IMAGE_SKIP_FLAG_ON=1, on this command only: the nested test_image.sh skips its second, flag-on (notifs: true)
+# image build, which is rename-invariant and proved by the template's own test_image.sh (the comment at its knob says why).
+TEST_IMAGE_SKIP_FLAG_ON=1 timeout -k 20 "$inner_timeout" "$S/platform/test/run.sh" "${files[@]}" > "$log" 2>&1 || nested_rc=$?
 elapsed=$((SECONDS - start))
 step "nested run.sh rc=$nested_rc in ${elapsed}s"
 cat -- "$log"
