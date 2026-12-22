@@ -1,11 +1,11 @@
-import { deleteKindRouting, putKindRouting } from "./api";
-import type { Destination, Failure, Routing, Rule } from "./api";
+import { deleteDateRouting, deleteKindRouting, putDateRouting, putKindRouting } from "./api";
+import type { ApiResult, Destination, Failure, Routing, Rule } from "./api";
 import type { KindBusy } from "./kindBusy";
 import { failureText } from "./messages";
-import { defaultRule, liveIds } from "./routing";
-import type { RoutingInfo } from "./useRouting";
+import { defaultRule, inheritedDateRule, liveIds } from "./routing";
+import type { RoutingInfo, RuleKey } from "./useRouting";
 
-// What a card shows while a write for its kind is not settled: the chosen rule, or a Reset not yet answered.
+// What a card shows while a write for its rule is not settled: the chosen rule, or a Reset not yet answered.
 export type Overlay = { t: "rule"; rule: Rule } | { t: "default" };
 
 type Op = { t: "rule"; rule: Rule } | { t: "reset" };
@@ -17,43 +17,141 @@ export type QueueCtx = {
   disabled: boolean;
   kindBusy: KindBusy;
   writingKinds: ReadonlySet<number>;
+  writingDates: ReadonlySet<number>;
+  // True while the date is a past one-off (its card is gone): date announcements are skipped.
+  passed: boolean;
   hasNtfy: boolean;
-  hook: Pick<RoutingInfo, "beginWrite" | "endWrite" | "adopt" | "dropKindRule">;
+  hook: Pick<RoutingInfo, "beginWrite" | "endWrite" | "adopt" | "dropRule">;
   kindName: (kindId: number) => string;
+  // The date queue's live saved kind (a re-file changes it while mounted). Unused by the kind scope.
+  dateKind?: { id: number; name: string };
 };
 
 // What the queue tells the mounted component. Never called after dispose().
 export type QueueUi = {
-  overlay: (kindId: number, o: Overlay | null) => void;
+  overlay: (id: number, o: Overlay | null) => void;
   announce: (message: string) => void;
   clearStatus: () => void;
-  kindErr: (kindId: number, text: string) => void;
+  ruleErr: (id: number, text: string) => void;
   clearAllErrs: () => void;
-  focusCard: (kindId: number) => void;
-  kindGone: () => void;
+  focusCard: (id: number) => void;
+  // The rule's owner is gone (kind_not_found for a kind, not_found for a date).
+  ruleGone: () => void;
 };
 
-type KindState = { inflight: boolean; queued: Op | null; overlay: Overlay | null };
+// Everything that differs between a kind's rule and one date's rule. Every method reads the ctx given at decision time.
+export type ScopeAdapter = {
+  scope: RuleKey["scope"];
+  put: (id: number, rule: Rule) => Promise<ApiResult<Routing>>;
+  clear: (id: number) => Promise<ApiResult<undefined>>;
+  stored: (id: number, routing: Routing | null) => Rule | null;
+  // What the rule falls back to: the base of a change and what a pending Reset shows.
+  inherited: (id: number, c: QueueCtx, dests: Destination[]) => Rule;
+  // The writing-set term of blocked(): another queue's request for this id (the queue's own never blocks it).
+  busy: (id: number, c: QueueCtx, ownInflight: boolean) => boolean;
+  // The gate send() keeps (the kind PATCH busy set; dates have none).
+  sendGated: (id: number, c: QueueCtx) => boolean;
+  // The announcement for a settled write, or null to say nothing.
+  said: (id: number, c: QueueCtx, op: Op) => string | null;
+  // Whether a failure announces and shows a field error, and which failure kind means the rule's owner is gone.
+  goneCode: "kind_not_found" | "not_found";
+  goneIsSilent: boolean;
+  // Whether a failure is shown at all (a date that turned past shows nothing).
+  failureShown: (c: QueueCtx) => boolean;
+};
+
+function dfltLive(dests: Destination[]): Rule {
+  const d = defaultRule(dests);
+  return { ntfy: d.ntfy, destination_ids: liveIds(d, dests) };
+}
+
+export const kindAdapter: ScopeAdapter = {
+  scope: "kind",
+  put: (id, rule) => putKindRouting(id, rule),
+  clear: (id) => deleteKindRouting(id),
+  stored: (id, routing) => {
+    const r = routing?.kind_rules.find((x) => x.kind_id === id);
+    return r === undefined ? null : { ntfy: r.ntfy, destination_ids: [...r.destination_ids] };
+  },
+  inherited: (_id, _c, dests) => dfltLive(dests),
+  busy: (id, c, own) => c.kindBusy.has(id) || (c.writingKinds.has(id) && !own),
+  sendGated: (id, c) => c.kindBusy.has(id),
+  said: (id, c, op) => {
+    if (op.t === "reset") {
+      return `${c.kindName(id)} is back to default.`;
+    }
+    if (op.rule.ntfy === "own") {
+      return c.hasNtfy
+        ? `${c.kindName(id)} now uses its own topic. Subscribe on the setup page.`
+        : `${c.kindName(id)} now uses its own topic. It sends nothing until you set up ntfy.`;
+    }
+    return `${c.kindName(id)} saved.`;
+  },
+  goneCode: "kind_not_found",
+  goneIsSilent: false,
+  failureShown: () => true,
+};
+
+export const dateAdapter: ScopeAdapter = {
+  scope: "date",
+  put: (id, rule) => putDateRouting(id, rule),
+  clear: (id) => deleteDateRouting(id),
+  stored: (id, routing) => {
+    const r = routing?.date_rules.find((x) => x.birthday_id === id);
+    return r === undefined ? null : { ntfy: r.ntfy, destination_ids: [...r.destination_ids] };
+  },
+  inherited: (_id, c, dests) => {
+    const kind = c.dateKind;
+    if (c.routing === null || kind === undefined) {
+      return dfltLive(dests);
+    }
+    return inheritedDateRule(kind.id, c.routing, dests);
+  },
+  busy: (id, c, own) => c.writingDates.has(id) && !own,
+  sendGated: () => false,
+  said: (_id, c, op) => {
+    if (c.passed) {
+      return null;
+    }
+    if (op.t === "reset") {
+      return "This date is back to default.";
+    }
+    const kind = c.dateKind?.name ?? "";
+    if (op.rule.ntfy === "own") {
+      return c.hasNtfy
+        ? `This date now uses the ${kind} own topic. Subscribe on the setup page.`
+        : `This date now uses the ${kind} own topic. It sends nothing until you set up ntfy.`;
+    }
+    return "This date saved.";
+  },
+  goneCode: "not_found",
+  goneIsSilent: true,
+  failureShown: (c) => !c.passed,
+};
+
+type RuleState = { inflight: boolean; queued: Op | null; overlay: Overlay | null };
 
 function isSession(f: Failure): boolean {
   return f.kind === "session_expired" || f.kind === "unauthenticated";
 }
 
-// The one write entry point for rule changes of a card: a per-kind queue (one request in flight, latest wins) kept
-// by RoutingSettings. A request already in flight when the component unmounts still settles through the hook.
+// The one write entry point for rule changes of a card: a per-id queue (one request in flight, latest wins) kept by
+// RoutingSettings (kind scope) or Detail (date scope). A request already in flight when the component unmounts still
+// settles through the hook.
 export class RuleQueue {
-  private kinds = new Map<number, KindState>();
+  private rules = new Map<number, RuleState>();
   private disposed = false;
   private sessionDead = false;
 
   constructor(
     private readonly ctx: () => QueueCtx,
     private readonly ui: QueueUi,
+    private readonly adapter: ScopeAdapter = kindAdapter,
   ) {}
 
   dispose(): void {
     this.disposed = true;
-    for (const st of this.kinds.values()) {
+    for (const st of this.rules.values()) {
       st.queued = null;
       st.overlay = null;
     }
@@ -63,49 +161,40 @@ export class RuleQueue {
     this.disposed = false;
   }
 
-  private st(kindId: number): KindState {
-    let s = this.kinds.get(kindId);
+  private st(id: number): RuleState {
+    let s = this.rules.get(id);
     if (s === undefined) {
       s = { inflight: false, queued: null, overlay: null };
-      this.kinds.set(kindId, s);
+      this.rules.set(id, s);
     }
     return s;
   }
 
-  // True when nothing may be sent for the kind: the list is missing (filtering ids against a missing list would erase
-  // them on the server), the screen is locked, the kind is busy with another PATCH, or it is busy with a request this
-  // queue did not start (one from before a Settings remount).
-  blocked(kindId: number): boolean {
-    const c = this.ctx();
-    return (
-      this.sessionDead ||
-      c.dests === null ||
-      c.disabled ||
-      c.kindBusy.has(kindId) ||
-      (c.writingKinds.has(kindId) && !this.st(kindId).inflight)
-    );
+  private key(id: number): RuleKey {
+    return { scope: this.adapter.scope, id };
   }
 
-  // The rule a change is applied to: the pending overlay, else the stored rule, else the default.
-  base(kindId: number): Rule | null {
+  // True when nothing may be sent for the id: the list is missing (filtering ids against a missing list would erase
+  // them on the server), the screen is locked, the id is busy with another request (a kind's PATCH), or it is busy with
+  // a request this queue did not start (one from before a remount).
+  blocked(id: number): boolean {
+    const c = this.ctx();
+    return this.sessionDead || c.dests === null || c.disabled || this.adapter.busy(id, c, this.rules.get(id)?.inflight ?? false);
+  }
+
+  // The rule a change is applied to: the pending overlay, else the stored rule, else what the rule inherits.
+  base(id: number): Rule | null {
     const c = this.ctx();
     if (c.dests === null) {
       return null;
     }
-    const o = this.st(kindId).overlay;
+    const o = this.st(id).overlay;
     if (o !== null) {
-      return o.t === "rule" ? { ntfy: o.rule.ntfy, destination_ids: [...o.rule.destination_ids] } : this.dflt(c.dests);
+      return o.t === "rule"
+        ? { ntfy: o.rule.ntfy, destination_ids: [...o.rule.destination_ids] }
+        : this.adapter.inherited(id, c, c.dests);
     }
-    const stored = c.routing?.kind_rules.find((r) => r.kind_id === kindId);
-    if (stored !== undefined) {
-      return { ntfy: stored.ntfy, destination_ids: [...stored.destination_ids] };
-    }
-    return this.dflt(c.dests);
-  }
-
-  private dflt(dests: Destination[]): Rule {
-    const d = defaultRule(dests);
-    return { ntfy: d.ntfy, destination_ids: liveIds(d, dests) };
+    return this.adapter.stored(id, c.routing) ?? this.adapter.inherited(id, c, c.dests);
   }
 
   private clean(rule: Rule, dests: Destination[]): Rule {
@@ -113,108 +202,118 @@ export class RuleQueue {
     return { ntfy: rule.ntfy, destination_ids: [...new Set(rule.destination_ids)].filter((id) => known.has(id)) };
   }
 
-  // Change a kind's rule: `change` receives the base rule and returns the whole new rule.
-  submitRule(kindId: number, change: (base: Rule) => Rule): void {
-    if (this.disposed || this.sessionDead || this.blocked(kindId)) {
+  // Change a rule: `change` receives the base rule and returns the whole new rule.
+  submitRule(id: number, change: (base: Rule) => Rule): void {
+    if (this.disposed || this.sessionDead || this.blocked(id)) {
       return;
     }
-    const base = this.base(kindId);
+    const base = this.base(id);
     const dests = this.ctx().dests;
     if (base === null || dests === null) {
       return;
     }
     const rule = this.clean(change(base), dests);
-    const st = this.st(kindId);
+    const st = this.st(id);
     st.overlay = { t: "rule", rule };
-    this.ui.overlay(kindId, st.overlay);
+    this.ui.overlay(id, st.overlay);
     this.ui.clearStatus();
-    this.ui.kindErr(kindId, "");
+    this.ui.ruleErr(id, "");
     if (st.inflight) {
       st.queued = { t: "rule", rule };
       return;
     }
-    void this.send(kindId, { t: "rule", rule });
+    void this.send(id, { t: "rule", rule });
   }
 
   // Reset to default: drops a queued PUT, shows Default at once and runs the DELETE after an in-flight request.
-  submitReset(kindId: number): void {
-    if (this.disposed || this.sessionDead || this.blocked(kindId)) {
+  submitReset(id: number): void {
+    if (this.disposed || this.sessionDead || this.blocked(id)) {
       return;
     }
-    const st = this.st(kindId);
+    const st = this.st(id);
     if (st.overlay !== null && st.overlay.t === "default") {
       return;
     }
     st.overlay = { t: "default" };
     st.queued = null;
-    this.ui.overlay(kindId, st.overlay);
-    this.ui.focusCard(kindId);
+    this.ui.overlay(id, st.overlay);
+    this.ui.focusCard(id);
     this.ui.clearStatus();
-    this.ui.kindErr(kindId, "");
+    this.ui.ruleErr(id, "");
     if (st.inflight) {
       st.queued = { t: "reset" };
       return;
     }
-    void this.send(kindId, { t: "reset" });
+    void this.send(id, { t: "reset" });
   }
 
   // Sends one op now. Returns false when the gate refused it (the op and the overlay are then discarded, silently).
-  private async send(kindId: number, op: Op): Promise<boolean> {
-    const st = this.st(kindId);
+  // Only the scope's own send gate applies here: settle() starts the queued op before endWrite, so a writing-set check
+  // would discard the queued op and break latest-wins.
+  private async send(id: number, op: Op): Promise<boolean> {
+    const st = this.st(id);
     const c = this.ctx();
-    if (c.dests === null || c.disabled || c.kindBusy.has(kindId) || this.sessionDead) {
+    if (c.dests === null || c.disabled || this.adapter.sendGated(id, c) || this.sessionDead) {
       st.queued = null;
       st.overlay = null;
       if (!this.disposed) {
-        this.ui.overlay(kindId, null);
+        this.ui.overlay(id, null);
       }
       return false;
     }
     const body: Op = op.t === "rule" ? { t: "rule", rule: this.clean(op.rule, c.dests) } : op;
-    const ticket = c.hook.beginWrite(kindId);
+    const ticket = c.hook.beginWrite(this.key(id));
     st.inflight = true;
-    const res = body.t === "rule" ? await putKindRouting(kindId, body.rule) : await deleteKindRouting(kindId);
+    const res = body.t === "rule" ? await this.adapter.put(id, body.rule) : await this.adapter.clear(id);
     st.inflight = false;
-    this.settle(kindId, ticket, body, res);
+    this.settle(id, ticket, body, res);
     return true;
   }
 
   private settle(
-    kindId: number,
+    id: number,
     ticket: ReturnType<RoutingInfo["beginWrite"]>,
     op: Op,
-    res: Awaited<ReturnType<typeof putKindRouting>> | Awaited<ReturnType<typeof deleteKindRouting>>,
+    res: ApiResult<Routing> | ApiResult<undefined>,
   ): void {
-    const st = this.st(kindId);
+    const st = this.st(id);
     const hook = this.ctx().hook;
     if (res.kind !== "ok") {
       st.queued = null;
       st.overlay = null;
       if (isSession(res)) {
         this.sessionDead = true;
-        for (const s of this.kinds.values()) {
+        for (const s of this.rules.values()) {
           s.queued = null;
           s.overlay = null;
         }
         hook.endWrite(ticket, "session", res);
         if (!this.disposed) {
-          for (const id of this.kinds.keys()) {
-            this.ui.overlay(id, null);
+          for (const k of this.rules.keys()) {
+            this.ui.overlay(k, null);
           }
           this.ui.clearAllErrs();
         }
         return;
       }
       if (!this.disposed && !this.sessionDead) {
-        const text = failureText(res.kind);
-        this.ui.overlay(kindId, null);
-        this.ui.announce(text);
-        this.ui.kindErr(kindId, text);
-        if (op.t === "reset") {
-          this.ui.focusCard(kindId);
+        this.ui.overlay(id, null);
+        if (res.kind === this.adapter.goneCode && this.adapter.goneIsSilent) {
+          // The owner is gone: no announcement, no field error, no focus; the callback routes to the not-found panel.
+          hook.endWrite(ticket, "failed");
+          this.ui.ruleGone();
+          return;
         }
-        if (res.kind === "kind_not_found") {
-          this.ui.kindGone();
+        if (this.adapter.failureShown(this.ctx())) {
+          const text = failureText(res.kind);
+          this.ui.announce(text);
+          this.ui.ruleErr(id, text);
+          if (op.t === "reset") {
+            this.ui.focusCard(id);
+          }
+          if (res.kind === this.adapter.goneCode) {
+            this.ui.ruleGone();
+          }
         }
       }
       hook.endWrite(ticket, "failed");
@@ -223,12 +322,12 @@ export class RuleQueue {
     if (op.t === "rule") {
       hook.adopt((res as { kind: "ok"; data: Routing }).data, ticket);
     } else {
-      hook.dropKindRule(kindId, ticket);
+      hook.dropRule(this.key(id), ticket);
     }
     const next = st.queued;
     st.queued = null;
     if (next !== null && !this.disposed && !this.sessionDead) {
-      void this.send(kindId, next);
+      void this.send(id, next);
     }
     // send() runs synchronously up to its first await: it has either started the request (inflight) or refused it.
     const keep = st.inflight;
@@ -236,23 +335,15 @@ export class RuleQueue {
     if (this.disposed || this.sessionDead) {
       return;
     }
-    this.ui.kindErr(kindId, "");
+    this.ui.ruleErr(id, "");
     if (keep) {
       return;
     }
     st.overlay = null;
-    this.ui.overlay(kindId, null);
-    const c = this.ctx();
-    if (op.t === "reset") {
-      this.ui.announce(`${c.kindName(kindId)} is back to default.`);
-    } else if (op.rule.ntfy === "own") {
-      this.ui.announce(
-        c.hasNtfy
-          ? `${c.kindName(kindId)} now uses its own topic. Subscribe on the setup page.`
-          : `${c.kindName(kindId)} now uses its own topic. It sends nothing until you set up ntfy.`,
-      );
-    } else {
-      this.ui.announce(`${c.kindName(kindId)} saved.`);
+    this.ui.overlay(id, null);
+    const said = this.adapter.said(id, this.ctx(), op);
+    if (said !== null) {
+      this.ui.announce(said);
     }
   }
 }

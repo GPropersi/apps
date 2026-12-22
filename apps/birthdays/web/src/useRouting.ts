@@ -5,8 +5,14 @@ import { failureText } from "./messages";
 
 export type LoadStatus = "loading" | "ok" | "failed";
 export type WriteOutcome = "ok" | "failed" | "session";
-// Handed out by beginWrite: the kind and that kind's write sequence number at that moment.
-export type WriteTicket = { kindId: number; seq: number };
+// Which rule a write targets: a kind's rule or one date's rule. The two id spaces never share state.
+export type RuleKey = { scope: "kind" | "date"; id: number };
+// Handed out by beginWrite: the rule key and that key's write sequence number at that moment.
+export type WriteTicket = { key: RuleKey; seq: number };
+
+function keyStr(k: RuleKey): string {
+  return `${k.scope}:${k.id}`;
+}
 
 export type RoutingInfo = {
   status: LoadStatus;
@@ -15,6 +21,7 @@ export type RoutingInfo = {
   destsStatus: LoadStatus;
   destsError: string;
   writingKinds: ReadonlySet<number>;
+  writingDates: ReadonlySet<number>;
   settling: boolean;
   reloadDests: () => Promise<boolean>;
   addDest: (d: Destination) => void;
@@ -22,10 +29,10 @@ export type RoutingInfo = {
   replaceDest: (d: Destination) => void;
   isRemoved: (id: number) => boolean;
   refetch: () => Promise<void>;
-  beginWrite: (kindId: number) => WriteTicket;
+  beginWrite: (key: RuleKey) => WriteTicket;
   endWrite: (ticket: WriteTicket, outcome: WriteOutcome, failure?: Failure) => void;
   adopt: (view: Routing, ticket: WriteTicket) => void;
-  dropKindRule: (kindId: number, ticket: WriteTicket) => void;
+  dropRule: (key: RuleKey, ticket: WriteTicket) => void;
 };
 
 const NO_KINDS: ReadonlySet<number> = new Set();
@@ -39,6 +46,7 @@ export function useRouting(enabled: boolean, onSessionFailure: SessionFail): Rou
   const [destsStatus, setDestsStatus] = useState<LoadStatus>("loading");
   const [destsError, setDestsError] = useState("");
   const [writingKinds, setWritingKinds] = useState<ReadonlySet<number>>(NO_KINDS);
+  const [writingDates, setWritingDates] = useState<ReadonlySet<number>>(NO_KINDS);
   const [settling, setSettling] = useState(false);
 
   const routingRef = useRef<Routing | null>(null);
@@ -48,8 +56,9 @@ export function useRouting(enabled: boolean, onSessionFailure: SessionFail): Rou
   const settleCount = useRef(0);
   // The routing load started by the most recent last-settle endWrite; only its completion clears `settling`.
   const settleLoad = useRef<number | null>(null);
-  const kindCounts = useRef(new Map<number, number>());
-  const kindSeq = useRef(new Map<number, number>());
+  // Keyed by "kind:<id>" / "date:<id>": a kind id and a birthday id can be equal and must never share state.
+  const keyCounts = useRef(new Map<string, RuleKey & { n: number }>());
+  const keySeq = useRef(new Map<string, number>());
   const total = useRef(0);
   // Rows added or removed here, so a destinations load that started earlier cannot undo them.
   const addedRef = useRef<Destination[]>([]);
@@ -185,32 +194,47 @@ export function useRouting(enabled: boolean, onSessionFailure: SessionFail): Rou
 
   const isRemoved = useCallback((id: number) => removedRef.current.has(id), []);
 
-  const beginWrite = useCallback((kindId: number): WriteTicket => {
-    const seq = (kindSeq.current.get(kindId) ?? 0) + 1;
-    kindSeq.current.set(kindId, seq);
-    kindCounts.current.set(kindId, (kindCounts.current.get(kindId) ?? 0) + 1);
-    total.current += 1;
-    settleLoad.current = null;
-    setWritingKinds(new Set(kindCounts.current.keys()));
-    setSettling(true);
-    return { kindId, seq };
+  const publishWriting = useCallback(() => {
+    const kinds = new Set<number>();
+    const dates = new Set<number>();
+    for (const e of keyCounts.current.values()) {
+      (e.scope === "kind" ? kinds : dates).add(e.id);
+    }
+    setWritingKinds(kinds.size === 0 ? NO_KINDS : kinds);
+    setWritingDates(dates.size === 0 ? NO_KINDS : dates);
   }, []);
+
+  const beginWrite = useCallback(
+    (key: RuleKey): WriteTicket => {
+      const ks = keyStr(key);
+      const seq = (keySeq.current.get(ks) ?? 0) + 1;
+      keySeq.current.set(ks, seq);
+      keyCounts.current.set(ks, { scope: key.scope, id: key.id, n: (keyCounts.current.get(ks)?.n ?? 0) + 1 });
+      total.current += 1;
+      settleLoad.current = null;
+      publishWriting();
+      setSettling(true);
+      return { key: { scope: key.scope, id: key.id }, seq };
+    },
+    [publishWriting],
+  );
 
   const endWrite = useCallback(
     (ticket: WriteTicket, outcome: WriteOutcome, failure?: Failure) => {
-      const held = kindCounts.current.get(ticket.kindId);
+      const ks = keyStr(ticket.key);
+      const held = keyCounts.current.get(ks);
       if (held === undefined) {
         return;
       }
-      const left = held - 1;
+      const left = held.n - 1;
       if (left <= 0) {
-        kindCounts.current.delete(ticket.kindId);
+        keyCounts.current.delete(ks);
       } else {
-        kindCounts.current.set(ticket.kindId, left);
+        keyCounts.current.set(ks, { ...held, n: left });
       }
       total.current = Math.max(0, total.current - 1);
       settleCount.current += 1;
-      setWritingKinds(kindCounts.current.size === 0 ? NO_KINDS : new Set(kindCounts.current.keys()));
+      publishWriting();
       if (outcome === "session") {
         // The caller passes the real failure (session_expired or unauthenticated) so App shows the right page state.
         sessionRef.current(failure ?? { kind: "session_expired" });
@@ -225,35 +249,48 @@ export function useRouting(enabled: boolean, onSessionFailure: SessionFail): Rou
         void reloadDests();
       }
     },
-    [loadRouting, reloadDests],
+    [loadRouting, reloadDests, publishWriting],
   );
 
-  const withKind = useCallback(
-    (ticket: WriteTicket, next: Routing["kind_rules"][number] | null) => {
+  // Replaces only the ticket's own entry (kind_rules or date_rules), and only while no newer write for that key began.
+  const withRule = useCallback(
+    (ticket: WriteTicket, next: Routing["kind_rules"][number] | Routing["date_rules"][number] | null) => {
       const cur = routingRef.current;
-      if (cur === null || kindSeq.current.get(ticket.kindId) !== ticket.seq) {
+      if (cur === null || keySeq.current.get(keyStr(ticket.key)) !== ticket.seq) {
         return;
       }
-      const rest = cur.kind_rules.filter((r) => r.kind_id !== ticket.kindId);
-      commitRouting({ ...cur, kind_rules: next === null ? rest : [...rest, next] });
+      const id = ticket.key.id;
+      if (ticket.key.scope === "kind") {
+        const rest = cur.kind_rules.filter((r) => r.kind_id !== id);
+        commitRouting({ ...cur, kind_rules: next === null ? rest : [...rest, next as Routing["kind_rules"][number]] });
+      } else {
+        const rest = cur.date_rules.filter((r) => r.birthday_id !== id);
+        commitRouting({ ...cur, date_rules: next === null ? rest : [...rest, next as Routing["date_rules"][number]] });
+      }
     },
     [commitRouting],
   );
 
   const adopt = useCallback(
     (view: Routing, ticket: WriteTicket) => {
-      withKind(ticket, view.kind_rules.find((r) => r.kind_id === ticket.kindId) ?? null);
+      const id = ticket.key.id;
+      withRule(
+        ticket,
+        ticket.key.scope === "kind"
+          ? (view.kind_rules.find((r) => r.kind_id === id) ?? null)
+          : (view.date_rules.find((r) => r.birthday_id === id) ?? null),
+      );
     },
-    [withKind],
+    [withRule],
   );
 
-  const dropKindRule = useCallback(
-    (kindId: number, ticket: WriteTicket) => {
-      if (kindId === ticket.kindId) {
-        withKind(ticket, null);
+  const dropRule = useCallback(
+    (key: RuleKey, ticket: WriteTicket) => {
+      if (key.scope === ticket.key.scope && key.id === ticket.key.id) {
+        withRule(ticket, null);
       }
     },
-    [withKind],
+    [withRule],
   );
 
   const status: LoadStatus =
@@ -267,6 +304,7 @@ export function useRouting(enabled: boolean, onSessionFailure: SessionFail): Rou
       destsStatus,
       destsError,
       writingKinds,
+      writingDates,
       settling,
       reloadDests,
       addDest,
@@ -277,7 +315,7 @@ export function useRouting(enabled: boolean, onSessionFailure: SessionFail): Rou
       beginWrite,
       endWrite,
       adopt,
-      dropKindRule,
+      dropRule,
     }),
     [
       status,
@@ -286,6 +324,7 @@ export function useRouting(enabled: boolean, onSessionFailure: SessionFail): Rou
       destsStatus,
       destsError,
       writingKinds,
+      writingDates,
       settling,
       reloadDests,
       addDest,
@@ -296,7 +335,7 @@ export function useRouting(enabled: boolean, onSessionFailure: SessionFail): Rou
       beginWrite,
       endWrite,
       adopt,
-      dropKindRule,
+      dropRule,
     ],
   );
 }

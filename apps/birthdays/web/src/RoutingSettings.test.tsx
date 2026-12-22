@@ -5,9 +5,10 @@ import { App } from "./App";
 import type { Destination, KindWithCount, Routing, Settings } from "./api";
 import { failureText } from "./messages";
 import { RoutingSettings } from "./RoutingSettings";
-import { RuleQueue } from "./ruleQueue";
+import { kindAdapter, RuleQueue } from "./ruleQueue";
 import type { QueueCtx } from "./ruleQueue";
 import { routingStub } from "./test-helpers";
+import type { RuleKey } from "./useRouting";
 
 type Handler = (init?: RequestInit) => Response | Promise<Response>;
 type Routes = Record<string, Handler>;
@@ -908,19 +909,19 @@ describe("routing card keyboard", () => {
 describe("routing write gate", () => {
   const notBusy = { ids: new Set<number>(), has: () => false, begin: () => undefined, end: () => undefined };
   const hook = {
-    beginWrite: vi.fn((kindId: number) => ({ kindId, seq: 1 })),
+    beginWrite: vi.fn((key: RuleKey) => ({ key, seq: 1 })),
     endWrite: vi.fn(),
     adopt: vi.fn(),
-    dropKindRule: vi.fn(),
+    dropRule: vi.fn(),
   };
   const ui = {
     overlay: vi.fn(),
     announce: vi.fn(),
     clearStatus: vi.fn(),
-    kindErr: vi.fn(),
+    ruleErr: vi.fn(),
     clearAllErrs: vi.fn(),
     focusCard: vi.fn(),
-    kindGone: vi.fn(),
+    ruleGone: vi.fn(),
   };
   const queue = (over: Partial<QueueCtx>) =>
     new RuleQueue(
@@ -930,12 +931,15 @@ describe("routing write gate", () => {
         disabled: false,
         kindBusy: notBusy,
         writingKinds: new Set<number>(),
+        writingDates: new Set<number>(),
+        passed: false,
         hasNtfy: true,
         hook,
         kindName: () => "Birthday",
         ...over,
       }),
       ui,
+      kindAdapter,
     );
 
   beforeEach(() => {

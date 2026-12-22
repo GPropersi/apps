@@ -73,10 +73,10 @@ function setup(enabled = true) {
   return { ...r, session };
 }
 // beginWrite sets state, so it runs inside act.
-function begin(h: { result: { current: RoutingInfo } }, kindId: number): WriteTicket {
+function begin(h: { result: { current: RoutingInfo } }, id: number, scope: "kind" | "date" = "kind"): WriteTicket {
   let t!: WriteTicket;
   act(() => {
-    t = h.result.current.beginWrite(kindId);
+    t = h.result.current.beginWrite({ scope, id });
   });
   return t;
 }
@@ -215,7 +215,7 @@ describe("useRouting refetch", () => {
       "beginWrite",
       "endWrite",
       "adopt",
-      "dropKindRule",
+      "dropRule",
     ] as const) {
       expect(now[k] === first[k]).toBe(true);
     }
@@ -239,7 +239,7 @@ describe("useRouting writes", () => {
     expect(h.result.current.routing?.setup_url).toBe("https://setup/old");
   });
 
-  it("adopt and dropKindRule are dropped when a newer write for that kind began", async () => {
+  it("adopt and dropRule are dropped when a newer write for that kind began", async () => {
     routingDefault = () => json(view([rule(1, "main", [])]));
     const h = await loaded();
     const older = begin(h, 1);
@@ -249,20 +249,88 @@ describe("useRouting writes", () => {
     });
     expect(h.result.current.routing?.kind_rules).toEqual([rule(1, "main", [])]);
     act(() => {
-      h.result.current.dropKindRule(1, older);
+      h.result.current.dropRule({ scope: "kind", id: 1 }, older);
     });
     expect(h.result.current.routing?.kind_rules).toEqual([rule(1, "main", [])]);
   });
 
-  it("dropKindRule removes the kind's rule for the newest ticket, leaving other kinds and setup_url", async () => {
+  it("dropRule removes the kind's rule for the newest ticket, leaving other kinds and setup_url", async () => {
     routingDefault = () => json(view([rule(1, "main", []), rule(2, "own", [])], "https://setup/x"));
     const h = await loaded();
     const t = begin(h, 1);
     act(() => {
-      h.result.current.dropKindRule(1, t);
+      h.result.current.dropRule({ scope: "kind", id: 1 }, t);
     });
     expect(h.result.current.routing?.kind_rules).toEqual([rule(2, "own", [])]);
     expect(h.result.current.routing?.setup_url).toBe("https://setup/x");
+  });
+
+  it("a date ticket and a kind ticket with the same id run independently", async () => {
+    routingDefault = () => json(view([rule(3, "main", [])]));
+    const h = await loaded();
+    const k = begin(h, 3, "kind");
+    const d = begin(h, 3, "date");
+    await waitFor(() => expect(h.result.current.writingDates).toEqual(new Set([3])));
+    expect(h.result.current.writingKinds).toEqual(new Set([3]));
+    act(() => h.result.current.endWrite(d, "ok"));
+    expect(h.result.current.writingDates.size).toBe(0);
+    expect(h.result.current.writingKinds).toEqual(new Set([3]));
+    // The date ticket is the newest for its own key only: the kind ticket still adopts.
+    act(() => {
+      h.result.current.adopt({ kind_rules: [rule(3, "off", [])], date_rules: [], setup_url: null }, k);
+    });
+    expect(h.result.current.routing?.kind_rules).toEqual([rule(3, "off", [])]);
+  });
+
+  it("a stale date ticket is dropped, a newer kind begin with the same id does not invalidate a date ticket, and a date adopt removes an entry the view lacks", async () => {
+    const dr = { birthday_id: 3, ntfy: "main" as const, destination_ids: [] };
+    routingDefault = () => json({ kind_rules: [], date_rules: [dr], setup_url: null });
+    const h = await loaded();
+    const older = begin(h, 3, "date");
+    begin(h, 3, "kind");
+    begin(h, 3, "kind");
+    act(() => {
+      h.result.current.adopt({ kind_rules: [], date_rules: [{ ...dr, ntfy: "off" }], setup_url: null }, older);
+    });
+    expect(h.result.current.routing?.date_rules.map((r) => r.ntfy).join(",")).toBe("off");
+    begin(h, 3, "date");
+    act(() => {
+      h.result.current.dropRule({ scope: "date", id: 3 }, older);
+    });
+    expect(h.result.current.routing?.date_rules.length).toBe(1);
+    const newest = begin(h, 3, "date");
+    act(() => {
+      h.result.current.adopt({ kind_rules: [], date_rules: [], setup_url: null }, newest);
+    });
+    expect(h.result.current.routing?.date_rules.length).toBe(0);
+  });
+
+  it("a date adopt changes only that date_rules entry and dropRule for a date removes only it", async () => {
+    const dr = (id: number, ntfy: "off" | "main" | "own", ids: number[]) => ({ birthday_id: id, ntfy, destination_ids: ids });
+    routingDefault = () =>
+      json({
+        kind_rules: [rule(3, "own", [])],
+        date_rules: [dr(3, "main", []), dr(4, "own", [])],
+        setup_url: "https://setup/old",
+      });
+    const h = await loaded();
+    const t = begin(h, 3, "date");
+    act(() => {
+      h.result.current.adopt(
+        { kind_rules: [], date_rules: [dr(3, "off", [9]), dr(4, "off", [])], setup_url: "https://setup/new" },
+        t,
+      );
+    });
+    expect(h.result.current.routing?.date_rules.find((r) => r.birthday_id === 3)).toEqual(dr(3, "off", [9]));
+    expect(h.result.current.routing?.date_rules.find((r) => r.birthday_id === 4)).toEqual(dr(4, "own", []));
+    expect(h.result.current.routing?.kind_rules).toEqual([rule(3, "own", [])]);
+    expect(h.result.current.routing?.setup_url).toBe("https://setup/old");
+    const t2 = begin(h, 3, "date");
+    act(() => {
+      h.result.current.dropRule({ scope: "date", id: 3 }, t2);
+    });
+    expect(h.result.current.routing?.date_rules).toEqual([dr(4, "own", [])]);
+    expect(h.result.current.routing?.kind_rules).toEqual([rule(3, "own", [])]);
   });
 
   it("beginWrite and endWrite track writingKinds and settling, and the last settle refetches once", async () => {
@@ -300,7 +368,7 @@ describe("useRouting writes", () => {
 
   it("a failed settle still refetches, and a later successful write refetches again", async () => {
     const h = await loaded();
-    act(() => h.result.current.endWrite(h.result.current.beginWrite(1), "failed"));
+    act(() => h.result.current.endWrite(h.result.current.beginWrite({ scope: "kind", id: 1 }), "failed"));
     await waitFor(() => expect(n(ROUTING)).toBe(2));
     await waitFor(() => expect(h.result.current.settling).toBe(false));
     const again = begin(h, 1);
