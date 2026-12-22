@@ -22,24 +22,17 @@ export STATE
 
 # ---- stubs ----
 
-# mkstub <name>: reads the stub body from stdin; the stub first logs "<name> <argv...>" to the call log.
-mkstub() {
-  local name="$1"
-  {
-    printf '#!/usr/bin/env bash\n'
-    printf 'printf "%%s" %q >> "$CALL_LOG"\n' "$name"
-    printf 'for a in "$@"; do printf " %%s" "$a" >> "$CALL_LOG"; done\n'
-    printf 'printf "\\n" >> "$CALL_LOG"\n'
-    cat
-  } > "$STUB_BIN/$name"
-  chmod +x "$STUB_BIN/$name"
-}
+# mkstub / mkstub_bash <name>: body from stdin under /bin/sh / bash; the stub first logs "<name> <argv...>" to the call log.
+# shellcheck source=stub-lib.sh
+. "$here/stub-lib.sh"
 
+# fakesudo: `test` runs as the shell builtin (the installer's many `priv test -e/-f/-d/-L/-s` probes), sparing an exec.
 mkstub fakesudo <<'EOF'
+case "${1:-}" in test) shift; test "$@"; exit ;; esac
 exec "$@"
 EOF
 
-mkstub chown <<'EOF'
+mkstub_bash chown <<'EOF'
 spec="$1"
 path="$2"
 u="${spec%%:*}"
@@ -51,7 +44,7 @@ echo "$u:$g" > "$STATE/owner/${path//\//_}"
 exit 0
 EOF
 
-mkstub install <<'EOF'
+mkstub_bash install <<'EOF'
 mode=""
 own=""
 grp=""
@@ -84,7 +77,7 @@ exit 0
 EOF
 
 # mv carries the recorded owner of the source to the destination, as a real rename does.
-mkstub mv <<'EOF'
+mkstub_bash mv <<'EOF'
 while [ $# -gt 0 ]; do
   case "$1" in
     -f | -T | -fT | -Tf) shift ;;
@@ -101,7 +94,7 @@ fi
 /usr/bin/mv -f -T -- "$src" "$dest"
 EOF
 
-mkstub stat <<'EOF'
+mkstub_bash stat <<'EOF'
 fmt="$2"
 path="${@: -1}"
 if [ ! -e "$path" ] && [ ! -L "$path" ]; then exit 1; fi

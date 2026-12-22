@@ -19,20 +19,13 @@ export STATE
 
 # ---- stubs ----
 
-# mkstub <name>: reads the stub body from stdin; the stub first logs "<name> <argv...>" to the call log.
-mkstub() {
-  local name="$1"
-  {
-    printf '#!/usr/bin/env bash\n'
-    printf 'printf "%%s" %q >> "$CALL_LOG"\n' "$name"
-    printf 'for a in "$@"; do printf " %%s" "$a" >> "$CALL_LOG"; done\n'
-    printf 'printf "\\n" >> "$CALL_LOG"\n'
-    cat
-  } > "$STUB_BIN/$name"
-  chmod +x "$STUB_BIN/$name"
-}
+# mkstub / mkstub_bash <name>: body from stdin under /bin/sh / bash; the stub first logs "<name> <argv...>" to the call log.
+# shellcheck source=stub-lib.sh
+. "$here/stub-lib.sh"
 
+# fakesudo: `test` runs as the shell builtin (the installer's many `priv test -e/-f/-d/-L/-s` probes), sparing an exec.
 mkstub fakesudo <<'EOF'
+case "${1:-}" in test) shift; test "$@"; exit ;; esac
 exec "$@"
 EOF
 
@@ -76,7 +69,7 @@ if [ "$1" = "-u" ] && [ "$2" = "claude" ]; then cat "$STATE/user_uid" 2>/dev/nul
 echo "admin"; exit 0
 EOF
 
-mkstub useradd <<'EOF'
+mkstub_bash useradd <<'EOF'
 echo "claude" > "$STATE/user_groups"
 while [ $# -gt 0 ]; do
   case "$1" in
@@ -88,7 +81,7 @@ done
 echo 0 > "$STATE/user_locked"
 EOF
 
-mkstub usermod <<'EOF'
+mkstub_bash usermod <<'EOF'
 while [ $# -gt 0 ]; do
   case "$1" in
     --shell) echo "$2" > "$STATE/user_shell"; shift 2 ;;
@@ -107,7 +100,7 @@ exit 0
 EOF
 
 # stat: real mode, owner root:root unless the test lists an override line "<path> <owner:group>" in $STATE/stat_override.
-mkstub stat <<'EOF'
+mkstub_bash stat <<'EOF'
 path="${@: -1}"
 mode="$(/usr/bin/stat -c '%a' -- "$path")" || exit 1
 og="root:root"
@@ -122,7 +115,7 @@ EOF
 # INSTALL_CLAUDE_ROOT. States: leak_admin / leak_deploy make that user's config differ once the claude drop-in exists;
 # global_override makes an earlier global setting win over the claude Match block; leak_key makes the administrator's
 # AuthorizedKeysFile point at the claude key file.
-mkstub sshd <<'EOF'
+mkstub_bash sshd <<'EOF'
 dropin="$INSTALL_CLAUDE_ROOT/etc/ssh/sshd_config.d/30-claude.conf"
 if [ "$1" = "-t" ]; then exit "$(cat "$STATE/sshd_t_rc" 2>/dev/null || echo 0)"; fi
 user=""
@@ -152,7 +145,7 @@ for k in "${!cfg[@]}"; do echo "$k ${cfg[$k]}"; done
 EOF
 
 # ssh: streamed installs keep the script; the live check is emulated by the remote command / identity.
-mkstub ssh <<'EOF'
+mkstub_bash ssh <<'EOF'
 last="${*: -1}"
 case "$last" in
   "bash -s"*) cat > "$STATE/ssh_stdin"; exit 0 ;;

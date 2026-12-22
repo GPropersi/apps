@@ -24,20 +24,13 @@ export STATE
 
 # ---- stubs ----
 
-# mkstub <name>: reads the stub body from stdin; the stub first logs "<name> <argv...>" to the call log.
-mkstub() {
-  local name="$1"
-  {
-    printf '#!/usr/bin/env bash\n'
-    printf 'printf "%%s" %q >> "$CALL_LOG"\n' "$name"
-    printf 'for a in "$@"; do printf " %%s" "$a" >> "$CALL_LOG"; done\n'
-    printf 'printf "\\n" >> "$CALL_LOG"\n'
-    cat
-  } > "$STUB_BIN/$name"
-  chmod +x "$STUB_BIN/$name"
-}
+# mkstub / mkstub_bash <name>: body from stdin under /bin/sh / bash; the stub first logs "<name> <argv...>" to the call log.
+# shellcheck source=stub-lib.sh
+. "$here/stub-lib.sh"
 
+# fakesudo: `test` runs as the shell builtin (the installer's many `priv test -e/-f/-d/-L/-s` probes), sparing an exec.
 mkstub fakesudo <<'EOF'
+case "${1:-}" in test) shift; test "$@"; exit ;; esac
 exec "$@"
 EOF
 
@@ -46,7 +39,7 @@ exit 1
 EOF
 
 # chown <owner:group> <path>: records the owner (root is 0) for the stat stub.
-mkstub chown <<'EOF'
+mkstub_bash chown <<'EOF'
 spec="$1"
 path="$2"
 u="${spec%%:*}"
@@ -59,7 +52,7 @@ exit 0
 EOF
 
 # install [-d] -m <mode> -o <owner> -g <group> [--] <dir> | <src> <dest>: a directory, or a file copy (replacing dest)
-mkstub install <<'EOF'
+mkstub_bash install <<'EOF'
 mode=""
 own=""
 grp=""
@@ -92,7 +85,7 @@ exit 0
 EOF
 
 # stat: real mode; owner from the recorded owners (default 0:0). %g on the socket reports $STATE/docker_gid.
-mkstub stat <<'EOF'
+mkstub_bash stat <<'EOF'
 fmt="$2"
 path="${@: -1}"
 if [ ! -e "$path" ] && [ ! -L "$path" ]; then exit 1; fi
@@ -141,7 +134,7 @@ exit 0
 EOF
 
 # docker: stateful. Switch files live in $STATE (see the cases). Container names default to the stack's fixed names.
-mkstub docker <<'EOF'
+mkstub_bash docker <<'EOF'
 S="$STATE"
 sub="$1"
 shift

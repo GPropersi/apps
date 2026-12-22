@@ -23,19 +23,13 @@ export STATE
 
 # ---- stubs ----
 
-mkstub() { # <name>: body from stdin; the stub first logs "<name> <argv...>" to the call log
-  local name="$1"
-  {
-    printf '#!/usr/bin/env bash\n'
-    printf 'printf "%%s" %q >> "$CALL_LOG"\n' "$name"
-    printf 'for a in "$@"; do printf " %%s" "$a" >> "$CALL_LOG"; done\n'
-    printf 'printf "\\n" >> "$CALL_LOG"\n'
-    cat
-  } > "$STUB_BIN/$name"
-  chmod +x "$STUB_BIN/$name"
-}
+# mkstub / mkstub_bash <name>: body from stdin under /bin/sh / bash; the stub first logs "<name> <argv...>" to the call log.
+# shellcheck source=stub-lib.sh
+. "$here/stub-lib.sh"
 
+# fakesudo: `test` runs as the shell builtin (the installer's many `priv test -e/-f/-d/-L/-s` probes), sparing an exec.
 mkstub fakesudo <<'EOF'
+case "${1:-}" in test) shift; test "$@"; exit ;; esac
 exec "$@"
 EOF
 
@@ -48,7 +42,7 @@ exit 0
 EOF
 
 # timeout: skip its options and the duration, then run the command (the installer bounds restic with it)
-mkstub timeout <<'EOF'
+mkstub_bash timeout <<'EOF'
 while [ "${1:-}" != "" ] && [[ "$1" == -* ]]; do shift 2; done
 shift
 [ "$#" -gt 0 ] || exit 0
@@ -56,7 +50,7 @@ exec "$@"
 EOF
 
 # mv: carry the owner record from the source path to the destination (a rename keeps the owner on a real host)
-mkstub mv <<'EOF'
+mkstub_bash mv <<'EOF'
 args=()
 for a in "$@"; do [ "$a" = -f ] || [ "$a" = -- ] || args+=("$a"); done
 src="${args[0]}"
@@ -68,7 +62,7 @@ fi
 exec /usr/bin/mv -f -- "$src" "$dst"
 EOF
 
-mkstub chown <<'EOF'
+mkstub_bash chown <<'EOF'
 spec="$1"
 path="$2"
 u="${spec%%:*}"
@@ -80,7 +74,7 @@ echo "$u:$g" > "$STATE/owner/${path//\//_}"
 exit 0
 EOF
 
-mkstub install <<'EOF'
+mkstub_bash install <<'EOF'
 mode=""
 own=""
 grp=""
@@ -112,7 +106,7 @@ echo "$own:$grp" > "$STATE/owner/${dir//\//_}"
 exit 0
 EOF
 
-mkstub stat <<'EOF'
+mkstub_bash stat <<'EOF'
 fmt="$2"
 path="${@: -1}"
 if [ ! -e "$path" ] && [ ! -L "$path" ]; then exit 1; fi
@@ -140,12 +134,12 @@ exit 0
 EOF
 
 # bunzip2 -c -- <file>: the fixture "archive" is already the binary
-mkstub bunzip2 <<'EOF'
+mkstub_bash bunzip2 <<'EOF'
 cat -- "${@: -1}"
 EOF
 
 # sha256sum: the archive hash comes from state (default the pinned constant); every other file is hashed for real.
-mkstub sha256sum <<'EOF'
+mkstub_bash sha256sum <<'EOF'
 f="${@: -1}"
 case "$f" in
   *.bz2) echo "$(cat "$STATE/bz2_sha" 2>/dev/null || echo "$GOODSHA")  $f" ;;
