@@ -42,6 +42,13 @@
 #  15. in ci.yml the `ci` job has exactly `if: always()`, needs both `lint` and `test`, and requires both results to equal
 #      `success`; the `test` job's matrix `shard:` list is exactly 1..N, `TEST_SHARD:` is `${{ matrix.shard }}/N` with the
 #      same N, and the job `name:` shows `/N`.
+#  16. in ci.yml the `test` job needs `weights`, has a `Verify weights` step (calling platform/ci/verify-weights.sh with
+#      WEIGHTS and WEIGHTS_SHA256 from needs.weights.outputs) before the Test step, the Test step sets TEST_SHARD_WEIGHTS,
+#      and its run: has `set -o pipefail` on a line before the `| tee` pipe; each of the four `weights-save` part restores
+#      uses the same `path:` its shard's `Save shard timings` step saved from (restore at another path misses); the
+#      `Derive shard timings` and `Save shard timings` steps set `continue-on-error: true`; TEST_SHARD_WEIGHTS equals the
+#      Verify weights destination; the weights job's `Restore merged weights` path and key equal weights-save's `Save
+#      merged weights` ones and the key starts with its restore-keys prefix (a drift misses silently every run).
 # Comment lines are ignored. The parse is line-based and assumes the repo's 2-space YAML (jobs at 2 spaces, job keys
 # at 4); a job with `environment:` it cannot pair with a guard fails closed.
 set -uo pipefail
@@ -50,7 +57,7 @@ root=""
 while [ $# -gt 0 ]; do
   case "$1" in
     --root) [ $# -ge 2 ] || { echo "missing value for --root" >&2; exit 2; }; root="$2"; shift 2 ;;
-    -h | --help) sed -n '2,47p' "$0"; exit 0 ;;
+    -h | --help) sed -n '2,53p' "$0"; exit 0 ;;
     *) echo "unknown argument: $1" >&2; exit 2 ;;
   esac
 done
@@ -359,6 +366,135 @@ if grep -qx '.github/workflows/ci.yml' <<< "$files" && [ -f "$root/.github/workf
       want = ""; for (i = 1; i <= n; i++) want = want " " i
       if (shards != want) print path ": the test job matrix shard: list must be exactly 1.." n " (TEST_SHARD says /" n ")"
       if (!index(tname, "/" n)) print path ": the test job name must show /" n " (the shard count)"
+    }
+  ' "$root/.github/workflows/ci.yml")" || exit 2
+  if [ -n "$out" ]; then
+    echo "$out"
+    problems=$((problems + $(printf '%s\n' "$out" | wc -l)))
+  fi
+fi
+
+# Rule 16, ci.yml only: every test shard splits by the same weights. Comment lines are dropped first; the `test` job's
+# needs, its step names (6-space `- name:`), and each step's own text are read by step.
+if grep -qx '.github/workflows/ci.yml' <<< "$files" && [ -f "$root/.github/workflows/ci.yml" ]; then
+  out="$(awk -v path=".github/workflows/ci.yml" '
+    /^[ ]*#/ { next }
+    {
+      line = $0; sub(/\r$/, "", line)
+      if (line ~ /^[ ]*$/) next
+      if (line ~ /^  [A-Za-z0-9_-]+:/) { job = line; sub(/^  /, "", job); sub(/:.*$/, "", job); inneeds = 0; step = ""; next }
+      if (job != "test") next
+      if (line ~ /^    [A-Za-z_-]+:/) {
+        inneeds = 0
+        if (line ~ /^    needs:/) { needs = needs " " line; inneeds = 1 }
+        next
+      }
+      if (inneeds && line ~ /^[ ]*-[ ]/) { needs = needs " " line; next }
+      if (line ~ /^      - name:/) {
+        step = line; sub(/^      - name:[ ]*/, "", step); sub(/[ \t]+#.*$/, "", step); nsteps++
+        if (step == "Verify weights") { vpos = nsteps; sawv = 1 }
+        if (step == "Test") { tpos = nsteps; sawt = 1 }
+        next
+      }
+      if (step == "Derive shard timings" || step == "Save shard timings") {
+        seen_t[step] = 1
+        if (line ~ /^        continue-on-error:[ ]*true[ ]*$/) coe_t[step] = 1
+      }
+      if (step == "Verify weights") vtext = vtext "\n" line
+      if (step == "Test") {
+        ttext = ttext "\n" line
+        if (line ~ /^          TEST_SHARD_WEIGHTS:/) { tsw = line; sub(/^          TEST_SHARD_WEIGHTS:[ ]*/, "", tsw); gsub(/["\047]/, "", tsw) }
+        if (line ~ /set -o pipefail/ && !pf) pf = ++ln
+        else ln++
+        if (line ~ /\|[ ]*tee([ ]|$)/ && !tee) tee = ln
+      }
+    }
+    END {
+      if (needs !~ /[^A-Za-z0-9_-]weights([^A-Za-z0-9_-]|$)/)
+        print path ": the test job must need weights (every shard splits by the one resolved weights file, or a test file could land on 0 or 2 shards)"
+      if (!sawv || !index(vtext, "platform/ci/verify-weights.sh"))
+        print path ": the test job needs a Verify weights step calling platform/ci/verify-weights.sh (a shard on different weights bytes could drop or double a test file)"
+      else if (!sawt || vpos > tpos)
+        print path ": the Verify weights step must come before the Test step (the identical-weights check must run before any test)"
+      if (!index(vtext, "WEIGHTS: ${{ needs.weights.outputs.weights }}") || !index(vtext, "WEIGHTS_SHA256: ${{ needs.weights.outputs.weights_sha256 }}"))
+        print path ": the Verify weights step must take WEIGHTS and WEIGHTS_SHA256 from needs.weights.outputs.weights and weights_sha256 (the identical-weights invariant)"
+      if (!sawt || ttext !~ /TEST_SHARD_WEIGHTS:/)
+        print path ": the Test step must set TEST_SHARD_WEIGHTS (the shards must split by the verified weights file)"
+      if (sawv && sawt && tsw != "") {
+        dest = vtext; sub(/^.*platform\/ci\/verify-weights\.sh[ ]+/, "", dest); sub(/\n.*$/, "", dest); gsub(/["\047]/, "", dest)
+        sub(/[ ]+$/, "", dest); sub(/[ ]+$/, "", tsw)
+        gsub(/\$\{RUNNER_TEMP\}|\$RUNNER_TEMP/, "${{ runner.temp }}", dest)
+        if (dest != tsw)
+          print path ": TEST_SHARD_WEIGHTS (" tsw ") must equal the Verify weights destination (" dest "); the shards must run the verified bytes, not another file"
+      }
+      split("Derive shard timings|Save shard timings", tn, "|")
+      for (i = 1; i <= 2; i++)
+        if (!seen_t[tn[i]] || !coe_t[tn[i]])
+          print path ": the " tn[i] " step must exist with continue-on-error: true (a timing fault must not turn a main shard red)"
+      if (!pf || !tee || pf > tee)
+        print path ": the Test step run: must have set -o pipefail on a line before the | tee pipe (tee would otherwise hide a failing make)"
+    }
+  ' "$root/.github/workflows/ci.yml")" || exit 2
+  if [ -n "$out" ]; then
+    echo "$out"
+    problems=$((problems + $(printf '%s\n' "$out" | wc -l)))
+  fi
+  # Rule 16, saved timings: each weights-save part restore reads the path its shard saved from. Hashing the path into
+  # the cache version means a restore at a different path misses even on an exact key. N comes from the restore key
+  # suffix -s<N> (keys starting shard-timings-); the save path's literal matrix.shard is replaced by N before comparing.
+  out="$(awk -v path=".github/workflows/ci.yml" '
+    /^[ ]*#/ { next }
+    {
+      line = $0; sub(/\r$/, "", line)
+      if (line ~ /^[ ]*$/) next
+      if (line ~ /^  [A-Za-z0-9_-]+:/) { job = line; sub(/^  /, "", job); sub(/:.*$/, "", job); step = ""; next }
+      if (line ~ /^      - name:/) {
+        step = line; sub(/^      - name:[ ]*/, "", step); sub(/[ \t]+#.*$/, "", step)
+        if (job == "weights-save") { nrest++; rpath[nrest] = ""; rkey[nrest] = "" }
+        next
+      }
+      if (job == "test" && step == "Save shard timings" && line ~ /^          path:/) {
+        savepath = line; sub(/^          path:[ ]*/, "", savepath); sawsave = 1
+      }
+      if (job == "weights" && step == "Restore merged weights") {
+        if (line ~ /^          path:/) { v = line; sub(/^          path:[ ]*/, "", v); mrpath = v }
+        if (line ~ /^          key:/) { v = line; sub(/^          key:[ ]*/, "", v); mrkey = v }
+        if (line ~ /^          restore-keys:/) { inrk = 1; next }
+        if (inrk && line ~ /^            [^ ]/) { v = line; sub(/^[ ]+/, "", v); if (mrprefix == "") mrprefix = v }
+        else if (line ~ /^          [A-Za-z]/) inrk = 0
+      }
+      if (job == "weights-save" && step == "Save merged weights") {
+        if (line ~ /^          path:/) { v = line; sub(/^          path:[ ]*/, "", v); mspath = v }
+        if (line ~ /^          key:/) { v = line; sub(/^          key:[ ]*/, "", v); mskey = v }
+      }
+      if (job == "weights-save" && nrest > 0) {
+        if (line ~ /^          path:/) { v = line; sub(/^          path:[ ]*/, "", v); rpath[nrest] = v }
+        if (line ~ /^          key:/) { v = line; sub(/^          key:[ ]*/, "", v); rkey[nrest] = v }
+      }
+    }
+    END {
+      # The merged file: the weights job restores what weights-save saved. A drifted path, key or restore-keys prefix makes
+      # every run miss silently (save-equals-restore), so the checked-in weights are used and nothing fails.
+      if (mrpath == "" || mspath == "" || mrpath != mspath)
+        print path ": the weights job Restore merged weights path (" mrpath ") must equal the weights-save Save merged weights path (" mspath "); a mismatch makes every run miss silently"
+      if (mrkey == "" || mskey == "" || mrkey != mskey)
+        print path ": the weights job Restore merged weights key (" mrkey ") must equal the weights-save Save merged weights key (" mskey "); a mismatch makes every run miss silently"
+      if (mrprefix == "" || mskey == "" || index(mskey, mrprefix) != 1)
+        print path ": the Save merged weights key (" mskey ") must start with the weights job restore-keys prefix (" mrprefix "); a mismatch makes every run miss silently"
+      if (!sawsave) { print path ": the test job needs a Save shard timings step with a path: (weights-save restores each part from that path)"; exit }
+      for (i = 1; i <= nrest; i++) {
+        if (rkey[i] !~ /^shard-timings-/) continue
+        n = rkey[i]
+        if (n !~ /-s[0-9]+$/) { print path ": weights-save part restore key " rkey[i] " must end in -s<N>"; continue }
+        sub(/^.*-s/, "", n)
+        seen[n]++
+        want = savepath; gsub(/\$\{\{ matrix\.shard \}\}/, n, want)
+        if (rpath[i] != want)
+          print path ": weights-save restore of part " n " must use path " want " (the path its shard saved from; a restore at a different path misses even on an exact key)"
+      }
+      for (n = 1; n <= 4; n++)
+        if (seen[n] != 1)
+          print path ": weights-save must restore the shard-timings part of shard " n " exactly once (found " seen[n] + 0 ")"
     }
   ' "$root/.github/workflows/ci.yml")" || exit 2
   if [ -n "$out" ]; then

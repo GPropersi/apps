@@ -3,6 +3,10 @@
 #   shard.sh <i>/<n> [--weights FILE]   stdin: `<class> <file>` lines (class docker|heavy|mocked, as run.sh reads them);
 #                                       stdout: the files of shard i (1-based), in input order
 #   shard.sh --weights-from LOG         stdout: a weights file built from the `-- timings` section of a run.sh output
+#   shard.sh --check-weights FILE       exit 0 when FILE is a usable weights file (readable, non-empty, well formed, at least
+#                                       one data line, no duplicate path); else exit 2 with `shard.sh: FILE: <reason>` on stderr
+#   shard.sh --merge-weights FILE...    stdout: the header line plus the sorted union of the files' data lines; exit 2 on an
+#                                       unreadable or invalid file (a header-only one is legal) or a path in two files
 # Every shard computes the same partition from the same input. Files are first gathered into cache groups: every
 # templates/<name>/test_*.sh is one group (their image, web and unit tests build the same docker context, so on one runner
 # they share the daemon's layer cache), and platform/access/** is one group (its Go, image and browser tests share the
@@ -13,21 +17,66 @@
 # apps/<name>/ file only on one holding no other file of that app, unless every shard already does. A file's weight is
 # its seconds in the weights file (default platform/test/weights.txt: `<secs> <file>` lines, `#` comments); a file
 # missing there weighs its class default (docker 90, heavy 45, mocked 5), so a new test still lands somewhere sensible.
-# Stale weights only unbalance the shards; every file still runs on exactly one shard. Refresh the file from a full
-# `make test` log after the suite shifts:
+# Stale weights only unbalance the shards; every file still runs on exactly one shard. In CI the weights come from the
+# newest main run's cache (each main run measures its own timings); the checked-in platform/test/weights.txt is only the
+# cold-cache fallback, refreshed rarely from a full `make test` log:
 #   platform/test/shard.sh --weights-from <log> > platform/test/weights.txt
+# The one manual step: renaming or deleting a test file means removing its line from weights.txt (test_shard.sh fails on
+# a stale path).
 # A test path must not contain whitespace (run.sh discovers only test_*.sh under repo paths that never do); a malformed
 # input line exits 2 naming it.
-# Exit status: 2 on a bad argument, an unreadable or empty weights file or a malformed input line.
+# Exit status: 2 on a bad argument, an unreadable or empty weights file or a malformed input line; for --check-weights and
+# --merge-weights, 2 on an invalid weights file or a path in more than one merge input.
 set -uo pipefail
 
 here="$(cd "$(dirname "$0")" && pwd)"
-usage() { echo "usage: shard.sh <i>/<n> [--weights FILE] | shard.sh --weights-from LOG" >&2; exit 2; }
+usage() { echo "usage: shard.sh <i>/<n> [--weights FILE] | --weights-from LOG | --check-weights FILE | --merge-weights FILE..." >&2; exit 2; }
+
+header="# Seconds per file from a full run's log (or a CI main run's 4 shard logs merged; 4-CPU runners slow heavy files)."
+
+# weights_problem <file> <allow-header-only 0|1>: prints the reason the file is not a usable weights file (nothing when it
+# is usable) and returns 1 when there is one. Same line rule as the partition below, plus no duplicate path.
+weights_problem() {
+  local reason
+  [ -r "$1" ] && [ ! -d "$1" ] || { echo "cannot read"; return 1; }
+  [ -s "$1" ] || { echo "is empty"; return 1; }
+  reason="$(awk -v allow="$2" '
+    /^[[:space:]]*(#|$)/ { next }
+    NF != 2 || $1 !~ /^[0-9]+(\.[0-9])?$/ { print "malformed weights line " FNR; bad = 1; exit }
+    $2 in seen { print "duplicate path " $2; bad = 1; exit }
+    { seen[$2] = 1; n++ }
+    END { if (!bad && !n && !allow) print "no weight lines" }' "$1")"
+  [ -z "$reason" ] || { echo "$reason"; return 1; }
+}
+
+if [ "${1:-}" = "--check-weights" ]; then
+  [ "$#" -eq 2 ] || usage
+  if reason="$(weights_problem "$2" 0)"; then exit 0; fi
+  echo "shard.sh: $2: $reason" >&2
+  exit 2
+fi
+
+if [ "${1:-}" = "--merge-weights" ]; then
+  [ "$#" -ge 2 ] || usage
+  shift
+  for f in "$@"; do
+    if ! reason="$(weights_problem "$f" 1)"; then
+      echo "shard.sh: $f: $reason" >&2
+      exit 2
+    fi
+  done
+  lines="$(awk '/^[[:space:]]*(#|$)/ { next } { print $1, $2 }' "$@")"
+  dup="$(awk 'NF && $2 in seen { print $2; exit } { seen[$2] = 1 }' <<< "$lines")"
+  [ -z "$dup" ] || { echo "shard.sh: path $dup appears in more than one input" >&2; exit 2; }
+  echo "$header"
+  [ -z "$lines" ] || LC_ALL=C sort -k2,2 <<< "$lines"
+  exit 0
+fi
 
 if [ "${1:-}" = "--weights-from" ]; then
   [ "$#" -eq 2 ] || usage
   [ -r "$2" ] || { echo "shard.sh: cannot read $2" >&2; exit 2; }
-  echo "# Seconds per file from a full run's log (or a CI main run's 4 shard logs merged; 4-CPU runners slow heavy files)."
+  echo "$header"
   # The timings section runs from `-- timings` to the next `-- ` line; a CI log prefixes each line, so match anywhere.
   awk '/-- timings \(slowest first\)/ { on = 1; next }
     on && /-- (prewarm|total) / { exit }

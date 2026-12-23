@@ -456,6 +456,82 @@ expect_fail "/3 with a 4-entry matrix" "matrix shard: list must be exactly 1\\.\
 real_root; mut ci.yml "s#test \\(\\$\\{\\{ matrix\\.shard \\}\\}/4\\)#test (\${{ matrix.shard }})#"; run_check
 expect_fail "test job name without the shard count" "the test job name must show /4"
 
+# Rule 16: every shard splits by the one resolved weights file. The real ci.yml passes (the first real_root case above).
+real_root; mut ci.yml 's#^    needs: \[weights\]$#    needs: []#'; run_check
+expect_fail "test job not needing weights" "the test job must need weights"
+
+real_root; mut ci.yml '/TEST_SHARD_WEIGHTS:/d'; run_check
+expect_fail "Test step without TEST_SHARD_WEIGHTS" "the Test step must set TEST_SHARD_WEIGHTS"
+
+real_root; mut ci.yml '/name: Verify weights$/,/verify-weights\.sh/d'; run_check
+expect_fail "no Verify weights step" "needs a Verify weights step calling platform/ci/verify-weights.sh"
+
+real_root; mut ci.yml 's#verify-weights\.sh#verify-other.sh#'; run_check
+expect_fail "Verify weights not calling verify-weights.sh" "needs a Verify weights step calling platform/ci/verify-weights.sh"
+
+real_root; mut ci.yml '/name: Verify weights$/,/verify-weights\.sh/{H;d};/^      - name: Save Go cache$/{x;s/^\n//;G}'; run_check
+expect_fail "Verify weights after the Test step" "the Verify weights step must come before the Test step"
+
+real_root; mut ci.yml '/^          set -o pipefail$/d'; run_check
+expect_fail "Test run without set -o pipefail" "set -o pipefail on a line before the \| tee pipe"
+
+real_root; mut ci.yml 's#WEIGHTS: \$\{\{ needs\.weights\.outputs\.weights \}\}#WEIGHTS: x#'; run_check
+expect_fail "Verify weights WEIGHTS not from the weights job" "must take WEIGHTS and WEIGHTS_SHA256 from needs\\.weights\\.outputs"
+
+real_root; mut ci.yml 's#WEIGHTS_SHA256: \$\{\{ needs\.weights\.outputs\.weights_sha256 \}\}#WEIGHTS_SHA256: x#'; run_check
+expect_fail "Verify weights WEIGHTS_SHA256 not from the weights job" "must take WEIGHTS and WEIGHTS_SHA256 from needs\\.weights\\.outputs"
+
+# Rule 16, saved timings and merged weights: each weights-save part restore reads the path its shard saved from, and the two
+# new save steps keep the rule-13 if:. Each if: mutation is anchored on its step name (the line after it is the step's 8-space
+# if:), so the job-level if: is never touched.
+real_root; mut ci.yml 's#shard-timings-s3\.txt#shard-timings-s3b.txt#'; run_check
+expect_fail "weights-save part restore at a different path" "weights-save restore of part 3 must use path"
+
+real_root; mut ci.yml 's#(key: shard-timings-\$\{\{ github\.run_id \}\}-)s4$#\1s3#'; run_check
+expect_fail "weights-save restores shard 3 twice and shard 4 never" "must restore the shard-timings part of shard 4 exactly once"
+
+real_root; mut ci.yml 's#(key: shard-timings-\$\{\{ github\.run_id \}\})-s1$#\1#'; run_check
+expect_fail "weights-save part restore key without its -s<N> suffix" "must end in -s<N>"
+
+real_root; mut ci.yml '/^      - name: Save shard timings$/,/^$/{/^          path:/d}'; run_check
+expect_fail "Save shard timings without a path:" "needs a Save shard timings step with a path:"
+
+real_root; mut ci.yml '/^      - name: Save shard timings$/{n;d}'; run_check
+expect_fail "Save shard timings without its if:" "$save_cond_pat"
+
+real_root; mut ci.yml "/^      - name: Save shard timings\$/{n;s#.*#        if: github.event_name != 'pull_request'#}"; run_check
+expect_fail "Save shard timings on any non-PR event" "$save_cond_pat"
+
+real_root; mut ci.yml '/^      - name: Save merged weights$/{n;d}'; run_check
+expect_fail "Save merged weights without its if:" "$save_cond_pat"
+
+real_root; mut ci.yml "/^      - name: Save merged weights\$/{n;s#.*#        if: github.ref == 'refs/heads/main'#}"; run_check
+expect_fail "Save merged weights without the push condition" "$save_cond_pat"
+
+# The merged file: the weights job's restore and weights-save's save must agree on path, key and restore-keys prefix.
+real_root; mut ci.yml '/^      - name: Restore merged weights$/,/^      - name: Resolve weights$/s#^(          path: .*)/shard-weights\.txt$#\1/shard-weights-x.txt#'; run_check
+expect_fail "weights job restores the merged weights from a different path" "Restore merged weights path .* must equal the weights-save Save merged weights path"
+
+real_root; mut ci.yml 's#^            shard-weights-$#            shard-wts-#'; run_check
+expect_fail "weights job restore-keys prefix drifted from the save key" "must start with the weights job restore-keys prefix"
+
+# The timing steps never fail a main shard, and the shards run the verified bytes.
+real_root; mut ci.yml '/^      - name: Derive shard timings$/,/^      - name: Save shard timings$/{/^        continue-on-error: true$/d}'; run_check
+expect_fail "Derive shard timings without continue-on-error" "the Derive shard timings step must exist with continue-on-error: true"
+
+real_root; mut ci.yml 's#TEST_SHARD_WEIGHTS: \$\{\{ runner\.temp \}\}/weights\.txt#TEST_SHARD_WEIGHTS: platform/test/weights.txt#'; run_check
+expect_fail "TEST_SHARD_WEIGHTS pointing at the checked-in file" "TEST_SHARD_WEIGHTS .* must equal the Verify weights destination"
+
+# The lint only text-checks the pipefail contract; prove the exact `{ if ...; fi; } 2>&1 | tee` shape keeps the status.
+pf_log="$tmp/pf.log"
+rc=0; bash -c 'set -o pipefail; { if false; then :; else false; fi; } 2>&1 | tee "$1"' _ "$pf_log" > /dev/null || rc=$?
+if [ "$rc" -ne 0 ]; then passed=$((passed + 1)); else failed=$((failed + 1)); echo "FAIL: the { if; fi; } | tee shape keeps a failing command's status (rc=$rc)"; fi
+rc=0; bash -c 'set -o pipefail; { if false; then :; else true; fi; } 2>&1 | tee "$1"' _ "$pf_log" > /dev/null || rc=$?
+if [ "$rc" -eq 0 ]; then passed=$((passed + 1)); else failed=$((failed + 1)); echo "FAIL: the same shape with a succeeding command exits 0 (rc=$rc)"; fi
+
+rc=0; bash -c '{ if false; then :; else false; fi; } 2>&1 | tee "$1"' _ "$pf_log" > /dev/null || rc=$?
+if [ "$rc" -eq 0 ]; then passed=$((passed + 1)); else failed=$((failed + 1)); echo "FAIL: without pipefail tee hides the failure, so the rule is needed (rc=$rc)"; fi
+
 real_root; run_check
 if grep -q 'actions/cache/save@' "$root/.github/workflows/ci.yml" && [ "$rc" -eq 0 ]; then passed=$((passed + 1)); else failed=$((failed + 1)); echo "FAIL: the real ci.yml has the guarded cache/save step and passes (rc=$rc)"; echo "$out"; fi
 

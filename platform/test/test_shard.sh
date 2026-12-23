@@ -1,8 +1,11 @@
 #!/usr/bin/env bash
-# Tests for shard.sh (partition, balance, order, app spread, class defaults, refusals, --weights-from), the tracked
-# weights.txt (no duplicate or stale paths) and run.sh's TEST_SHARD knob on a scratch root that holds copies of run.sh
-# and shard.sh and fake test files.
-# SC1091: sourced by relative path. SC2154: rc and out are set by run_cmd from lib.sh. SC2016: a fake file body is single-quoted on purpose.
+# Tests for shard.sh (partition, balance, order, app spread, class defaults, refusals, --weights-from, --check-weights,
+# --merge-weights), the tracked weights.txt (no duplicate or stale paths; CI normally uses the newest main run's cached
+# weights and this checked-in file is only the cold-cache fallback, refreshed rarely, so renaming or deleting a test
+# file means removing its line here) and run.sh's TEST_SHARD knob on a scratch root that holds copies of run.sh and
+# shard.sh and fake test files.
+# SC1091: sourced by relative path. SC2154: rc and out are set by run_cmd from lib.sh.
+# SC2016: a fake file body is single-quoted on purpose.
 # shellcheck disable=SC1091,SC2154,SC2016
 set -uo pipefail
 
@@ -147,6 +150,108 @@ printf -- '-- timings (slowest first)\n2.0s a/test_1.sh\n-- total 2.0s wall, 1 f
 run_cmd bash "$SH" --weights-from "$T_TMP/total.log"
 expect_eq "--weights-from stops at the -- total line" "$(grep -v '^#' <<< "$out" | tr '\n' ' ')" "2.0 a/test_1.sh "
 
+# --- --check-weights --------------------------------------------------------------------------------------------------
+HDR="$(bash "$SH" --weights-from "$T_TMP/notimings.log")"
+expect_eq "the weights header text is pinned" "$HDR" \
+  "# Seconds per file from a full run's log (or a CI main run's 4 shard logs merged; 4-CPU runners slow heavy files)."
+printf '1.0 a\n' > "$T_TMP/mw_one"
+printf 'not a weight\n' > "$T_TMP/mw_bad"
+printf '2.0 dup\n3.0 dup\n' > "$T_TMP/mw_dupin"
+: > "$T_TMP/mw_zero"
+mkdir -p "$T_TMP/mw_dir"
+printf '# c\n\n1.5 a\n2.0 b\n' > "$T_TMP/cw_ok"
+run_cmd bash "$SH" --check-weights "$T_TMP/cw_ok"
+expect_rc "check-weights: a valid file exits 0" 0
+run_cmd bash "$SH" --check-weights "$T_TMP/nope"
+expect_rc "check-weights: a missing file exits 2" 2
+expect_out_has "check-weights: a missing file is named" "cannot read"
+run_cmd bash "$SH" --check-weights "$T_TMP/w_empty"
+expect_rc "check-weights: an empty file exits 2" 2
+expect_out_has "check-weights: an empty file is named" "is empty"
+printf '%s\n' "$HDR" > "$T_TMP/cw_hdr"
+run_cmd bash "$SH" --check-weights "$T_TMP/cw_hdr"
+expect_rc "check-weights: a header-only file exits 2" 2
+expect_out_has "check-weights: a header-only file is named" "no weight lines"
+run_cmd bash "$SH" --check-weights "$T_TMP/w_2dec"
+expect_rc "check-weights: two decimals exits 2" 2
+expect_out_has "check-weights: two decimals is named" "malformed weights line 1"
+printf '1.0 a\n1.0 b c\n' > "$T_TMP/cw_3f"
+run_cmd bash "$SH" --check-weights "$T_TMP/cw_3f"
+expect_rc "check-weights: three fields exits 2" 2
+expect_out_has "check-weights: three fields names the line" "malformed weights line 2"
+printf '1.0 a\n2.0 a\n' > "$T_TMP/cw_dup"
+run_cmd bash "$SH" --check-weights "$T_TMP/cw_dup"
+expect_rc "check-weights: a duplicate path exits 2" 2
+expect_out_has "check-weights: a duplicate path is named" "duplicate path a"
+run_cmd bash "$SH" --check-weights
+expect_rc "check-weights: no argument exits 2" 2
+run_cmd bash "$SH" --check-weights "$here/weights.txt"
+expect_rc "check-weights: the tracked weights.txt passes" 0
+
+# --- --merge-weights --------------------------------------------------------------------------------------------------
+printf '%s\n3.0 p/b\n1.0 p/d\n' "$HDR" > "$T_TMP/mw1"
+printf '%s\n2.0 p/a\n4.5 p/c\n' "$HDR" > "$T_TMP/mw2"
+run_cmd bash "$SH" --merge-weights "$T_TMP/mw1" "$T_TMP/mw2"
+expect_rc "merge-weights: disjoint parts exit 0" 0
+expect_eq "merge-weights: sorted union under one header" "$(tr '\n' '|' <<< "$out")" "$HDR|2.0 p/a|3.0 p/b|4.5 p/c|1.0 p/d|"
+expect_eq "merge-weights: equals a hand merge" "$(grep -vh '^#' "$T_TMP/mw1" "$T_TMP/mw2" | LC_ALL=C sort -k2,2 -u | md5sum)" \
+  "$(grep -v '^#' <<< "$out" | md5sum)"
+printf '%s\n' "$out" > "$T_TMP/mw_out"
+run_cmd bash "$SH" --check-weights "$T_TMP/mw_out"
+expect_rc "merge-weights: the output passes check-weights" 0
+printf 'mocked p/a\nmocked p/b\nmocked p/c\nmocked p/d\n' > "$T_TMP/in_mw"
+# c(4.5)->1, b(3.0)->2, a(2.0)->2 (5.0), d(1.0)->1 (5.5)
+expect_eq "merge-weights: the output drives the partition" \
+  "$(bash "$SH" 1/2 --weights "$T_TMP/mw_out" < "$T_TMP/in_mw" | tr '\n' ' ')|$(bash "$SH" 2/2 --weights "$T_TMP/mw_out" < "$T_TMP/in_mw" | tr '\n' ' ')" \
+  "p/c p/d |p/a p/b "
+run_cmd bash "$SH" --merge-weights "$T_TMP/mw1" "$T_TMP/cw_hdr"
+expect_rc "merge-weights: a header-only part is accepted" 0
+expect_eq "merge-weights: a header-only part adds nothing" "$(grep -vc '^#' <<< "$out")" "2"
+run_cmd bash "$SH" --merge-weights "$T_TMP/cw_hdr" "$T_TMP/cw_hdr"
+expect_rc "merge-weights: all header-only exits 0" 0
+expect_eq "merge-weights: all header-only prints only the header" "$out" "$HDR"
+printf '%s\n' "$out" > "$T_TMP/mw_hdr_out"
+run_cmd bash "$SH" --check-weights "$T_TMP/mw_hdr_out"
+expect_rc "merge-weights: a header-only merge fails check-weights" 2
+expect_out_has "merge-weights: a header-only merge says no weight lines" "no weight lines"
+printf '9.0 p/a\n' > "$T_TMP/mw_overlap"
+run_cmd bash "$SH" --merge-weights "$T_TMP/mw1" "$T_TMP/mw2" "$T_TMP/mw_overlap"
+expect_rc "merge-weights: overlapping paths exit 2" 2
+expect_out_has "merge-weights: an overlap names the path" "p/a appears in more than one input"
+run_cmd bash "$SH" --merge-weights "$T_TMP/mw1" "$T_TMP/mw_bad"
+expect_rc "merge-weights: a malformed part exits 2" 2
+expect_out_has "merge-weights: a malformed part is named" "mw_bad: malformed weights line 1"
+run_cmd bash "$SH" --merge-weights "$T_TMP/mw_dupin"
+expect_rc "merge-weights: a duplicate path inside one part exits 2" 2
+expect_out_has "merge-weights: an in-part duplicate is named" "duplicate path dup"
+run_cmd bash "$SH" --merge-weights "$T_TMP/mw1" "$T_TMP/nope"
+expect_rc "merge-weights: a missing part exits 2" 2
+expect_out_has "merge-weights: a missing part is named" "nope: cannot read"
+run_cmd bash "$SH" --merge-weights "$T_TMP/mw1" "$T_TMP/mw_dir"
+expect_rc "merge-weights: a directory part exits 2" 2
+expect_out_has "merge-weights: a directory part is unreadable" "mw_dir: cannot read"
+run_cmd bash "$SH" --merge-weights "$T_TMP/mw1" "$T_TMP/mw_zero"
+expect_rc "merge-weights: an empty part exits 2" 2
+expect_out_has "merge-weights: an empty part is named" "mw_zero: is empty"
+run_cmd bash "$SH" --merge-weights "$T_TMP/mw_one"
+expect_rc "merge-weights: a single file passes through" 0
+expect_eq "merge-weights: a single file keeps its line" "$(grep -v '^#' <<< "$out")" "1.0 a"
+printf '1.0 a' > "$T_TMP/mw_nonl"
+run_cmd bash "$SH" --merge-weights "$T_TMP/mw_nonl" "$T_TMP/mw2"
+expect_rc "merge-weights: a part without a trailing newline merges" 0
+expect_eq "merge-weights: that merge holds three paths" "$(grep -vc '^#' <<< "$out")" "3"
+run_cmd bash "$SH" --check-weights "$T_TMP/mw_dir"
+expect_rc "check-weights: a directory exits 2" 2
+run_cmd bash "$SH" --check-weights "$T_TMP/mw_one" extra
+expect_rc "check-weights: an extra argument exits 2" 2
+run_cmd bash "$SH" --merge-weights
+expect_rc "merge-weights: no args exits 2" 2
+run_cmd bash "$SH" --weights-from "$T_TMP/ci.log"
+printf '%s\n' "$out" > "$T_TMP/mw_real"
+run_cmd bash "$SH" --merge-weights "$T_TMP/mw_real" "$T_TMP/mw2"
+expect_rc "merge-weights: a --weights-from output is a valid input" 0
+expect_eq "merge-weights: that merge holds all four paths" "$(grep -vc '^#' <<< "$out")" "4"
+
 # The real weights file parses (every line well formed).
 run_cmd bash "$SH" 1/1 < /dev/null
 expect_rc "the tracked weights.txt parses" 0
@@ -210,6 +315,36 @@ expect_rc "TEST_SHARD=2/2 passes" 0
 expect_out_has "shard 2 holds the other two" "files=2 shard=2/2 of=3"
 expect_eq "across both shards every file ran once" "$(LC_ALL=C sort "$T_TMP/ran" | tr '\n' ' ')" "ran 1 ran 2 ran 3 "
 
+# TEST_SHARD_WEIGHTS: the partition follows the named file (here test_3 is the heavy one and sits alone on shard 1).
+run_cmd "${ENVU[@]}" TEST_SHARD=1/2 bash "$R"
+expect_out_has "knob unset: the decision line says weights=default" " weights=default"
+run_cmd "${ENVU[@]}" TEST_SHARD=1/2 TEST_SHARD_WEIGHTS= bash "$R"
+expect_out_has "knob empty: the decision line says weights=default" " weights=default"
+printf '1.0 platform/a/test_1.sh\n1.0 platform/a/test_2.sh\n9.0 platform/a/test_3.sh\n' > "$T_TMP/w_knob"
+: > "$T_TMP/ran"
+run_cmd "${ENVU[@]}" TEST_SHARD=1/2 TEST_SHARD_WEIGHTS="$T_TMP/w_knob" bash "$R"
+expect_rc "the knob: shard 1 passes" 0
+expect_out_has "the knob: the decision line names the file" "weights=$T_TMP/w_knob"
+expect_out_has "the knob: shard 1 holds only the heavy file" "files=1 shard=1/2 of=3"
+expect_eq "the knob: shard 1 ran the heavy file" "$(cat "$T_TMP/ran")" "ran 3"
+: > "$T_TMP/ran"
+run_cmd "${ENVU[@]}" TEST_SHARD=2/2 TEST_SHARD_WEIGHTS="$T_TMP/w_knob" bash "$R"
+expect_out_has "the knob: shard 2 holds the other two" "files=2 shard=2/2 of=3"
+expect_eq "the knob: shard 2 ran the other two" "$(LC_ALL=C sort "$T_TMP/ran" | tr '\n' ' ')" "ran 1 ran 2 "
+
+: > "$T_TMP/ran"
+run_cmd "${ENVU[@]}" TEST_SHARD=1/2 TEST_SHARD_WEIGHTS="$T_TMP/nope" bash "$R"
+expect_rc "an unreadable knob file exits 2" 2
+expect_out_has "an unreadable knob file is a shard.sh failure" "shard.sh failed"
+expect_eq "an unreadable knob file runs no test" "$(cat "$T_TMP/ran")" ""
+
+run_cmd "${ENVU[@]}" TEST_SHARD_WEIGHTS="$T_TMP/nope" bash "$R"
+expect_rc "the knob without TEST_SHARD is ignored, even unreadable" 0
+expect_out_lacks "unsharded output has no weights= text" "weights="
+unsharded_with="$(grep -o 'binding=.*' <<< "$out")"
+run_cmd "${ENVU[@]}" bash "$R"
+expect_eq "unsharded decision line is identical with the knob set or not" "$(grep -o 'binding=.*' <<< "$out")" "$unsharded_with"
+
 : > "$T_TMP/ran"
 run_cmd "${ENVU[@]}" TEST_SHARD=4/4 bash "$R" platform/a/test_3.sh
 expect_rc "an empty shard exits 0" 0
@@ -241,5 +376,12 @@ expect_eq "ENVU unsets TEST_SHARD" "$out" "[]"
 printf '#!/usr/bin/env bash\necho "child shard=[${TEST_SHARD:-}]"\n' > "$S/platform/a/test_1.sh"
 run_cmd "${ENVU[@]}" TEST_SHARD=1/1 TEST_VERBOSE=1 bash "$R" platform/a/test_1.sh
 expect_out_has "TEST_SHARD is unset for the children" "child shard=[]"
+
+# ENVU strips an outer TEST_SHARD_WEIGHTS, and the children never see it.
+TEST_SHARD_WEIGHTS=x run_cmd "${ENVU[@]}" bash -c 'echo "[${TEST_SHARD_WEIGHTS:-}]"'
+expect_eq "ENVU unsets TEST_SHARD_WEIGHTS" "$out" "[]"
+printf '#!/usr/bin/env bash\necho "child weights=[${TEST_SHARD_WEIGHTS:-}]"\n' > "$S/platform/a/test_1.sh"
+run_cmd "${ENVU[@]}" TEST_SHARD=1/1 TEST_SHARD_WEIGHTS="$T_TMP/w_knob" TEST_VERBOSE=1 bash "$R" platform/a/test_1.sh
+expect_out_has "TEST_SHARD_WEIGHTS is unset for the children" "child weights=[]"
 
 t_finish
