@@ -131,6 +131,17 @@ jobs:
             go-${{ runner.os }}-${{ hashFiles('platform/jobs/GO_VERSION') }}-
       - name: Lint
         run: make lint
+      # A notice only (the script always exits 0): names the make host-converge command after a change to installer sources.
+      # Runs even when Lint failed (an embed drift failure is common on installer changes); continue-on-error keeps a
+      # step-level failure from failing the job. A push with a new ref has an all-zero before, which the script warns about.
+      - name: Installer change notice
+        if: always()
+        continue-on-error: true
+        timeout-minutes: 5
+        env:
+          BASE_SHA: ${{ github.event_name == 'pull_request' && github.event.pull_request.base.sha || github.event.before }}
+          HEAD_SHA: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.sha || github.sha }}
+        run: platform/ci/installer-notice.sh "$BASE_SHA" "$HEAD_SHA"
 
   # The suite, split into four shards that run side by side (TEST_SHARD, platform/test/shard.sh): one 4-CPU runner was
   # CPU-bound at about 27 minutes for the whole suite. Every shard computes the same partition, so each test file runs on
