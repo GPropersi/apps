@@ -25,7 +25,7 @@ usage() { echo "usage: shard.sh <i>/<n> [--weights FILE] | shard.sh --weights-fr
 if [ "${1:-}" = "--weights-from" ]; then
   [ "$#" -eq 2 ] || usage
   [ -r "$2" ] || { echo "shard.sh: cannot read $2" >&2; exit 2; }
-  echo "# Seconds each test file took in a full run (platform/test/shard.sh --weights-from <make test log>); read by shard.sh."
+  echo "# Seconds per file from a full run's log (or a CI main run's 4 shard logs merged; 4-CPU runners slow heavy files)."
   # The timings section runs from `-- timings` to the next `-- ` line; a CI log prefixes each line, so match anywhere.
   awk '/-- timings \(slowest first\)/ { on = 1; next }
     on && /-- (prewarm|total) / { exit }

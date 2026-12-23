@@ -1,4 +1,4 @@
-# Seconds each test file took in a full run (platform/test/shard.sh --weights-from <make test log>); read by shard.sh.
+# Seconds per file from a full run's log (or a CI main run's 4 shard logs merged; 4-CPU runners slow heavy files).
 84.9 apps/birthdays/test_go.sh
 195.0 apps/birthdays/test_image.sh
 0.9 apps/birthdays/test_sqlc.sh
