@@ -121,4 +121,17 @@ out="$vout"
 expect_rc "block round-trips through verify-weights.sh" 0
 expect_eq "verified file equals resolved file" "$(cmp -s "$res_out" "$T_TMP/verified.txt" && echo same)" "same"
 
+# Error exits: an output path that is a directory, an unwritable GITHUB_OUTPUT, a cache path that is a directory.
+rc=0
+WEIGHTS_CACHE_KEY=k "$script" "$good" "$fb" "$T_TMP" >/dev/null 2>"$T_TMP/se.txt" || rc=$?
+expect_rc "output path is a directory" 2
+expect_out_has_text "$(cat "$T_TMP/se.txt")" "cannot write" "unwritable output reason on stderr"
+rc=0
+GITHUB_OUTPUT="$T_TMP" WEIGHTS_CACHE_KEY=k "$script" "$good" "$fb" "$res_out" >/dev/null 2>"$T_TMP/se.txt" || rc=$?
+expect_rc "GITHUB_OUTPUT is a directory" 2
+res "$T_TMP" "k"
+expect_rc "cache path is a directory" 0
+expect_out_has_text "$so" "reason=invalid: cannot read" "directory cache reason"
+expect_eq "directory cache falls back" "$(cmp -s "$fb" "$res_out" && echo same)" "same"
+
 t_finish

@@ -1,10 +1,11 @@
 #!/usr/bin/env bash
 # Tests for shard.sh (partition, balance, order, app spread, class defaults, refusals, --weights-from, --check-weights,
-# --merge-weights), the tracked
-# weights.txt (no duplicate or stale paths; CI normally uses the newest main run's cached weights and this checked-in file
-# is only the cold-cache fallback, refreshed rarely, so renaming or deleting a test file means removing its line here) and run.sh's TEST_SHARD knob on a scratch root that holds copies of run.sh
-# and shard.sh and fake test files.
-# SC1091: sourced by relative path. SC2154: rc and out are set by run_cmd from lib.sh. SC2016: a fake file body is single-quoted on purpose.
+# --merge-weights), the tracked weights.txt (no duplicate or stale paths; CI normally uses the newest main run's cached
+# weights and this checked-in file is only the cold-cache fallback, refreshed rarely, so renaming or deleting a test
+# file means removing its line here) and run.sh's TEST_SHARD knob on a scratch root that holds copies of run.sh and
+# shard.sh and fake test files.
+# SC1091: sourced by relative path. SC2154: rc and out are set by run_cmd from lib.sh.
+# SC2016: a fake file body is single-quoted on purpose.
 # shellcheck disable=SC1091,SC2154,SC2016
 set -uo pipefail
 
@@ -198,7 +199,6 @@ expect_eq "merge-weights: equals a hand merge" "$(grep -vh '^#' "$T_TMP/mw1" "$T
 printf '%s\n' "$out" > "$T_TMP/mw_out"
 run_cmd bash "$SH" --check-weights "$T_TMP/mw_out"
 expect_rc "merge-weights: the output passes check-weights" 0
-printf 'mocked p/a\nmocked p/b\n' > "$T_TMP/in_mw"
 printf 'mocked p/a\nmocked p/b\nmocked p/c\nmocked p/d\n' > "$T_TMP/in_mw"
 # c(4.5)->1, b(3.0)->2, a(2.0)->2 (5.0), d(1.0)->1 (5.5)
 expect_eq "merge-weights: the output drives the partition" \
@@ -318,6 +318,8 @@ expect_eq "across both shards every file ran once" "$(LC_ALL=C sort "$T_TMP/ran"
 # TEST_SHARD_WEIGHTS: the partition follows the named file (here test_3 is the heavy one and sits alone on shard 1).
 run_cmd "${ENVU[@]}" TEST_SHARD=1/2 bash "$R"
 expect_out_has "knob unset: the decision line says weights=default" " weights=default"
+run_cmd "${ENVU[@]}" TEST_SHARD=1/2 TEST_SHARD_WEIGHTS= bash "$R"
+expect_out_has "knob empty: the decision line says weights=default" " weights=default"
 printf '1.0 platform/a/test_1.sh\n1.0 platform/a/test_2.sh\n9.0 platform/a/test_3.sh\n' > "$T_TMP/w_knob"
 : > "$T_TMP/ran"
 run_cmd "${ENVU[@]}" TEST_SHARD=1/2 TEST_SHARD_WEIGHTS="$T_TMP/w_knob" bash "$R"

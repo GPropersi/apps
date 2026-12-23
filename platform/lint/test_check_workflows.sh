@@ -487,6 +487,15 @@ expect_fail "Verify weights WEIGHTS_SHA256 not from the weights job" "must take 
 real_root; mut ci.yml 's#shard-timings-s3\.txt#shard-timings-s3b.txt#'; run_check
 expect_fail "weights-save part restore at a different path" "weights-save restore of part 3 must use path"
 
+real_root; mut ci.yml 's#(key: shard-timings-\$\{\{ github\.run_id \}\}-)s4$#\1s3#'; run_check
+expect_fail "weights-save restores shard 3 twice and shard 4 never" "must restore the shard-timings part of shard 4 exactly once"
+
+real_root; mut ci.yml 's#(key: shard-timings-\$\{\{ github\.run_id \}\})-s1$#\1#'; run_check
+expect_fail "weights-save part restore key without its -s<N> suffix" "must end in -s<N>"
+
+real_root; mut ci.yml '/^      - name: Save shard timings$/,/^$/{/^          path:/d}'; run_check
+expect_fail "Save shard timings without a path:" "needs a Save shard timings step with a path:"
+
 real_root; mut ci.yml '/^      - name: Save shard timings$/{n;d}'; run_check
 expect_fail "Save shard timings without its if:" "$save_cond_pat"
 

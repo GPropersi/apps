@@ -56,4 +56,9 @@ nl_sha="$(printf '\n' | sha256sum | cut -d' ' -f1)"
 run_cmd env WEIGHTS="" WEIGHTS_SHA256="$nl_sha" "$script" "$dest"
 expect_rc "empty WEIGHTS with its own sha" 0
 
+# An unwritable destination (a directory) is a usage-class failure.
+run_cmd env WEIGHTS="$text" WEIGHTS_SHA256="$sha" "$script" "$T_TMP"
+expect_rc "unwritable destination" 2
+expect_out_has "unwritable destination text" "verify-weights.sh: cannot write $T_TMP"
+
 t_finish
