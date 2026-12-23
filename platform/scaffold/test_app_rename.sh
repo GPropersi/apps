@@ -41,6 +41,9 @@ tar -C "$root/apps/birthdays" --exclude=node_modules --exclude=./web/dist -cf - 
 # brand into the fixture copy to keep the web-name rewrite covered whatever the app is currently called on screen.
 "$real_sed" -i 's/^\(export const APP_NAME = \)".*";/\1"birthdays";/' "$S/apps/birthdays/web/src/appName.ts"
 "$real_sed" -i 's|<title>[^<]*</title>|<title>birthdays</title>|' "$S/apps/birthdays/web/index.html"
+# Pin the registry values the assertions below assume (served at its own name, display name Birthdays) so the live app's
+# mutable hostname and display_name cannot change this test; the existing-hostname path is covered by gamma.
+"$real_sed" -i -e '/^hostname:/d' -e 's/^display_name: .*/display_name: Birthdays/' "$S/apps/birthdays/app.yaml"
 printf 'apps\n' > "$S/apps/README.md"
 rename="$S/platform/scaffold/app-rename.sh"
 

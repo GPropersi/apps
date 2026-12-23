@@ -1,9 +1,15 @@
 # birthdays
 
-A family birthday list with reminders: each person keeps their own birthdays, can share them with other family
-members, track gift ideas, and choose how many days ahead to be reminded. Built from the `go-react` template (Go server
-with chi, pgx + sqlc and goose, embedding a Vite + React page); template details are in
-[`../../templates/go-react/README.md`](../../templates/go-react/README.md).
+A family dates list with reminders: each person keeps their own dates (birthdays, anniversaries, other kinds, yearly or
+one-off), can share them with other family members, track gift ideas, and choose how many days ahead to be reminded.
+Built from the `go-react` template (Go server with chi, pgx + sqlc and goose, embedding a Vite + React page); template
+details are in [`../../templates/go-react/README.md`](../../templates/go-react/README.md).
+
+## Address
+
+The app is served at `dates.<domain>` via `hostname: dates` in `app.yaml`. Its internal name, container, database, jobs
+and hub `app_id` (`apps_birthdays`) stay `birthdays`. Since the move, `birthdays.<domain>` returns 404, with no
+redirect.
 
 ## Notifications
 
@@ -14,7 +20,7 @@ operator steps and how the exchange works.
 
 ### Setup-page return link
 
-The phone setup link carries an optional `return=` param so the setup page can link back to Birthdays. It resolves, in
+The phone setup link carries an optional `return=` param so the setup page can link back to Dates. It resolves, in
 order, to `NOTIFS_RETURN_URL` if set, else `https://<APP_HOSTNAME>.<PLATFORM_DOMAIN>/` when both are set, else it is
 omitted. A value that is not a well-formed `https` URL (no userinfo, no port, at most 400 characters) is also omitted,
 and startup logs `return_url` and `return_url_reason` (empty when the URL was accepted).
@@ -31,7 +37,8 @@ no own-topic rules there are no `channel` params. The same link is returned by t
 `dates.<PLATFORM_DOMAIN>` only when `PLATFORM_DOMAIN` is a valid lower-case domain (two or more labels, at most 253
 characters, no port, path or scheme) and `APP_HOSTNAME` is a valid label (`^[a-z][a-z0-9-]{1,30}$`) other than `dates`.
 Otherwise it is `""` (unset, empty or malformed env, or the app already at `dates`), which hides the banner. It comes
-from env only, never the request Host, and startup logs it as `target_host`.
+from env only, never the request Host, and startup logs it as `target_host`. With `hostname: dates` deployed,
+`target_host` is `""` and the banner never shows; the banner and field are removed in a follow-up PR.
 
 ## Jobs
 
