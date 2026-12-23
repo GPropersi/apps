@@ -240,24 +240,14 @@ describe("select mode styles", () => {
 });
 
 describe("list banner styles", () => {
-  it("keeps both banners in normal flow, never fixed or sticky", () => {
+  it("keeps the banner in normal flow, never fixed or sticky", () => {
     expect(decl(bodyOf(".banner"), "position")).toBeUndefined();
-    expect(decl(bodyOf(".movebanner"), "position")).toBeUndefined();
   });
 
-  it("wraps long kind names and the move text, and keeps the banner link 2.75rem tall", () => {
+  it("wraps long kind names, and keeps the banner link 2.75rem tall", () => {
     expect(decl(bodyOf(".banner li"), "overflow-wrap")).toBe("anywhere");
-    expect(decl(bodyOf(".movebanner p"), "min-width")).toBe("0");
-    expect(decl(bodyOf(".movebanner p"), "overflow-wrap")).toBe("anywhere");
     expect(decl(bodyOf(".banner a"), "min-height")).toBe("2.75rem");
     expect(decl(bodyOf(".banner a"), "display")).toBe("inline-flex");
-  });
-
-  it("lays the move banner out as a flex row with a fixed-size dismiss button", () => {
-    expect(decl(bodyOf(".movebanner"), "display")).toBe("flex");
-    expect(decl(bodyOf(".movebanner"), "align-items")).toBe("flex-start");
-    expect(decl(bodyOf(".movebanner p"), "flex")).toBe("1");
-    expect(decl(bodyOf(".movebanner button"), "flex")).toBe("none");
   });
 
   it("uses text on the soft accent, a pair that is already checked", () => {

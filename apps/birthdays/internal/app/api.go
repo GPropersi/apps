@@ -218,7 +218,7 @@ func (s *Server) handleMe(w http.ResponseWriter, r *http.Request) {
 		s.internal(w, r, "settings", err)
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"email": v.email, "settings": set, "target_host": s.TargetHost})
+	writeJSON(w, http.StatusOK, map[string]any{"email": v.email, "settings": set})
 }
 
 // allowedOffset reports whether o is on the day (0), one day before (1) or a whole number of weeks, 1 to 52, before.

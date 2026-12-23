@@ -102,7 +102,6 @@ function Harness({ list, view, filter, today = TODAY, pastOpen = false, onBulkKi
         onBulkKind={onBulkKind ?? (() => Promise.resolve({ kind: "ok" as const, data: undefined }))}
         onNotice={onNotice ?? (() => undefined)}
         routingInfo={ROUTING}
-        targetHost=""
       />
     </>
   );

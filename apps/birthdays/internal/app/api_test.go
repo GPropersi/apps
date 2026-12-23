@@ -205,6 +205,11 @@ func TestMeReturnsSettings(t *testing.T) {
 		got.Settings.ColorScheme != "confetti" || !slices.Equal(got.Settings.DefaultOffsets, []int16{14, 7, 1}) {
 		t.Fatalf("me = %d %s", rec.Code, rec.Body.String())
 	}
+	var keys map[string]any
+	decode(t, rec.Body.String(), &keys)
+	if len(keys) != 2 || keys["email"] == nil || keys["settings"] == nil {
+		t.Fatalf("me keys = %s, want exactly email and settings", rec.Body.String())
+	}
 }
 
 func TestMixedCaseIdentityIsLowercasedAndMatchesAShare(t *testing.T) {
