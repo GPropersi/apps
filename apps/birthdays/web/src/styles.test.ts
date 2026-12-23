@@ -455,6 +455,14 @@ describe("detail override block styles", () => {
     expect(decl(bodyOf(".override .rhead strong"), "flex")).toBe("1 1 8rem");
     expect(/\.refile\s*[{,]/.test(strippedCss)).toBe(false);
   });
+
+  it("keeps a place's checkbox and label on one row, wrapping the label text instead", () => {
+    expect(decl(bodyOf(".route .rdests .check"), "flex-wrap")).toBeUndefined();
+    const label = bodyOf(".route .rdests .check > span");
+    expect(decl(label, "flex")).toBe("1");
+    expect(decl(label, "min-width")).toBe("0");
+    expect(decl(label, "overflow-wrap")).toBe("anywhere");
+  });
 });
 
 describe("dialog and tint picker styles", () => {
