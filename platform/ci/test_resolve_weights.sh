@@ -3,7 +3,8 @@
 # output file, invalid fallback, usage, GITHUB_OUTPUT block, trailing-newline normalization and the round trip through
 # verify-weights.sh.
 # SC1091: sourced by relative path. SC2154: rc and out are set by run_cmd from lib.sh.
-# shellcheck disable=SC1091,SC2154
+# SC2034: rc and out are assigned here for expect_rc / expect_out_has, which read them.
+# shellcheck disable=SC1091,SC2154,SC2034
 set -uo pipefail
 
 here="$(cd "$(dirname "$0")" && pwd)"

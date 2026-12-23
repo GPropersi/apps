@@ -42,6 +42,9 @@
 #  15. in ci.yml the `ci` job has exactly `if: always()`, needs both `lint` and `test`, and requires both results to equal
 #      `success`; the `test` job's matrix `shard:` list is exactly 1..N, `TEST_SHARD:` is `${{ matrix.shard }}/N` with the
 #      same N, and the job `name:` shows `/N`.
+#  16. in ci.yml the `test` job needs `weights`, has a `Verify weights` step (calling platform/ci/verify-weights.sh with
+#      WEIGHTS and WEIGHTS_SHA256 from needs.weights.outputs) before the Test step, the Test step sets TEST_SHARD_WEIGHTS,
+#      and its run: has `set -o pipefail` on a line before the `| tee` pipe.
 # Comment lines are ignored. The parse is line-based and assumes the repo's 2-space YAML (jobs at 2 spaces, job keys
 # at 4); a job with `environment:` it cannot pair with a guard fails closed.
 set -uo pipefail
@@ -359,6 +362,57 @@ if grep -qx '.github/workflows/ci.yml' <<< "$files" && [ -f "$root/.github/workf
       want = ""; for (i = 1; i <= n; i++) want = want " " i
       if (shards != want) print path ": the test job matrix shard: list must be exactly 1.." n " (TEST_SHARD says /" n ")"
       if (!index(tname, "/" n)) print path ": the test job name must show /" n " (the shard count)"
+    }
+  ' "$root/.github/workflows/ci.yml")" || exit 2
+  if [ -n "$out" ]; then
+    echo "$out"
+    problems=$((problems + $(printf '%s\n' "$out" | wc -l)))
+  fi
+fi
+
+# Rule 16, ci.yml only: every test shard splits by the same weights. Comment lines are dropped first; the `test` job's
+# needs, its step names (6-space `- name:`), and each step's own text are read by step.
+if grep -qx '.github/workflows/ci.yml' <<< "$files" && [ -f "$root/.github/workflows/ci.yml" ]; then
+  out="$(awk -v path=".github/workflows/ci.yml" '
+    /^[ ]*#/ { next }
+    {
+      line = $0; sub(/\r$/, "", line)
+      if (line ~ /^[ ]*$/) next
+      if (line ~ /^  [A-Za-z0-9_-]+:/) { job = line; sub(/^  /, "", job); sub(/:.*$/, "", job); inneeds = 0; step = ""; next }
+      if (job != "test") next
+      if (line ~ /^    [A-Za-z_-]+:/) {
+        inneeds = 0
+        if (line ~ /^    needs:/) { needs = needs " " line; inneeds = 1 }
+        next
+      }
+      if (inneeds && line ~ /^[ ]*-[ ]/) { needs = needs " " line; next }
+      if (line ~ /^      - name:/) {
+        step = line; sub(/^      - name:[ ]*/, "", step); sub(/[ \t]+#.*$/, "", step); nsteps++
+        if (step == "Verify weights") { vpos = nsteps; sawv = 1 }
+        if (step == "Test") { tpos = nsteps; sawt = 1 }
+        next
+      }
+      if (step == "Verify weights") vtext = vtext "\n" line
+      if (step == "Test") {
+        ttext = ttext "\n" line
+        if (line ~ /set -o pipefail/ && !pf) pf = ++ln
+        else ln++
+        if (line ~ /\|[ ]*tee([ ]|$)/ && !tee) tee = ln
+      }
+    }
+    END {
+      if (needs !~ /[^A-Za-z0-9_-]weights([^A-Za-z0-9_-]|$)/)
+        print path ": the test job must need weights (every shard splits by the one resolved weights file, or a test file could land on 0 or 2 shards)"
+      if (!sawv || !index(vtext, "platform/ci/verify-weights.sh"))
+        print path ": the test job needs a Verify weights step calling platform/ci/verify-weights.sh (a shard on different weights bytes could drop or double a test file)"
+      else if (!sawt || vpos > tpos)
+        print path ": the Verify weights step must come before the Test step (the identical-weights check must run before any test)"
+      if (!index(vtext, "WEIGHTS: ${{ needs.weights.outputs.weights }}") || !index(vtext, "WEIGHTS_SHA256: ${{ needs.weights.outputs.weights_sha256 }}"))
+        print path ": the Verify weights step must take WEIGHTS and WEIGHTS_SHA256 from needs.weights.outputs.weights and weights_sha256 (the identical-weights invariant)"
+      if (!sawt || ttext !~ /TEST_SHARD_WEIGHTS:/)
+        print path ": the Test step must set TEST_SHARD_WEIGHTS (the shards must split by the verified weights file)"
+      if (!pf || !tee || pf > tee)
+        print path ": the Test step run: must have set -o pipefail on a line before the | tee pipe (tee would otherwise hide a failing make)"
     }
   ' "$root/.github/workflows/ci.yml")" || exit 2
   if [ -n "$out" ]; then

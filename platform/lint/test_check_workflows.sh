@@ -456,6 +456,41 @@ expect_fail "/3 with a 4-entry matrix" "matrix shard: list must be exactly 1\\.\
 real_root; mut ci.yml "s#test \\(\\$\\{\\{ matrix\\.shard \\}\\}/4\\)#test (\${{ matrix.shard }})#"; run_check
 expect_fail "test job name without the shard count" "the test job name must show /4"
 
+# Rule 16: every shard splits by the one resolved weights file. The real ci.yml passes (the first real_root case above).
+real_root; mut ci.yml 's#^    needs: \[weights\]$#    needs: []#'; run_check
+expect_fail "test job not needing weights" "the test job must need weights"
+
+real_root; mut ci.yml '/TEST_SHARD_WEIGHTS:/d'; run_check
+expect_fail "Test step without TEST_SHARD_WEIGHTS" "the Test step must set TEST_SHARD_WEIGHTS"
+
+real_root; mut ci.yml '/name: Verify weights$/,/verify-weights\.sh/d'; run_check
+expect_fail "no Verify weights step" "needs a Verify weights step calling platform/ci/verify-weights.sh"
+
+real_root; mut ci.yml 's#verify-weights\.sh#verify-other.sh#'; run_check
+expect_fail "Verify weights not calling verify-weights.sh" "needs a Verify weights step calling platform/ci/verify-weights.sh"
+
+real_root; mut ci.yml '/name: Verify weights$/,/verify-weights\.sh/{H;d};/^      - name: Save Go cache$/{x;s/^\n//;G}'; run_check
+expect_fail "Verify weights after the Test step" "the Verify weights step must come before the Test step"
+
+real_root; mut ci.yml '/^          set -o pipefail$/d'; run_check
+expect_fail "Test run without set -o pipefail" "set -o pipefail on a line before the \| tee pipe"
+
+real_root; mut ci.yml 's#WEIGHTS: \$\{\{ needs\.weights\.outputs\.weights \}\}#WEIGHTS: x#'; run_check
+expect_fail "Verify weights WEIGHTS not from the weights job" "must take WEIGHTS and WEIGHTS_SHA256 from needs\\.weights\\.outputs"
+
+real_root; mut ci.yml 's#WEIGHTS_SHA256: \$\{\{ needs\.weights\.outputs\.weights_sha256 \}\}#WEIGHTS_SHA256: x#'; run_check
+expect_fail "Verify weights WEIGHTS_SHA256 not from the weights job" "must take WEIGHTS and WEIGHTS_SHA256 from needs\\.weights\\.outputs"
+
+# The lint only text-checks the pipefail contract; prove the exact `{ if ...; fi; } 2>&1 | tee` shape keeps the status.
+pf_log="$tmp/pf.log"
+rc=0; bash -c 'set -o pipefail; { if false; then :; else false; fi; } 2>&1 | tee "$1"' _ "$pf_log" > /dev/null || rc=$?
+if [ "$rc" -ne 0 ]; then passed=$((passed + 1)); else failed=$((failed + 1)); echo "FAIL: the { if; fi; } | tee shape keeps a failing command's status (rc=$rc)"; fi
+rc=0; bash -c 'set -o pipefail; { if false; then :; else true; fi; } 2>&1 | tee "$1"' _ "$pf_log" > /dev/null || rc=$?
+if [ "$rc" -eq 0 ]; then passed=$((passed + 1)); else failed=$((failed + 1)); echo "FAIL: the same shape with a succeeding command exits 0 (rc=$rc)"; fi
+
+rc=0; bash -c '{ if false; then :; else false; fi; } 2>&1 | tee "$1"' _ "$pf_log" > /dev/null || rc=$?
+if [ "$rc" -eq 0 ]; then passed=$((passed + 1)); else failed=$((failed + 1)); echo "FAIL: without pipefail tee hides the failure, so the rule is needed (rc=$rc)"; fi
+
 real_root; run_check
 if grep -q 'actions/cache/save@' "$root/.github/workflows/ci.yml" && [ "$rc" -eq 0 ]; then passed=$((passed + 1)); else failed=$((failed + 1)); echo "FAIL: the real ci.yml has the guarded cache/save step and passes (rc=$rc)"; echo "$out"; fi
 
