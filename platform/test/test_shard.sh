@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
-# Tests for shard.sh (partition, balance, order, class defaults, refusals, --weights-from) and run.sh's TEST_SHARD knob on
-# a scratch root that holds copies of run.sh and shard.sh and fake test files.
+# Tests for shard.sh (partition, balance, order, app spread, class defaults, refusals, --weights-from), the tracked
+# weights.txt (no duplicate paths) and run.sh's TEST_SHARD knob on a scratch root that holds copies of run.sh and
+# shard.sh and fake test files.
 # SC1091: sourced by relative path. SC2154: rc and out are set by run_cmd from lib.sh. SC2016: a fake file body is single-quoted on purpose.
 # shellcheck disable=SC1091,SC2154,SC2016
 set -uo pipefail
@@ -56,6 +57,23 @@ expect_eq "groups: shard 1" "$(shard_of 1/2 "$T_TMP/in_grp" | tr '\n' ' ')" \
   "templates/t1/test_a.sh templates/t1/test_b.sh apps/a1/test_b.sh platform/h/test_1.sh "
 expect_eq "groups: shard 2" "$(shard_of 2/2 "$T_TMP/in_grp" | tr '\n' ' ')" \
   "apps/a1/test_a.sh platform/access/test_a.sh platform/access/sub/test_b.sh platform/h/test_2.sh "
+
+# An app's files keep apart: q(100)->1, a1/test_x(50)->2, r(40)->2 (90); a1/test_y(30) would go to the lighter shard 2
+# beside test_x, so it takes shard 1 (130).
+printf '100.0 p/test_q.sh\n50.0 apps/a1/test_x.sh\n40.0 p/test_r.sh\n30.0 apps/a1/test_y.sh\n' > "$W"
+awk '!/^#/ { print "mocked", $2 }' "$W" > "$T_TMP/in_app"
+expect_eq "app apart: shard 1" "$(shard_of 1/2 "$T_TMP/in_app" | tr '\n' ' ')" "p/test_q.sh apps/a1/test_y.sh "
+expect_eq "app apart: shard 2" "$(shard_of 2/2 "$T_TMP/in_app" | tr '\n' ' ')" "apps/a1/test_x.sh p/test_r.sh "
+
+# More app files than shards: a(30)->1, b(20)->2, then every shard holds an a1 file, so c(10) falls back to the
+# least-loaded shard 2 (20 < 30).
+printf '30.0 apps/a1/test_a.sh\n20.0 apps/a1/test_b.sh\n10.0 apps/a1/test_c.sh\n' > "$W"
+awk '!/^#/ { print "mocked", $2 }' "$W" > "$T_TMP/in_app3"
+expect_eq "app fallback: shard 1" "$(shard_of 1/2 "$T_TMP/in_app3" | tr '\n' ' ')" "apps/a1/test_a.sh "
+expect_eq "app fallback: shard 2" "$(shard_of 2/2 "$T_TMP/in_app3" | tr '\n' ' ')" "apps/a1/test_b.sh apps/a1/test_c.sh "
+expect_eq "app fallback: every file on exactly one shard" \
+  "$({ shard_of 1/2 "$T_TMP/in_app3"; shard_of 2/2 "$T_TMP/in_app3"; } | LC_ALL=C sort | tr '\n' ' ')" \
+  "apps/a1/test_a.sh apps/a1/test_b.sh apps/a1/test_c.sh "
 
 # A file missing from the weights weighs its class default (docker 90 > heavy 45 > mocked 5).
 printf '# none\n' > "$W"
@@ -149,14 +167,20 @@ while IFS= read -r f; do
   echo "$cls $f" >> "$T_TMP/real_in"
 done < "$T_TMP/real_files"
 : > "$T_TMP/real_union"
-for i in 1 2 3 4; do bash "$SH" "$i/4" < "$T_TMP/real_in" >> "$T_TMP/real_union"; done
+for i in 1 2 3 4; do
+  bash "$SH" "$i/4" < "$T_TMP/real_in" > "$T_TMP/real_s$i"
+  cat "$T_TMP/real_s$i" >> "$T_TMP/real_union"
+done
+# #291: no shard of 4 holds two apps/birthdays/ files weighing over 50 s each (the image, Go -race and web tests).
+expect_eq "real partition: the heavy apps/birthdays files are on different shards" \
+  "$(awk 'FNR == NR { if (!/^#/ && $1 > 50) w[$2] = 1; next } FILENAME != cur { cur = FILENAME; n = 0 }
+    /^apps\/birthdays\// && ($1 in w) && ++n == 2 { print FILENAME }' "$here/weights.txt" "$T_TMP"/real_s? | tr '\n' ' ')" ""
 expect_eq "real partition: the sorted union of 4 shards is the sorted input" \
   "$(LC_ALL=C sort "$T_TMP/real_union" | md5sum)" "$(LC_ALL=C sort "$T_TMP/real_files" | md5sum)"
 expect_eq "real partition: the file count matches (no overlap, no gap)" \
   "$(wc -l < "$T_TMP/real_union" | tr -d ' ')" "$(wc -l < "$T_TMP/real_files" | tr -d ' ')"
 expect_eq "real partition: at least one test file was discovered" "$([ -s "$T_TMP/real_files" ] && echo yes || echo no)" "yes"
 expect_eq "weights.txt has no duplicate paths" "$(awk '!/^#/ && NF { c[$2]++ } END { for (p in c) if (c[p] > 1) print p }' "$here/weights.txt" | tr '\n' ' ')" ""
-
 # --- run.sh TEST_SHARD ------------------------------------------------------------------------------------------------
 S="$T_TMP/repo"
 mkdir -p "$S/platform/test" "$S/platform/a"
