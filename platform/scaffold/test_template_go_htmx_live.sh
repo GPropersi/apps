@@ -86,6 +86,17 @@ else
   _pass
 fi
 
+# The scaffolded app.yaml, the input of the flag-on build the nested test_image.sh skips, is valid and carries its own
+# generated notifs_id (the format app-new.sh generates), never the template's.
+run_cmd "$S/platform/registry/validate-app-yaml.sh" "$S/apps/$name/app.yaml"
+expect_rc "the scaffolded app.yaml passes validate-app-yaml.sh" 0
+app_notifs_id="$(sed -n 's/^notifs_id: //p' "$S/apps/$name/app.yaml")"
+tmpl_notifs_id="$(sed -n 's/^notifs_id: //p' "$S/templates/go-htmx/app.yaml")"
+if [[ "$app_notifs_id" =~ ^[a-z][a-z0-9]{9}$ ]]; then _pass; else
+  _fail "the scaffolded notifs_id is 10 chars ^[a-z][a-z0-9]{9}\$" "got '$app_notifs_id'"; fi
+if [ -n "$tmpl_notifs_id" ] && [ "$app_notifs_id" != "$tmpl_notifs_id" ]; then _pass; else
+  _fail "the scaffolded notifs_id differs from the template's" "app '$app_notifs_id', template '$tmpl_notifs_id'"; fi
+
 # "Must be true": the scaffold passes the repo lints once git add-ed. Same three lints that read tracked files, on a
 # scratch git work tree of the scratch repo (the real go toolchain vets and formats the scaffold, digest included).
 git -C "$S" init -q || { echo "FAIL: git init in the scratch repo"; exit 1; }
