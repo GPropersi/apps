@@ -39,6 +39,9 @@
 #                     splits them (CI runs n shards side by side). The decision line then adds ` shard=<i>/<n> of=<all>`
 #                     and `files=` counts this shard's files; a shard with none prints `run.sh: no files in this shard`
 #                     and exits 0. Unset for the children, so a nested runner never shards.
+#   TEST_SHARD_WEIGHTS <file>: split by this weights file instead of platform/test/weights.txt (passed to shard.sh as
+#                     --weights; an unreadable file exits 2). Read only when TEST_SHARD is set, ignored otherwise; the
+#                     sharded decision line ends ` weights=<file|default>`. Unset for the children.
 # A file's class is read from a `# test-class: docker|heavy` marker in its first 10 lines (unmarked = mocked; any other
 # value is an error naming the file). Docker and heavy files are queued ahead of mocked ones, each group in the given
 # order, so TEST_JOBS=1 runs unmarked files in the given order, after any docker/heavy-marked files (themselves in the
@@ -138,7 +141,9 @@ shard_note=""
 if [ -n "${TEST_SHARD:-}" ]; then
   [[ "$TEST_SHARD" =~ ^([1-9][0-9]?)/([1-9][0-9]?)$ ]] && [ "${BASH_REMATCH[1]}" -le "${BASH_REMATCH[2]}" ] ||
     die "TEST_SHARD must be <i>/<n> with 1 <= i <= n <= 99, got '$TEST_SHARD'"
-  shard_out="$(for i in "${!files[@]}"; do echo "${classes[$i]} ${files[$i]}"; done | bash "$here/shard.sh" "$TEST_SHARD")" ||
+  shard_args=("$TEST_SHARD")
+  [ -n "${TEST_SHARD_WEIGHTS:-}" ] && shard_args+=(--weights "$TEST_SHARD_WEIGHTS")
+  shard_out="$(for i in "${!files[@]}"; do echo "${classes[$i]} ${files[$i]}"; done | bash "$here/shard.sh" "${shard_args[@]}")" ||
     die "shard.sh failed for TEST_SHARD=$TEST_SHARD"
   declare -A in_shard=()
   while IFS= read -r f; do [ -n "$f" ] && in_shard[$f]=1; done <<< "$shard_out"
@@ -146,11 +151,11 @@ if [ -n "${TEST_SHARD:-}" ]; then
   for i in "${!files[@]}"; do
     if [ -n "${in_shard[${files[$i]}]:-}" ]; then kept_files+=("${files[$i]}"); kept_classes+=("${classes[$i]}"); fi
   done
-  shard_note=" shard=$TEST_SHARD of=${#files[@]}"
+  shard_note=" shard=$TEST_SHARD of=${#files[@]} weights=${TEST_SHARD_WEIGHTS:-default}"
   files=("${kept_files[@]}")
   classes=("${kept_classes[@]}")
 fi
-unset TEST_SHARD
+unset TEST_SHARD TEST_SHARD_WEIGHTS
 
 # --- Job counts from the host (TEST_JOBS / TEST_DOCKER_JOBS = auto) ---
 mem_reserve=1024 # MiB kept free for the rest of the host

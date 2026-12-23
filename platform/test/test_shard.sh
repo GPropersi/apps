@@ -314,6 +314,34 @@ expect_rc "TEST_SHARD=2/2 passes" 0
 expect_out_has "shard 2 holds the other two" "files=2 shard=2/2 of=3"
 expect_eq "across both shards every file ran once" "$(LC_ALL=C sort "$T_TMP/ran" | tr '\n' ' ')" "ran 1 ran 2 ran 3 "
 
+# TEST_SHARD_WEIGHTS: the partition follows the named file (here test_3 is the heavy one and sits alone on shard 1).
+run_cmd "${ENVU[@]}" TEST_SHARD=1/2 bash "$R"
+expect_out_has "knob unset: the decision line says weights=default" " weights=default"
+printf '1.0 platform/a/test_1.sh\n1.0 platform/a/test_2.sh\n9.0 platform/a/test_3.sh\n' > "$T_TMP/w_knob"
+: > "$T_TMP/ran"
+run_cmd "${ENVU[@]}" TEST_SHARD=1/2 TEST_SHARD_WEIGHTS="$T_TMP/w_knob" bash "$R"
+expect_rc "the knob: shard 1 passes" 0
+expect_out_has "the knob: the decision line names the file" "weights=$T_TMP/w_knob"
+expect_out_has "the knob: shard 1 holds only the heavy file" "files=1 shard=1/2 of=3"
+expect_eq "the knob: shard 1 ran the heavy file" "$(cat "$T_TMP/ran")" "ran 3"
+: > "$T_TMP/ran"
+run_cmd "${ENVU[@]}" TEST_SHARD=2/2 TEST_SHARD_WEIGHTS="$T_TMP/w_knob" bash "$R"
+expect_out_has "the knob: shard 2 holds the other two" "files=2 shard=2/2 of=3"
+expect_eq "the knob: shard 2 ran the other two" "$(LC_ALL=C sort "$T_TMP/ran" | tr '\n' ' ')" "ran 1 ran 2 "
+
+: > "$T_TMP/ran"
+run_cmd "${ENVU[@]}" TEST_SHARD=1/2 TEST_SHARD_WEIGHTS="$T_TMP/nope" bash "$R"
+expect_rc "an unreadable knob file exits 2" 2
+expect_out_has "an unreadable knob file is a shard.sh failure" "shard.sh failed"
+expect_eq "an unreadable knob file runs no test" "$(cat "$T_TMP/ran")" ""
+
+run_cmd "${ENVU[@]}" TEST_SHARD_WEIGHTS="$T_TMP/nope" bash "$R"
+expect_rc "the knob without TEST_SHARD is ignored, even unreadable" 0
+expect_out_lacks "unsharded output has no weights= text" "weights="
+unsharded_with="$(grep -o 'binding=.*' <<< "$out")"
+run_cmd "${ENVU[@]}" bash "$R"
+expect_eq "unsharded decision line is identical with the knob set or not" "$(grep -o 'binding=.*' <<< "$out")" "$unsharded_with"
+
 : > "$T_TMP/ran"
 run_cmd "${ENVU[@]}" TEST_SHARD=4/4 bash "$R" platform/a/test_3.sh
 expect_rc "an empty shard exits 0" 0
@@ -345,5 +373,12 @@ expect_eq "ENVU unsets TEST_SHARD" "$out" "[]"
 printf '#!/usr/bin/env bash\necho "child shard=[${TEST_SHARD:-}]"\n' > "$S/platform/a/test_1.sh"
 run_cmd "${ENVU[@]}" TEST_SHARD=1/1 TEST_VERBOSE=1 bash "$R" platform/a/test_1.sh
 expect_out_has "TEST_SHARD is unset for the children" "child shard=[]"
+
+# ENVU strips an outer TEST_SHARD_WEIGHTS, and the children never see it.
+TEST_SHARD_WEIGHTS=x run_cmd "${ENVU[@]}" bash -c 'echo "[${TEST_SHARD_WEIGHTS:-}]"'
+expect_eq "ENVU unsets TEST_SHARD_WEIGHTS" "$out" "[]"
+printf '#!/usr/bin/env bash\necho "child weights=[${TEST_SHARD_WEIGHTS:-}]"\n' > "$S/platform/a/test_1.sh"
+run_cmd "${ENVU[@]}" TEST_SHARD=1/1 TEST_SHARD_WEIGHTS="$T_TMP/w_knob" TEST_VERBOSE=1 bash "$R" platform/a/test_1.sh
+expect_out_has "TEST_SHARD_WEIGHTS is unset for the children" "child weights=[]"
 
 t_finish
