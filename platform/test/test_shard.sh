@@ -1,9 +1,9 @@
 #!/usr/bin/env bash
 # Tests for shard.sh (partition, balance, order, app spread, class defaults, refusals, --weights-from, --check-weights,
-# --merge-weights), the tracked weights.txt (no duplicate or stale paths; CI normally uses the newest main run's cached
-# weights and this checked-in file is only the cold-cache fallback, refreshed rarely, so renaming or deleting a test
-# file means removing its line here) and run.sh's TEST_SHARD knob on a scratch root that holds copies of run.sh and
-# shard.sh and fake test files.
+# --merge-weights, --blend-weights), the tracked weights.txt (no duplicate or stale paths; CI normally uses the cached
+# moving-average weights and this checked-in file is only the cold-cache fallback, refreshed rarely, so renaming or
+# deleting a test file means removing its line here) and run.sh's TEST_SHARD knob on a scratch root that holds copies of
+# run.sh and shard.sh and fake test files.
 # SC1091: sourced by relative path. SC2154: rc and out are set by run_cmd from lib.sh.
 # SC2016: a fake file body is single-quoted on purpose.
 # shellcheck disable=SC1091,SC2154,SC2016
@@ -251,6 +251,73 @@ printf '%s\n' "$out" > "$T_TMP/mw_real"
 run_cmd bash "$SH" --merge-weights "$T_TMP/mw_real" "$T_TMP/mw2"
 expect_rc "merge-weights: a --weights-from output is a valid input" 0
 expect_eq "merge-weights: that merge holds all four paths" "$(grep -vc '^#' <<< "$out")" "4"
+
+# --- --blend-weights --------------------------------------------------------------------------------------------------
+BHDR="# Seconds per file: moving average of CI main runs (30% newest run, 70% previous)."
+# blend <prev> <new>: stdout of the blend into $bout, its stderr into $berr, the exit status into $brc.
+blend() { brc=0; bout="$(bash "$SH" --blend-weights "$1" "$2" 2> "$T_TMP/bl_err")" || brc=$?; berr="$(cat "$T_TMP/bl_err")"; }
+printf '10.0 p/a\n100.0 p/b\n0.1 p/r1\n0.2 p/r2\n3 p/c\n7.0 p/gone\n' > "$T_TMP/bl_prev"
+printf '20.0 p/a\n50.0 p/b\n0.2 p/r1\n0.3 p/r2\n3 p/c\n5.5 p/fresh\n' > "$T_TMP/bl_new"
+blend "$T_TMP/bl_prev" "$T_TMP/bl_new"
+expect_eq "blend-weights: exit 0" "$brc" "0"
+expect_eq "blend-weights: EMA, rounding, integers, new path, dropped path" "$(tr '\n' '|' <<< "$bout")" \
+  "$BHDR|13.0 p/a|85.0 p/b|3.0 p/c|5.5 p/fresh|0.1 p/r1|0.2 p/r2|"
+expect_eq "blend-weights: the stderr summary counts all three" "$berr" "blend: blended=5 new=1 dropped=1"
+printf '%s\n' "$bout" > "$T_TMP/bl_out"
+run_cmd bash "$SH" --check-weights "$T_TMP/bl_out"
+expect_rc "blend-weights: the output passes check-weights" 0
+printf 'mocked p/a\nmocked p/b\nmocked p/c\nmocked p/fresh\n' > "$T_TMP/in_bl"
+run_cmd bash "$SH" 1/2 --weights "$T_TMP/bl_out" < "$T_TMP/in_bl"
+expect_rc "blend-weights: the output drives shard 1/2" 0
+bl_s1="$out"
+run_cmd bash "$SH" 2/2 --weights "$T_TMP/bl_out" < "$T_TMP/in_bl"
+expect_rc "blend-weights: the output drives shard 2/2" 0
+expect_eq "blend-weights: the two shards together hold every input path" \
+  "$(printf '%s\n%s\n' "$bl_s1" "$out" | grep . | sed 's/^[^ ]* //' | LC_ALL=C sort | tr '\n' ' ')" "p/a p/b p/c p/fresh "
+printf '99999999999999999999.0 p/big\n' > "$T_TMP/bl_huge"
+blend "$T_TMP/bl_huge" "$T_TMP/bl_huge"
+expect_eq "blend-weights: a huge weight exits 2" "$brc" "2"
+expect_eq "blend-weights: a huge weight is named" "$berr" "shard.sh: $T_TMP/bl_huge: weight too large on line 1"
+expect_eq "blend-weights: a huge weight prints nothing on stdout" "$bout" ""
+printf '1.0 z/x\n2.0 z/y\n' > "$T_TMP/bl_zero"
+blend "$T_TMP/bl_prev" "$T_TMP/bl_zero"
+expect_eq "blend-weights: zero overlap returns NEW" "$(grep -v '^#' <<< "$bout" | tr '\n' '|')" "1.0 z/x|2.0 z/y|"
+expect_eq "blend-weights: zero overlap summary" "$berr" "blend: blended=0 new=2 dropped=6"
+printf '# c\n\n10.0 p/a\n\n# d\n100.0 p/b\n' > "$T_TMP/bl_cm"
+printf '10.0 p/a\n100.0 p/b\n' > "$T_TMP/bl_nocm"
+printf '20.0 p/a\n50.0 p/b\n' > "$T_TMP/bl_new2"
+blend "$T_TMP/bl_cm" "$T_TMP/bl_new2"
+cm_out="$bout"
+blend "$T_TMP/bl_nocm" "$T_TMP/bl_new2"
+expect_eq "blend-weights: comments and blanks in PREV are ignored" "$cm_out" "$bout"
+printf '# c\n\n20.0 p/a\n\n50.0 p/b\n' > "$T_TMP/bl_new2cm"
+blend "$T_TMP/bl_nocm" "$T_TMP/bl_new2cm"
+expect_eq "blend-weights: comments and blanks in NEW are ignored" "$cm_out" "$bout"
+printf '10.0 p/a\n100.0 p/b' > "$T_TMP/bl_nonl"
+printf '20.0 p/a\n50.0 p/b' > "$T_TMP/bl_new2nonl"
+blend "$T_TMP/bl_nonl" "$T_TMP/bl_new2"
+expect_eq "blend-weights: PREV without a trailing newline is read in full" "$cm_out" "$bout"
+blend "$T_TMP/bl_nocm" "$T_TMP/bl_new2nonl"
+expect_eq "blend-weights: NEW without a trailing newline is read in full" "$cm_out" "$bout"
+printf '65.0 q/b\n1.5 q/a\n0.0 q/z\n' > "$T_TMP/bl_self"
+blend "$T_TMP/bl_self" "$T_TMP/bl_self"
+expect_eq "blend-weights: blending a file with itself keeps its data lines" "$(grep -v '^#' <<< "$bout" | tr '\n' '|')" "1.5 q/a|65.0 q/b|0.0 q/z|"
+expect_eq "blend-weights: the output starts with the header" "$(head -n 1 <<< "$bout")" "$BHDR"
+for bad in "nope:cannot read" "mw_dir:cannot read" "mw_zero:is empty" "cw_hdr:no weight lines" "mw_bad:malformed weights line 1" "mw_dupin:duplicate path dup"; do
+  f="$T_TMP/${bad%%:*}"
+  run_cmd bash "$SH" --blend-weights "$f" "$T_TMP/bl_new"
+  expect_rc "blend-weights: PREV ${bad%%:*} exits 2" 2
+  expect_out_has "blend-weights: PREV ${bad%%:*} is named" "${bad%%:*}: ${bad#*:}"
+  run_cmd bash "$SH" --blend-weights "$T_TMP/bl_prev" "$f"
+  expect_rc "blend-weights: NEW ${bad%%:*} exits 2" 2
+  expect_out_has "blend-weights: NEW ${bad%%:*} is named" "${bad%%:*}: ${bad#*:}"
+done
+run_cmd bash "$SH" --blend-weights "$T_TMP/bl_prev"
+expect_rc "blend-weights: one argument exits 2" 2
+expect_out_has "blend-weights: one argument prints usage" "usage: shard.sh"
+run_cmd bash "$SH" --blend-weights "$T_TMP/bl_prev" "$T_TMP/bl_new" "$T_TMP/bl_new"
+expect_rc "blend-weights: three arguments exit 2" 2
+expect_out_has "blend-weights: three arguments print usage" "usage: shard.sh"
 
 # The real weights file parses (every line well formed).
 run_cmd bash "$SH" 1/1 < /dev/null

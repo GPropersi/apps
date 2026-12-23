@@ -7,6 +7,10 @@
 #                                       one data line, no duplicate path); else exit 2 with `shard.sh: FILE: <reason>` on stderr
 #   shard.sh --merge-weights FILE...    stdout: the header line plus the sorted union of the files' data lines; exit 2 on an
 #                                       unreadable or invalid file (a header-only one is legal) or a path in two files
+#   shard.sh --blend-weights PREV NEW   stdout: a moving-average header plus the sorted blend of two non-header-only weights
+#                                       files, per path in tenths: in both -> int((70*prev + 30*new + 50) / 100); only in
+#                                       NEW -> new; only in PREV -> dropped; stderr: `blend: blended=N new=M dropped=K`;
+#                                       exit 2 on an unreadable or invalid file or a wrong argument count
 # Every shard computes the same partition from the same input. Files are first gathered into cache groups: every
 # templates/<name>/test_*.sh is one group (their image, web and unit tests build the same docker context, so on one runner
 # they share the daemon's layer cache), and platform/access/** is one group (its Go, image and browser tests share the
@@ -18,21 +22,24 @@
 # its seconds in the weights file (default platform/test/weights.txt: `<secs> <file>` lines, `#` comments); a file
 # missing there weighs its class default (docker 90, heavy 45, mocked 5), so a new test still lands somewhere sensible.
 # Stale weights only unbalance the shards; every file still runs on exactly one shard. In CI the weights come from the
-# newest main run's cache (each main run measures its own timings); the checked-in platform/test/weights.txt is only the
-# cold-cache fallback, refreshed rarely from a full `make test` log:
+# cache, which holds a moving average of main runs that `weights-save` updates with --blend-weights (one run's timings
+# swing too much to use alone); the checked-in platform/test/weights.txt is only the cold-cache fallback, refreshed
+# rarely from a full `make test` log:
 #   platform/test/shard.sh --weights-from <log> > platform/test/weights.txt
 # The one manual step: renaming or deleting a test file means removing its line from weights.txt (test_shard.sh fails on
 # a stale path).
 # A test path must not contain whitespace (run.sh discovers only test_*.sh under repo paths that never do); a malformed
 # input line exits 2 naming it.
 # Exit status: 2 on a bad argument, an unreadable or empty weights file or a malformed input line; for --check-weights and
-# --merge-weights, 2 on an invalid weights file or a path in more than one merge input.
+# --merge-weights and --blend-weights, 2 on an invalid weights file, a duplicate path inside one input (blend, merge) or in
+# more than one merge input; --blend-weights also exits 2 on a weight over 2000000000 tenths.
 set -uo pipefail
 
 here="$(cd "$(dirname "$0")" && pwd)"
-usage() { echo "usage: shard.sh <i>/<n> [--weights FILE] | --weights-from LOG | --check-weights FILE | --merge-weights FILE..." >&2; exit 2; }
+usage() { echo "usage: shard.sh <i>/<n> [--weights FILE] | --weights-from LOG | --check-weights FILE | --merge-weights FILE... | --blend-weights PREV NEW" >&2; exit 2; }
 
 header="# Seconds per file from a full run's log (or a CI main run's 4 shard logs merged; 4-CPU runners slow heavy files)."
+blend_header="# Seconds per file: moving average of CI main runs (30% newest run, 70% previous)."
 
 # weights_problem <file> <allow-header-only 0|1>: prints the reason the file is not a usable weights file (nothing when it
 # is usable) and returns 1 when there is one. Same line rule as the partition below, plus no duplicate path.
@@ -70,6 +77,36 @@ if [ "${1:-}" = "--merge-weights" ]; then
   [ -z "$dup" ] || { echo "shard.sh: path $dup appears in more than one input" >&2; exit 2; }
   echo "$header"
   [ -z "$lines" ] || LC_ALL=C sort -k2,2 <<< "$lines"
+  exit 0
+fi
+
+if [ "${1:-}" = "--blend-weights" ]; then
+  [ "$#" -eq 3 ] || usage
+  for f in "$2" "$3"; do
+    if ! reason="$(weights_problem "$f" 0)"; then
+      echo "shard.sh: $f: $reason" >&2
+      exit 2
+    fi
+  done
+  # A relative operand gets ./ so awk never reads `x=1` as an assignment or `-` as stdin.
+  prev_file="$2"; new_file="$3"
+  case "$prev_file" in /* | ./*) ;; *) prev_file="./$prev_file" ;; esac
+  case "$new_file" in /* | ./*) ;; *) new_file="./$new_file" ;; esac
+  # Integer tenths throughout (same rounding as the partition), so every awk prints the same bytes. The blend is captured
+  # first so a failed awk exits 2 before any header is printed.
+  blended_lines="$(awk -v pname="$2" -v nname="$3" '
+    /^[[:space:]]*(#|$)/ { next }
+    $1 * 10 > 2000000000 { printf "shard.sh: %s: weight too large on line %d\n", (FNR == NR ? pname : nname), FNR > "/dev/stderr"; failed = 1; exit 2 }
+    FNR == NR { prev[$2] = int($1 * 10 + 0.5); next }
+    { n = int($1 * 10 + 0.5); seen[$2] = 1
+      if ($2 in prev) { t = int((70 * prev[$2] + 30 * n + 50) / 100); blended++ } else { t = n; added++ }
+      printf "%d.%d %s\n", int(t / 10), t % 10, $2 }
+    END { if (failed) exit 2
+      for (p in prev) if (!(p in seen)) dropped++
+      printf "blend: blended=%d new=%d dropped=%d\n", blended, added, dropped > "/dev/stderr" }' "$prev_file" "$new_file" |
+    LC_ALL=C sort -k2,2)" || exit 2
+  echo "$blend_header"
+  echo "$blended_lines"
   exit 0
 fi
 
