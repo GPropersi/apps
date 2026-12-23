@@ -44,7 +44,8 @@
 #      same N, and the job `name:` shows `/N`.
 #  16. in ci.yml the `test` job needs `weights`, has a `Verify weights` step (calling platform/ci/verify-weights.sh with
 #      WEIGHTS and WEIGHTS_SHA256 from needs.weights.outputs) before the Test step, the Test step sets TEST_SHARD_WEIGHTS,
-#      and its run: has `set -o pipefail` on a line before the `| tee` pipe.
+#      and its run: has `set -o pipefail` on a line before the `| tee` pipe; each of the four `weights-save` part restores
+#      uses the same `path:` its shard's `Save shard timings` step saved from (restore at another path misses).
 # Comment lines are ignored. The parse is line-based and assumes the repo's 2-space YAML (jobs at 2 spaces, job keys
 # at 4); a job with `environment:` it cannot pair with a guard fails closed.
 set -uo pipefail
@@ -53,7 +54,7 @@ root=""
 while [ $# -gt 0 ]; do
   case "$1" in
     --root) [ $# -ge 2 ] || { echo "missing value for --root" >&2; exit 2; }; root="$2"; shift 2 ;;
-    -h | --help) sed -n '2,47p' "$0"; exit 0 ;;
+    -h | --help) sed -n '2,48p' "$0"; exit 0 ;;
     *) echo "unknown argument: $1" >&2; exit 2 ;;
   esac
 done
@@ -413,6 +414,49 @@ if grep -qx '.github/workflows/ci.yml' <<< "$files" && [ -f "$root/.github/workf
         print path ": the Test step must set TEST_SHARD_WEIGHTS (the shards must split by the verified weights file)"
       if (!pf || !tee || pf > tee)
         print path ": the Test step run: must have set -o pipefail on a line before the | tee pipe (tee would otherwise hide a failing make)"
+    }
+  ' "$root/.github/workflows/ci.yml")" || exit 2
+  if [ -n "$out" ]; then
+    echo "$out"
+    problems=$((problems + $(printf '%s\n' "$out" | wc -l)))
+  fi
+  # Rule 16, saved timings: each weights-save part restore reads the path its shard saved from. Hashing the path into
+  # the cache version means a restore at a different path misses even on an exact key. N comes from the restore key
+  # suffix -s<N> (keys starting shard-timings-); the save path's literal matrix.shard is replaced by N before comparing.
+  out="$(awk -v path=".github/workflows/ci.yml" '
+    /^[ ]*#/ { next }
+    {
+      line = $0; sub(/\r$/, "", line)
+      if (line ~ /^[ ]*$/) next
+      if (line ~ /^  [A-Za-z0-9_-]+:/) { job = line; sub(/^  /, "", job); sub(/:.*$/, "", job); step = ""; next }
+      if (line ~ /^      - name:/) {
+        step = line; sub(/^      - name:[ ]*/, "", step); sub(/[ \t]+#.*$/, "", step)
+        if (job == "weights-save") { nrest++; rpath[nrest] = ""; rkey[nrest] = "" }
+        next
+      }
+      if (job == "test" && step == "Save shard timings" && line ~ /^          path:/) {
+        savepath = line; sub(/^          path:[ ]*/, "", savepath); sawsave = 1
+      }
+      if (job == "weights-save" && nrest > 0) {
+        if (line ~ /^          path:/) { v = line; sub(/^          path:[ ]*/, "", v); rpath[nrest] = v }
+        if (line ~ /^          key:/) { v = line; sub(/^          key:[ ]*/, "", v); rkey[nrest] = v }
+      }
+    }
+    END {
+      if (!sawsave) { print path ": the test job needs a Save shard timings step with a path: (weights-save restores each part from that path)"; exit }
+      for (i = 1; i <= nrest; i++) {
+        if (rkey[i] !~ /^shard-timings-/) continue
+        n = rkey[i]
+        if (n !~ /-s[0-9]+$/) { print path ": weights-save part restore key " rkey[i] " must end in -s<N>"; continue }
+        sub(/^.*-s/, "", n)
+        seen[n]++
+        want = savepath; gsub(/\$\{\{ matrix\.shard \}\}/, n, want)
+        if (rpath[i] != want)
+          print path ": weights-save restore of part " n " must use path " want " (the path its shard saved from; a restore at a different path misses even on an exact key)"
+      }
+      for (n = 1; n <= 4; n++)
+        if (seen[n] != 1)
+          print path ": weights-save must restore the shard-timings part of shard " n " exactly once (found " seen[n] + 0 ")"
     }
   ' "$root/.github/workflows/ci.yml")" || exit 2
   if [ -n "$out" ]; then

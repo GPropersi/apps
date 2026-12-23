@@ -168,6 +168,8 @@ jobs:
   # exactly one shard. Raising the count means editing the matrix and TEST_SHARD's denominator together.
   # The partition uses the weights job's resolved weights (TEST_SHARD_WEIGHTS): each shard writes them to a file, the
   # Verify weights step fails the shard unless that file's sha256 equals the job's, and the Test step logs to test.log.
+  # On a push to main each shard then derives its timings from test.log and saves them (best-effort, after the Go cache
+  # save), and the weights-save job merges the four parts into the next run's weights.
   test:
     name: test (${{ matrix.shard }}/4)
     needs: [weights]
@@ -261,7 +263,8 @@ jobs:
           else
             make test
           fi; } 2>&1 | tee "$RUNNER_TEMP/test.log"
-      # Last step, after Test: only a push to main saves the cache (restore-only everywhere else).
+      # Runs after Test and before the timing steps (which are best-effort): only a push to main saves the cache
+      # (restore-only everywhere else).
       - name: Save Go cache
         if: github.event_name == 'push' && github.ref == 'refs/heads/main'
         uses: actions/cache/save@27d5ce7f107fe9357f9df03efb73ab90386fccae # v5.0.5
@@ -270,3 +273,71 @@ jobs:
             ~/go/pkg/mod
             ~/.cache/go-build
           key: go-${{ runner.os }}-${{ hashFiles('platform/jobs/GO_VERSION') }}-${{ hashFiles('platform/jobs/go.sum', 'platform/status/go.sum', 'platform/access/go.sum', 'templates/*/go.sum', 'apps/*/go.sum') }}-s${{ matrix.shard }}-${{ github.run_id }}
+      # Main only, best-effort (continue-on-error): turn this shard's test.log into its timings part. The part is written
+      # to a .tmp and moved into place only when shard.sh succeeded, so a failed derive leaves the part missing (weights-save
+      # then fails red) instead of a 0-byte file. A timing fault never changes this shard's result.
+      - name: Derive shard timings
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        continue-on-error: true
+        env:
+          SHARD: ${{ matrix.shard }}
+        run: platform/test/shard.sh --weights-from "$RUNNER_TEMP/test.log" > "$RUNNER_TEMP/shard-timings-s${SHARD}.tmp" && mv "$RUNNER_TEMP/shard-timings-s${SHARD}.tmp" "$RUNNER_TEMP/shard-timings-s${SHARD}.txt"
+      - name: Save shard timings
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        continue-on-error: true
+        uses: actions/cache/save@27d5ce7f107fe9357f9df03efb73ab90386fccae # v5.0.5
+        with:
+          path: ${{ runner.temp }}/shard-timings-s${{ matrix.shard }}.txt
+          key: shard-timings-${{ github.run_id }}-s${{ matrix.shard }}
+
+  # Main only and best-effort, so it is deliberately not in ci's needs: after all four shards pass it restores their
+  # timings parts (same path they were saved from, or the exact-key restore misses), merges them, and saves the result
+  # for the next run's weights job. A failure here shows red on the main run but never blocks a merge.
+  weights-save:
+    name: weights-save
+    needs: [test]
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 1
+      - name: Restore timings shard 1
+        uses: actions/cache/restore@27d5ce7f107fe9357f9df03efb73ab90386fccae # v5.0.5
+        with:
+          path: ${{ runner.temp }}/shard-timings-s1.txt
+          key: shard-timings-${{ github.run_id }}-s1
+          fail-on-cache-miss: true
+      - name: Restore timings shard 2
+        uses: actions/cache/restore@27d5ce7f107fe9357f9df03efb73ab90386fccae # v5.0.5
+        with:
+          path: ${{ runner.temp }}/shard-timings-s2.txt
+          key: shard-timings-${{ github.run_id }}-s2
+          fail-on-cache-miss: true
+      - name: Restore timings shard 3
+        uses: actions/cache/restore@27d5ce7f107fe9357f9df03efb73ab90386fccae # v5.0.5
+        with:
+          path: ${{ runner.temp }}/shard-timings-s3.txt
+          key: shard-timings-${{ github.run_id }}-s3
+          fail-on-cache-miss: true
+      - name: Restore timings shard 4
+        uses: actions/cache/restore@27d5ce7f107fe9357f9df03efb73ab90386fccae # v5.0.5
+        with:
+          path: ${{ runner.temp }}/shard-timings-s4.txt
+          key: shard-timings-${{ github.run_id }}-s4
+          fail-on-cache-miss: true
+      - name: Merge weights
+        run: |
+          platform/test/shard.sh --merge-weights "$RUNNER_TEMP"/shard-timings-s1.txt "$RUNNER_TEMP"/shard-timings-s2.txt "$RUNNER_TEMP"/shard-timings-s3.txt "$RUNNER_TEMP"/shard-timings-s4.txt > "$RUNNER_TEMP/shard-weights.txt"
+          platform/test/shard.sh --check-weights "$RUNNER_TEMP/shard-weights.txt"
+          echo "merged weights: $(grep -vc '^#' "$RUNNER_TEMP/shard-weights.txt") files"
+          for n in 1 2 3 4; do echo "shard $n: $(grep -vc '^#' "$RUNNER_TEMP/shard-timings-s${n}.txt") files"; done
+      - name: Save merged weights
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        uses: actions/cache/save@27d5ce7f107fe9357f9df03efb73ab90386fccae # v5.0.5
+        with:
+          path: ${{ runner.temp }}/shard-weights.txt
+          key: shard-weights-${{ github.run_id }}

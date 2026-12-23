@@ -481,6 +481,24 @@ expect_fail "Verify weights WEIGHTS not from the weights job" "must take WEIGHTS
 real_root; mut ci.yml 's#WEIGHTS_SHA256: \$\{\{ needs\.weights\.outputs\.weights_sha256 \}\}#WEIGHTS_SHA256: x#'; run_check
 expect_fail "Verify weights WEIGHTS_SHA256 not from the weights job" "must take WEIGHTS and WEIGHTS_SHA256 from needs\\.weights\\.outputs"
 
+# Rule 16, saved timings and merged weights: each weights-save part restore reads the path its shard saved from, and the two
+# new save steps keep the rule-13 if:. Each if: mutation is anchored on its step name (the line after it is the step's 8-space
+# if:), so the job-level if: is never touched.
+real_root; mut ci.yml 's#shard-timings-s3\.txt#shard-timings-s3b.txt#'; run_check
+expect_fail "weights-save part restore at a different path" "weights-save restore of part 3 must use path"
+
+real_root; mut ci.yml '/^      - name: Save shard timings$/{n;d}'; run_check
+expect_fail "Save shard timings without its if:" "$save_cond_pat"
+
+real_root; mut ci.yml "/^      - name: Save shard timings\$/{n;s#.*#        if: github.event_name != 'pull_request'#}"; run_check
+expect_fail "Save shard timings on any non-PR event" "$save_cond_pat"
+
+real_root; mut ci.yml '/^      - name: Save merged weights$/{n;d}'; run_check
+expect_fail "Save merged weights without its if:" "$save_cond_pat"
+
+real_root; mut ci.yml "/^      - name: Save merged weights\$/{n;s#.*#        if: github.ref == 'refs/heads/main'#}"; run_check
+expect_fail "Save merged weights without the push condition" "$save_cond_pat"
+
 # The lint only text-checks the pipefail contract; prove the exact `{ if ...; fi; } 2>&1 | tee` shape keeps the status.
 pf_log="$tmp/pf.log"
 rc=0; bash -c 'set -o pipefail; { if false; then :; else false; fi; } 2>&1 | tee "$1"' _ "$pf_log" > /dev/null || rc=$?
