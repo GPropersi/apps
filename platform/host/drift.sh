@@ -53,7 +53,6 @@ hosts_parse "$HOSTS_FILE" || exit 2
 if [ "$ALIAS" = all ]; then
   [ "${#HOSTS_ENTRY[@]}" -gt 0 ] || die2 "no hosts listed in $HOSTS_FILE"
   mapfile -t aliases < <(printf '%s\n' "${!HOSTS_ENTRY[@]}" | sort)
-  [ "${#aliases[@]}" -gt 0 ] && [ -n "${aliases[0]}" ] || die2 "no hosts listed in $HOSTS_FILE"
 else
   [ -n "${HOSTS_ENTRY[$ALIAS]+x}" ] || die2 "alias '$ALIAS' is not in $HOSTS_FILE (add it first)"
   aliases=("$ALIAS")

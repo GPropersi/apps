@@ -154,7 +154,7 @@ done
 expect_eq "access-env 255: no further stub calls for the host" "$(calls | wc -l | tr -d ' ')" "3"
 
 # ---- short-circuit on 255 and 124, second host still checked ----
-for src in 255 124; do
+for src in 255 124 137; do
   run_d V_RC_DEPLOY_USER=$src -- all
   expect_rc "short-circuit $src: exit 1" 1
   expect_out_has "short-circuit $src: first component" "h1 deploy-user ERROR rc=$src"
@@ -191,6 +191,31 @@ run_d -- nope
 expect_rc "unknown alias: usage-class error" 2
 run_d --
 expect_rc "no argument: usage error" 2
+mkhosts() { printf '%s\n' "$@" > "$T_TMP/bad-hosts.txt"; }
+mkhosts "bad1 jobs nosuchcomp"
+run_d HOSTS_FILE="$T_TMP/bad-hosts.txt" -- bad1
+expect_rc "an unknown component exits 2" 2
+expect_out_has "an unknown component is named" "unknown component 'nosuchcomp'"
+expect_eq "an unknown component: no call" "$(calls)" ""
+mkhosts "dup jobs" "dup data"
+run_d HOSTS_FILE="$T_TMP/bad-hosts.txt" -- dup
+expect_rc "a duplicate alias exits 2" 2
+expect_out_has "a duplicate alias is named" "duplicate alias 'dup'"
+expect_eq "a duplicate alias: no call" "$(calls)" ""
+mkhosts "all jobs"
+run_d HOSTS_FILE="$T_TMP/bad-hosts.txt" -- all
+expect_rc "the reserved alias all exits 2" 2
+expect_out_has "the reserved alias is named" "reserved"
+expect_eq "the reserved alias: no call" "$(calls)" ""
+mkhosts "Bad_Alias jobs"
+run_d HOSTS_FILE="$T_TMP/bad-hosts.txt" -- Bad_Alias
+expect_rc "an alias outside the pattern exits 2" 2
+expect_out_has "a bad alias is named" "bad alias 'Bad_Alias'"
+expect_eq "a bad alias: no call" "$(calls)" ""
+run_d -- Bad_Alias
+expect_rc "a bad alias argument exits 2" 2
+expect_out_has "a bad alias argument is named" "bad alias 'Bad_Alias'"
+expect_eq "a bad alias argument: no call" "$(calls)" ""
 
 # ---- cwd: the access-env check runs in the repo root ----
 RUN_CWD="$T_TMP/ok"
