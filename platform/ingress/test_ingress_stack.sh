@@ -102,6 +102,7 @@ host_files="$host_files install-backup.sh restore.sh backup.sh platform-backup.s
 host_files="$host_files install-data.sh install-jobs.sh jobs-redis.password deploy.sh validate-app-yaml.sh new-db.sh notifs-key.sh platform-notifs-key.sh rm-db.sh pg_hba.conf redis-entrypoint.sh postgres-admin.password redis-admin.password "
 host_files="$host_files access-user.sh verify-egress.sh verify-ingress.sh server-host-base.sh authorized_keys.d egress-deny.cidrs egress-allow.cidrs "
 host_files="$host_files write-access-env.sh check-installer-stamps.sh check-workflows.sh test_gate_run.sh "
+host_files="$host_files converge.sh drift.sh hosts.sh "
 host_files="$host_files check-unique-hosts.sh _hostname-claims.lock "
 host_files="$host_files status.yml admin.yml install-admin.sh test_browser.sh "
 host_files="$host_files install-status.sh platform-status-collect.timer platform-status-collect.service "

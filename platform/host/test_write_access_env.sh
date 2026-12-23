@@ -57,10 +57,13 @@ case "$cmd" in
     touch "$HOSTDIR/written"
     printf '%s' "${SSH_WRITE_META:-0:0:644}" > "$HOSTDIR/meta$sfx"
     ;;
-  *"test -L"*) if [ -e "$HOSTDIR/symlink$sfx" ]; then echo other; elif [ -e "$f" ]; then echo present; else echo absent; fi ;;
-  *"stat -c"*) [ -e "$f" ] || exit 1; cat "$HOSTDIR/meta$sfx" ;;
+  *"test -L"*)
+    if [ "${SSH_LOOKUP_FAIL_NAME:-}" = "$name" ]; then echo "lookup failed ZQXD7" >&2; exit 255; fi
+    if [ -e "$HOSTDIR/symlink$sfx" ]; then echo other; elif [ -e "$f" ]; then echo present; else echo absent; fi ;;
+  *"stat -c"*) [ -e "$f" ] || exit 1; [ -z "${SSH_STAT_FAIL:-}" ] || { echo "stat failed" >&2; exit 1; }; cat "$HOSTDIR/meta$sfx" ;;
   *"cat --"*)
     [ -e "$f" ] || exit 1
+    if [ -n "${SSH_CAT_FAIL:-}" ]; then echo "cat failed" >&2; exit 1; fi
     if [ -n "${SSH_CAT_FAIL_AFTER_WRITE:-}" ] && [ -e "$HOSTDIR/written" ]; then echo "cat failed" >&2; exit 1; fi
     cat "$f"
     ;;
@@ -117,7 +120,7 @@ run_w() {
   shift
   t_reset_calls
   run_cmd env -u ACCESS_TEAM_DOMAIN -u ACCESS_AUD -u ACCESS_ADMIN_AUD -u GH_ADMIN_AUD -u GH_LIST_RC -u SSH_FAIL -u SSH_WRITE_RC -u SSH_WRITE_META \
-    -u SSH_BAD_DIR -u SSH_WRITE_BAD_CONTENT -u SSH_CAT_FAIL_AFTER_WRITE -u GH_RC -u GH_REPO_RC -u GH_REPO -u GH_FAIL_KEY -u GH_TEAM -u GH_AUD \
+    -u SSH_BAD_DIR -u SSH_WRITE_BAD_CONTENT -u SSH_CAT_FAIL_AFTER_WRITE -u SSH_CAT_FAIL -u SSH_STAT_FAIL -u SSH_LOOKUP_FAIL_NAME -u GH_RC -u GH_REPO_RC -u GH_REPO -u GH_FAIL_KEY -u GH_TEAM -u GH_AUD \
     "${envs[@]}" bash "$script" "$@"
 }
 
@@ -233,6 +236,42 @@ run_w ACCESS_TEAM_DOMAIN="$TEAM" ACCESS_AUD="$AUD" SSH_FAIL=1 -- --host alias
 expect_rc "an unreachable host fails" 1
 expect_out_has "an unreachable host shows ssh's error text" "ZQXD2"
 expect_out_has "an unreachable host says nothing was changed" "nothing was changed"
+
+# --check distinguishes "the host could not be asked" (255) from missing or different (1); write mode keeps 1
+reset_host
+run_w ACCESS_TEAM_DOMAIN="$TEAM" ACCESS_AUD="$AUD" SSH_FAIL=1 -- --host alias --check
+expect_rc "--check: an unreachable host exits 255" 255
+expect_out_has "--check: an unreachable host says could not look at" "could not look at"
+expect_calls_lacks "--check: an unreachable host makes no write call" "mktemp"
+reset_host
+seed_host "${WANT%$'\n'}"
+run_w ACCESS_TEAM_DOMAIN="$TEAM" ACCESS_AUD="$AUD" SSH_CAT_FAIL=1 -- --host alias --check
+expect_rc "--check: a failing content read exits 255" 255
+expect_out_has "--check: a failing content read says could not read" "could not read"
+reset_host
+seed_host "${WANT%$'\n'}"
+run_w ACCESS_TEAM_DOMAIN="$TEAM" ACCESS_AUD="$AUD" SSH_STAT_FAIL=1 -- --host alias --check
+expect_rc "--check: a failing stat exits 255" 255
+expect_out_has "--check: a failing stat says could not stat" "could not stat"
+# write mode keeps rc 1 for the same lookup failures
+run_w ACCESS_TEAM_DOMAIN="$TEAM" ACCESS_AUD="$AUD" SSH_STAT_FAIL=1 -- --host alias
+expect_rc "write mode: a failing stat stays rc 1" 1
+run_w ACCESS_TEAM_DOMAIN="$TEAM" ACCESS_AUD="$AUD" SSH_CAT_FAIL=1 -- --host alias
+expect_rc "write mode: a failing content read stays rc 1" 1
+reset_host
+run_w ACCESS_TEAM_DOMAIN="$TEAM" ACCESS_AUD="$AUD" -- --host alias --check
+expect_rc "--check: missing still exits 1" 1
+seed_host "$(printf 'ACCESS_TEAM_DOMAIN=%s\nACCESS_AUD=%s' "$TEAM" "$OTHER_AUD")"
+run_w ACCESS_TEAM_DOMAIN="$TEAM" ACCESS_AUD="$AUD" -- --host alias --check
+expect_rc "--check: different still exits 1" 1
+# a lookup failure on only one file still gives 255 (the larger code wins)
+reset_host
+seed_host "${WANT%$'\n'}"
+seed_admin "${WANT%$'\n'}"
+run_w ACCESS_TEAM_DOMAIN="$TEAM" ACCESS_AUD="$AUD" ACCESS_ADMIN_AUD="$OTHER_AUD" SSH_LOOKUP_FAIL_NAME=admin-access.env -- --host alias --check
+expect_rc "--check: only the admin lookup failing exits 255" 255
+run_w ACCESS_TEAM_DOMAIN="$TEAM" ACCESS_AUD="$AUD" ACCESS_ADMIN_AUD="$OTHER_AUD" SSH_LOOKUP_FAIL_NAME=access.env -- --host alias --check
+expect_rc "--check: only the access.env lookup failing exits 255" 255
 
 # ---- usage ----
 run_w -- --host

@@ -1,0 +1,4 @@
+# Which platform components each host runs: `<alias> <component>...`. The alias is an ssh alias only (never a tailnet
+# name or an IP; make lint enforces it). Components are the names in the table of lib/hosts.sh; converge.sh and drift.sh
+# always handle them in that table's order, whatever the order here. The alias `all` is reserved.
+homepi1 deploy-user claude-access access-env ingress data backup jobs status admin test-instance
