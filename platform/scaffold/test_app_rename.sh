@@ -212,7 +212,7 @@ expect_eq "domain words untouched: test_image.sh table inserts" "$(domain_count 
 expect_eq "domain words untouched: queries.sql" "$(grep -c birthdays "$S/apps/bdays/sql/queries.sql")" "$sql_before"
 expect_eq "domain words untouched: messages.ts" "$(grep -c too_many_birthdays "$S/apps/bdays/web/src/messages.ts")" "$msgs_before"
 expect_eq "the notifs fixture vector is untouched (legacy stem)" "$(md5sum < "$S/apps/bdays/internal/platform/testdata/notifs-app-ids.txt")" "$idvec_before"
-expect_eq "the only app.yaml line naming the old name besides previous_names is notifs_id" "$(grep -n birthdays "$S/apps/bdays/app.yaml" | cut -d: -f2- | tr '\n' '|')" "  - birthdays|notifs_id: birthdays|"
+expect_eq "the only app.yaml line naming the old name is previous_names (notifs_id is dates)" "$(grep -n birthdays "$S/apps/bdays/app.yaml" | cut -d: -f2- | tr '\n' '|')" "  - birthdays|"
 expect_eq "git sees the move (index has the new path, not the old)" "$("$real_git" -C "$S" ls-files apps/birthdays | wc -l | tr -d ' ')|$("$real_git" -C "$S" ls-files apps/bdays/app.yaml)" "0|apps/bdays/app.yaml"
 expect_eq "no temp leftovers" "$(leftovers)" ""
 "$real_git" -C "$S" add -A

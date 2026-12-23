@@ -264,21 +264,22 @@ func TestProductionDepsReadsTheReturnURL(t *testing.T) {
 	}
 }
 
-// The regression vector: the real embedded app.yaml keeps the app on the hub id it has always had.
+// The regression vector: the real embedded app.yaml puts the app on the hub id apps_dates, the id the operator hub
+// rename (4IRL/4irl-notifs#367) moved apps_birthdays to.
 func TestProductionDepsResolvesTheHubIDFromTheEmbeddedAppYAML(t *testing.T) {
 	d, err := ProductionDeps("test", slog.New(slog.NewTextHandler(io.Discard, nil)))
 	if err != nil {
 		t.Fatal(err)
 	}
-	if d.NotifsAppID != "apps_birthdays" {
-		t.Fatalf("NotifsAppID = %q, want apps_birthdays", d.NotifsAppID)
+	if d.NotifsAppID != "apps_dates" {
+		t.Fatalf("NotifsAppID = %q, want apps_dates", d.NotifsAppID)
 	}
 	declared, err := platform.DeclaredApp(appYAMLForTest)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if declared.NotifsID != "birthdays" {
-		t.Fatalf("embedded notifs_id = %q, want birthdays", declared.NotifsID)
+	if declared.NotifsID != "dates" {
+		t.Fatalf("embedded notifs_id = %q, want dates", declared.NotifsID)
 	}
 }
 
@@ -319,7 +320,7 @@ func TestRunCarriesTheReturnURLIntoTheSetupLink(t *testing.T) {
 		t.Run("return="+value, func(t *testing.T) {
 			d, _ := fakeDeps(t, &fakeBackend{fakeStore: newFakeStore()}, true)
 			d.Notifs = &fakeNotifs{}
-			d.NotifsAppID = "apps_birthdays"
+			d.NotifsAppID = "apps_dates"
 			d.NotifsReturnURL = value
 			startRun(t, d, func(base string) {
 				req, err := http.NewRequest("POST", base+"/api/notify/ntfy", strings.NewReader(`{}`))

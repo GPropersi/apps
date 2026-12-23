@@ -11,9 +11,9 @@ import (
 )
 
 func TestBuildSetupURLGolden(t *testing.T) {
-	got := buildSetupURL("apps_birthdays", "u_v4sf4e5teivpe3zi", "Dates", "https://dates.4irl.app/",
+	got := buildSetupURL("apps_dates", "u_v4sf4e5teivpe3zi", "Dates", "https://dates.4irl.app/",
 		[]ownTopic{{12, "Anniversary"}, {3, "Other kinds"}})
-	const want = "https://notifs-setup.4irl.app/?app=apps_birthdays&channel=k12%3AAnniversary&channel=k3%3AOther+kinds&name=Dates&return=https%3A%2F%2Fdates.4irl.app%2F&user=u_v4sf4e5teivpe3zi"
+	const want = "https://notifs-setup.4irl.app/?app=apps_dates&channel=k12%3AAnniversary&channel=k3%3AOther+kinds&name=Dates&return=https%3A%2F%2Fdates.4irl.app%2F&user=u_v4sf4e5teivpe3zi"
 	if got != want {
 		t.Fatalf("got  %s\nwant %s", got, want)
 	}

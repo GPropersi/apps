@@ -10,7 +10,9 @@
 #   3. immutability: an app that already had a `notifs_id` at the merge base (default: merge-base of HEAD and
 #      origin/main) keeps exactly that id. The app is matched by lineage, so a rename (the base name is now in
 #      previous_names) is still the same app. Removing or changing one is refused. An app deleted outright has nothing
-#      to compare;
+#      to compare. The one exception is a change listed in platform/lint/notifs-id-changes.txt as
+#      `<app-name> <old-id> <new-id>` (current name, base id, head id: all three must match exactly), for a hub app_id
+#      the operator has already renamed in place. A removal is never exempt, and a malformed line there is a problem;
 #   4. the backfill: an id added where the base had none must be the legacy stem (name, `-` as `_`) for a base
 #      `notifs: true` app, else a new-format id; an app new since the base must carry a new-format id.
 # When the base ref does not exist the immutability check fails closed, except on a `push` event
@@ -28,7 +30,7 @@ while [ $# -gt 0 ]; do
   case "$1" in
     --root) [ $# -ge 2 ] || { echo "missing value for --root" >&2; exit 2; }; root="$2"; shift 2 ;;
     --base) [ $# -ge 2 ] || { echo "missing value for --base" >&2; exit 2; }; base_ref="$2"; shift 2 ;;
-    -h | --help) sed -n '2,19p' "$0"; exit 0 ;;
+    -h | --help) sed -n '2,21p' "$0"; exit 0 ;;
     *) echo "unknown argument: $1" >&2; exit 2 ;;
   esac
 done
@@ -55,6 +57,31 @@ read_yaml() {
   y_prev="$(ys_list "$flat" previous_names)"
   return 0
 }
+
+# The reviewed one-off changes: allowed_change["<app-name> <old-id>"]=<new-id>. A missing file allows nothing. Each
+# non-comment line must be exactly three fields (a valid app name, two different valid ids); anything else, and a
+# second line for the same app and old id, is a problem rather than being skipped.
+APP_NAME_RE='^[a-z][a-z0-9-]{1,30}$'
+changes_rel="platform/lint/notifs-id-changes.txt"
+declare -A allowed_change=()
+if [ -e "$root/$changes_rel" ]; then
+  lineno=0
+  while IFS= read -r line || [ -n "$line" ]; do
+    lineno=$((lineno + 1))
+    case "$line" in '' | '#'*) continue ;; esac
+    read -r -a f <<< "$line"
+    if [ "${#f[@]}" -ne 3 ] || ! [[ "${f[0]}" =~ $APP_NAME_RE ]] || ! [[ "${f[1]}" =~ $NOTIFS_STEM_RE ]] \
+      || ! [[ "${f[2]}" =~ $NOTIFS_STEM_RE ]] || [ "${f[1]}" = "${f[2]}" ]; then
+      problem "$changes_rel:$lineno" "malformed entry '$line' (want '<app-name> <old-id> <new-id>' with two different valid ids)"
+      continue
+    fi
+    if [ -n "${allowed_change["${f[0]} ${f[1]}"]+x}" ]; then
+      problem "$changes_rel:$lineno" "duplicate entry for app '${f[0]}' and old id '${f[1]}'"
+      continue
+    fi
+    allowed_change["${f[0]} ${f[1]}"]="${f[2]}"
+  done < "$root/$changes_rel"
+fi
 
 declare -A head_id_by_name=() head_name_by_prev=() seen_id=() head_rel_by_name=() matched=()
 head_files="$(git -C "$root" ls-files -z -- 'apps/*/app.yaml' | tr '\0' '\n' | grep -E '^apps/[^/]+/app\.yaml$' || true)"
@@ -131,7 +158,11 @@ else
     matched[$cur_name]=1
     cur_id="${head_id_by_name[$cur_name]}"
     if [ -n "$b_id" ]; then
-      if [ "$cur_id" != "$b_id" ]; then
+      if [ "$cur_id" = "$b_id" ]; then
+        :
+      elif [ -n "$cur_id" ] && [ "${allowed_change["$cur_name $b_id"]-}" = "$cur_id" ]; then
+        echo "check-notifs-ids: notice: notifs_id of '$cur_name' changed from '$b_id' to '$cur_id', allowed by $changes_rel" >&2
+      else
         problem "$rel" "notifs_id of '$cur_name' changed from '$b_id' to '${cur_id:-<none>}' (permanent: never edit or remove it)"
       fi
     elif [ -n "$cur_id" ]; then

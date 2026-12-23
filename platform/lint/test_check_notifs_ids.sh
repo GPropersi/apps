@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Tests for check-notifs-ids.sh against scratch git repos: presence, shape, uniqueness, and immutability against a
-# merge base (unchanged, changed, removed, backfilled, renamed via previous_names, app deleted, missing base).
+# merge base (unchanged, changed, removed, backfilled, renamed via previous_names, app deleted, missing base), and the
+# reviewed exception file notifs-id-changes.txt (listed change, unlisted, wrong ids, removal, malformed, duplicate).
 set -euo pipefail
 
 here="$(cd "$(dirname "$0")" && pwd)"
@@ -129,6 +130,65 @@ expect_fail "missing base fails closed" "no merge base"
 new_root; put_app one 'name: one\nnotifs_id: a1b2c3d4e5\n'; commit_base
 CHK_EVENT=push CHK_BASE=nonexistent run_check
 expect_pass "missing base on a push event is skipped"
+
+# ---- the reviewed exception file platform/lint/notifs-id-changes.txt ----
+# put_changes <text (printf %b)>
+put_changes() {
+  mkdir -p "$root/platform/lint"
+  printf '%b' "$1" > "$root/platform/lint/notifs-id-changes.txt"
+}
+
+new_root; put_app birthdays 'name: birthdays\nnotifs: true\nnotifs_id: birthdays\n'; commit_base
+put_app birthdays 'name: birthdays\nnotifs: true\nnotifs_id: dates\n'
+put_changes '# why: the operator hub rename\n\nbirthdays birthdays dates\n'; commit_head; run_check
+expect_pass "exception: a listed change passes"
+
+new_root; put_app birthdays 'name: birthdays\nnotifs_id: birthdays\n'; commit_base
+put_app birthdays 'name: birthdays\nnotifs_id: dates\n'; put_changes 'birthdays birthdays dates'; commit_head; run_check
+expect_pass "exception: a listed change passes without a trailing newline"
+
+new_root; put_app birthdays 'name: birthdays\nnotifs_id: birthdays\n'; put_app other 'name: other\nnotifs_id: a1b2c3d4e5\n'; commit_base
+put_app birthdays 'name: birthdays\nnotifs_id: dates\n'; put_app other 'name: other\nnotifs_id: zzzzzzzzzz\n'
+put_changes 'birthdays birthdays dates\n'; commit_head; run_check
+expect_fail "exception: an unlisted change still fails" "notifs_id of 'other' changed from 'a1b2c3d4e5' to 'zzzzzzzzzz'"
+
+new_root; put_app birthdays 'name: birthdays\nnotifs_id: birthdays\n'; commit_base
+put_app birthdays 'name: birthdays\nnotifs_id: dates2\n'; put_changes 'birthdays birthdays dates\n'; commit_head; run_check
+expect_fail "exception: a different new id fails" "notifs_id of 'birthdays' changed from 'birthdays' to 'dates2'"
+
+new_root; put_app birthdays 'name: birthdays\nnotifs_id: birthdays\n'; put_app two 'name: two\nnotifs_id: b1b2c3d4e5\n'; commit_base
+put_app birthdays 'name: birthdays\nnotifs_id: dates\n'; put_changes 'two birthdays dates\n'; commit_head; run_check
+expect_fail "exception: an entry for another app name does not apply" "notifs_id of 'birthdays' changed from 'birthdays' to 'dates'"
+
+new_root; put_app birthdays 'name: birthdays\nnotifs_id: older\n'; commit_base
+put_app birthdays 'name: birthdays\nnotifs_id: dates\n'; put_changes 'birthdays birthdays dates\n'; commit_head; run_check
+expect_fail "exception: a different old id does not apply" "notifs_id of 'birthdays' changed from 'older' to 'dates'"
+
+new_root; put_app birthdays 'name: birthdays\nnotifs_id: birthdays\n'; commit_base
+put_app birthdays 'name: birthdays\n'; put_changes 'birthdays birthdays dates\n'; commit_head; run_check
+expect_fail "exception: a removal is never exempt" "changed from 'birthdays' to '<none>'"
+
+for bad in 'birthdays birthdays' 'birthdays birthdays dates extra' 'birthdays birthdays dates # why' \
+  'birthdays birthdays Dates' 'Birthdays birthdays dates' 'birthdays birthdays birthdays' 'birthdays birthdays dates\r'; do
+  new_root; put_app birthdays 'name: birthdays\nnotifs_id: birthdays\n'; commit_base
+  put_app birthdays 'name: birthdays\nnotifs_id: dates\n'; put_changes "# ok\n$bad\n"; commit_head; run_check
+  expect_fail "exception: malformed entry '$bad' fails the lint" "^platform/lint/notifs-id-changes.txt:2: malformed entry"
+done
+
+new_root; put_app one 'name: one\nnotifs_id: a1b2c3d4e5\n'; put_changes 'one x\n'; commit_base; run_check
+expect_fail "exception: a malformed entry fails even with no change" "notifs-id-changes.txt:1: malformed entry"
+
+new_root; put_app birthdays 'name: birthdays\nnotifs_id: birthdays\n'; commit_base
+put_app birthdays 'name: birthdays\nnotifs_id: dates\n'; put_changes 'birthdays birthdays dates\nbirthdays birthdays dates\n'; commit_head; run_check
+expect_fail "exception: a duplicate entry fails" "notifs-id-changes.txt:2: duplicate entry"
+
+new_root; put_app birthdays 'name: birthdays\nnotifs_id: birthdays\n'; put_app chores 'name: chores\nnotifs_id: dates_x\n'; commit_base
+put_app birthdays 'name: birthdays\nnotifs_id: dates\n'; put_changes 'birthdays birthdays dates\n'; commit_head; run_check
+expect_fail "exception: the other rules still apply to the new id" "notifs_id 'dates_x' is an underscore-extension of 'dates'"
+
+new_root; put_app birthdays 'name: birthdays\nnotifs_id: birthdays\n'; put_app two 'name: two\nnotifs_id: dates\n'; commit_base
+put_app birthdays 'name: birthdays\nnotifs_id: dates\n'; put_changes 'birthdays birthdays dates\n'; commit_head; run_check
+expect_fail "exception: the new id must still be unique" "notifs_id 'dates' is already used by"
 
 echo "check-notifs-ids tests: $passed passed, $failed failed"
 [ "$failed" -eq 0 ]

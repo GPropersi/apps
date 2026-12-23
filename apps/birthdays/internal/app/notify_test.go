@@ -314,20 +314,20 @@ func TestNtfyFailuresAndLostStore(t *testing.T) {
 	})
 }
 
-const plainSetupURL = "https://notifs-setup.4irl.app/?app=apps_birthdays&name=Dates&user=ntfy-user-1"
+const plainSetupURL = "https://notifs-setup.4irl.app/?app=apps_dates&name=Dates&user=ntfy-user-1"
 
 func TestSetupURLReturnParam(t *testing.T) {
 	t.Run("empty return URL gives no return param", func(t *testing.T) {
-		s := &Server{NotifsAppID: "apps_birthdays", NotifsReturnURL: ""}
+		s := &Server{NotifsAppID: "apps_dates", NotifsReturnURL: ""}
 		if got := s.setupURL("ntfy-user-1", nil); got != plainSetupURL {
 			t.Fatalf("setupURL = %q, want %q", got, plainSetupURL)
 		}
 	})
 	t.Run("return URL is sorted in and round-trips", func(t *testing.T) {
 		v := "https://birthdays.example.test/?a=1&b=2#x y"
-		s := &Server{NotifsAppID: "apps_birthdays", NotifsReturnURL: v}
+		s := &Server{NotifsAppID: "apps_dates", NotifsReturnURL: v}
 		got := s.setupURL("ntfy-user-1", nil)
-		want := "https://notifs-setup.4irl.app/?app=apps_birthdays&name=Dates&return=" + url.QueryEscape(v) + "&user=ntfy-user-1"
+		want := "https://notifs-setup.4irl.app/?app=apps_dates&name=Dates&return=" + url.QueryEscape(v) + "&user=ntfy-user-1"
 		if got != want {
 			t.Fatalf("setupURL = %q, want %q", got, want)
 		}
@@ -351,7 +351,7 @@ func TestSetupURLReturnParamThroughHandlers(t *testing.T) {
 			t.Fatalf("%s: %v", name, err)
 		}
 		q := u.Query()
-		if q.Get("return") != want || q.Get("app") != "apps_birthdays" || q.Get("user") != "ntfy-user-1" || q.Get("name") != "Dates" {
+		if q.Get("return") != want || q.Get("app") != "apps_dates" || q.Get("user") != "ntfy-user-1" || q.Get("name") != "Dates" {
 			t.Fatalf("%s: setup_url = %q", name, setupURL)
 		}
 	}

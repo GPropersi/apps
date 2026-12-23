@@ -7,9 +7,12 @@ details are in [`../../templates/go-react/README.md`](../../templates/go-react/R
 
 ## Address
 
-The app is served at `dates.<domain>` via `hostname: dates` in `app.yaml`. Its internal name, container, database, jobs
-and hub `app_id` (`apps_birthdays`) stay `birthdays`. Since the move, `birthdays.<domain>` returns 404, with no
-redirect.
+The app is served at `dates.<domain>` via `hostname: dates` in `app.yaml`. Its internal name, container, database and
+jobs stay `birthdays`. Since the move, `birthdays.<domain>` returns 404, with no redirect.
+
+Its hub `app_id` is `apps_dates` (`notifs_id: dates`). It was `apps_birthdays` until the operator hub rename
+(4IRL/4irl-notifs#367) moved the hub binding and the installed key to `apps_dates` in place, so no new key exchange
+was needed; the one-off change is listed in `platform/lint/notifs-id-changes.txt`.
 
 ## Notifications
 

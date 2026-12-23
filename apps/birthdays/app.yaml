@@ -7,7 +7,7 @@ memory_cap: 40m
 port: 8080
 health_path: /healthz
 notifs: true
-notifs_id: birthdays
+notifs_id: dates
 display_name: Dates
 hostname: dates
 jobs:

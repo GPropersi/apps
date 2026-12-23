@@ -16,7 +16,7 @@ type Routes = Record<string, Handler>;
 const EMAIL = "alex@example.com";
 // The setup link the server builds; copied from TestBuildSetupURLGolden in internal/app/setupurl_test.go.
 const GOLDEN =
-  "https://notifs-setup.4irl.app/?app=apps_birthdays&channel=k12%3AAnniversary&channel=k3%3AOther+kinds&name=Dates&return=https%3A%2F%2Fdates.4irl.app%2F&user=u_v4sf4e5teivpe3zi";
+  "https://notifs-setup.4irl.app/?app=apps_dates&channel=k12%3AAnniversary&channel=k3%3AOther+kinds&name=Dates&return=https%3A%2F%2Fdates.4irl.app%2F&user=u_v4sf4e5teivpe3zi";
 
 function json(body: unknown, status = 200): Response {
   return new Response(JSON.stringify(body), { status, headers: { "Content-Type": "application/json" } });
