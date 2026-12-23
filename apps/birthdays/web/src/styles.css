@@ -487,7 +487,8 @@ label.selrow { display: flex; flex: 1; min-width: 0; gap: 0.75rem; align-items: 
 .route .seg { max-width: 22rem; margin: 0; border: 0; }
 .route fieldset { margin: 0; min-width: 0; border: 0; padding: 0; }
 .route .rdests { display: grid; }
-.route .rdests .check { flex-wrap: wrap; }
+/* The label text wraps beside its checkbox, so a long place name or its note never drops the label onto its own line */
+.route .rdests .check > span { flex: 1; min-width: 0; overflow-wrap: anywhere; }
 .topic { display: grid; gap: 0.25rem; padding: 0.625rem 0.75rem; border-radius: 0.75rem; background: var(--surface-2); }
 .topic .meta { margin: 0; }
 /* Detail > My reminders: per-date override blocks (where this date's reminders go) */
