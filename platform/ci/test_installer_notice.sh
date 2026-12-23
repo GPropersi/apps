@@ -138,6 +138,7 @@ expect_rc "no arguments rc" 0
 expect_out_has "no arguments warns" "::warning"
 plain="$T_TMP/not-a-repo"
 mkdir -p "$plain"
+# shellcheck disable=SC2016 # single quotes intentional: the inner bash expands $1..$3
 run_cmd bash -c 'cd "$1" && GIT_CEILING_DIRECTORIES="$2" "$3" a b' _ "$plain" "$T_TMP" "$script"
 expect_rc "outside a work tree rc" 0
 expect_out_has "outside a work tree warns" "::warning"
@@ -204,6 +205,7 @@ expect_out_has_text "$step" "github.event.before" "ci.yml: env has the push befo
 expect_out_has_text "$step" "github.sha" "ci.yml: env has the push sha"
 run_line="$(grep -F 'platform/ci/installer-notice.sh' <<<"$step")"
 if grep -Eq 'installer-notice\.sh "\$[A-Z_]+" "\$[A-Z_]+"' <<<"$run_line"; then _pass; else _fail "ci.yml: the run calls the script with two env-var arguments" "line: $run_line"; fi
+# shellcheck disable=SC2016 # literal ${{ is the text being searched for, not an expansion
 if grep -F '${{' <<<"$run_line" >/dev/null; then _fail "ci.yml: no \${{ }} in the run line" "line: $run_line"; else _pass; fi
 lint_n="$(grep -n -F -- '- name: Lint' <<<"$lint_job" | head -n1 | cut -d: -f1)"
 step_n="$(grep -n -F -- '- name: Installer change notice' <<<"$lint_job" | head -n1 | cut -d: -f1)"

@@ -29,7 +29,7 @@ main() {
   top="$(git_t rev-parse --show-toplevel 2>/dev/null)" || { warn "not inside a git work tree (or git timed out)"; return 0; }
   [ -r "$top/platform/host/lib/hosts.sh" ] && [ -r "$top/platform/host/hosts.txt" ] \
     || { warn "platform/host/lib/hosts.sh or hosts.txt not found under $top"; return 0; }
-  # shellcheck source=../host/lib/hosts.sh
+  # shellcheck source=../host/lib/hosts.sh disable=SC1091
   . "$top/platform/host/lib/hosts.sh"
   hosts_parse "$top/platform/host/hosts.txt" || { warn "cannot parse platform/host/hosts.txt"; return 0; }
 
