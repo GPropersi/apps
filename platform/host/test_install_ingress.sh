@@ -2027,5 +2027,8 @@ expect_rc "hold fails: the traefik log cannot be read after the hold" 1
 expect_out_has "hold failure message: the log read" "FAIL: hold: cannot read the traefik log after the hold"
 removed_all "after the log read failure"
 
+# the verify --live section ends here: every section after it is swept again
+priv_watch_on
+
 priv_watch_finish
 t_finish

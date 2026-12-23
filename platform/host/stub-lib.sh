@@ -53,7 +53,9 @@ mkstub_bash() { _stub_write '#!/usr/bin/env bash' "$1"; }
 #                                       an enclosing `priv sh -c '...'` (the shell, not the call, carries the prefix)
 #   priv_watch_off <why>                checks the current segment, then stops the sweeps: for a test section whose
 #                                       privilege is not the fakesudo prefix (e.g. a remote `sudo -n` run locally)
-#   priv_watch_finish                   call right before t_finish: checks the last segment, then fails for each listed
+#   priv_watch_on                       ends a priv_watch_off: clears the log unswept (calls made while off are not
+#                                       checked), then sweeps again with the same list and exemption
+#   priv_watch_finish                  call right before t_finish: checks the last segment, then fails for each listed
 #                                       command that never ran privileged in the whole file (a stale list, or a file
 #                                       that stopped exercising the sudo path, is visible rather than silently passing)
 #
@@ -146,6 +148,12 @@ priv_watch_off() {
   [ -n "${1:-}" ] || { echo "stub-lib: priv_watch_off needs a reason" >&2; exit 2; }
   [ "${#PRIV_WATCH[@]}" -eq 0 ] || [ "$PRIV_PAUSED" -eq 1 ] || _priv_sweep
   PRIV_PAUSED=1
+}
+
+priv_watch_on() {
+  [ "${#PRIV_WATCH[@]}" -gt 0 ] || { echo "stub-lib: priv_watch_on needs a priv_watch list" >&2; exit 2; }
+  : > "$CALL_LOG"
+  PRIV_PAUSED=0
 }
 
 priv_watch_finish() {

@@ -135,6 +135,22 @@ expect_out_has "an unprivileged call does not count as the command having run pr
 priv_case '' 'priv_watch_off'
 expect_rc "priv_watch_off without a reason is refused" 2
 
+priv_case '' 'priv_watch chown; priv_watch_off "remote sudo"; printf "chown 0:0 /r/off\n" >> "$CALL_LOG"; priv_watch_on;
+  printf "chown 0:0 /r/after\n" >> "$CALL_LOG"; t_reset_calls; priv_watch_finish'
+expect_rc "priv_watch_on resumes the sweeps" 1
+expect_out_has "a bare call after priv_watch_on is reported (segment 1 was the sweep before the pause)" \
+  "call-log segment 2 has a chown call"
+expect_out_has "the reported call is the one after the resume" "chown 0:0 /r/after"
+expect_out_lacks "a call made while off is not checked after the resume" "/r/off"
+
+priv_case '' 'priv_watch chown; priv_watch_off "remote sudo"; printf "chown 0:0 /r/off\n" >> "$CALL_LOG"; priv_watch_on;
+  printf "fakesudo chown 0:0 /r/a\nchown 0:0 /r/a\n" >> "$CALL_LOG"; priv_watch_finish'
+expect_rc "a privileged call after priv_watch_on passes" 0
+expect_out_has "the resumed segment and the seen command pass" "2 passed, 0 failed"
+
+priv_case '' 'priv_watch_on'
+expect_rc "priv_watch_on without a watch list is refused" 2
+
 priv_case "$GOOD" 't_reset_calls; [ ! -s "$CALL_LOG" ] || echo NOT-CLEARED'
 expect_rc "without a watch t_reset_calls is a plain reset and checks nothing" 0
 expect_out_lacks "the plain reset clears the log" "NOT-CLEARED"
