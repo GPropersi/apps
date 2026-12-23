@@ -8,7 +8,8 @@
 #
 # <app-name> is the app's current name in app.yaml. A change is accepted only when all three fields match exactly; a
 # removal is never accepted, and a malformed line fails the lint. Comment and blank lines are ignored. Every entry
-# needs a comment above it saying why it exists.
+# needs a comment above it saying why it exists. Once the change has merged, delete its entry in a follow-up PR: it then
+# matches nothing, and leaving it would be a standing exemption.
 
 # Dates: hub app_id apps_birthdays -> apps_dates, by the operator hub rename (4IRL/4irl-notifs#367,
 # POST /v1/admin/apps/apps_birthdays/rename), which moves the binding and the existing key.

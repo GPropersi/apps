@@ -30,7 +30,7 @@ while [ $# -gt 0 ]; do
   case "$1" in
     --root) [ $# -ge 2 ] || { echo "missing value for --root" >&2; exit 2; }; root="$2"; shift 2 ;;
     --base) [ $# -ge 2 ] || { echo "missing value for --base" >&2; exit 2; }; base_ref="$2"; shift 2 ;;
-    -h | --help) sed -n '2,21p' "$0"; exit 0 ;;
+    -h | --help) sed -n '2,19p' "$0"; exit 0 ;;
     *) echo "unknown argument: $1" >&2; exit 2 ;;
   esac
 done
@@ -158,12 +158,12 @@ else
     matched[$cur_name]=1
     cur_id="${head_id_by_name[$cur_name]}"
     if [ -n "$b_id" ]; then
-      if [ "$cur_id" = "$b_id" ]; then
-        :
-      elif [ -n "$cur_id" ] && [ "${allowed_change["$cur_name $b_id"]-}" = "$cur_id" ]; then
-        echo "check-notifs-ids: notice: notifs_id of '$cur_name' changed from '$b_id' to '$cur_id', allowed by $changes_rel" >&2
-      else
-        problem "$rel" "notifs_id of '$cur_name' changed from '$b_id' to '${cur_id:-<none>}' (permanent: never edit or remove it)"
+      if [ "$cur_id" != "$b_id" ]; then
+        if [ -n "$cur_id" ] && [ "${allowed_change["$cur_name $b_id"]-}" = "$cur_id" ]; then
+          echo "check-notifs-ids: notice: notifs_id of '$cur_name' changed from '$b_id' to '$cur_id', allowed by $changes_rel" >&2
+        else
+          problem "$rel" "notifs_id of '$cur_name' changed from '$b_id' to '${cur_id:-<none>}' (permanent: never edit or remove it)"
+        fi
       fi
     elif [ -n "$cur_id" ]; then
       # The backfill: the base had no id. A notifs app keeps today's derived stem (its name, `-` as `_`) so its hub id

@@ -142,10 +142,19 @@ new_root; put_app birthdays 'name: birthdays\nnotifs: true\nnotifs_id: birthdays
 put_app birthdays 'name: birthdays\nnotifs: true\nnotifs_id: dates\n'
 put_changes '# why: the operator hub rename\n\nbirthdays birthdays dates\n'; commit_head; run_check
 expect_pass "exception: a listed change passes"
+if grep -qF "allowed by platform/lint/notifs-id-changes.txt" <<< "$out"; then passed=$((passed + 1)); else failed=$((failed + 1)); echo "FAIL: exception: the allowed-change notice is printed"; echo "$out"; fi
 
 new_root; put_app birthdays 'name: birthdays\nnotifs_id: birthdays\n'; commit_base
 put_app birthdays 'name: birthdays\nnotifs_id: dates\n'; put_changes 'birthdays birthdays dates'; commit_head; run_check
 expect_pass "exception: a listed change passes without a trailing newline"
+
+new_root; put_app oldname 'name: oldname\nnotifs_id: oldname\n'; commit_base
+put_app oldname 'name: newname\nnotifs_id: newid\nprevious_names:\n  - oldname\n'; put_changes 'newname oldname newid\n'; commit_head; run_check
+expect_pass "exception: a renamed app's listed change, keyed on the new name, passes"
+
+new_root; put_app oldname 'name: oldname\nnotifs_id: oldname\n'; commit_base
+put_app oldname 'name: newname\nnotifs_id: newid\nprevious_names:\n  - oldname\n'; put_changes 'oldname oldname newid\n'; commit_head; run_check
+expect_fail "exception: a renamed app's entry keyed on the old name does not apply" "notifs_id of 'newname' changed from 'oldname' to 'newid'"
 
 new_root; put_app birthdays 'name: birthdays\nnotifs_id: birthdays\n'; put_app other 'name: other\nnotifs_id: a1b2c3d4e5\n'; commit_base
 put_app birthdays 'name: birthdays\nnotifs_id: dates\n'; put_app other 'name: other\nnotifs_id: zzzzzzzzzz\n'
