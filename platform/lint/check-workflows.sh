@@ -48,7 +48,12 @@
 #      uses the same `path:` its shard's `Save shard timings` step saved from (restore at another path misses); the
 #      `Derive shard timings` and `Save shard timings` steps set `continue-on-error: true`; TEST_SHARD_WEIGHTS equals the
 #      Verify weights destination; the weights job's `Restore merged weights` path and key equal weights-save's `Save
-#      merged weights` ones and the key starts with its restore-keys prefix (a drift misses silently every run).
+#      merged weights` ones and the key starts with its restore-keys prefix (a drift misses silently every run); weights-save
+#      smooths the weights: a `Restore previous weights` step (actions/cache/restore, the Save merged weights path, the weights
+#      job restore-keys prefix, no fail-on-cache-miss, a key different from the Save merged weights key so the lookup stays a
+#      prefix lookup) and a `Blend weights` step calling platform/ci/save-weights.sh after it and `Merge weights` and before
+#      `Save merged weights`, whose prev and out arguments equal the save path (`$RUNNER_TEMP` read as `${{ runner.temp }}`,
+#      quotes stripped) and whose merged-file argument differs from prev (else the average is never saved or never read).
 # Comment lines are ignored. The parse is line-based and assumes the repo's 2-space YAML (jobs at 2 spaces, job keys
 # at 4); a job with `environment:` it cannot pair with a guard fails closed.
 set -uo pipefail
@@ -57,7 +62,7 @@ root=""
 while [ $# -gt 0 ]; do
   case "$1" in
     --root) [ $# -ge 2 ] || { echo "missing value for --root" >&2; exit 2; }; root="$2"; shift 2 ;;
-    -h | --help) sed -n '2,53p' "$0"; exit 0 ;;
+    -h | --help) sed -n '2,58p' "$0"; exit 0 ;;
     *) echo "unknown argument: $1" >&2; exit 2 ;;
   esac
 done
@@ -450,8 +455,31 @@ if grep -qx '.github/workflows/ci.yml' <<< "$files" && [ -f "$root/.github/workf
       if (line ~ /^  [A-Za-z0-9_-]+:/) { job = line; sub(/^  /, "", job); sub(/:.*$/, "", job); step = ""; next }
       if (line ~ /^      - name:/) {
         step = line; sub(/^      - name:[ ]*/, "", step); sub(/[ \t]+#.*$/, "", step)
-        if (job == "weights-save") { nrest++; rpath[nrest] = ""; rkey[nrest] = "" }
+        if (job == "weights-save") {
+          nrest++; rpath[nrest] = ""; rkey[nrest] = ""; wspos++; pinrk = 0; brwait = 0
+          if (step == "Restore previous weights") { psaw = 1; ppos = wspos }
+          if (step == "Merge weights") mpos = wspos
+          if (step == "Blend weights") { bstep = 1; bpos = wspos }
+          if (step == "Save merged weights") spos = wspos
+        }
         next
+      }
+      # weights-save smoothing: the previous weights restore, the blend call and their order (own state, not the weights job
+      # capture above; the restore-keys list uses pinrk, never inrk/mrprefix).
+      if (job == "weights-save" && step == "Restore previous weights") {
+        if (line ~ /^        uses:/) { v = line; sub(/^        uses:[ ]*/, "", v); puses = v }
+        if (line ~ /^          path:/) { v = line; sub(/^          path:[ ]*/, "", v); ppath = v }
+        if (line ~ /^          key:/) { v = line; sub(/^          key:[ ]*/, "", v); pkey = v }
+        if (line ~ /^          fail-on-cache-miss:/) { v = line; sub(/^          fail-on-cache-miss:[ ]*/, "", v); sub(/[ ]+$/, "", v); pfoc = v }
+        if (line ~ /^          restore-keys:/) pinrk = 1
+        else if (pinrk && line ~ /^            [^ ]/) { v = line; sub(/^[ ]+/, "", v); if (pprefix == "") pprefix = v }
+        else if (line ~ /^          [A-Za-z]/) pinrk = 0
+      }
+      if (job == "weights-save" && step == "Blend weights") {
+        if (line ~ /^        run:/) {
+          v = line; sub(/^        run:[ ]*/, "", v)
+          if (v ~ /^[|>][-+]?[ ]*$/) brwait = 1; else btext = v
+        } else if (brwait && btext == "") { v = line; sub(/^[ ]+/, "", v); btext = v; brwait = 0 }
       }
       if (job == "test" && step == "Save shard timings" && line ~ /^          path:/) {
         savepath = line; sub(/^          path:[ ]*/, "", savepath); sawsave = 1
@@ -481,6 +509,34 @@ if grep -qx '.github/workflows/ci.yml' <<< "$files" && [ -f "$root/.github/workf
         print path ": the weights job Restore merged weights key (" mrkey ") must equal the weights-save Save merged weights key (" mskey "); a mismatch makes every run miss silently"
       if (mrprefix == "" || mskey == "" || index(mskey, mrprefix) != 1)
         print path ": the Save merged weights key (" mskey ") must start with the weights job restore-keys prefix (" mrprefix "); a mismatch makes every run miss silently"
+      # Smoothing: weights-save restores the previous weights and blends this run into them; a drift would silently save one
+      # noisy sample again (a cache that misses or an unblended save fails nothing). Emitted before the sawsave exit.
+      if (!psaw || puses !~ /^actions\/cache\/restore@/)
+        print path ": weights-save needs a Restore previous weights step using actions/cache/restore (without it every run saves one noisy sample)"
+      if (psaw) {
+        if (ppath != mspath)
+          print path ": the weights-save Restore previous weights path (" ppath ") must equal the Save merged weights path (" mspath "); a mismatch never finds the previous weights"
+        if (pprefix != mrprefix)
+          print path ": the weights-save Restore previous weights restore-keys prefix (" pprefix ") must equal the weights job restore-keys prefix (" mrprefix ")"
+        if (pfoc != "" && pfoc != "false")
+          print path ": the weights-save Restore previous weights step must not set fail-on-cache-miss (the first run has no previous weights)"
+        if (pkey == mskey)
+          print path ": the weights-save Restore previous weights key (" pkey ") must not equal the Save merged weights key (" mskey "); the previous-weights key must never be saved, so the lookup stays a prefix lookup"
+      }
+      bsaw = bstep && index(btext, "platform/ci/save-weights.sh")
+      if (!bsaw)
+        print path ": weights-save needs a Blend weights step calling platform/ci/save-weights.sh after Restore previous weights and Merge weights and before Save merged weights"
+      else {
+        if (psaw && (ppos > bpos || mpos == 0 || mpos > bpos || spos == 0 || bpos > spos))
+          print path ": weights-save needs a Blend weights step calling platform/ci/save-weights.sh after Restore previous weights and Merge weights and before Save merged weights"
+        ba = btext; sub(/^.*platform\/ci\/save-weights\.sh[ ]*/, "", ba); gsub(/["\047]/, "", ba)
+        # The save path is written ${{ runner.temp }}/..., the arguments $RUNNER_TEMP/...: both become @T@ (no spaces) to compare.
+        gsub(/\$\{RUNNER_TEMP\}|\$RUNNER_TEMP/, "@T@", ba)
+        msn = mspath; gsub(/\$\{\{ runner\.temp \}\}/, "@T@", msn)
+        sub(/[ ]+$/, "", ba); nba = split(ba, bar, /[ ]+/)
+        if (nba != 3 || bar[1] != msn || bar[3] != msn || bar[2] == bar[1])
+          print path ": the weights-save Blend weights step" "\047" "s prev and out arguments (" bar[1] ", " bar[3] ") must both equal the Save merged weights path (" mspath "), and its merged-file argument (" bar[2] ") must differ from the prev argument; otherwise the blend result is never saved, the previous weights are never read, or the blend reads the previous file as the new data"
+      }
       if (!sawsave) { print path ": the test job needs a Save shard timings step with a path: (weights-save restores each part from that path)"; exit }
       for (i = 1; i <= nrest; i++) {
         if (rkey[i] !~ /^shard-timings-/) continue
