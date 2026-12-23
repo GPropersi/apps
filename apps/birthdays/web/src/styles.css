@@ -126,9 +126,6 @@ fieldset { border: 0; padding: 0; margin: 0; display: grid; gap: 0.5rem; min-wid
 .banner .hint { color: var(--text); }
 .banner a { display: inline-flex; align-items: center; min-height: 2.75rem; }
 .banner li { overflow-wrap: anywhere; }
-.movebanner { display: flex; gap: 0.5rem; align-items: flex-start; }
-.movebanner p { margin: 0; flex: 1; min-width: 0; overflow-wrap: anywhere; }
-.movebanner button { flex: none; }
 .fielderr { font-size: 0.875rem; color: var(--error); margin: 0; font-weight: 600; overflow-wrap: anywhere; }
 .fielderr:empty { display: none; }
 .status { min-height: 1.5rem; font-size: 0.9375rem; margin: 0; overflow-wrap: anywhere; }

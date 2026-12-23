@@ -220,10 +220,8 @@ export function BirthdaysTab({
   onBulkKind,
   onNotice,
   routingInfo,
-  targetHost,
 }: {
   routingInfo: RoutingInfo;
-  targetHost: string;
   onBulkKind: (ids: number[], kindId: number) => Promise<ApiResult<undefined>>;
   onNotice: (message: string) => void;
   kinds: KindsInfo;
@@ -432,14 +430,7 @@ export function BirthdaysTab({
           Switch to a list view to select dates.
         </p>
       )}
-      <ReminderBanners
-        list={list}
-        settings={settings}
-        routingInfo={routingInfo}
-        today={today}
-        targetHost={targetHost}
-        onDismissed={() => headingRef.current?.focus()}
-      />
+      <ReminderBanners list={list} settings={settings} routingInfo={routingInfo} today={today} />
       {list !== null && list.length > 0 && (
         <div className="toolbar">
           <fieldset className="seg">

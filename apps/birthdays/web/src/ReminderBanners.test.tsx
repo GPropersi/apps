@@ -8,7 +8,6 @@ type Handler = (init?: RequestInit) => Response | Promise<Response>;
 type Routes = Record<string, Handler>;
 
 const EMAIL = "alex@example.com";
-const KEY = "birthdays:move-dismissed";
 
 function json(body: unknown, status = 200): Response {
   return new Response(JSON.stringify(body), { status, headers: { "Content-Type": "application/json" } });
@@ -67,10 +66,10 @@ const EMPTY: Routing = { kind_rules: [], date_rules: [], setup_url: null };
 
 let calls: string[] = [];
 
-function mount(routes: Routes = {}, hash = "#/birthdays", target = "") {
+function mount(routes: Routes = {}, hash = "#/birthdays") {
   calls = [];
   const table: Routes = {
-    "GET /api/me": () => json({ email: EMAIL, target_host: target, settings: settings() }),
+    "GET /api/me": () => json({ email: EMAIL, settings: settings() }),
     "GET /api/birthdays": () => json({ birthdays: [bd(1, "Ada", 12, 25)] }),
     "GET /api/notify/destinations": () => json({ destinations: [] }),
     "GET /api/routing": () => json(EMPTY),
@@ -90,26 +89,6 @@ function mount(routes: Routes = {}, hash = "#/birthdays", target = "") {
   return { user: userEvent.setup(), ...render(<App />) };
 }
 
-// The real location with only `hostname` replaced (methods bound, writes forwarded) so hash routing keeps working.
-function stubHost(hostname: string) {
-  const real = window.location;
-  vi.stubGlobal(
-    "location",
-    new Proxy(real, {
-      get(t, p) {
-        if (p === "hostname") {
-          return hostname;
-        }
-        const v: unknown = Reflect.get(t, p);
-        return typeof v === "function" ? (v as (...a: unknown[]) => unknown).bind(t) : v;
-      },
-      set(t, p, v) {
-        return Reflect.set(t, p, v);
-      },
-    }),
-  );
-}
-
 function setMedia(narrow: boolean) {
   vi.stubGlobal(
     "matchMedia",
@@ -124,8 +103,6 @@ function setMedia(narrow: boolean) {
 }
 
 const routeBanner = () => screen.queryByTestId("route-banner");
-const moveBanner = () => screen.queryByTestId("move-banner");
-const heading = () => screen.getByRole("heading", { name: "Dates" });
 const nav = () => screen.getByRole("navigation", { name: "Main" });
 
 beforeEach(() => {
@@ -240,7 +217,7 @@ describe("aggregated banner", () => {
   });
 
   it("shows nothing when something can receive the reminders", async () => {
-    mount({ "GET /api/me": () => json({ email: EMAIL, target_host: "", settings: settings({ ntfy: true }) }) });
+    mount({ "GET /api/me": () => json({ email: EMAIL, settings: settings({ ntfy: true }) }) });
     await screen.findByText("1 date");
     await act(async () => {});
     expect(routeBanner()).toBeNull();
@@ -269,7 +246,7 @@ describe("aggregated banner", () => {
     let gone = false;
     const { user } = mount(
       {
-        "GET /api/me": () => json({ email: EMAIL, target_host: "", settings: settings({ destinations: 1 }) }),
+        "GET /api/me": () => json({ email: EMAIL, settings: settings({ destinations: 1 }) }),
         "GET /api/notify/destinations": () => json({ destinations: gone ? [] : [D_OK] }),
         "DELETE /api/notify/destinations/5": () => {
           gone = true;
@@ -292,7 +269,7 @@ describe("aggregated banner", () => {
     let gone = false;
     const { user } = mount(
       {
-        "GET /api/me": () => json({ email: EMAIL, target_host: "", settings: settings({ destinations: 1 }) }),
+        "GET /api/me": () => json({ email: EMAIL, settings: settings({ destinations: 1 }) }),
         "GET /api/notify/destinations": () => json({ destinations: gone ? [] : [D_OK] }),
         "DELETE /api/notify/destinations/5": () => d.promise,
       },
@@ -313,106 +290,15 @@ describe("aggregated banner", () => {
   });
 });
 
-describe("move banner", () => {
-  it("shows on another host with the future-tense copy and no link", async () => {
-    stubHost("birthdays.example.test");
-    mount({}, "#/birthdays", "dates.example.test");
-    const banner = await screen.findByTestId("move-banner");
-    expect(banner).toHaveAttribute("role", "status");
-    expect(banner).toHaveTextContent(
-      "dates is moving to dates.example.test. Your dates and reminders come with you; you'll sign in again there.",
-    );
-    expect(banner.querySelector("a")).toBeNull();
-  });
-
-  it.each([
-    ["target_host is empty", "birthdays.example.test", ""],
-    ["the hostname equals it", "dates.example.test", "dates.example.test"],
-    ["the hostname differs only in case", "Dates.Example.Test", "dates.example.test"],
-  ])("is hidden when %s", async (_, host, target) => {
-    stubHost(host);
-    mount({}, "#/birthdays", target);
-    await screen.findByText("1 date");
-    await act(async () => {});
-    expect(moveBanner()).toBeNull();
-  });
-
-  it("is hidden on the target host even when the page is served with a port", async () => {
-    const real = window.location;
-    vi.stubGlobal(
-      "location",
-      new Proxy(real, {
-        get(t, p) {
-          if (p === "hostname") {
-            return "dates.example.test";
-          }
-          if (p === "host") {
-            return "dates.example.test:8443";
-          }
-          const v: unknown = Reflect.get(t, p);
-          return typeof v === "function" ? (v as (...a: unknown[]) => unknown).bind(t) : v;
-        },
-        set(t, p, v) {
-          return Reflect.set(t, p, v);
-        },
-      }),
-    );
-    mount({}, "#/birthdays", "dates.example.test");
-    await screen.findByText("1 date");
-    await act(async () => {});
-    expect(moveBanner()).toBeNull();
-  });
-
-  it("dismisses, stores the host, stays hidden after a remount and focuses the Dates heading", async () => {
-    stubHost("birthdays.example.test");
-    const first = mount({}, "#/birthdays", "dates.example.test");
-    const banner = await screen.findByTestId("move-banner");
-    expect(banner.contains(document.activeElement)).toBe(false);
-    await first.user.click(within(banner).getByRole("button", { name: "Dismiss the move notice" }));
-    expect(moveBanner()).toBeNull();
-    expect(window.localStorage.getItem(KEY)).toBe("dates.example.test");
-    expect(heading()).toHaveFocus();
-    first.unmount();
-    mount({}, "#/birthdays", "dates.example.test");
-    await screen.findByText("1 date");
-    await act(async () => {});
-    expect(moveBanner()).toBeNull();
-  });
-
-  it("a stored dismissal for a different host does not hide it", async () => {
-    stubHost("birthdays.example.test");
-    window.localStorage.setItem(KEY, "old.example.test");
-    mount({}, "#/birthdays", "dates.example.test");
-    expect(await screen.findByTestId("move-banner")).toBeInTheDocument();
-  });
-
-  it("still shows and dismisses for the session when storage throws", async () => {
-    stubHost("birthdays.example.test");
-    vi.spyOn(Storage.prototype, "getItem").mockImplementation(() => {
-      throw new Error("blocked");
-    });
-    vi.spyOn(Storage.prototype, "setItem").mockImplementation(() => {
-      throw new Error("blocked");
-    });
-    const { user } = mount({}, "#/birthdays", "dates.example.test");
-    const banner = await screen.findByTestId("move-banner");
-    await user.click(within(banner).getByRole("button", { name: "Dismiss the move notice" }));
-    expect(moveBanner()).toBeNull();
-  });
-});
-
 describe("banner placement", () => {
-  it("renders after the heading row and before the toolbar, aggregated first, in a narrow viewport", async () => {
+  it("renders after the heading row and before the toolbar in a narrow viewport", async () => {
     setMedia(true);
-    stubHost("birthdays.example.test");
-    mount({}, "#/birthdays", "dates.example.test");
+    mount();
     const route = await screen.findByTestId("route-banner");
-    const move = await screen.findByTestId("move-banner");
     const head = document.querySelector(".row.heading") as HTMLElement;
     const toolbar = document.querySelector(".toolbar") as HTMLElement;
     const follows = (a: Element, b: Element) => (a.compareDocumentPosition(b) & Node.DOCUMENT_POSITION_FOLLOWING) !== 0;
     expect(follows(head, route)).toBe(true);
-    expect(follows(route, move)).toBe(true);
-    expect(follows(move, toolbar)).toBe(true);
+    expect(follows(route, toolbar)).toBe(true);
   });
 });

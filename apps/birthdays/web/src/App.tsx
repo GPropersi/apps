@@ -27,7 +27,7 @@ import { useSettingsSaver } from "./useSettingsSaver";
 type Page = "normal" | "expired" | "noidentity";
 type MeState =
   | { s: "loading" }
-  | { s: "ok"; email: string; targetHost: string }
+  | { s: "ok"; email: string }
   | { s: "unavailable" }
   | { s: "none" };
 type ListAlert = "unavailable" | "generic" | null;
@@ -354,7 +354,7 @@ export function App() {
           setDraft({ ...stored, remind: stored.remind ?? s.auto_remind });
         }
         setSettings(s);
-        setMe({ s: "ok", email, targetHost: res.data.target_host });
+        setMe({ s: "ok", email });
       } else if (!sessionFailure(res)) {
         setMe({ s: "unavailable" });
       }
@@ -755,7 +755,6 @@ export function App() {
           onBulkKind={onBulkKind}
           onNotice={onNotice}
           routingInfo={routingInfo}
-          targetHost={me.s === "ok" ? me.targetHost : ""}
         />
       );
     }

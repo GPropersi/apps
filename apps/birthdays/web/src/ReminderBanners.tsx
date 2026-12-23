@@ -1,4 +1,3 @@
-import { useState } from "react";
 import type { Birthday, Settings } from "./api";
 import { shortDate } from "./dates";
 import { noDestination, plural } from "./format";
@@ -7,15 +6,6 @@ import { affectedKinds } from "./routing";
 import type { RoutingInfo } from "./useRouting";
 
 const MAX_LISTED = 3;
-const DISMISS_KEY = "birthdays:move-dismissed";
-
-function readDismissed(): string {
-  try {
-    return window.localStorage.getItem(DISMISS_KEY) ?? "";
-  } catch {
-    return "";
-  }
-}
 
 // Which kinds' reminders reach no one (a deliberate mute never counts). While routing loads nothing shows; when it
 // failed to load, today's counter-based notice stands in so a real problem is never hidden.
@@ -69,52 +59,17 @@ function RouteBanner({
   );
 }
 
-function MoveBanner({ targetHost, onDismissed }: { targetHost: string; onDismissed: () => void }) {
-  const [stored, setStored] = useState(readDismissed);
-  if (targetHost === "" || location.hostname.toLowerCase() === targetHost.toLowerCase() || stored === targetHost) {
-    return null;
-  }
-  function dismiss() {
-    setStored(targetHost);
-    try {
-      window.localStorage.setItem(DISMISS_KEY, targetHost);
-    } catch {
-      // Blocked storage: the state above still hides it for this session.
-    }
-    onDismissed();
-  }
-  return (
-    <div className="banner movebanner" role="status" data-testid="move-banner">
-      <p>
-        dates is moving to {targetHost}. Your dates and reminders come with you; you'll sign in again there.
-      </p>
-      <button type="button" aria-label="Dismiss the move notice" onClick={dismiss}>
-        {"×"}
-      </button>
-    </div>
-  );
-}
-
-// The two banners on the Dates list: the aggregated "nowhere to go" one, then the move notice.
+// The one banner on the Dates list: the aggregated "nowhere to go" one.
 export function ReminderBanners({
   list,
   settings,
   routingInfo,
   today,
-  targetHost,
-  onDismissed,
 }: {
   list: Birthday[] | null;
   settings: Settings | null;
   routingInfo: RoutingInfo;
   today: string;
-  targetHost: string;
-  onDismissed: () => void;
 }) {
-  return (
-    <>
-      <RouteBanner list={list} settings={settings} routingInfo={routingInfo} today={today} />
-      <MoveBanner targetHost={targetHost} onDismissed={onDismissed} />
-    </>
-  );
+  return <RouteBanner list={list} settings={settings} routingInfo={routingInfo} today={today} />;
 }

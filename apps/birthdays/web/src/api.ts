@@ -275,16 +275,14 @@ function isDestination(v: unknown): v is Destination {
   );
 }
 
-export type Me = { email: string; target_host: string; settings: Settings };
+export type Me = { email: string; settings: Settings };
 
 export const validateMe: Validate<Me> = (b) => {
   if (!isRecord(b) || typeof b.email !== "string" || b.email === "") {
     return null;
   }
   const settings = toSettings(b.settings);
-  return settings === null
-    ? null
-    : { email: b.email, target_host: typeof b.target_host === "string" ? b.target_host : "", settings };
+  return settings === null ? null : { email: b.email, settings };
 };
 
 export type NtfyMode = "off" | "main" | "own";

@@ -253,16 +253,8 @@ describe("api payloads", () => {
     respond(JSON.stringify({ email: "a@example.com", settings: SETTINGS }), 200, JSON_CT);
     expect(await getMe()).toEqual({
       kind: "ok",
-      data: { email: "a@example.com", target_host: "", settings: SETTINGS },
+      data: { email: "a@example.com", settings: SETTINGS },
     });
-    respond(JSON.stringify({ email: "a@example.com", target_host: "dates.example.test", settings: SETTINGS }), 200, JSON_CT);
-    expect(await getMe()).toEqual({
-      kind: "ok",
-      data: { email: "a@example.com", target_host: "dates.example.test", settings: SETTINGS },
-    });
-    respond(JSON.stringify({ email: "a@example.com", target_host: 5, settings: SETTINGS }), 200, JSON_CT);
-    const bad = await getMe();
-    expect(bad.kind === "ok" && bad.data.target_host).toBe("");
     respond(JSON.stringify(BIRTHDAY), 201, JSON_CT);
     expect(await postBirthday({ name: "Sam Rivera", month: 7, day: 4, year: 1990, offsets: [14, 7, 1] })).toEqual({
       kind: "ok",
