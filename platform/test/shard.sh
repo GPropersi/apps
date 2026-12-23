@@ -17,9 +17,12 @@
 # apps/<name>/ file only on one holding no other file of that app, unless every shard already does. A file's weight is
 # its seconds in the weights file (default platform/test/weights.txt: `<secs> <file>` lines, `#` comments); a file
 # missing there weighs its class default (docker 90, heavy 45, mocked 5), so a new test still lands somewhere sensible.
-# Stale weights only unbalance the shards; every file still runs on exactly one shard. Refresh the file from a full
-# `make test` log after the suite shifts:
+# Stale weights only unbalance the shards; every file still runs on exactly one shard. In CI the weights come from the
+# newest main run's cache (each main run measures its own timings); the checked-in platform/test/weights.txt is only the
+# cold-cache fallback, refreshed rarely from a full `make test` log:
 #   platform/test/shard.sh --weights-from <log> > platform/test/weights.txt
+# The one manual step: renaming or deleting a test file means removing its line from weights.txt (test_shard.sh fails on
+# a stale path).
 # A test path must not contain whitespace (run.sh discovers only test_*.sh under repo paths that never do); a malformed
 # input line exits 2 naming it.
 # Exit status: 2 on a bad argument, an unreadable or empty weights file or a malformed input line; for --check-weights and

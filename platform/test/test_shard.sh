@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # Tests for shard.sh (partition, balance, order, app spread, class defaults, refusals, --weights-from, --check-weights,
 # --merge-weights), the tracked
-# weights.txt (no duplicate or stale paths) and run.sh's TEST_SHARD knob on a scratch root that holds copies of run.sh
+# weights.txt (no duplicate or stale paths; CI normally uses the newest main run's cached weights and this checked-in file
+# is only the cold-cache fallback, refreshed rarely, so renaming or deleting a test file means removing its line here) and run.sh's TEST_SHARD knob on a scratch root that holds copies of run.sh
 # and shard.sh and fake test files.
 # SC1091: sourced by relative path. SC2154: rc and out are set by run_cmd from lib.sh. SC2016: a fake file body is single-quoted on purpose.
 # shellcheck disable=SC1091,SC2154,SC2016
