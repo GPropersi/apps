@@ -23,20 +23,14 @@ export STATE
 
 # ---- stubs ----
 
-# mkstub <name>: reads the stub body from stdin; the stub first logs "<name> <argv...>" to the call log.
-mkstub() {
-  local name="$1"
-  {
-    printf '#!/usr/bin/env bash\n'
-    printf 'printf "%%s" %q >> "$CALL_LOG"\n' "$name"
-    printf 'for a in "$@"; do printf " %%s" "$a" >> "$CALL_LOG"; done\n'
-    printf 'printf "\\n" >> "$CALL_LOG"\n'
-    cat
-  } > "$STUB_BIN/$name"
-  chmod +x "$STUB_BIN/$name"
-}
+# mkstub / mkstub_bash <name>: body from stdin under /bin/sh / bash; the stub first logs "<name> <argv...>" to the call log.
+# shellcheck source=stub-lib.sh
+. "$here/stub-lib.sh"
+priv_watch chown install docker
 
+# fakesudo: `test` runs as the shell builtin (the installer's many `priv test -e/-f/-d/-L/-s` probes), sparing an exec.
 mkstub fakesudo <<'EOF'
+case "${1:-}" in test) shift; test "$@"; exit ;; esac
 exec "$@"
 EOF
 
@@ -44,7 +38,7 @@ mkstub nosudo <<'EOF'
 exit 1
 EOF
 
-mkstub chown <<'EOF'
+mkstub_bash chown <<'EOF'
 spec="$1"
 path="$2"
 u="${spec%%:*}"
@@ -56,7 +50,7 @@ echo "$u:$g" > "$STATE/owner/${path//\//_}"
 exit 0
 EOF
 
-mkstub install <<'EOF'
+mkstub_bash install <<'EOF'
 mode=""
 own=""
 grp=""
@@ -88,7 +82,7 @@ echo "$own:$grp" > "$STATE/owner/${dir//\//_}"
 exit 0
 EOF
 
-mkstub stat <<'EOF'
+mkstub_bash stat <<'EOF'
 fmt="$2"
 path="${@: -1}"
 if [ ! -e "$path" ] && [ ! -L "$path" ]; then exit 1; fi
@@ -119,7 +113,7 @@ EOF
 
 # docker: stateful. Switch files live in $STATE (see the cases). Images are one ref per line in $STATE/images; a
 # container exists when $STATE/cimg_<name> holds its image (the data stack containers exist unless absent_<name>).
-mkstub docker <<'EOF'
+mkstub_bash docker <<'EOF'
 S="$STATE"
 sub="$1"
 shift
@@ -971,4 +965,5 @@ ins "$retired-down"
 expect_rc "the retired down verb is an unknown argument" 2
 if grep -q "$retired" "$script"; then _fail "the installer no longer mentions the retired test app"; else _pass; fi
 
+priv_watch_finish
 t_finish

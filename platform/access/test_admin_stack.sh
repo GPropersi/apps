@@ -8,8 +8,8 @@ set -uo pipefail
 here="$(cd "$(dirname "$0")" && pwd)"
 # shellcheck source=../test/lib.sh
 . "$here/../test/lib.sh"
-# shellcheck source=../lib/yaml-subset.sh
-. "$here/../lib/yaml-subset.sh"
+# shellcheck source=../lib/yaml-subset-mem.sh
+. "$here/../lib/yaml-subset-mem.sh"
 
 t_init
 
@@ -238,6 +238,8 @@ run_checks() {
   check_dockerfile "$dir"
   cf="$T_TMP/c-flat"
   err="$(ys_flatten < "$dir/compose.yaml" 2>&1 > "$cf")" || { r "compose.yaml is outside the YAML subset the test understands: $err"; : > "$cf"; }
+  # Read the flat file once; the getters below answer from memory (yaml-subset-mem.sh).
+  ys_load "$cf" || r "cannot load the flattened compose.yaml"
   check_compose "$cf"
   check_route "$dir/admin-route.yml.tmpl" "$(ys_get "$cf" services/platform-admin/container_name)"
 }

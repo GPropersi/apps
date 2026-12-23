@@ -16,8 +16,8 @@ set -uo pipefail
 here="$(cd "$(dirname "$0")" && pwd)"
 # shellcheck source=../test/lib.sh
 . "$here/../test/lib.sh"
-# shellcheck source=../lib/yaml-subset.sh
-. "$here/../lib/yaml-subset.sh"
+# shellcheck source=../lib/yaml-subset-mem.sh
+. "$here/../lib/yaml-subset-mem.sh"
 
 t_init
 host_readme="$(cd "$here/../host" && pwd)/README.md"
@@ -95,7 +95,7 @@ host_label="platform.app"
 host_fake="example.test"
 host_access="cloudflareaccess.com" # Cloudflare's own public team-domain suffix, named in access.env.example and the README
 host_cfapi="api.cloudflare.com" # Cloudflare's own public API host, named in the README's access group checklist
-host_files=" env.example access.env.example lib.sh yaml-subset.sh test_ingress_stack.sh test_traefik_dynamic.sh test_lib.sh README.md "
+host_files=" env.example access.env.example lib.sh yaml-subset.sh yaml-subset-mem.sh test_ingress_stack.sh test_traefik_dynamic.sh test_lib.sh README.md "
 # File names that platform/host/README.md mentions.
 host_files="$host_files platform.sh login-shell.sh install-deploy-user.sh claude-access.sh claude-helper.sh install-claude-access.sh install-ingress.sh "
 host_files="$host_files install-backup.sh restore.sh backup.sh platform-backup.service platform-backup.timer RUNBOOK.md "
@@ -229,6 +229,8 @@ run_checks() {
   local err
   err="$(ys_flatten < "$dir/compose.yaml" 2>&1 > "$cf")" || { r "compose.yaml is outside the YAML subset the test understands: $err"; : > "$cf"; }
   err="$(ys_flatten < "$dir/dynamic.yml" 2>&1 > "$df")" || { r "dynamic.yml is outside the YAML subset the test understands: $err"; : > "$df"; }
+  # Read both flat files once; the getters below answer from memory (yaml-subset-mem.sh).
+  ys_load "$cf" "$df" || r "cannot load the flattened compose.yaml and dynamic.yml"
 
   # -- service set
   got="$(ys_children "$cf" services | sort | tr '\n' ' ')"

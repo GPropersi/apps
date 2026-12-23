@@ -23,19 +23,14 @@ export STATE
 
 # ---- stubs ----
 
-mkstub() { # <name>: body from stdin; the stub first logs "<name> <argv...>" to the call log
-  local name="$1"
-  {
-    printf '#!/usr/bin/env bash\n'
-    printf 'printf "%%s" %q >> "$CALL_LOG"\n' "$name"
-    printf 'for a in "$@"; do printf " %%s" "$a" >> "$CALL_LOG"; done\n'
-    printf 'printf "\\n" >> "$CALL_LOG"\n'
-    cat
-  } > "$STUB_BIN/$name"
-  chmod +x "$STUB_BIN/$name"
-}
+# mkstub / mkstub_bash <name>: body from stdin under /bin/sh / bash; the stub first logs "<name> <argv...>" to the call log.
+# shellcheck source=stub-lib.sh
+. "$here/stub-lib.sh"
+priv_watch chown install mv systemctl systemd-run
 
+# fakesudo: `test` runs as the shell builtin (the installer's many `priv test -e/-f/-d/-L/-s` probes), sparing an exec.
 mkstub fakesudo <<'EOF'
+case "${1:-}" in test) shift; test "$@"; exit ;; esac
 exec "$@"
 EOF
 
@@ -48,7 +43,7 @@ exit 0
 EOF
 
 # timeout: skip its options and the duration, then run the command (the installer bounds restic with it)
-mkstub timeout <<'EOF'
+mkstub_bash timeout <<'EOF'
 while [ "${1:-}" != "" ] && [[ "$1" == -* ]]; do shift 2; done
 shift
 [ "$#" -gt 0 ] || exit 0
@@ -56,19 +51,19 @@ exec "$@"
 EOF
 
 # mv: carry the owner record from the source path to the destination (a rename keeps the owner on a real host)
-mkstub mv <<'EOF'
+mkstub_bash mv <<'EOF'
 args=()
 for a in "$@"; do [ "$a" = -f ] || [ "$a" = -- ] || args+=("$a"); done
 src="${args[0]}"
 dst="${args[1]}"
 if [ -f "$STATE/owner/${src//\//_}" ]; then
   mkdir -p "$STATE/owner"
-  mv -f -- "$STATE/owner/${src//\//_}" "$STATE/owner/${dst//\//_}"
+  /usr/bin/mv -f -- "$STATE/owner/${src//\//_}" "$STATE/owner/${dst//\//_}"
 fi
 exec /usr/bin/mv -f -- "$src" "$dst"
 EOF
 
-mkstub chown <<'EOF'
+mkstub_bash chown <<'EOF'
 spec="$1"
 path="$2"
 u="${spec%%:*}"
@@ -80,7 +75,7 @@ echo "$u:$g" > "$STATE/owner/${path//\//_}"
 exit 0
 EOF
 
-mkstub install <<'EOF'
+mkstub_bash install <<'EOF'
 mode=""
 own=""
 grp=""
@@ -112,7 +107,7 @@ echo "$own:$grp" > "$STATE/owner/${dir//\//_}"
 exit 0
 EOF
 
-mkstub stat <<'EOF'
+mkstub_bash stat <<'EOF'
 fmt="$2"
 path="${@: -1}"
 if [ ! -e "$path" ] && [ ! -L "$path" ]; then exit 1; fi
@@ -140,12 +135,12 @@ exit 0
 EOF
 
 # bunzip2 -c -- <file>: the fixture "archive" is already the binary
-mkstub bunzip2 <<'EOF'
+mkstub_bash bunzip2 <<'EOF'
 cat -- "${@: -1}"
 EOF
 
 # sha256sum: the archive hash comes from state (default the pinned constant); every other file is hashed for real.
-mkstub sha256sum <<'EOF'
+mkstub_bash sha256sum <<'EOF'
 f="${@: -1}"
 case "$f" in
   *.bz2) echo "$(cat "$STATE/bz2_sha" 2>/dev/null || echo "$GOODSHA")  $f" ;;
@@ -285,13 +280,13 @@ c_env_missing() { rm -f "$R/etc/platform/backup.env"; }
 c_env_mode() { chmod 644 "$R/etc/platform/backup.env"; }
 c_env_owner() { echo "1000:1000" > "$STATE/owner/${R//\//_}_etc_platform_backup.env"; }
 c_env_retired_key() { printf '%s=https://retired.example.test/hook\n' "$RETIRED_KEY" >> "$R/etc/platform/backup.env"; }
-c_env_missing_key() { grep -v '^AWS_DEFAULT_REGION=' "$R/etc/platform/backup.env" > "$R/etc/platform/backup.new"; mv "$R/etc/platform/backup.new" "$R/etc/platform/backup.env"; chmod 600 "$R/etc/platform/backup.env"; }
+c_env_missing_key() { grep -v '^AWS_DEFAULT_REGION=' "$R/etc/platform/backup.env" > "$R/etc/platform/backup.new"; /usr/bin/mv "$R/etc/platform/backup.new" "$R/etc/platform/backup.env"; chmod 600 "$R/etc/platform/backup.env"; }
 c_env_empty_value() { sed -i 's/^RESTIC_PASSWORD=.*/RESTIC_PASSWORD=/' "$R/etc/platform/backup.env"; }
 c_env_quoted() { sed -i 's/^AWS_DEFAULT_REGION=.*/AWS_DEFAULT_REGION="auto"/' "$R/etc/platform/backup.env"; }
 c_env_duplicate() { printf 'AWS_DEFAULT_REGION=auto\n' >> "$R/etc/platform/backup.env"; }
 c_env_unknown() { printf 'EXTRA_KEY=1\n' >> "$R/etc/platform/backup.env"; }
 c_env_cr() { printf 'RESTIC_REPOSITORY=s3:x\r\n' > "$R/etc/platform/backup.env"; chmod 600 "$R/etc/platform/backup.env"; }
-c_env_symlink() { mv "$R/etc/platform/backup.env" "$R/etc/platform/real.env"; ln -s real.env "$R/etc/platform/backup.env"; }
+c_env_symlink() { /usr/bin/mv "$R/etc/platform/backup.env" "$R/etc/platform/real.env"; ln -s real.env "$R/etc/platform/backup.env"; }
 c_no_stack() { rm -rf "$R/opt/platform/data"; }
 c_no_secrets_root() { rmdir "$R/var/lib/platform/secrets"; }
 c_no_job_secrets_root() { rmdir "$R/var/lib/platform/job-secrets"; }
@@ -772,4 +767,5 @@ for p in platform/backup/backup.sh platform/backup/restore.sh platform/backup/wi
   if grep -qxF "# BEGIN-PAYLOAD $p" "$script"; then _pass; else _fail "install-backup.sh embeds $p"; fi
 done
 
+priv_watch_finish
 t_finish

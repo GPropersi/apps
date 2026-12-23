@@ -23,6 +23,8 @@
 #   platform/host/** and platform/lint/** also list ci: platform/ci/test_check_installer_stamps.sh reads ../host/install-*.sh
 #     and depends on ../lint/embed-payloads.sh's stamp normalisation.
 #   platform/lib/** also lists ci: platform/ci/notifs-exchange-name.sh sources platform/lib/notifs-app-id.sh.
+#   platform/lib/** lists lib first: lib/test_yaml_subset_mem.sh proves the stack tests' in-memory yaml getters match
+#     the awk ones (it reads every YAML under platform/, apps/ and templates/; CI's full run on main covers those edits).
 #   templates (templates/<name>/test_*.sh: unit, web, sqlc and image tests, run by run.sh, not under platform/) is listed
 #     wherever scaffold is, because those tests read the same inputs as the scaffold tests; a templates/** change selects
 #     it beside scaffold and lint, so a template-only PR runs the template tests and not the whole suite.
@@ -65,7 +67,7 @@ platform/test/lib.sh platform/test/prewarm.sh platform/test/run.sh platform/test
 platform/test/**	test,host,lint,scaffold,templates,status
 .github/**	lint,ci
 Makefile	test,host,lint,registry,scaffold,templates
-platform/lib/**	registry,data,host,backup,jobs,scaffold,templates,ci,ingress,deploy,apps,test,status,access
+platform/lib/**	lib,registry,data,host,backup,jobs,scaffold,templates,ci,ingress,deploy,apps,test,status,access
 platform/registry/**	registry,data,host,backup,jobs,status,scaffold,templates,lint,deploy,apps,test
 platform/data/**	data,host,backup,jobs,status,scaffold,templates,lint,deploy,apps,test
 platform/jobs/**	jobs,status,access,testinstance,host,lint,scaffold,templates,apps,test

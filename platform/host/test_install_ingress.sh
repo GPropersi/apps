@@ -26,20 +26,16 @@ export STATE
 
 # ---- stubs ----
 
-# mkstub <name>: reads the stub body from stdin; the stub first logs "<name> <argv...>" to the call log.
-mkstub() {
-  local name="$1"
-  {
-    printf '#!/usr/bin/env bash\n'
-    printf 'printf "%%s" %q >> "$CALL_LOG"\n' "$name"
-    printf 'for a in "$@"; do printf " %%s" "$a" >> "$CALL_LOG"; done\n'
-    printf 'printf "\\n" >> "$CALL_LOG"\n'
-    cat
-  } > "$STUB_BIN/$name"
-  chmod +x "$STUB_BIN/$name"
-}
+# mkstub / mkstub_bash <name>: body from stdin under /bin/sh / bash; the stub first logs "<name> <argv...>" to the call log.
+# shellcheck source=stub-lib.sh
+. "$here/stub-lib.sh"
+priv_watch chown docker
+# chk_deploy_dir restores dynamic.yml inside `perm_run root sh -c '... chown root:root "$2" ...'`: the sh carries the prefix.
+priv_watch_exempt '^chown root:root .*/dynamic/\.zz-perm-restore-[0-9]+$' "chown inside a privileged sh -c"
 
+# fakesudo: `test` runs as the shell builtin (the installer's many `priv test -e/-f/-d/-L/-s` probes), sparing an exec.
 mkstub fakesudo <<'EOF'
+case "${1:-}" in test) shift; test "$@"; exit ;; esac
 exec "$@"
 EOF
 
@@ -69,7 +65,7 @@ EOF
 
 # stat: real mode; owner root:root, except the token file (root:64321). A test lists "<basename> <uid:gid>" lines in
 # $STATE/stat_override to change an owner. %g on the socket reports $STATE/docker_gid.
-mkstub stat <<'EOF'
+mkstub_bash stat <<'EOF'
 fmt="$2"
 path="${@: -1}"
 base="$(basename "$path")"
@@ -129,7 +125,7 @@ EOF
 # docker: stateful. Install side: network ls/inspect/create, compose up/ps, port, inspect, exec nslookup.
 # Live side: run/ps/exec (a curl that behaves like Traefik for the fixture hosts)/stop/start/logs/rm.
 # Mutation switches are files in $STATE (see the live tests).
-mkstub docker <<'EOF'
+mkstub_bash docker <<'EOF'
 S="$STATE"
 sub="$1"
 shift
@@ -1559,6 +1555,9 @@ expect_rc "verify on an empty host" 1
 
 # ---- verify --live ----
 
+# live_run's privilege is the remote `sudo -n` in its ssh command; INSTALL_INGRESS_LIVE_LOCAL runs the command bare here.
+priv_watch_off "verify --live runs its sudo -n commands locally without the prefix"
+
 APP_HOST="ingress-livetest.example.test"
 header_variants() { awk '/^# variants-begin$/ { on = 1; next } /^# variants-end$/ { on = 0 } on && !/^# variant \| code$/' "$REPO_DYNAMIC" | sed 's/^# //'; }
 live_fresh() {
@@ -2028,4 +2027,8 @@ expect_rc "hold fails: the traefik log cannot be read after the hold" 1
 expect_out_has "hold failure message: the log read" "FAIL: hold: cannot read the traefik log after the hold"
 removed_all "after the log read failure"
 
+# the verify --live section ends here: every section after it is swept again
+priv_watch_on
+
+priv_watch_finish
 t_finish

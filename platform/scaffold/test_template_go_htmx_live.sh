@@ -86,6 +86,17 @@ else
   _pass
 fi
 
+# The scaffolded app.yaml, the input of the flag-on build the nested test_image.sh skips, is valid and carries its own
+# generated notifs_id (the format app-new.sh generates), never the template's.
+run_cmd "$S/platform/registry/validate-app-yaml.sh" "$S/apps/$name/app.yaml"
+expect_rc "the scaffolded app.yaml passes validate-app-yaml.sh" 0
+app_notifs_id="$(sed -n 's/^notifs_id: //p' "$S/apps/$name/app.yaml")"
+tmpl_notifs_id="$(sed -n 's/^notifs_id: //p' "$S/templates/go-htmx/app.yaml")"
+if [[ "$app_notifs_id" =~ ^[a-z][a-z0-9]{9}$ ]]; then _pass; else
+  _fail "the scaffolded notifs_id is 10 chars ^[a-z][a-z0-9]{9}\$" "got '$app_notifs_id'"; fi
+if [ -n "$tmpl_notifs_id" ] && [ "$app_notifs_id" != "$tmpl_notifs_id" ]; then _pass; else
+  _fail "the scaffolded notifs_id differs from the template's" "app '$app_notifs_id', template '$tmpl_notifs_id'"; fi
+
 # "Must be true": the scaffold passes the repo lints once git add-ed. Same three lints that read tracked files, on a
 # scratch git work tree of the scratch repo (the real go toolchain vets and formats the scaffold, digest included).
 git -C "$S" init -q || { echo "FAIL: git init in the scratch repo"; exit 1; }
@@ -114,7 +125,9 @@ step "running ${#files[@]} nested file(s) under timeout $inner_timeout s: ${file
 log="$T_TMP/nested.txt"
 start=$SECONDS
 nested_rc=0
-timeout -k 20 "$inner_timeout" "$S/platform/test/run.sh" "${files[@]}" > "$log" 2>&1 || nested_rc=$?
+# TEST_IMAGE_SKIP_FLAG_ON=1, on this command only: the nested test_image.sh skips its second, flag-on (notifs: true)
+# image build, which is rename-invariant and proved by the template's own test_image.sh (the comment at its knob says why).
+TEST_IMAGE_SKIP_FLAG_ON=1 timeout -k 20 "$inner_timeout" "$S/platform/test/run.sh" "${files[@]}" > "$log" 2>&1 || nested_rc=$?
 elapsed=$((SECONDS - start))
 step "nested run.sh rc=$nested_rc in ${elapsed}s"
 cat -- "$log"

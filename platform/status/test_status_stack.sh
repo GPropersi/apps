@@ -11,8 +11,8 @@ set -uo pipefail
 here="$(cd "$(dirname "$0")" && pwd)"
 # shellcheck source=../test/lib.sh
 . "$here/../test/lib.sh"
-# shellcheck source=../lib/yaml-subset.sh
-. "$here/../lib/yaml-subset.sh"
+# shellcheck source=../lib/yaml-subset-mem.sh
+. "$here/../lib/yaml-subset-mem.sh"
 
 t_init
 
@@ -158,6 +158,8 @@ run_checks() {
   REASONS=()
   cf="$T_TMP/c-flat"
   err="$(ys_flatten < "$dir/compose.yaml" 2>&1 > "$cf")" || { r "compose.yaml is outside the YAML subset the test understands: $err"; : > "$cf"; }
+  # Read the flat file once; the getters below answer from memory (yaml-subset-mem.sh).
+  ys_load "$cf" || r "cannot load the flattened compose.yaml"
 
   got="$(ys_children "$cf" services | sort | tr '\n' ' ')"
   [ "$got" = "platform-alerter platform-status " ] || r "service set is not exactly: platform-status platform-alerter (got: $got)"

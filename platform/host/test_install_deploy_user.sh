@@ -18,20 +18,14 @@ export STATE
 
 # ---- stubs ----
 
-# mkstub <name>: reads the stub body from stdin; the stub first logs "<name> <argv...>" to the call log.
-mkstub() {
-  local name="$1"
-  {
-    printf '#!/usr/bin/env bash\n'
-    printf 'printf "%%s" %q >> "$CALL_LOG"\n' "$name"
-    printf 'for a in "$@"; do printf " %%s" "$a" >> "$CALL_LOG"; done\n'
-    printf 'printf "\\n" >> "$CALL_LOG"\n'
-    cat
-  } > "$STUB_BIN/$name"
-  chmod +x "$STUB_BIN/$name"
-}
+# mkstub / mkstub_bash <name>: body from stdin under /bin/sh / bash; the stub first logs "<name> <argv...>" to the call log.
+# shellcheck source=stub-lib.sh
+. "$here/stub-lib.sh"
+priv_watch chown systemctl useradd usermod passwd sshd
 
+# fakesudo: `test` runs as the shell builtin (the installer's many `priv test -e/-f/-d/-L/-s` probes), sparing an exec.
 mkstub fakesudo <<'EOF'
+case "${1:-}" in test) shift; test "$@"; exit ;; esac
 exec "$@"
 EOF
 
@@ -69,7 +63,7 @@ if [ "$1" = "-u" ] && [ "$2" = "deploy" ]; then cat "$STATE/user_uid" 2>/dev/nul
 echo "admin"; exit 0
 EOF
 
-mkstub useradd <<'EOF'
+mkstub_bash useradd <<'EOF'
 while [ $# -gt 0 ]; do
   case "$1" in
     --shell) echo "$2" > "$STATE/user_shell"; shift 2 ;;
@@ -80,7 +74,7 @@ done
 echo 0 > "$STATE/user_locked"
 EOF
 
-mkstub usermod <<'EOF'
+mkstub_bash usermod <<'EOF'
 while [ $# -gt 0 ]; do
   case "$1" in
     --shell) echo "$2" > "$STATE/user_shell"; shift 2 ;;
@@ -99,7 +93,7 @@ exit 0
 EOF
 
 # stat: real mode, owner root:root unless the test lists an override line "<path> <owner:group>" in $STATE/stat_override.
-mkstub stat <<'EOF'
+mkstub_bash stat <<'EOF'
 path="${@: -1}"
 mode="$(/usr/bin/stat -c '%a' -- "$path")" || exit 1
 og="root:root"
@@ -114,7 +108,7 @@ EOF
 
 # sshd: -t exits $STATE/sshd_t_rc (default 0); -T prints a sorted-irrelevant effective config derived from the real
 # drop-in under INSTALL_DEPLOY_ROOT. "leak" makes the administrator's config differ once the drop-in exists.
-mkstub sshd <<'EOF'
+mkstub_bash sshd <<'EOF'
 dropin="$INSTALL_DEPLOY_ROOT/etc/ssh/sshd_config.d/20-deploy.conf"
 if [ "$1" = "-t" ]; then exit "$(cat "$STATE/sshd_t_rc" 2>/dev/null || echo 0)"; fi
 user=""
@@ -808,9 +802,11 @@ tamper_case "deploy in sudo" "deploy is in the sudo group"
 
 fresh; inst install --pubkey-file "$T_TMP/key.pub" >/dev/null
 # the realistic regression: sudo smuggled in through the comma-separated useradd/usermod group list
+t_reset_calls
 "$STUB_BIN/useradd" --groups docker,sudo deploy
 expect_eq "the group stub splits on commas like id -nG" "$(cat "$STATE/user_groups")" "deploy docker sudo"
-t_reset_calls
+# The direct stub call above is the fixture, not installer behaviour: clear it without the priv_watch sweep.
+: > "$CALL_LOG"
 tamper_case "useradd --groups docker,sudo" "deploy is in the sudo group"
 
 fresh; inst install --pubkey-file "$T_TMP/key.pub" >/dev/null
@@ -870,4 +866,5 @@ printf '%s\n' "$KEY" > "$T_TMP/elsewhere"
 ln -s "$T_TMP/elsewhere" "$(root $KEYFILE_PATH)"
 tamper_case "key file is a symlink" "key file is a symlink"
 
+priv_watch_finish
 t_finish

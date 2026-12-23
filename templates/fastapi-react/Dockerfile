@@ -13,7 +13,10 @@ COPY --from=uv /uv /bin/uv
 ENV UV_PROJECT_ENVIRONMENT=/venv UV_PYTHON_DOWNLOADS=never UV_PYTHON=/usr/local/bin/python3 UV_LINK_MODE=copy
 WORKDIR /build
 COPY pyproject.toml uv.lock ./
-RUN uv sync --frozen --no-dev
+# Cache mounts (here and below) keep the uv and npm download caches across builds on the same builder; they never land
+# in a layer (UV_LINK_MODE=copy: /venv holds copies, not links into the cache), so the image content is unchanged.
+# BuildKit only (every build path here uses it).
+RUN --mount=type=cache,target=/root/.cache/uv uv sync --frozen --no-dev
 
 # Runtime plus the dev group (pytest), for the Python tests.
 FROM py-base AS py-test
@@ -21,13 +24,13 @@ COPY --from=uv /uv /bin/uv
 ENV UV_PROJECT_ENVIRONMENT=/venv UV_PYTHON_DOWNLOADS=never UV_PYTHON=/usr/local/bin/python3 UV_LINK_MODE=copy
 WORKDIR /build
 COPY pyproject.toml uv.lock ./
-RUN uv sync --frozen
+RUN --mount=type=cache,target=/root/.cache/uv uv sync --frozen
 
 # The React page. The node image pin equals go-react's.
 FROM node:24.21.0-bookworm-slim@sha256:d6aa754f16b3197301076f047b5def2f02ea1dbbc2ca920407d46d7ec7f87b20 AS web
 WORKDIR /src/web
 COPY web/package.json web/package-lock.json ./
-RUN npm ci
+RUN --mount=type=cache,target=/root/.npm npm ci
 COPY web/ ./
 # vite.config.ts writes the build to ../app/static, that is /src/app/static here.
 RUN npm run build
