@@ -37,7 +37,7 @@
 #   --check   read-only: report whether the host file matches the source values, change nothing
 #
 # Exit: 0 written, already current, or (--check) matching | 1 failed, refused, or (--check) different or missing |
-#       2 usage error or no usable values
+#       2 usage error or no usable values | 255 (--check only) the host could not be asked (ssh or passwordless sudo failed)
 set -uo pipefail
 
 export LC_ALL=C
@@ -156,11 +156,14 @@ host_content() { phase "read $ACCESS_DIR/$1 on $HOST" rssh "sudo -n cat -- $ACCE
 # process_file <name> <desired>: the state, compare and write flow for one file. Returns 0 or 1.
 process_file() {
   local name="$1" desired="$2" path="$ACCESS_DIR/$1" state meta content rc
-  state="$(host_state "$name")" || { err "could not look at $path on $HOST (ssh or passwordless sudo failed); nothing was changed"; return 1; }
+  # A failed lookup is 255 in --check mode (the host could not be asked, which is not "different"); write mode keeps 1.
+  local lookup_rc=1
+  [ "$CHECK" -eq 1 ] && lookup_rc=255
+  state="$(host_state "$name")" || { err "could not look at $path on $HOST (ssh or passwordless sudo failed); nothing was changed"; return "$lookup_rc"; }
 
   if [ "$state" = "present" ]; then
-    meta="$(host_meta "$name")" || { err "could not stat $path on $HOST; nothing was changed"; return 1; }
-    content="$(host_content "$name")" || { err "could not read $path on $HOST; nothing was changed"; return 1; }
+    meta="$(host_meta "$name")" || { err "could not stat $path on $HOST; nothing was changed"; return "$lookup_rc"; }
+    content="$(host_content "$name")" || { err "could not read $path on $HOST; nothing was changed"; return "$lookup_rc"; }
     if [ "$content" = "$desired" ] && [ "$meta" = "0:0:644" ]; then
       printf 'already: %s on %s holds the source values (root:root 0644)\n' "$path" "$HOST"
       return 0

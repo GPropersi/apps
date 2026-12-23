@@ -75,7 +75,7 @@ stub_tree="$T_TMP/stub-tree"
 rm -rf "$stub_tree"
 mkdir -p "$stub_tree/platform/host"
 cp -- "$root/Makefile" "$stub_tree/Makefile"
-for stub in install-deploy-user.sh install-claude-access.sh install-ingress.sh install-data.sh install-jobs.sh install-status.sh install-admin.sh install-backup.sh verify-egress.sh verify-ingress.sh write-access-env.sh; do
+for stub in install-deploy-user.sh install-claude-access.sh install-ingress.sh install-data.sh install-jobs.sh install-status.sh install-admin.sh install-backup.sh verify-egress.sh verify-ingress.sh write-access-env.sh converge.sh; do
   printf '#!/usr/bin/env bash\nprintf "%%s\\n" "$*" > "$STUB_ARGV"\n' > "$stub_tree/platform/host/$stub"
   chmod +x "$stub_tree/platform/host/$stub"
 done
@@ -133,6 +133,29 @@ expect_rc "stub run: backup, ARGS unset" 0
 expect_eq "ARGS unset: backup defaults to status" "$(cat "$stub_argv")" "status --host alias"
 stub_run host-backup 'run-now'
 expect_eq "ARGS set: backup receives ARGS then --host" "$(cat "$stub_argv")" "run-now --host alias"
+# host-converge: CONFIRM and PUBKEY_FILE map to flags only when set; the alias is the last word
+conv_run() { # [VAR=value...]
+  rm -f "$stub_argv"
+  run_cmd env -u ARGS -u CONFIRM -u PUBKEY_FILE STUB_ARGV="$stub_argv" "$@" make -s -C "$stub_tree" host-converge HOST=alias
+}
+conv_run
+expect_rc "stub run: converge, CONFIRM and PUBKEY_FILE unset" 0
+expect_eq "converge: no flags when CONFIRM and PUBKEY_FILE are unset" "$(cat "$stub_argv")" "alias"
+for cv in data ingress data,ingress; do
+  conv_run CONFIRM="$cv"
+  expect_rc "stub run: converge, CONFIRM=$cv" 0
+  expect_eq "converge: CONFIRM=$cv is forwarded as --confirm" "$(cat "$stub_argv")" "--confirm $cv alias"
+done
+conv_run PUBKEY_FILE=k
+expect_eq "converge: PUBKEY_FILE is forwarded as --pubkey-file" "$(cat "$stub_argv")" "--pubkey-file k alias"
+conv_run CONFIRM=data PUBKEY_FILE=k
+expect_eq "converge: argv is converge.sh [--confirm L] [--pubkey-file P] alias" "$(cat "$stub_argv")" "--confirm data --pubkey-file k alias"
+for cv in all data,jobs "data ingress" x; do
+  conv_run CONFIRM="$cv"
+  expect_rc "converge: CONFIRM='$cv' is a usage error" 2
+  expect_out_has "converge: CONFIRM='$cv' prints usage" "usage: make host-converge HOST="
+  expect_eq "converge: CONFIRM='$cv' runs no script" "$([ -e "$stub_argv" ] && echo ran || echo none)" "none"
+done
 stub_run host-verify-egress '--probe'
 expect_eq "ARGS reaches verify-egress" "$(cat "$stub_argv")" "--probe --host alias"
 stub_run host-verify-egress
