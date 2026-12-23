@@ -39,10 +39,9 @@ mkstub_bash() { _stub_write '#!/usr/bin/env bash' "$1"; }
 # but for the prefix, and a call that skipped `priv` is a "<cmd> <args>" line with no such line right before it. A call
 # through an unstubbed exec wrapper (`priv timeout 20 docker ...`, `priv env K=V docker compose ...`) is the line
 # "fakesudo timeout 20 docker ..." right before "docker ...", so a preceding fakesudo line that ends in " <the same
-# line>" counts as privileged too. Only a
-# stubbed command is observable: an unstubbed one (chmod, mkdir, cp, rm in most files) logs nothing of its own, so its
-# lost prefix is not seen here. A call whose argument holds a newline spans several log lines and would be misread; no
-# watched command takes one.
+# line>" counts as privileged too. Only a stubbed command is observable: an unstubbed one (chmod, mkdir, cp, rm in most
+# files) logs nothing of its own, so its lost prefix is not seen here. A call whose argument holds a newline spans
+# several log lines and would be misread; no watched command takes one.
 #
 #   expect_privileged <label> <cmd>...  one assertion over the current call log: every logged call of a listed command
 #                                       is privileged, and at least one was logged (zero means nothing was checked: fail);
@@ -125,7 +124,8 @@ _priv_sweep() {
   PRIV_SEGMENT=$((PRIV_SEGMENT + 1))
   _priv_check - "${PRIV_WATCH[@]}"
   if [ -n "$PRIV_BAD" ]; then
-    _fail "priv_watch: call-log segment $PRIV_SEGMENT has a ${PRIV_WATCH[*]} call outside the privilege prefix" "${PRIV_BAD#$'\n'}"
+    _fail "priv_watch: call-log segment $PRIV_SEGMENT has a ${PRIV_WATCH[*]} call outside the privilege prefix" \
+      "${PRIV_BAD#$'\n'}"
   elif [ "$PRIV_TOTAL" -gt 0 ]; then
     _pass
   fi
@@ -156,6 +156,11 @@ priv_watch_finish() {
   fi
   [ "$PRIV_PAUSED" -eq 1 ] || _priv_sweep
   for c in "${PRIV_WATCH[@]}"; do
-    if [ "${PRIV_SEEN[$c]:-0}" -gt 0 ]; then _pass; else _fail "priv_watch: $c never ran through the privilege prefix in this file" "stale watch list, or the sudo path is no longer exercised"; fi
+    if [ "${PRIV_SEEN[$c]:-0}" -gt 0 ]; then
+      _pass
+    else
+      _fail "priv_watch: $c never ran through the privilege prefix in this file" \
+        "stale watch list, or the sudo path is no longer exercised"
+    fi
   done
 }
