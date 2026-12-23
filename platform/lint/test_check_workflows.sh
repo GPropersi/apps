@@ -532,6 +532,9 @@ prev_range='/^      - name: Restore previous weights$/,/^      - name: Merge wei
 real_root; mut ci.yml '/^      - name: Restore previous weights$/,/^            shard-weights-$/d'; run_check
 expect_only "no Restore previous weights step" "weights-save needs a Restore previous weights step using actions/cache/restore"
 
+real_root; mut ci.yml "${prev_range}s#^        uses: .*\$#        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 \\# v7.0.1#"; run_check
+expect_only "Restore previous weights not using actions/cache/restore" "weights-save needs a Restore previous weights step using actions/cache/restore"
+
 real_root; mut ci.yml "${prev_range}s#^(          path: .*)/shard-weights\\.txt\$#\\1/shard-weights-x.txt#"; run_check
 expect_only "Restore previous weights at a different path" "Restore previous weights path .* must equal the Save merged weights path"
 
