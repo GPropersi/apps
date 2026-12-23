@@ -102,10 +102,20 @@ expect_eq "unset key miss output is merged" "$(cmp -s "$merged" "$out" && echo s
 # Unwritable output directory, for both the blend and the run path.
 sv "$prev" "$merged" "$T_TMP/nodir/out.txt"
 expect_rc "unwritable dir (blend)" 2
-expect_out_has_text "$se" "save-weights.sh:" "blend failure named on stderr"
+expect_out_has_text "$se" "save-weights.sh: blend failed:" "blend failure named on stderr"
 sv "$T_TMP/absent.txt" "$merged" "$T_TMP/nodir/out.txt"
 expect_rc "unwritable dir (run)" 2
 expect_out_has_text "$se" "save-weights.sh: cannot write" "run failure named on stderr"
+
+# Blend failure on a prev that passes --check-weights (weight over the blend limit): exit 2, out untouched, no tmp.
+huge="$T_TMP/huge.txt"
+printf '%s\n300000000.0 apps/a/test_a.sh\n' "$hdr" > "$huge"
+printf 'keep\n' > "$out"
+sv "$huge" "$merged" "$out"
+expect_rc "blend failed" 2
+expect_out_has_text "$se" "save-weights.sh: blend failed:" "blend failed on stderr"
+expect_eq "out untouched after blend failure" "$(cat "$out")" "keep"
+expect_eq "no tmp after blend failure" "$(no_tmp)" "none"
 
 # Output path that is a directory: refused, nothing moved into it.
 mkdir -p "$T_TMP/outdir"

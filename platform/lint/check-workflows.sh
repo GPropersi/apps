@@ -534,7 +534,7 @@ if grep -qx '.github/workflows/ci.yml' <<< "$files" && [ -f "$root/.github/workf
         gsub(/\$\{RUNNER_TEMP\}|\$RUNNER_TEMP/, "@T@", ba)
         msn = mspath; gsub(/\$\{\{ runner\.temp \}\}/, "@T@", msn)
         sub(/[ ]+$/, "", ba); nba = split(ba, bar, /[ ]+/)
-        if (bar[1] != msn || bar[3] != msn || bar[2] == bar[1])
+        if (nba != 3 || bar[1] != msn || bar[3] != msn || bar[2] == bar[1])
           print path ": the weights-save Blend weights step" "\047" "s prev and out arguments (" bar[1] ", " bar[3] ") must both equal the Save merged weights path (" mspath "), and its merged-file argument (" bar[2] ") must differ from the prev argument; otherwise the blend result is never saved, the previous weights are never read, or the blend reads the previous file as the new data"
       }
       if (!sawsave) { print path ": the test job needs a Save shard timings step with a path: (weights-save restores each part from that path)"; exit }

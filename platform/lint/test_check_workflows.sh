@@ -565,6 +565,12 @@ expect_only "Blend weights out argument differs from the save path" "Blend weigh
 real_root; mut ci.yml '/^        run: platform\/ci\/save-weights\.sh/s# "[^"]*shard-weights\.txt"$##'; run_check
 expect_only "Blend weights with no out argument" "Blend weights step.s prev and out arguments"
 
+real_root; mut ci.yml '/^        run: platform\/ci\/save-weights\.sh/s#$# extra#'; run_check
+expect_only "Blend weights with a 4th argument" "Blend weights step.s prev and out arguments"
+
+real_root; mut ci.yml '/^      - name: Restore previous weights$/,/^      - name: Merge weights$/{/^      - name: Merge weights$/!{H;d}};/^        run: .*save-weights\.sh/G'; run_check
+expect_only "Blend weights before Restore previous weights" "weights-save needs a Blend weights step calling platform/ci/save-weights.sh after"
+
 # The timing steps never fail a main shard, and the shards run the verified bytes.
 real_root; mut ci.yml '/^      - name: Derive shard timings$/,/^      - name: Save shard timings$/{/^        continue-on-error: true$/d}'; run_check
 expect_fail "Derive shard timings without continue-on-error" "the Derive shard timings step must exist with continue-on-error: true"

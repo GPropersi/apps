@@ -170,7 +170,8 @@ jobs:
   # The partition uses the weights job's resolved weights (TEST_SHARD_WEIGHTS): each shard writes them to a file, the
   # Verify weights step fails the shard unless that file's sha256 equals the job's, and the Test step logs to test.log.
   # On a push to main each shard then derives its timings from test.log and saves them (best-effort, after the Go cache
-  # save), and the weights-save job merges the four parts and blends them into the previous weights (a moving average) for the next run.
+  # save), and the weights-save job merges the four parts and blends them into the previous weights (a moving average)
+  # for the next run.
   test:
     name: test (${{ matrix.shard }}/4)
     needs: [weights]
