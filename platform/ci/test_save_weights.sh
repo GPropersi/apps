@@ -112,7 +112,7 @@ mkdir -p "$T_TMP/outdir"
 sv "$prev" "$merged" "$T_TMP/outdir"
 expect_rc "out is a directory" 2
 expect_out_has_text "$se" "output path is a directory" "directory reason on stderr"
-expect_eq "nothing moved into the directory" "$(ls "$T_TMP/outdir" | wc -l | tr -d ' ')" "0"
+expect_eq "nothing moved into the directory" "$(find "$T_TMP/outdir" -mindepth 1 | wc -l | tr -d ' ')" "0"
 
 # Usage.
 rc=0

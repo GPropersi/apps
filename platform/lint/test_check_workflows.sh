@@ -45,6 +45,18 @@ expect_fail() {
   fi
 }
 
+# expect_only <label> <regex>: like expect_fail, and the output holds exactly one ci.yml reason line (no dependent or
+# unrelated reason fires beside it).
+expect_only() {
+  local n
+  n="$(grep -c '^\.github/workflows/ci\.yml: ' <<< "$out" || true)"
+  if [ "$rc" -eq 1 ] && grep -qE -- "$2" <<< "$out" && [ "$n" -eq 1 ]; then
+    passed=$((passed + 1))
+  else
+    failed=$((failed + 1)); echo "FAIL: $1 (rc=$rc, wanted exactly one ci.yml reason matching /$2/, found $n)"; echo "$out"
+  fi
+}
+
 head_txt="name: t\non:\n  push:\n    branches: [main]\npermissions:\n  contents: read\n"
 dispatch_head="name: t\non:\n  workflow_dispatch:\npermissions:\n  contents: read\n"
 
@@ -514,6 +526,44 @@ expect_fail "weights job restores the merged weights from a different path" "Res
 
 real_root; mut ci.yml 's#^            shard-weights-$#            shard-wts-#'; run_check
 expect_fail "weights job restore-keys prefix drifted from the save key" "must start with the weights job restore-keys prefix"
+
+# Smoothing: weights-save restores the previous weights and blends this run into them (7 reasons, each its own mutation).
+prev_range='/^      - name: Restore previous weights$/,/^      - name: Merge weights$/'
+real_root; mut ci.yml '/^      - name: Restore previous weights$/,/^            shard-weights-$/d'; run_check
+expect_only "no Restore previous weights step" "weights-save needs a Restore previous weights step using actions/cache/restore"
+
+real_root; mut ci.yml "${prev_range}s#^(          path: .*)/shard-weights\\.txt\$#\\1/shard-weights-x.txt#"; run_check
+expect_only "Restore previous weights at a different path" "Restore previous weights path .* must equal the Save merged weights path"
+
+real_root; mut ci.yml "${prev_range}s#^            shard-weights-\$#            shard-wts-#"; run_check
+expect_only "Restore previous weights restore-keys prefix drifted" "Restore previous weights restore-keys prefix .* must equal the weights job restore-keys prefix"
+
+real_root; mut ci.yml "${prev_range}s#^(            shard-weights-)\$#\\1\\n          fail-on-cache-miss: true#"; run_check
+expect_only "Restore previous weights with fail-on-cache-miss" "Restore previous weights step must not set fail-on-cache-miss"
+
+real_root; mut ci.yml '/^      - name: Blend weights$/,/^        run: .*save-weights\.sh/d'; run_check
+expect_only "no Blend weights step" "weights-save needs a Blend weights step calling platform/ci/save-weights.sh"
+
+real_root; mut ci.yml '/^      - name: Blend weights$/,/^        run: .*save-weights\.sh/{H;d};${G}'; run_check
+expect_only "Blend weights moved after Save merged weights" "weights-save needs a Blend weights step calling platform/ci/save-weights.sh after"
+
+real_root; mut ci.yml '/^      - name: Merge weights$/,/^          for n in 1 2 3 4/{H;d};/^      - name: Save merged weights$/{x;s/^\n//;G}'; run_check
+expect_only "Blend weights moved before Merge weights" "weights-save needs a Blend weights step calling platform/ci/save-weights.sh after"
+
+real_root; mut ci.yml "${prev_range}s#^(          key: shard-weights-)prev-(.*)\$#\\1\\2#"; run_check
+expect_only "Restore previous weights key equal to the save key" "Restore previous weights key .* must not equal the Save merged weights key"
+
+real_root; mut ci.yml '/^        run: platform\/ci\/save-weights\.sh/s#shard-timings-merged\.txt#shard-weights.txt#'; run_check
+expect_only "Blend weights merged-file argument equal to prev" "Blend weights step.s prev and out arguments .* merged-file argument"
+
+real_root; mut ci.yml '/^        run: platform\/ci\/save-weights\.sh/s#shard-weights\.txt"#shard-weights-old.txt"#'; run_check
+expect_only "Blend weights prev argument differs from the save path" "Blend weights step.s prev and out arguments"
+
+real_root; mut ci.yml '/^        run: platform\/ci\/save-weights\.sh/s#( "[^"]*shard-weights)\.txt"$#\1-old.txt"#'; run_check
+expect_only "Blend weights out argument differs from the save path" "Blend weights step.s prev and out arguments"
+
+real_root; mut ci.yml '/^        run: platform\/ci\/save-weights\.sh/s# "[^"]*shard-weights\.txt"$##'; run_check
+expect_only "Blend weights with no out argument" "Blend weights step.s prev and out arguments"
 
 # The timing steps never fail a main shard, and the shards run the verified bytes.
 real_root; mut ci.yml '/^      - name: Derive shard timings$/,/^      - name: Save shard timings$/{/^        continue-on-error: true$/d}'; run_check

@@ -132,7 +132,8 @@ jobs:
       - name: Lint
         run: make lint
 
-  # Picks the per-file timings the shards split the suite by, once per run: the newest merged weights in the Actions cache,
+  # Picks the per-file timings the shards split the suite by, once per run: the newest weights in the Actions cache (a
+  # moving average of main runs, 30% newest run and 70% previous, written by weights-save),
   # or the checked-in platform/test/weights.txt when the cache has none or holds an invalid file (resolve-weights.sh logs
   # which and why; a cache problem never fails this job). The full text and its sha256 go to the shards as job outputs, so
   # all four use identical bytes. Re-running failed jobs does not re-run this job, so its outputs stay the same.
@@ -169,7 +170,7 @@ jobs:
   # The partition uses the weights job's resolved weights (TEST_SHARD_WEIGHTS): each shard writes them to a file, the
   # Verify weights step fails the shard unless that file's sha256 equals the job's, and the Test step logs to test.log.
   # On a push to main each shard then derives its timings from test.log and saves them (best-effort, after the Go cache
-  # save), and the weights-save job merges the four parts into the next run's weights.
+  # save), and the weights-save job merges the four parts and blends them into the previous weights (a moving average) for the next run.
   test:
     name: test (${{ matrix.shard }}/4)
     needs: [weights]
@@ -291,8 +292,10 @@ jobs:
           key: shard-timings-${{ github.run_id }}-s${{ matrix.shard }}
 
   # Main only and best-effort, so it is deliberately not in ci's needs: after all four shards pass it restores their
-  # timings parts (same path they were saved from, or the exact-key restore misses), merges them, and saves the result
-  # for the next run's weights job. A failure here shows red on the main run but never blocks a merge.
+  # timings parts (same path they were saved from, or the exact-key restore misses), merges them, blends the merge into
+  # the previous weights (platform/ci/save-weights.sh: 30% this run, 70% previous, so one noisy run moves a weight only a
+  # little) and saves the blend for the next run's weights job. A failure here shows red on the main run but never blocks
+  # a merge.
   weights-save:
     name: weights-save
     needs: [test]
@@ -329,12 +332,25 @@ jobs:
           path: ${{ runner.temp }}/shard-timings-s4.txt
           key: shard-timings-${{ github.run_id }}-s4
           fail-on-cache-miss: true
+      # The newest earlier weights entry (key never saved, so this is always a prefix lookup); a miss is fine (first run).
+      - name: Restore previous weights
+        id: prev
+        uses: actions/cache/restore@27d5ce7f107fe9357f9df03efb73ab90386fccae # v5.0.5
+        with:
+          path: ${{ runner.temp }}/shard-weights.txt
+          key: shard-weights-prev-${{ github.run_id }}
+          restore-keys: |
+            shard-weights-
       - name: Merge weights
         run: |
-          platform/test/shard.sh --merge-weights "$RUNNER_TEMP"/shard-timings-s1.txt "$RUNNER_TEMP"/shard-timings-s2.txt "$RUNNER_TEMP"/shard-timings-s3.txt "$RUNNER_TEMP"/shard-timings-s4.txt > "$RUNNER_TEMP/shard-weights.txt"
-          platform/test/shard.sh --check-weights "$RUNNER_TEMP/shard-weights.txt"
-          echo "merged weights: $(grep -vc '^#' "$RUNNER_TEMP/shard-weights.txt") files"
+          platform/test/shard.sh --merge-weights "$RUNNER_TEMP"/shard-timings-s1.txt "$RUNNER_TEMP"/shard-timings-s2.txt "$RUNNER_TEMP"/shard-timings-s3.txt "$RUNNER_TEMP"/shard-timings-s4.txt > "$RUNNER_TEMP/shard-timings-merged.txt"
+          platform/test/shard.sh --check-weights "$RUNNER_TEMP/shard-timings-merged.txt"
+          echo "merged weights: $(grep -vc '^#' "$RUNNER_TEMP/shard-timings-merged.txt") files"
           for n in 1 2 3 4; do echo "shard $n: $(grep -vc '^#' "$RUNNER_TEMP/shard-timings-s${n}.txt") files"; done
+      - name: Blend weights
+        env:
+          PREV_KEY: ${{ steps.prev.outputs.cache-matched-key }}
+        run: platform/ci/save-weights.sh "$RUNNER_TEMP/shard-weights.txt" "$RUNNER_TEMP/shard-timings-merged.txt" "$RUNNER_TEMP/shard-weights.txt"
       - name: Save merged weights
         if: github.event_name == 'push' && github.ref == 'refs/heads/main'
         uses: actions/cache/save@27d5ce7f107fe9357f9df03efb73ab90386fccae # v5.0.5
