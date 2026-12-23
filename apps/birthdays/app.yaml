@@ -1,14 +1,15 @@
 schema_version: 1
 name: birthdays
 owner: gpropersi
-purpose: Family birthday list with reminders
+purpose: Family dates list with reminders
 template: go-react
 memory_cap: 40m
 port: 8080
 health_path: /healthz
 notifs: true
 notifs_id: birthdays
-display_name: Birthdays
+display_name: Dates
+hostname: dates
 jobs:
   - name: reminder-scan
     schedule: "0 * * * *"
