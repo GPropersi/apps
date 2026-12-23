@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Tests for shard.sh (partition, balance, order, app spread, class defaults, refusals, --weights-from), the tracked
-# weights.txt (no duplicate paths) and run.sh's TEST_SHARD knob on a scratch root that holds copies of run.sh and
-# shard.sh and fake test files.
+# weights.txt (no duplicate or stale paths) and run.sh's TEST_SHARD knob on a scratch root that holds copies of run.sh
+# and shard.sh and fake test files.
 # SC1091: sourced by relative path. SC2154: rc and out are set by run_cmd from lib.sh. SC2016: a fake file body is single-quoted on purpose.
 # shellcheck disable=SC1091,SC2154,SC2016
 set -uo pipefail
@@ -174,13 +174,25 @@ done
 # #291: no shard of 4 holds two apps/birthdays/ files weighing over 50 s each (the image, Go -race and web tests).
 expect_eq "real partition: the heavy apps/birthdays files are on different shards" \
   "$(awk 'FNR == NR { if (!/^#/ && $1 > 50) w[$2] = 1; next } FILENAME != cur { cur = FILENAME; n = 0 }
-    /^apps\/birthdays\// && ($1 in w) && ++n == 2 { print FILENAME }' "$here/weights.txt" "$T_TMP"/real_s? | tr '\n' ' ')" ""
+    /^apps\/birthdays\// && ($1 in w) && ++n == 2 { print FILENAME }' "$here/weights.txt" "$T_TMP"/real_s? |
+    tr '\n' ' ')" ""
 expect_eq "real partition: the sorted union of 4 shards is the sorted input" \
   "$(LC_ALL=C sort "$T_TMP/real_union" | md5sum)" "$(LC_ALL=C sort "$T_TMP/real_files" | md5sum)"
 expect_eq "real partition: the file count matches (no overlap, no gap)" \
   "$(wc -l < "$T_TMP/real_union" | tr -d ' ')" "$(wc -l < "$T_TMP/real_files" | tr -d ' ')"
 expect_eq "real partition: at least one test file was discovered" "$([ -s "$T_TMP/real_files" ] && echo yes || echo no)" "yes"
 expect_eq "weights.txt has no duplicate paths" "$(awk '!/^#/ && NF { c[$2]++ } END { for (p in c) if (c[p] > 1) print p }' "$here/weights.txt" | tr '\n' ' ')" ""
+
+# stale_paths <weights-file>: up to 5 of its paths that name no file in the repo. A discovered test file without an
+# entry is allowed (it weighs its class default).
+stale_paths() {
+  awk '!/^#/ && NF { print $2 }' "$1" | while IFS= read -r p; do [ -e "$repo/$p" ] || echo "$p"; done |
+    head -n 5 | tr '\n' ' '
+}
+expect_eq "weights.txt names no missing test file" "$(stale_paths "$here/weights.txt")" ""
+{ cat "$here/weights.txt"; echo "1.0 platform/gone/test_gone.sh"; } > "$T_TMP/w_stale"
+expect_eq "a stale weights.txt path is caught" "$(stale_paths "$T_TMP/w_stale")" "platform/gone/test_gone.sh "
+
 # --- run.sh TEST_SHARD ------------------------------------------------------------------------------------------------
 S="$T_TMP/repo"
 mkdir -p "$S/platform/test" "$S/platform/a"
