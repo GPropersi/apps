@@ -1,5 +1,5 @@
 .DEFAULT_GOAL := help
-.PHONY: help lint test test-changed test-app embed app-ls app-which app-sqlc app-lock app-templ app-new app-rehost app-rename host-app-ls host-deploy-user host-claude-access host-verify-egress host-ingress host-access-env host-access-user host-data host-jobs host-status host-admin host-backup host-restore host-app-rm host-verify-ingress host-test host-converge
+.PHONY: help lint test test-changed test-app embed app-ls app-which app-sqlc app-lock app-templ app-new app-rehost app-rename host-app-ls host-deploy-user host-claude-access host-verify-egress host-ingress host-access-env host-access-user host-data host-jobs host-status host-admin host-backup host-restore host-app-rm host-verify-ingress host-test host-converge host-drift
 
 # Live-host targets (host-*) stream a script to the app host over SSH. HOST (an ssh alias) is required, with no
 # default alias; ARGS is passed to the script. They are for you to run, never inside a worktree.
@@ -92,6 +92,10 @@ host-converge: ## LIVE: bring every installer of HOST up to date in dependency o
 	@[ -n "$$HOST" ] || { echo 'usage: make host-converge HOST=<ssh-alias> [CONFIRM=data|ingress|data,ingress] [PUBKEY_FILE=<path>]' >&2; exit 2; }
 	@case "$$CONFIRM" in ''|data|ingress|data,ingress) ;; *) echo 'usage: make host-converge HOST=<ssh-alias> [CONFIRM=data|ingress|data,ingress] [PUBKEY_FILE=<path>]' >&2; exit 2 ;; esac
 	@platform/host/converge.sh $${CONFIRM:+--confirm "$$CONFIRM"} $${PUBKEY_FILE:+--pubkey-file "$$PUBKEY_FILE"} "$$HOST"
+
+host-drift: ## LIVE: read-only report of which installer components of HOST are stale (HOST=<alias>|all)
+	@[ -n "$$HOST" ] || { echo 'usage: make host-drift HOST=<ssh-alias>|all' >&2; exit 2; }
+	@platform/host/drift.sh "$$HOST"
 
 host-test: ## LIVE: throwaway test instance of an app on HOST (HOST=<alias> ARGS="up <app> | down | status | job-run <app> <job> [--at <RFC3339>] | install")
 	@[ -n "$$HOST" ] || { echo 'usage: make host-test HOST=<ssh-alias> ARGS="up <app> | down [--app <app>] | status | job-run <app> <job> [--at <RFC3339>] | install"' >&2; exit 2; }

@@ -75,7 +75,7 @@ stub_tree="$T_TMP/stub-tree"
 rm -rf "$stub_tree"
 mkdir -p "$stub_tree/platform/host"
 cp -- "$root/Makefile" "$stub_tree/Makefile"
-for stub in install-deploy-user.sh install-claude-access.sh install-ingress.sh install-data.sh install-jobs.sh install-status.sh install-admin.sh install-backup.sh verify-egress.sh verify-ingress.sh write-access-env.sh converge.sh; do
+for stub in install-deploy-user.sh install-claude-access.sh install-ingress.sh install-data.sh install-jobs.sh install-status.sh install-admin.sh install-backup.sh verify-egress.sh verify-ingress.sh write-access-env.sh converge.sh drift.sh; do
   printf '#!/usr/bin/env bash\nprintf "%%s\\n" "$*" > "$STUB_ARGV"\n' > "$stub_tree/platform/host/$stub"
   chmod +x "$stub_tree/platform/host/$stub"
 done
@@ -156,6 +156,17 @@ for cv in all data,jobs "data ingress" x; do
   expect_out_has "converge: CONFIRM='$cv' prints usage" "usage: make host-converge HOST="
   expect_eq "converge: CONFIRM='$cv' runs no script" "$([ -e "$stub_argv" ] && echo ran || echo none)" "none"
 done
+# host-drift: the alias (or all) is the only argument
+rm -f "$stub_argv"
+run_cmd env -u ARGS STUB_ARGV="$stub_argv" make -s -C "$stub_tree" host-drift HOST=alias
+expect_rc "stub run: drift, alias" 0
+expect_eq "drift: forwards the alias" "$(cat "$stub_argv")" "alias"
+rm -f "$stub_argv"
+run_cmd env -u ARGS STUB_ARGV="$stub_argv" make -s -C "$stub_tree" host-drift HOST=all
+expect_rc "stub run: drift, all" 0
+expect_eq "drift: forwards all" "$(cat "$stub_argv")" "all"
+run_cmd env -u HOST make -s -C "$root" host-drift
+expect_out_has "drift without HOST prints the usage line" "usage: make host-drift HOST="
 stub_run host-verify-egress '--probe'
 expect_eq "ARGS reaches verify-egress" "$(cat "$stub_argv")" "--probe --host alias"
 stub_run host-verify-egress

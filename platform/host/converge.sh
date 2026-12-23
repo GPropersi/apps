@@ -26,7 +26,7 @@
 set -uo pipefail
 
 self_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-# shellcheck source=lib/hosts.sh
+# shellcheck source=lib/hosts.sh disable=SC1091
 . "$self_dir/lib/hosts.sh"
 
 log() { printf '%s converge: %s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$1" >&2; }
