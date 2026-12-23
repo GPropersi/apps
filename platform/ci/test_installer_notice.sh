@@ -167,6 +167,47 @@ expect_rc "hanging git show rc" 0
 expect_out_has "hanging git show warns" "::warning"
 if [ "$elapsed" -lt 30 ]; then _pass; else _fail "hanging git show ends within 30 s" "took ${elapsed}s"; fi
 
+# Only git cat-file hangs: the timeout branch warns (rc 124) and prints no notice.
+mkdir -p "$T_TMP/cat-bin"
+printf '#!/bin/sh\ncase " $* " in *" cat-file "*) exec sleep 30 ;; esac\nexec %s "$@"\n' "$real_git" > "$T_TMP/cat-bin/git"
+chmod +x "$T_TMP/cat-bin/git"
+start=$SECONDS
+run_cmd in_repo env PATH="$T_TMP/cat-bin:$PATH" NOTICE_GIT_TIMEOUT=1 "$script" "$b" "$feat"
+elapsed=$((SECONDS - start))
+expect_rc "hanging git cat-file rc" 0
+expect_out_has "hanging git cat-file warns" "git timed out reading"
+if [ "$elapsed" -lt 30 ]; then _pass; else _fail "hanging git cat-file ends within 30 s" "took ${elapsed}s"; fi
+
+# A bad head SHA warns and exits 0.
+run_cmd in_repo "$script" "$b" "not-a-sha"
+expect_rc "bad head rc" 0
+expect_out_has "bad head warns" "cannot resolve head"
+
+# An installer absent at both revs (cat-file fails, the loop continues) does not stop the other components' notices.
+synth s3 >/dev/null
+g rm -q platform/host/install-status.sh
+b3="$(commit drop-status-installer)"
+echo 2 > "$repo/p/jobs.txt"
+c3a="$(commit jobs-after-drop)"
+run_cmd in_repo "$script" "$b3" "$c3a"
+expect_rc "installer absent at both revs rc" 0
+expect_eq "an installer absent at both revs is skipped, others still notify" "$out" "$(n alpha jobs)"
+
+# An installer deleted at head is itself a changed path and maps to its component.
+g rm -q platform/host/install-admin.sh
+c3b="$(commit delete-admin-installer)"
+run_cmd in_repo "$script" "$c3a" "$c3b"
+expect_rc "installer deleted at head rc" 0
+expect_eq "a deleted installer file maps to its component" "$out" "$(n beta admin)"
+
+# git diff failing warns and exits 0.
+mkdir -p "$T_TMP/diff-bin"
+printf '#!/bin/sh\ncase " $* " in *" diff "*) exit 1 ;; esac\nexec %s "$@"\n' "$real_git" > "$T_TMP/diff-bin/git"
+chmod +x "$T_TMP/diff-bin/git"
+run_cmd in_repo env PATH="$T_TMP/diff-bin:$PATH" "$script" "$b3" "$c3a"
+expect_rc "failing git diff rc" 0
+expect_out_has "failing git diff warns" "failed"
+
 # Real installers and markers: a regression in a marker or the table fails here.
 real() {
   newrepo "$1"
