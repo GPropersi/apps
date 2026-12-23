@@ -45,7 +45,10 @@
 #  16. in ci.yml the `test` job needs `weights`, has a `Verify weights` step (calling platform/ci/verify-weights.sh with
 #      WEIGHTS and WEIGHTS_SHA256 from needs.weights.outputs) before the Test step, the Test step sets TEST_SHARD_WEIGHTS,
 #      and its run: has `set -o pipefail` on a line before the `| tee` pipe; each of the four `weights-save` part restores
-#      uses the same `path:` its shard's `Save shard timings` step saved from (restore at another path misses).
+#      uses the same `path:` its shard's `Save shard timings` step saved from (restore at another path misses); the
+#      `Derive shard timings` and `Save shard timings` steps set `continue-on-error: true`; TEST_SHARD_WEIGHTS equals the
+#      Verify weights destination; the weights job's `Restore merged weights` path and key equal weights-save's `Save
+#      merged weights` ones and the key starts with its restore-keys prefix (a drift misses silently every run).
 # Comment lines are ignored. The parse is line-based and assumes the repo's 2-space YAML (jobs at 2 spaces, job keys
 # at 4); a job with `environment:` it cannot pair with a guard fails closed.
 set -uo pipefail
@@ -54,7 +57,7 @@ root=""
 while [ $# -gt 0 ]; do
   case "$1" in
     --root) [ $# -ge 2 ] || { echo "missing value for --root" >&2; exit 2; }; root="$2"; shift 2 ;;
-    -h | --help) sed -n '2,50p' "$0"; exit 0 ;;
+    -h | --help) sed -n '2,53p' "$0"; exit 0 ;;
     *) echo "unknown argument: $1" >&2; exit 2 ;;
   esac
 done
@@ -393,9 +396,14 @@ if grep -qx '.github/workflows/ci.yml' <<< "$files" && [ -f "$root/.github/workf
         if (step == "Test") { tpos = nsteps; sawt = 1 }
         next
       }
+      if (step == "Derive shard timings" || step == "Save shard timings") {
+        seen_t[step] = 1
+        if (line ~ /^        continue-on-error:[ ]*true[ ]*$/) coe_t[step] = 1
+      }
       if (step == "Verify weights") vtext = vtext "\n" line
       if (step == "Test") {
         ttext = ttext "\n" line
+        if (line ~ /^          TEST_SHARD_WEIGHTS:/) { tsw = line; sub(/^          TEST_SHARD_WEIGHTS:[ ]*/, "", tsw); gsub(/["\047]/, "", tsw) }
         if (line ~ /set -o pipefail/ && !pf) pf = ++ln
         else ln++
         if (line ~ /\|[ ]*tee([ ]|$)/ && !tee) tee = ln
@@ -412,6 +420,17 @@ if grep -qx '.github/workflows/ci.yml' <<< "$files" && [ -f "$root/.github/workf
         print path ": the Verify weights step must take WEIGHTS and WEIGHTS_SHA256 from needs.weights.outputs.weights and weights_sha256 (the identical-weights invariant)"
       if (!sawt || ttext !~ /TEST_SHARD_WEIGHTS:/)
         print path ": the Test step must set TEST_SHARD_WEIGHTS (the shards must split by the verified weights file)"
+      if (sawv && sawt && tsw != "") {
+        dest = vtext; sub(/^.*platform\/ci\/verify-weights\.sh[ ]+/, "", dest); sub(/\n.*$/, "", dest); gsub(/["\047]/, "", dest)
+        sub(/[ ]+$/, "", dest); sub(/[ ]+$/, "", tsw)
+        gsub(/\$\{RUNNER_TEMP\}|\$RUNNER_TEMP/, "${{ runner.temp }}", dest)
+        if (dest != tsw)
+          print path ": TEST_SHARD_WEIGHTS (" tsw ") must equal the Verify weights destination (" dest "); the shards must run the verified bytes, not another file"
+      }
+      split("Derive shard timings|Save shard timings", tn, "|")
+      for (i = 1; i <= 2; i++)
+        if (!seen_t[tn[i]] || !coe_t[tn[i]])
+          print path ": the " tn[i] " step must exist with continue-on-error: true (a timing fault must not turn a main shard red)"
       if (!pf || !tee || pf > tee)
         print path ": the Test step run: must have set -o pipefail on a line before the | tee pipe (tee would otherwise hide a failing make)"
     }
@@ -437,12 +456,31 @@ if grep -qx '.github/workflows/ci.yml' <<< "$files" && [ -f "$root/.github/workf
       if (job == "test" && step == "Save shard timings" && line ~ /^          path:/) {
         savepath = line; sub(/^          path:[ ]*/, "", savepath); sawsave = 1
       }
+      if (job == "weights" && step == "Restore merged weights") {
+        if (line ~ /^          path:/) { v = line; sub(/^          path:[ ]*/, "", v); mrpath = v }
+        if (line ~ /^          key:/) { v = line; sub(/^          key:[ ]*/, "", v); mrkey = v }
+        if (line ~ /^          restore-keys:/) { inrk = 1; next }
+        if (inrk && line ~ /^            [^ ]/) { v = line; sub(/^[ ]+/, "", v); if (mrprefix == "") mrprefix = v }
+        else if (line ~ /^          [A-Za-z]/) inrk = 0
+      }
+      if (job == "weights-save" && step == "Save merged weights") {
+        if (line ~ /^          path:/) { v = line; sub(/^          path:[ ]*/, "", v); mspath = v }
+        if (line ~ /^          key:/) { v = line; sub(/^          key:[ ]*/, "", v); mskey = v }
+      }
       if (job == "weights-save" && nrest > 0) {
         if (line ~ /^          path:/) { v = line; sub(/^          path:[ ]*/, "", v); rpath[nrest] = v }
         if (line ~ /^          key:/) { v = line; sub(/^          key:[ ]*/, "", v); rkey[nrest] = v }
       }
     }
     END {
+      # The merged file: the weights job restores what weights-save saved. A drifted path, key or restore-keys prefix makes
+      # every run miss silently (save-equals-restore), so the checked-in weights are used and nothing fails.
+      if (mrpath == "" || mspath == "" || mrpath != mspath)
+        print path ": the weights job Restore merged weights path (" mrpath ") must equal the weights-save Save merged weights path (" mspath "); a mismatch makes every run miss silently"
+      if (mrkey == "" || mskey == "" || mrkey != mskey)
+        print path ": the weights job Restore merged weights key (" mrkey ") must equal the weights-save Save merged weights key (" mskey "); a mismatch makes every run miss silently"
+      if (mrprefix == "" || mskey == "" || index(mskey, mrprefix) != 1)
+        print path ": the Save merged weights key (" mskey ") must start with the weights job restore-keys prefix (" mrprefix "); a mismatch makes every run miss silently"
       if (!sawsave) { print path ": the test job needs a Save shard timings step with a path: (weights-save restores each part from that path)"; exit }
       for (i = 1; i <= nrest; i++) {
         if (rkey[i] !~ /^shard-timings-/) continue

@@ -508,6 +508,20 @@ expect_fail "Save merged weights without its if:" "$save_cond_pat"
 real_root; mut ci.yml "/^      - name: Save merged weights\$/{n;s#.*#        if: github.ref == 'refs/heads/main'#}"; run_check
 expect_fail "Save merged weights without the push condition" "$save_cond_pat"
 
+# The merged file: the weights job's restore and weights-save's save must agree on path, key and restore-keys prefix.
+real_root; mut ci.yml '/^      - name: Restore merged weights$/,/^      - name: Resolve weights$/s#^(          path: .*)/shard-weights\.txt$#\1/shard-weights-x.txt#'; run_check
+expect_fail "weights job restores the merged weights from a different path" "Restore merged weights path .* must equal the weights-save Save merged weights path"
+
+real_root; mut ci.yml 's#^            shard-weights-$#            shard-wts-#'; run_check
+expect_fail "weights job restore-keys prefix drifted from the save key" "must start with the weights job restore-keys prefix"
+
+# The timing steps never fail a main shard, and the shards run the verified bytes.
+real_root; mut ci.yml '/^      - name: Derive shard timings$/,/^      - name: Save shard timings$/{/^        continue-on-error: true$/d}'; run_check
+expect_fail "Derive shard timings without continue-on-error" "the Derive shard timings step must exist with continue-on-error: true"
+
+real_root; mut ci.yml 's#TEST_SHARD_WEIGHTS: \$\{\{ runner\.temp \}\}/weights\.txt#TEST_SHARD_WEIGHTS: platform/test/weights.txt#'; run_check
+expect_fail "TEST_SHARD_WEIGHTS pointing at the checked-in file" "TEST_SHARD_WEIGHTS .* must equal the Verify weights destination"
+
 # The lint only text-checks the pipefail contract; prove the exact `{ if ...; fi; } 2>&1 | tee` shape keeps the status.
 pf_log="$tmp/pf.log"
 rc=0; bash -c 'set -o pipefail; { if false; then :; else false; fi; } 2>&1 | tee "$1"' _ "$pf_log" > /dev/null || rc=$?
