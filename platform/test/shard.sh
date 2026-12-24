@@ -195,10 +195,7 @@ awk -v idx="$idx" -v total="$total" '
     # shared by both phases); when every shard holds one, the fallback is the plain choice of the phase.
     for (i = 1; i <= nd + ng; i++) {
       if (i <= nd) { k = dkey[i]; ph = 1 }
-      else {
-        k = gkey[i - nd]
-        ph = 2
-      }
+      else { k = gkey[i - nd]; ph = 2 }
       if (ph == 2 && dk[k]) continue
       best = 0
       if (k in app) for (s = 1; s <= total; s++) if (!((app[k], s) in has) && (!best || less(s, best, ph))) best = s

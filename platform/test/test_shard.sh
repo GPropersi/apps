@@ -162,6 +162,13 @@ for n in 1 2 3 4 5 7; do
     "$(grep -v '^$' <<< "$all" | LC_ALL=C sort | tr '\n' ' ')" "d1 d2 d3 d4 d5 m1 "
 done
 
+# (d2) fewer Docker groups than shards (7 shards, 5 Docker groups): phase 1 puts d1..d5 on shards 1..5; phase 2 puts m1
+# on the first empty shard (6); shard 7 stays empty.
+printf '100.0 m1\n60.0 d1\n50.0 d2\n40.0 d3\n30.0 d4\n20.0 d5\n' > "$W"
+for i in 1 2 3 4 5 6 7; do
+  expect_eq "docker spread (d2): 7 shards, shard $i" "$(shard_of "$i/7" "$T_TMP/in_dk" | tr '\n' ' ')" "$(case $i in 1) echo "d1 ";; 2) echo "d2 ";; 3) echo "d3 ";; 4) echo "d4 ";; 5) echo "d5 ";; 6) echo "m1 ";; *) echo "";; esac)"
+done
+
 # (e) a templates/<name> group mixing heavy and docker files is placed whole, driven by its Docker weight (30), not its
 # total (130). Old: t1(130)->1, m(60)->2, x1(50)->2: shard 1 = t1 files, shard 2 = x1 m. New: phase 1 x1(50)->1, t1(30)->2;
 # phase 2 m(60)->1 (50 < 130): shard 1 = x1 m, shard 2 = t1 files.
@@ -192,6 +199,7 @@ expect_eq "docker spread (f2): fallback by dload, shard 1" "$(shard_of 1/2 "$T_T
 expect_eq "docker spread (f2): fallback by dload, shard 2" "$(shard_of 2/2 "$T_TMP/in_fb" | tr '\n' ' ')" \
   "apps/a1/test_b.sh apps/a1/test_c.sh templates/t2/test_d.sh templates/t2/test_h.sh "
 # The (dload, load, index) tie-break on dload ties is a guard-only case: no fixture here makes dropping the load tie-break fail.
+# Accepted gap: a dload tie with unequal load needs a zero-Docker-weight group placed before the tie, which is contrived.
 
 # (g) a Docker group whose docker file weighs 0.0 is still phase 1 (membership follows the class, not the weight).
 # 2 shards. New: d1(50)->1, d2(30)->2, z(0)->2 (least dload 30); phase 2 m(100)->2 (load 30 < 50): shard 1 d1; shard 2
@@ -200,6 +208,13 @@ printf '50.0 d1\n30.0 d2\n0.0 z\n100.0 m\n' > "$W"
 printf 'docker d1\ndocker d2\ndocker z\nmocked m\n' > "$T_TMP/in_zero"
 expect_eq "docker spread (g): zero-weight docker file, shard 1" "$(shard_of 1/2 "$T_TMP/in_zero" | tr '\n' ' ')" "d1 "
 expect_eq "docker spread (g): zero-weight docker file, shard 2" "$(shard_of 2/2 "$T_TMP/in_zero" | tr '\n' ' ')" "d2 z m "
+
+# (g2) a docker file missing from the weights file weighs the class default 90, which orders it before a listed 30.0 one:
+# d2(90, default)->1, d1(30)->2. With a default of 0 or a skipped lookup, d1 would go first and land on shard 1.
+printf '30.0 d1\n' > "$W"
+printf 'docker d1\ndocker d2\n' > "$T_TMP/in_unl"
+expect_eq "docker spread (g2): unlisted docker file takes the default weight, shard 1" "$(shard_of 1/2 "$T_TMP/in_unl" | tr '\n' ' ')" "d2 "
+expect_eq "docker spread (g2): unlisted docker file takes the default weight, shard 2" "$(shard_of 2/2 "$T_TMP/in_unl" | tr '\n' ' ')" "d1 "
 
 # A file missing from the weights weighs its class default (docker 90 > heavy 45 > mocked 5).
 printf '# none\n' > "$W"
@@ -486,12 +501,8 @@ expect_eq "real partition: the file count matches (no overlap, no gap)" \
 # The Docker assert must fail against a variant that skips phase 1; the total assert is a guard (it passes on the old
 # algorithm too) and must fail against a variant that skips phase 2 (Docker groups only, the rest unplaced).
 PSW="$here/weights.txt"
-real_st="$(part_stats 4 "$T_TMP/real_in")"
+bounds_hold "real partition" 4 "$T_TMP/real_in"
 unset PSW
-expect_eq "real partition: Docker spread within the Docker bound ($real_st)" \
-  "$(awk -v s="$real_st" 'BEGIN { split(s, a, " "); print (a[1] <= a[2]) ? "ok" : "over" }')" "ok"
-expect_eq "real partition: total spread within the total guard ($real_st)" \
-  "$(awk -v s="$real_st" 'BEGIN { split(s, a, " "); print (a[3] <= a[4]) ? "ok" : "over" }')" "ok"
 expect_eq "real partition: at least one test file was discovered" "$([ -s "$T_TMP/real_files" ] && echo yes || echo no)" "yes"
 expect_eq "weights.txt has no duplicate paths" "$(awk '!/^#/ && NF { c[$2]++ } END { for (p in c) if (c[p] > 1) print p }' "$here/weights.txt" | tr '\n' ' ')" ""
 
