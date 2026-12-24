@@ -1,0 +1,11 @@
+schema_version: 1
+name: trips
+owner: gpropersi
+purpose: Plan trips together on one shared timeline
+template: go-react
+memory_cap: 64m
+port: 8080
+health_path: /healthz
+notifs_id: svf1e2g3m9
+display_name: Trips
+notifs: true
