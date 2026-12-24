@@ -1,4 +1,4 @@
-// Package app is the template's server: the JSON API, the jobs wiring, the embedded SPA and the startup sequence.
+// Package app is the Trips server: the JSON API, the jobs wiring, the embedded SPA and the startup sequence.
 package app
 
 import (

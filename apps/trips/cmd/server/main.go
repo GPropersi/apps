@@ -1,4 +1,4 @@
-// Command server is the template app's entry point: it wires the logger and signals and hands off to app.Run.
+// Command server is the Trips entry point: it wires the logger and signals and hands off to app.Run.
 package main
 
 import (
