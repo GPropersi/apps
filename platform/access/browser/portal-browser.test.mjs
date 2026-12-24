@@ -102,6 +102,24 @@ const newCtx = async (opts = {}) => {
   const ctx = await browser.newContext({ ignoreHTTPSErrors: true, ...opts });
   ctx.setDefaultTimeout(stepTimeout);
   ctx.setDefaultNavigationTimeout(stepTimeout);
+  // Chromium aborts a navigation with net::ERR_NETWORK_CHANGED when a host network interface appears or goes away, which
+  // the Docker tests running beside this one do (bridge networks). Nothing reached the server then, so one retry of that
+  // exact error is safe; any other navigation error still fails the step.
+  const newPage = ctx.newPage.bind(ctx);
+  ctx.newPage = async () => {
+    const page = await newPage();
+    const goto = page.goto.bind(page);
+    page.goto = async (...args) => {
+      try {
+        return await goto(...args);
+      } catch (e) {
+        if (!String(e.message).includes('ERR_NETWORK_CHANGED')) throw e;
+        log(`retrying goto after ERR_NETWORK_CHANGED: ${args[0]}`);
+        return await goto(...args);
+      }
+    };
+    return page;
+  };
   return ctx;
 };
 const bannerText = async (page) => (await page.locator('#result').innerText()).replace(/\s+/g, ' ').slice(0, 90);
@@ -114,6 +132,9 @@ await step('add-remove', async () => {
   await page.goto(BASE + '/');
   const title = await page.title();
   rec('list loads', title.endsWith('Admin portal'), title);
+  // Interact only once portal.js has run its init (it moves focus to the h1 and installs the submit lock): a click
+  // during first-page startup under CPU contention never produced the /add POST (seen once in chromium, 20 s timeout).
+  await page.waitForFunction(() => document.activeElement && document.activeElement.tagName === 'H1');
   await page.fill('#email', 'newperson@example.test');
   const [review] = await Promise.all([page.waitForResponse((r) => r.url() === BASE + '/add' && r.request().method() === 'POST'), page.click('text=Review add')]);
   rec('first same-origin add POST is accepted (a refusal here is the Origin: null case)', review.status() === 200, `status ${review.status()} origin-sent ${JSON.stringify((await review.request().allHeaders()).origin ?? null)}`);

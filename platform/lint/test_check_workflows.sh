@@ -456,6 +456,12 @@ expect_fail "ci job not needing lint" "the ci job must need lint"
 real_root; mut ci.yml "s#^    needs: \\[lint, test\\]\$#    needs: [lint]#"; run_check
 expect_fail "ci job not needing test" "the ci job must need test"
 
+real_root; mut ci.yml "s#^    needs: \\[detect, ci\\]\$#    needs: detect#"; run_check
+expect_fail "app-deploy not needing ci" "the app-deploy job must need ci"
+
+real_root; mut ci.yml "s#^    needs: \\[detect, ci\\]\$#    needs: [ci, detect]#"; run_check
+expect_pass "app-deploy needing ci in either order"
+
 real_root; mut ci.yml "s#\\[ \"\\\$TEST_RESULT\" = success \\]#true#"; run_check
 expect_fail "ci step not requiring the test result" "must require both needs.lint.result and needs.test.result"
 

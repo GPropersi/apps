@@ -26,7 +26,8 @@ concurrency:
 jobs:
   # After a merge to main: which apps changed, then app-deploy.yml tests, builds and deploys each one on its own. Neither
   # job exists for a pull request (the push+main guard), so a fork PR never reaches a build, a secret or an environment.
-  # The `ci` job below reports the full suite on the same push; its failure reports red but never blocks a deploy.
+  # The deploy waits for the `ci` job below (lint and every test shard), so a red main never deploys. After a flaky red,
+  # "Re-run failed jobs" on the push run reruns the failed shard and then the skipped deploy.
   detect:
     name: detect
     if: github.event_name == 'push' && github.ref == 'refs/heads/main'
@@ -63,7 +64,7 @@ jobs:
   # narrower than its caller's); it also covers the deploy job's packages: read. The gate jobs keep contents: read only.
   app-deploy:
     name: app-deploy
-    needs: detect
+    needs: [detect, ci]
     if: github.event_name == 'push' && github.ref == 'refs/heads/main' && needs.detect.outputs.has_apps == 'true'
     permissions:
       contents: read
