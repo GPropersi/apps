@@ -8,6 +8,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/gpropersi/apps/apps/done/internal/platform"
 )
@@ -46,7 +47,8 @@ func TestEveryAPIRouteIs401WithoutIdentity(t *testing.T) {
 	hn := newHarness(t)
 	for _, c := range []struct{ method, path string }{
 		{"GET", "/api/me"}, {"GET", "/api/items"}, {"POST", "/api/items"}, {"POST", "/api/tasks"},
-		{"GET", "/api/members?q=ab"}, {"GET", "/api/unknown"}, {"DELETE", "/api/items"}, {"GET", "/api"},
+		{"GET", "/api/members?q=ab"}, {"GET", "/api/notify/ntfy"}, {"POST", "/api/notify/ntfy"},
+			{"GET", "/api/notify/destinations"}, {"GET", "/api/unknown"}, {"DELETE", "/api/items"}, {"GET", "/api"},
 	} {
 		rec := hn.do(req{method: c.method, path: c.path, noAuth: true, json: true, body: `{"text":"x"}`})
 		if rec.Code != 401 {
@@ -59,11 +61,52 @@ func TestEveryAPIRouteIs401WithoutIdentity(t *testing.T) {
 }
 
 func TestMe(t *testing.T) {
-	rec := newHarness(t).do(req{method: "GET", path: "/api/me"})
-	var got struct{ Email string }
-	decode(t, rec.Body.String(), &got)
-	if rec.Code != 200 || got.Email != testEmail {
-		t.Fatalf("me = %d %q", rec.Code, rec.Body.String())
+	hn := newHarness(t)
+	for name, c := range map[string]struct {
+		identity, want string
+		status         int
+	}{
+		"plain":       {testEmail, `{"email":"user@example.test"}`, 200},
+		"mixed case":  {"  User@Example.TEST ", `{"email":"user@example.test"}`, 200},
+		"only spaces": {"   ", `{"error":"unauthenticated"}`, 401},
+	} {
+		rec := hn.do(req{method: "GET", path: "/api/me", header: map[string]string{"X-Test-Email": c.identity}})
+		if rec.Code != c.status || strings.TrimSpace(rec.Body.String()) != c.want {
+			t.Errorf("%s: me = %d %q, want %d %s", name, rec.Code, rec.Body.String(), c.status, c.want)
+		}
+	}
+}
+
+func TestEveryAPIResponseIsNoStore(t *testing.T) {
+	hn := newHarness(t)
+	for name, r := range map[string]req{
+		"200":     {method: "GET", path: "/api/me"},
+		"200 mem": {method: "GET", path: "/api/members?q=ab"},
+		"401":     {method: "GET", path: "/api/me", noAuth: true},
+		"401 bad": {method: "GET", path: "/api/nope", noAuth: true},
+		"404":     {method: "GET", path: "/api/nope"},
+		"405":     {method: "DELETE", path: "/api/me"},
+	} {
+		rec := hn.do(r)
+		if got := rec.Header().Get("Cache-Control"); got != "no-store" {
+			t.Errorf("%s (%d): Cache-Control %q, want no-store", name, rec.Code, got)
+		}
+	}
+	// The SPA keeps its own caching.
+	if got := hn.do(req{method: "GET", path: "/", noAuth: true}).Header().Get("Cache-Control"); got != "no-cache" {
+		t.Errorf("SPA Cache-Control %q, want no-cache", got)
+	}
+}
+
+func TestServerClockDefaultsToTimeNow(t *testing.T) {
+	s := &Server{}
+	if d := time.Since(s.now()); d < 0 || d > time.Minute {
+		t.Fatalf("a nil Now must read time.Now, got offset %v", d)
+	}
+	fixed := time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC)
+	s.Now = func() time.Time { return fixed }
+	if got := s.now(); !got.Equal(fixed) {
+		t.Fatalf("now() = %v, want the injected clock %v", got, fixed)
 	}
 }
 
@@ -335,7 +378,7 @@ func TestTasksQueueErrors(t *testing.T) {
 
 func TestAPIUnknownAndWrongMethod(t *testing.T) {
 	hn := newHarness(t)
-	for _, path := range []string{"/api/nope", "/api/items/1", "/api/", "/api"} {
+	for _, path := range []string{"/api/nope", "/api/items/1", "/api/", "/api", "/api/notify/ntfy", "/api/notify/destinations"} {
 		rec := hn.do(req{method: "GET", path: path})
 		if rec.Code != 404 {
 			t.Errorf("GET %s = %d, want 404", path, rec.Code)

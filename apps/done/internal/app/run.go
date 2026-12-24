@@ -41,11 +41,6 @@ type Deps struct {
 	Listen     func(addr string) (net.Listener, error)
 	LoadZone   func() (*time.Location, error) // the schedule zone; Run fails startup if it cannot load
 	Jobs       *Jobs                          // optional: a test passes one to inspect it; Run creates one when nil
-
-	// Notifs is the 4irl-notifs client behind the phone-notification routes. Optional: nil means every notify call
-	// answers notify_unavailable. ProductionDeps sets it only when app.yaml says `notifs: true`.
-	Notifs      platform.Notifier
-	NotifsAppID string
 }
 
 // ProductionDeps wires the real config, Postgres, Cloudflare Access, Redis and embedded files.
@@ -54,17 +49,14 @@ func ProductionDeps(version string, logger *slog.Logger) (Deps, error) {
 	if err != nil {
 		return Deps{}, fmt.Errorf("static files: %w", err)
 	}
-	notifs, notifsAppID := productionNotifs(app_done.AppYAML, logger)
 	return Deps{
-		Version:     version,
-		Logger:      logger,
-		AppYAML:     app_done.AppYAML,
-		Static:      static,
-		Addr:        ListenAddr,
-		LoadConfig:  platform.LoadConfig,
-		Connect:     ConnectPostgres,
-		Notifs:      notifs,
-		NotifsAppID: notifsAppID,
+		Version:    version,
+		Logger:     logger,
+		AppYAML:    app_done.AppYAML,
+		Static:     static,
+		Addr:       ListenAddr,
+		LoadConfig: platform.LoadConfig,
+		Connect:    ConnectPostgres,
 		NewAuth: func(ctx context.Context, cfg platform.Config) (Auth, error) {
 			v, err := platform.NewAccessVerifier(ctx, cfg.AccessTeamDomain, cfg.AccessAud)
 			if err != nil {
@@ -90,30 +82,6 @@ func ProductionDeps(version string, logger *slog.Logger) (Deps, error) {
 		Listen:   func(addr string) (net.Listener, error) { return net.Listen("tcp", addr) },
 		LoadZone: platform.ScheduleZone,
 	}, nil
-}
-
-// productionNotifs builds the notifs client when app.yaml opts in (`notifs: true`). Every failure fails closed: it is
-// logged (step and error text only) and leaves the client nil, so the app still starts and notify calls answer
-// notify_unavailable. The client reads its secret files lazily, so absent secrets are not a startup error.
-func productionNotifs(appYAML []byte, logger *slog.Logger) (platform.Notifier, string) {
-	app, err := platform.DeclaredApp(appYAML)
-	if err != nil {
-		logger.Error("notifs disabled", "step", "declared_app", "error", err)
-		return nil, ""
-	}
-	if !app.Notifs {
-		return nil, ""
-	}
-	// The hub id comes from app.yaml `notifs_id`, never from the name, and a missing or malformed id disables notifs.
-	appID, err := platform.NotifsAppID(app.NotifsID)
-	if err != nil {
-		logger.Error("notifs disabled", "step", "notifs_app_id", "error", err, "reason", "app.yaml has no valid notifs_id")
-		return nil, ""
-	}
-	nc := platform.NewNotifsClient(platform.NotifsSecretsDir, appID)
-	nc.Logger = logger
-	nc.AppName = app.Name
-	return nc, appID
 }
 
 // Run is the whole server lifecycle. The startup sequence is: config, declared jobs, VerifyJobs, database, migrations,
@@ -184,16 +152,12 @@ func Run(ctx context.Context, d Deps) error {
 	jobs.Queue = queue
 
 	srv := &Server{Store: backend, Queue: queue, Jobs: jobsHandler, Static: d.Static, Logger: log,
-		Auth: auth.Middleware, EmailOf: auth.EmailOf, Tx: backend, Notifs: d.Notifs, NotifsAppID: d.NotifsAppID}
-	appName, logAppID := "-", "-"
+		Auth: auth.Middleware, EmailOf: auth.EmailOf, Tx: backend}
+	appName := "-"
 	if app, err := platform.DeclaredApp(d.AppYAML); err != nil {
-		log.Error("notifs disabled", "step", "declared_app", "error", err) // fail closed: routes stay off
+		log.Error("app.yaml unreadable for the startup log", "step", "declared_app", "error", err)
 	} else {
-		srv.NotifsEnabled, srv.NotifsName = app.Notifs, app.Name
 		appName = app.Name
-	}
-	if d.NotifsAppID != "" {
-		logAppID = d.NotifsAppID
 	}
 	httpSrv := &http.Server{
 		Handler:           srv.Handler(),
@@ -207,7 +171,7 @@ func Run(ctx context.Context, d Deps) error {
 		return fmt.Errorf("startup: listen: %w", err)
 	}
 
-	log.Info("server starting", "app", appName, "notifs_app_id", logAppID, "version", d.Version, "addr", d.Addr,
+	log.Info("server starting", "app", appName, "version", d.Version, "addr", d.Addr,
 		"migrations_applied", applied, "startup_ms", time.Since(started).Milliseconds())
 	serveErr := make(chan error, 1)
 	go func() { serveErr <- httpSrv.Serve(ln) }()

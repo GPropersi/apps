@@ -243,28 +243,7 @@ func TestRunWiresTheQueueIntoJobsBeforeTheListenerOpens(t *testing.T) {
 	}
 }
 
-func TestRunStartsAndServesWithNoNotifsFiles(t *testing.T) {
-	// Run reads no notifs-* file today (the app wires the client in a later step), so this guards the contract: with
-	// no notifs-* files (a first deploy before the key is delivered) constructing the client and starting the app
-	// must both work; only Configured() reports the missing key, and only the reminder scan calls it.
-	client := platform.NewNotifsClient(t.TempDir(), "apps_example")
-	if err := client.Configured(); !errors.Is(err, platform.ErrNotifsUnconfigured) {
-		t.Fatalf("Configured on an empty directory = %v, want ErrNotifsUnconfigured", err)
-	}
-	d, _ := fakeDeps(t, &fakeBackend{fakeStore: newFakeStore()}, true)
-	startRun(t, d, func(base string) {
-		resp, err := http.Get(base + "/healthz")
-		if err != nil {
-			t.Fatal(err)
-		}
-		_ = resp.Body.Close()
-		if resp.StatusCode != 200 {
-			t.Fatalf("healthz = %d", resp.StatusCode)
-		}
-	})
-}
-
-func TestRunStartupLogCarriesTheAppNameAndNotifsAppID(t *testing.T) {
+func TestRunStartupLogCarriesTheAppName(t *testing.T) {
 	declared, err := platform.DeclaredApp(appYAMLForTest)
 	if err != nil {
 		t.Fatal(err)
@@ -272,7 +251,6 @@ func TestRunStartupLogCarriesTheAppNameAndNotifsAppID(t *testing.T) {
 	var buf bytes.Buffer
 	d, _ := fakeDeps(t, &fakeBackend{fakeStore: newFakeStore()}, true)
 	d.Logger = slog.New(slog.NewTextHandler(&buf, nil))
-	d.NotifsAppID = "apps_a0b0c0d0e0"
 	startRun(t, d, func(string) {})
 	var line string
 	for _, l := range strings.Split(buf.String(), "\n") {
@@ -280,8 +258,11 @@ func TestRunStartupLogCarriesTheAppNameAndNotifsAppID(t *testing.T) {
 			line = l
 		}
 	}
-	if !strings.Contains(line, "app="+declared.Name+" ") || !strings.Contains(line, "notifs_app_id=apps_a0b0c0d0e0 ") {
-		t.Fatalf("startup log %q lacks app= and notifs_app_id=", line)
+	if !strings.Contains(line, "app="+declared.Name+" ") {
+		t.Fatalf("startup log %q lacks app=%s", line, declared.Name)
+	}
+	if strings.Contains(line, "notifs_app_id") {
+		t.Fatalf("startup log %q still carries notifs_app_id", line)
 	}
 }
 

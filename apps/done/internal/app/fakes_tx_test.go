@@ -253,6 +253,21 @@ func (t *txStore) LockNotifsEmail(ctx context.Context, email string) error {
 	}
 }
 
+// RecordMember is the one write that survives in the product; inside a transaction it records its inverse.
+func (t *txStore) RecordMember(_ context.Context, email string) error {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	t.recordMemberCalls++
+	if t.failRecordMember != nil {
+		return t.failRecordMember
+	}
+	if !t.members[email] {
+		t.members[email] = true
+		t.record(func() { delete(t.members, email) })
+	}
+	return nil
+}
+
 func (t *txStore) CreateItem(_ context.Context, arg db.CreateItemParams) (db.Item, error) {
 	t.mu.Lock()
 	defer t.mu.Unlock()

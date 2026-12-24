@@ -208,7 +208,7 @@ func (b *syncBuffer) String() string {
 
 func newHarness(t *testing.T) *harness { return newHarnessWith(t, nil) }
 
-// newHarnessWith builds the harness and lets the test adjust the Server (flags, clock, notifier) before its router is
+// newHarnessWith builds the harness and lets the test adjust the Server (clock, limits) before its router is
 // built. Logs are discarded.
 func newHarnessWith(t *testing.T, tweak func(*Server)) *harness {
 	t.Helper()
@@ -279,3 +279,66 @@ func (hn *harness) do(r req) *httptest.ResponseRecorder {
 }
 
 var errBoom = errors.New("boom")
+
+func TestFakeInTxRollsBackEveryWriteOnError(t *testing.T) {
+	ctx := context.Background()
+	s := newFakeStore()
+	s.seedMembers("keep@x.y")
+	err := s.InTx(ctx, func(q db.Querier) error {
+		_ = q.RecordMember(ctx, "new@x.y")
+		_, _ = q.CreateItem(ctx, db.CreateItemParams{Text: "t", CreatedBy: "c", Source: "task"})
+		_, _ = q.InsertJobRun(ctx, db.InsertJobRunParams{IdempotencyKey: "k", Job: "j"})
+		return errBoom
+	})
+	if !errors.Is(err, errBoom) {
+		t.Fatalf("InTx = %v, want the callback error", err)
+	}
+	if rows := s.memberRows(); len(rows) != 1 || rows[0] != "keep@x.y" {
+		t.Fatalf("members after rollback = %v, want only the original row", rows)
+	}
+	if len(s.items) != 0 || len(s.jobRuns) != 0 {
+		t.Fatalf("items %d, job_runs %v survived the rollback", len(s.items), s.jobRuns)
+	}
+}
+
+func TestFakeInTxRollsBackWhenTheBodyPanics(t *testing.T) {
+	ctx := context.Background()
+	s := newFakeStore()
+	func() {
+		defer func() { _ = recover() }()
+		_ = s.InTx(ctx, func(q db.Querier) error {
+			_ = q.RecordMember(ctx, "a@x.y")
+			panic("boom")
+		})
+	}()
+	if rows := s.memberRows(); len(rows) != 0 {
+		t.Fatalf("a write survived a panicking transaction: %v", rows)
+	}
+}
+
+func TestFakeInTxCommitsOnSuccess(t *testing.T) {
+	ctx := context.Background()
+	s := newFakeStore()
+	if err := s.InTx(ctx, func(q db.Querier) error { return q.RecordMember(ctx, "a@x.y") }); err != nil {
+		t.Fatal(err)
+	}
+	if rows := s.memberRows(); len(rows) != 1 || rows[0] != "a@x.y" {
+		t.Fatalf("after commit = %v", rows)
+	}
+}
+
+func TestFakeInTxRollsBackWhenTheContextEnds(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	s := newFakeStore()
+	err := s.InTx(ctx, func(q db.Querier) error {
+		_ = q.RecordMember(ctx, "a@x.y")
+		cancel()
+		return nil
+	})
+	if !errors.Is(err, context.Canceled) {
+		t.Fatalf("InTx = %v, want context.Canceled", err)
+	}
+	if rows := s.memberRows(); len(rows) != 0 {
+		t.Fatalf("a write survived a cancelled transaction: %v", rows)
+	}
+}

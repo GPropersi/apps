@@ -6,6 +6,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"io/fs"
 	"log/slog"
@@ -50,17 +51,8 @@ type Server struct {
 	Auth    func(http.Handler) http.Handler // answers 401 unless the request carries a valid identity
 	EmailOf func(*http.Request) (string, bool)
 
-	// Phone notifications. The notify routes exist only when NotifsEnabled (app.yaml `notifs: true`); Notifs nil means
-	// every notify call answers notify_unavailable.
-	Tx            Transactor
-	Notifs        platform.Notifier
-	NotifsAppID   string
-	NotifsEnabled bool
-	NotifsName    string           // the app name from app.yaml, shown on the setup page
-	Now           func() time.Time // nil means time.Now; read only through now()
-
-	limiterOnce sync.Once
-	limiter     *platform.TestLimiter
+	Tx  Transactor
+	Now func() time.Time // nil means time.Now; read only through now()
 
 	memberLimiterOnce sync.Once
 	memberLimiter     *platform.WindowLimiter
@@ -94,16 +86,6 @@ func (s *Server) Handler() http.Handler {
 		api.MethodNotAllowed(func(w http.ResponseWriter, _ *http.Request) {
 			writeError(w, http.StatusMethodNotAllowed, "method_not_allowed")
 		})
-		if s.NotifsEnabled { // fail closed: without the flag these paths fall to the JSON 404
-			api.Get("/notify/destinations", s.handleListDestinations)
-			api.With(s.stateChanging).Post("/notify/destinations", s.handleDestinationCreate)
-			api.With(s.stateChanging).Post("/notify/destinations/{id}/check", s.handleDestinationCheck)
-			api.With(s.stateChanging).Post("/notify/destinations/{id}/test", s.handleDestinationTest)
-			api.With(s.stateChanging).Delete("/notify/destinations/{id}", s.handleDestinationDelete)
-			api.With(s.stateChanging).Post("/notify/ntfy", s.handleNtfy)
-			api.With(s.stateChanging).Post("/notify/ntfy/reset", s.handleNtfyReset)
-			api.With(s.stateChanging).Post("/notify/ntfy/test", s.handleNtfyTest)
-		}
 		api.Get("/me", s.handleMe)
 		api.Get("/members", s.handleSearchMembers)
 		api.Get("/items", s.handleListItems)
@@ -198,23 +180,38 @@ func (s *Server) email(w http.ResponseWriter, r *http.Request) (string, bool) {
 }
 
 func (s *Server) handleMe(w http.ResponseWriter, r *http.Request) {
-	email, ok := s.email(w, r)
+	email, ok := s.memberViewer(r)
 	if !ok {
+		// Unreachable behind Auth; fail closed anyway.
+		writeError(w, http.StatusUnauthorized, "unauthenticated")
 		return
 	}
-	me := meJSON{Email: email, Notifs: s.NotifsEnabled}
-	if s.NotifsEnabled {
-		// The phone section is optional: a failed read never fails the app load; the web reads a missing phone as
-		// "status unavailable".
-		normal := strings.ToLower(strings.TrimSpace(email))
-		if p, err := s.phoneState(r.Context(), normal); err != nil {
-			s.Logger.Error("phone state read failed", "step", "me", "class", errClass(err))
-		} else {
-			me.Phone = &p
-		}
-	}
-	writeJSON(w, http.StatusOK, me)
+	writeJSON(w, http.StatusOK, meJSON{Email: email})
 }
+
+// meJSON is the GET /api/me answer: the signed-in person's normalised email.
+type meJSON struct {
+	Email string `json:"email"`
+}
+
+// noStore keeps every /api response (including 401) out of caches: it carries personal state.
+func noStore(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Cache-Control", "no-store")
+		next.ServeHTTP(w, r)
+	})
+}
+
+// now is the server clock; tests set Now.
+func (s *Server) now() time.Time {
+	if s.Now != nil {
+		return s.Now()
+	}
+	return time.Now()
+}
+
+// errClass names an error's type for logs, which never carry the error text of a failure that may hold an identity.
+func errClass(err error) string { return fmt.Sprintf("%T", err) }
 
 func (s *Server) handleListItems(w http.ResponseWriter, r *http.Request) {
 	rows, err := s.Store.ListItems(r.Context())

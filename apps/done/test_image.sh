@@ -267,10 +267,7 @@ if grep -qi '<!doctype html' "$body" && grep -q '/assets/' "$body"; then _pass; 
 expect_eq "GET /favicon.svg is 200" "$(curl -s -o /dev/null -w '%{http_code}' --max-time 5 "$base/favicon.svg")" 200
 
 expect_eq "GET /api/me without a JWT is 401" "$(curl -s -o /dev/null -w '%{http_code}' --max-time 5 "$base/api/me")" 401
-# notifs absent in app.yaml and no notifs secret files mounted: the app is healthy (above) and Auth still gates the
-# notify path with 401. Auth precedes routing, so this proves gating only; route absence is covered by TestWiredNotifyRoutesDoNotExistWithNotifsOff.
-expect_eq "POST /api/notify/ntfy without a JWT is 401 (flag absent, no notifs secrets)" \
-  "$(curl -s -o /dev/null -w '%{http_code}' --max-time 5 -X POST -H 'Content-Type: application/json' -d '{}' "$base/api/notify/ntfy")" 401
+# The notifs_users and destinations tables stay until Step 6 removes the migration.
 expect_eq "the phone-notifications migration ran (notifs_users and destinations exist)" \
   "$(pgsql -d "$pgrole" -c "select count(*) from information_schema.tables where table_schema = 'public' and table_name in ('notifs_users', 'destinations')" < /dev/null)" 2
 
