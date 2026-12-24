@@ -102,6 +102,24 @@ const newCtx = async (opts = {}) => {
   const ctx = await browser.newContext({ ignoreHTTPSErrors: true, ...opts });
   ctx.setDefaultTimeout(stepTimeout);
   ctx.setDefaultNavigationTimeout(stepTimeout);
+  // Chromium aborts a navigation with net::ERR_NETWORK_CHANGED when a host network interface appears or goes away, which
+  // the Docker tests running beside this one do (bridge networks). Nothing reached the server then, so one retry of that
+  // exact error is safe; any other navigation error still fails the step.
+  const newPage = ctx.newPage.bind(ctx);
+  ctx.newPage = async () => {
+    const page = await newPage();
+    const goto = page.goto.bind(page);
+    page.goto = async (...args) => {
+      try {
+        return await goto(...args);
+      } catch (e) {
+        if (!String(e.message).includes('ERR_NETWORK_CHANGED')) throw e;
+        log(`retrying goto after ERR_NETWORK_CHANGED: ${args[0]}`);
+        return await goto(...args);
+      }
+    };
+    return page;
+  };
   return ctx;
 };
 const bannerText = async (page) => (await page.locator('#result').innerText()).replace(/\s+/g, ' ').slice(0, 90);
