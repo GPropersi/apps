@@ -41,7 +41,7 @@
 #      capture.
 #  15. in ci.yml the `ci` job has exactly `if: always()`, needs both `lint` and `test`, and requires both results to equal
 #      `success`; the `test` job's matrix `shard:` list is exactly 1..N, `TEST_SHARD:` is `${{ matrix.shard }}/N` with the
-#      same N, and the job `name:` shows `/N`.
+#      same N, and the job `name:` shows `/N`; the `app-deploy` job (when present) needs `ci`, so a red main never deploys.
 #  16. in ci.yml the `test` job needs `weights`, has a `Verify weights` step (calling platform/ci/verify-weights.sh with
 #      WEIGHTS and WEIGHTS_SHA256 from needs.weights.outputs) before the Test step, the Test step sets TEST_SHARD_WEIGHTS,
 #      and its run: has `set -o pipefail` on a line before the `| tee` pipe; each of the four `weights-save` part restores
@@ -347,6 +347,16 @@ if grep -qx '.github/workflows/ci.yml' <<< "$files" && [ -f "$root/.github/workf
           }
         } else if (inneeds && line ~ /^[ ]*-[ ]/) { list = ""; addlist(line); cineeds = cineeds list }
       }
+      if (job == "app-deploy") {
+        sawad = 1
+        if (ind == 4) {
+          inadneeds = 0
+          if (line ~ /^    needs:/) {
+            v = line; sub(/^    needs:[ ]*/, "", v); sub(/[ \t]+#.*$/, "", v)
+            if (v == "") inadneeds = 1; else { list = ""; addlist(v); adneeds = adneeds list }
+          }
+        } else if (inadneeds && line ~ /^[ ]*-[ ]/) { list = ""; addlist(line); adneeds = adneeds list }
+      }
       if (job == "test") {
         if (ind == 4 && line ~ /^    name:/) { v = line; sub(/^    name:[ ]*/, "", v); tname = v }
         if (ind == 4) inshard = 0
@@ -365,6 +375,7 @@ if grep -qx '.github/workflows/ci.yml' <<< "$files" && [ -f "$root/.github/workf
       if (!index(ci, "LINT_RESULT: ${{ needs.lint.result }}") || !index(ci, "TEST_RESULT: ${{ needs.test.result }}") ||
           !index(ci, "[ \"$LINT_RESULT\" = success ]") || !index(ci, "[ \"$TEST_RESULT\" = success ]"))
         print path ": the ci job step must require both needs.lint.result and needs.test.result to equal success"
+      if (sawad && index(" " adneeds " ", " ci ") == 0) print path ": the app-deploy job must need ci (a deploy never runs on a red main)"
       if (!sawts || tshard !~ /^\$\{\{ matrix\.shard \}\}\/[0-9]+$/) { print path ": the test job needs TEST_SHARD: ${{ matrix.shard }}/<N>"; exit }
       n = tshard; sub(/^.*\//, "", n)
       if (!sawshard) { print path ": the test job needs a matrix shard: list"; exit }

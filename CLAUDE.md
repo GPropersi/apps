@@ -24,7 +24,7 @@ Design and phases live in the stronghold: `~/code/plans/stronghold/open/app-host
   target only: apply `platform/notifs/manifest.json`; false prints the plan). Dispatcher verbs: `deploy`, `rollback`,
   `current`, `new-db`, `notifs-key <app>`, `platform-notifs-key`, `ls`, `stamps`.
 - Deploy rules: a merge to `main` tests only the changed app (`make test-app APP=<app>`), builds it, and deploys it with
-  health-checked replacement; the full suite runs beside it and never blocks a deploy. GHCR packages stay private: the
+  health-checked replacement, but only after the push's `ci` job (lint and every test shard) passed, so a red main never deploys (after a flaky red, re-run the failed jobs on the push run: that reruns the shard and then the skipped deploy; the manual `app-deploy.yml` dispatch skips this gate). GHCR packages stay private: the
   deploy job hands the host its own short-lived `GITHUB_TOKEN` on stdin. A deploy never goes backwards, rollback is the
   manual `app-rollback.yml`, and app removal is admin-only (`make host-app-rm`), never a CI path. Moving servers:
   `platform/backup/RUNBOOK.md` "Moving to a new server".
