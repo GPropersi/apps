@@ -121,19 +121,15 @@ func (s *fakeStore) count() int {
 
 type fakeQueue struct {
 	err      error
-	calls    []map[string]string
 	seenKeys map[string]bool
 }
 
-func (q *fakeQueue) Enqueue(_ context.Context, job string, payload any) (string, error) {
+// Enqueue refuses every name, matching a real queue client built from an empty declared-jobs list.
+func (q *fakeQueue) Enqueue(_ context.Context, _ string, _ any) (string, error) {
 	if q.err != nil {
 		return "", q.err
 	}
-	if job != "add-note" {
-		return "", platform.ErrUndeclaredJob
-	}
-	q.calls = append(q.calls, payload.(map[string]string))
-	return "01JTESTULID0000000000000000", nil
+	return "", platform.ErrUndeclaredJob
 }
 
 func (q *fakeQueue) EnqueueUnique(ctx context.Context, job, key string, payload any, _ time.Duration) (string, bool, error) {

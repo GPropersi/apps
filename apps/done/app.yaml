@@ -9,6 +9,3 @@ port: 8080
 health_path: /healthz
 notifs_id: jzkwq38fpe
 display_name: Done
-jobs:
-  - name: add-note
-    timeout: 30s

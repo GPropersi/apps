@@ -24,7 +24,7 @@ function isRecord(v: unknown): v is Record<string, unknown> {
   return typeof v === "object" && v !== null && !Array.isArray(v);
 }
 
-// Only the email counts; any other field the server still sends (notifs, phone) is ignored.
+// Only the email counts; any other field is ignored.
 export const validateMe: Validate<Me> = (b) =>
   isRecord(b) && typeof b.email === "string" && b.email !== "" ? { email: b.email } : null;
 
