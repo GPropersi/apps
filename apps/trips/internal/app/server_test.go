@@ -35,7 +35,8 @@ func wantError(t *testing.T, status int, body, code string, rec interface {
 
 func TestHealthzNeedsNoAuthAndNoDatabase(t *testing.T) {
 	hn := newHarness(t)
-	hn.store.failList = errBoom
+	hn.store.failPhone = errBoom
+	hn.store.failRecordMember = errBoom
 	rec := hn.do(req{method: "GET", path: "/healthz", noAuth: true})
 	if rec.Code != 200 || strings.TrimSpace(rec.Body.String()) != "ok" {
 		t.Fatalf("healthz = %d %q", rec.Code, rec.Body.String())
@@ -46,7 +47,7 @@ func TestEveryAPIRouteIs401WithoutIdentity(t *testing.T) {
 	hn := newHarness(t)
 	for _, c := range []struct{ method, path string }{
 		{"GET", "/api/me"}, {"GET", "/api/items"}, {"POST", "/api/items"},
-		{"GET", "/api/members?q=ab"}, {"GET", "/api/unknown"}, {"DELETE", "/api/items"}, {"GET", "/api"},
+		{"GET", "/api/members?q=ab"}, {"GET", "/api/unknown"}, {"DELETE", "/api/me"}, {"GET", "/api"},
 	} {
 		rec := hn.do(req{method: c.method, path: c.path, noAuth: true, json: true, body: `{"text":"x"}`})
 		if rec.Code != 401 {
@@ -67,110 +68,17 @@ func TestMe(t *testing.T) {
 	}
 }
 
-func TestListItemsNewestFirstAndEmptyIsAnArray(t *testing.T) {
-	hn := newHarness(t)
-	rec := hn.do(req{method: "GET", path: "/api/items"})
-	if rec.Code != 200 || strings.TrimSpace(rec.Body.String()) != `{"items":[]}` {
-		t.Fatalf("empty list = %d %q", rec.Code, rec.Body.String())
-	}
-	for _, text := range []string{"first", "second"} {
-		hn.do(req{method: "POST", path: "/api/items", json: true, body: `{"text":"` + text + `"}`})
-	}
-	rec = hn.do(req{method: "GET", path: "/api/items"})
-	var got struct {
-		Items []struct {
-			ID        int64  `json:"id"`
-			Text      string `json:"text"`
-			CreatedBy string `json:"created_by"`
-			Source    string `json:"source"`
-			CreatedAt string `json:"created_at"`
+func TestRemovedItemsRoutesAreJSON404WithAnIdentity(t *testing.T) {
+	for _, method := range []string{"GET", "POST"} {
+		rec := newHarness(t).do(req{method: method, path: "/api/items", json: true, body: `{"text":"x"}`})
+		if rec.Code != 404 {
+			t.Fatalf("%s /api/items = %d, want 404", method, rec.Code)
+		}
+		wantError(t, rec.Code, rec.Body.String(), "not_found", rec)
+		if got := rec.Header().Get("Cache-Control"); got != "no-store" {
+			t.Errorf("%s /api/items Cache-Control %q, want no-store", method, got)
 		}
 	}
-	decode(t, rec.Body.String(), &got)
-	if len(got.Items) != 2 || got.Items[0].Text != "second" || got.Items[1].Text != "first" {
-		t.Fatalf("items = %+v", got.Items)
-	}
-	if got.Items[0].CreatedAt != "2026-01-02T03:04:05Z" || got.Items[0].Source != "user" || got.Items[0].CreatedBy != testEmail {
-		t.Fatalf("item fields = %+v", got.Items[0])
-	}
-}
-
-func TestListItemsStoreFailureIs500(t *testing.T) {
-	hn := newHarness(t)
-	hn.store.failList = errBoom
-	rec := hn.do(req{method: "GET", path: "/api/items"})
-	if rec.Code != 500 {
-		t.Fatalf("status %d, want 500", rec.Code)
-	}
-	wantError(t, rec.Code, rec.Body.String(), "internal", rec)
-}
-
-func TestCreateItem(t *testing.T) {
-	hn := newHarness(t)
-	rec := hn.do(req{method: "POST", path: "/api/items", json: true, body: `{"text":"  hello  "}`})
-	if rec.Code != 201 {
-		t.Fatalf("status %d: %s", rec.Code, rec.Body.String())
-	}
-	var got struct {
-		ID        int64  `json:"id"`
-		Text      string `json:"text"`
-		CreatedBy string `json:"created_by"`
-		Source    string `json:"source"`
-	}
-	decode(t, rec.Body.String(), &got)
-	if got.Text != "hello" || got.CreatedBy != testEmail || got.Source != "user" || got.ID == 0 {
-		t.Fatalf("created = %+v", got)
-	}
-	if hn.store.count() != 1 {
-		t.Fatalf("store holds %d items", hn.store.count())
-	}
-}
-
-func TestCreateItemTextLimits(t *testing.T) {
-	ok := []string{strings.Repeat("a", 200), strings.Repeat("é", 200), " x "}
-	for _, text := range ok {
-		hn := newHarness(t)
-		b, _ := json.Marshal(map[string]string{"text": text})
-		if rec := hn.do(req{method: "POST", path: "/api/items", json: true, body: string(b)}); rec.Code != 201 {
-			t.Errorf("text of %d runes = %d, want 201", len([]rune(text)), rec.Code)
-		}
-	}
-	bad := map[string]string{
-		"malformed JSON": `{"text":`,
-		"empty body":     ``,
-		"missing text":   `{}`,
-		"null text":      `{"text":null}`,
-		"number text":    `{"text":5}`,
-		"object text":    `{"text":{"a":1}}`,
-		"array body":     `["x"]`,
-		"empty text":     `{"text":""}`,
-		"blank text":     `{"text":"   \n\t "}`,
-		"201 characters": `{"text":"` + strings.Repeat("a", 201) + `"}`,
-		"201 multibyte":  `{"text":"` + strings.Repeat("é", 201) + `"}`,
-		"NUL character":  `{"text":"a\u0000b"}`,
-	}
-	for name, body := range bad {
-		hn := newHarness(t)
-		rec := hn.do(req{method: "POST", path: "/api/items", json: true, body: body})
-		if rec.Code != 400 {
-			t.Errorf("%s = %d, want 400", name, rec.Code)
-			continue
-		}
-		wantError(t, rec.Code, rec.Body.String(), "invalid_text", rec)
-		if hn.store.count() != 0 {
-			t.Errorf("%s created an item", name)
-		}
-	}
-}
-
-func TestCreateItemStoreFailureIs500(t *testing.T) {
-	hn := newHarness(t)
-	hn.store.failItems = errBoom
-	rec := hn.do(req{method: "POST", path: "/api/items", json: true, body: `{"text":"x"}`})
-	if rec.Code != 500 {
-		t.Fatalf("status %d, want 500", rec.Code)
-	}
-	wantError(t, rec.Code, rec.Body.String(), "internal", rec)
 }
 
 // guardPath is the shipped state-changing route the shared request-guard tests post to. A request that passes the guards
@@ -342,11 +250,11 @@ func TestAPanicAnswers500WithSecurityHeaders(t *testing.T) {
 
 func TestNeverAnswers502503504(t *testing.T) {
 	hn := newHarnessWith(t, notifsOn)
-	hn.store.failList = errBoom
+	hn.store.failPhone = errBoom
 	hn.queue.err = errBoom
 	for _, r := range []req{
-		{method: "GET", path: "/api/items"}, {method: "POST", path: guardPath, json: true, body: `{}`},
-		{method: "POST", path: "/api/items", json: true, body: `{"text":"x"}`}, {method: "GET", path: "/nope"},
+		{method: "GET", path: "/api/me"}, {method: "POST", path: guardPath, json: true, body: `{}`},
+		{method: "GET", path: "/api/notify/destinations"}, {method: "GET", path: "/nope"},
 	} {
 		if rec := hn.do(r); rec.Code >= 502 && rec.Code <= 504 {
 			t.Errorf("%s %s = %d", r.method, r.path, rec.Code)

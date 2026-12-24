@@ -14,7 +14,6 @@ import (
 	"strings"
 	"sync"
 	"time"
-	"unicode/utf8"
 
 	"github.com/go-chi/chi/v5"
 	"github.com/go-chi/chi/v5/middleware"
@@ -24,9 +23,8 @@ import (
 )
 
 const (
-	maxBody      = 4 << 10
-	maxTextRunes = 200
-	cspValue     = "default-src 'self'; base-uri 'none'; object-src 'none'; frame-ancestors 'none'"
+	maxBody  = 4 << 10
+	cspValue = "default-src 'self'; base-uri 'none'; object-src 'none'; frame-ancestors 'none'"
 )
 
 // Enqueuer queues a background job (platform.Enqueuer satisfies it).
@@ -66,18 +64,6 @@ type Server struct {
 	memberLimiter     *platform.WindowLimiter
 }
 
-type itemJSON struct {
-	ID        int64  `json:"id"`
-	Text      string `json:"text"`
-	CreatedBy string `json:"created_by"`
-	Source    string `json:"source"`
-	CreatedAt string `json:"created_at"`
-}
-
-func toItemJSON(i db.Item) itemJSON {
-	return itemJSON{ID: i.ID, Text: i.Text, CreatedBy: i.CreatedBy, Source: i.Source, CreatedAt: i.CreatedAt.Time.UTC().Format(time.RFC3339)}
-}
-
 // Handler builds the router. Security headers and request logging wrap every response, including 401, 404, 405 and 413.
 func (s *Server) Handler() http.Handler {
 	r := chi.NewRouter()
@@ -106,8 +92,6 @@ func (s *Server) Handler() http.Handler {
 		}
 		api.Get("/me", s.handleMe)
 		api.Get("/members", s.handleSearchMembers)
-		api.Get("/items", s.handleListItems)
-		api.With(s.stateChanging).Post("/items", s.handleCreateItem)
 	})
 
 	r.Handle("/*", spaHandler{files: s.Static})
@@ -213,51 +197,6 @@ func (s *Server) handleMe(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	writeJSON(w, http.StatusOK, me)
-}
-
-func (s *Server) handleListItems(w http.ResponseWriter, r *http.Request) {
-	rows, err := s.Store.ListItems(r.Context())
-	if err != nil {
-		s.Logger.Error("list items failed", "error", err)
-		writeError(w, http.StatusInternalServerError, "internal")
-		return
-	}
-	items := make([]itemJSON, 0, len(rows))
-	for _, row := range rows {
-		items = append(items, toItemJSON(row))
-	}
-	writeJSON(w, http.StatusOK, map[string][]itemJSON{"items": items})
-}
-
-func (s *Server) handleCreateItem(w http.ResponseWriter, r *http.Request) {
-	email, ok := s.email(w, r)
-	if !ok {
-		return
-	}
-	body, tooLarge := readBody(r)
-	if tooLarge {
-		writeError(w, http.StatusRequestEntityTooLarge, "too_large")
-		return
-	}
-	var in struct {
-		Text *string `json:"text"`
-	}
-	if err := json.Unmarshal(body, &in); err != nil || in.Text == nil {
-		writeError(w, http.StatusBadRequest, "invalid_text")
-		return
-	}
-	text := strings.TrimSpace(*in.Text)
-	if n := utf8.RuneCountInString(text); n < 1 || n > maxTextRunes || strings.ContainsRune(text, 0) { // Postgres text cannot hold NUL
-		writeError(w, http.StatusBadRequest, "invalid_text")
-		return
-	}
-	item, err := s.Store.CreateItem(r.Context(), db.CreateItemParams{Text: text, CreatedBy: email, Source: "user"})
-	if err != nil {
-		s.Logger.Error("create item failed", "error", err)
-		writeError(w, http.StatusInternalServerError, "internal")
-		return
-	}
-	writeJSON(w, http.StatusCreated, toItemJSON(item))
 }
 
 // readBody reads the capped request body. tooLarge is true when the cap was hit; any other read error yields whatever
