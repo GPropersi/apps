@@ -239,3 +239,6 @@ Go cache key also hashes `templates/*/go.sum` and `apps/*/go.sum`.
 Every template that supports background jobs implements the language-neutral contract in
 [`platform/jobs/CONTRACT.md`](../platform/jobs/CONTRACT.md): the `enqueue(job, payload)` helper and the
 `POST /_jobs/<name>` handler, and passes its conformance checklist.
+
+<!-- Throwaway docs-only change: merging it only produces a main CI run to sample the shard balance. -->
+
