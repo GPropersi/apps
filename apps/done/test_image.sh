@@ -267,9 +267,10 @@ if grep -qi '<!doctype html' "$body" && grep -q '/assets/' "$body"; then _pass; 
 expect_eq "GET /favicon.svg is 200" "$(curl -s -o /dev/null -w '%{http_code}' --max-time 5 "$base/favicon.svg")" 200
 
 expect_eq "GET /api/me without a JWT is 401" "$(curl -s -o /dev/null -w '%{http_code}' --max-time 5 "$base/api/me")" 401
-# The notifs_users and destinations tables stay until Step 6 removes the migration.
-expect_eq "the phone-notifications migration ran (notifs_users and destinations exist)" \
-  "$(pgsql -d "$pgrole" -c "select count(*) from information_schema.tables where table_schema = 'public' and table_name in ('notifs_users', 'destinations')" < /dev/null)" 2
+expect_eq "the migrated database has exactly one app table, members (plus goose's version table)" \
+  "$(pgsql -d "$pgrole" -c "select string_agg(table_name, ',' order by table_name) from information_schema.tables where table_schema = 'public'" < /dev/null)" "goose_db_version,members"
+expect_eq "the migration version is 1" \
+  "$(pgsql -d "$pgrole" -c "select max(version_id) from goose_db_version" < /dev/null)" 1
 
 # Done declares no jobs: /_jobs/<any> is 401 without or with a wrong bearer and 404 with the right one.
 jobs_url="$base/_jobs/anything"

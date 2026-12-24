@@ -59,7 +59,7 @@ itself, because the edge replaces those bodies with the platform down page. The 
 ## Member search
 
 `GET /api/members?q=<prefix>` suggests people who have signed in to this app, by the first letters of their email.
-Migration `00003_members.sql` creates `members` (`email` lowercase primary key, `first_seen_at`) plus a
+Migration `00001_members.sql` creates `members` (`email` lowercase primary key, `first_seen_at`) plus a
 `text_pattern_ops` index; the `recordMember` middleware records the viewer on every authenticated `/api` request, so
 people who signed in before this version appear after their next visit. Answer: `200 {"members": [...]}` (never
 `null`), byte-order ascending, at most 8, never the viewer. `q` is trimmed and lower-cased; shorter than 2 or longer
@@ -74,22 +74,3 @@ minimum, 8-row cap, per-viewer rate limit, no logging of the term.
 Enumeration: any signed-in user can still enumerate every email that has signed in, by walking 2-character prefixes
 (60 requests per minute, 8 rows each). Adopters who need less exposure can raise the minimum prefix length, lower the
 limit, or restrict the endpoint by role.
-
-## Phone notifications
-
-Set `notifs: true` in `app.yaml` to enable `/api/notify/*` (otherwise those paths are the JSON 404). `GET /api/me` returns `{email, notifs, phone?}`, and every `/api` response of the template carries `Cache-Control: no-store`. The ntfy routes are
-`POST /api/notify/ntfy` (set up; the password is returned once, a repeat returns `password: null`), `/ntfy/reset` (new
-password) and `/ntfy/test` (30 s cooldown per person). If a first setup provisions remotely but the local write then
-fails, the answer is 500 and the one-time password is lost: tap Set up again (it returns `password: null` and writes
-the missing row), then Generate for a new password.
-
-Destinations (Discord or webhook): `GET /api/notify/destinations`, `POST` (add; at most 10 per person, enforced under a
-per-person lock, and a webhook's `signing_secret` is returned once in the 201 and never stored or logged),
-`POST /destinations/{id}/check` (clears `stale` when delivery-api says the destination is deliverable again),
-`POST /destinations/{id}/test` (30 s cooldown per destination; a rejected send confirmed undeliverable marks the row
-stale and answers 409 `destination_stale`) and `DELETE /destinations/{id}`. Delete removes the remote destination
-first, then the local row: a failed remote delete answers 500 `notify_unavailable` and keeps the row so you can retry;
-a remote 404 counts as already gone, so if the local delete then fails (500) the retry succeeds. `destinations.notifs_id`
-deliberately has no foreign key and no UNIQUE, since delivery-api owns the remote id. A destination that a successful
-lookup no longer lists was deleted in notifications: `/check` deletes the local row and answers 200 with `gone: true`,
-a rejected `/test` deletes it and answers 404 `not_found`, and a failed lookup deletes nothing.

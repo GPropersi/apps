@@ -14,8 +14,6 @@ import (
 	"testing/fstest"
 	"time"
 
-	"github.com/jackc/pgx/v5/pgtype"
-
 	"github.com/gpropersi/apps/apps/done/internal/app/db"
 	"github.com/gpropersi/apps/apps/done/internal/platform"
 )
@@ -28,89 +26,19 @@ const (
 // fakeStore is an in-memory db.Querier. Its InTx (fakes_tx_test.go) shares the live state and keeps an undo log, so a
 // failed or cancelled transaction rolls back like a real one. mu guards one query call at a time and is never held
 // across a transaction body. The model is read-uncommitted (other callers see a transaction's writes before it ends), so
-// tests assert serialisation, caps, cancellation and rollback, never "invisible until commit". A transaction locks one
-// email only.
+// tests assert cancellation and rollback, never "invisible until commit".
 type fakeStore struct {
-	mu          sync.Mutex
-	items       []db.Item
-	nextItemID  int64
-	jobRuns     map[string]string
-	ntfyUsers   map[string]string // email -> ntfy user id (notifs_users)
-	dests       []destRow         // ordered by id
-	nextDestID  int64
-	failItems   error // CreateItem returns this when set
-	failList    error
-	failPhone   error // GetNtfyUserID and GetDestinationCounts return this when set
-	failCounts  error // only GetDestinationCounts returns this (a phone read that fails after the mutation)
-	failDelete  error // DeleteOwnDestination returns this when set (a local delete failing after the remote one)
-	failInsert  error // InsertDestination returns this when set (a local insert failing after the remote create)
-	failSetNtfy error // the next SetNtfyUserID in a transaction returns this once (a local write failing after a remote provision)
+	mu sync.Mutex
 
 	members           map[string]bool // stored members rows (fakes_members_test.go)
 	recordMemberCalls int
 	searchMemberCalls int
 	failRecordMember  error // RecordMember returns this when set
 	failSearchMembers error // SearchMembers returns this when set
-
-	lockMu sync.Mutex
-	locks  map[string]chan struct{} // per-email transaction locks (LockNotifsEmail)
-}
-
-// destRow is one destinations row.
-type destRow struct {
-	id, notifsID int64
-	email, kind  string
-	label, hint  string
-	stale        bool
 }
 
 func newFakeStore() *fakeStore {
-	return &fakeStore{jobRuns: map[string]string{}, ntfyUsers: map[string]string{}, locks: map[string]chan struct{}{}, members: map[string]bool{}}
-}
-
-func (s *fakeStore) ListItems(context.Context) ([]db.Item, error) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if s.failList != nil {
-		return nil, s.failList
-	}
-	out := make([]db.Item, 0, len(s.items))
-	for i := len(s.items) - 1; i >= 0; i-- { // newest first
-		out = append(out, s.items[i])
-	}
-	if len(out) > 50 {
-		out = out[:50]
-	}
-	return out, nil
-}
-
-func (s *fakeStore) CreateItem(_ context.Context, arg db.CreateItemParams) (db.Item, error) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	return s.createItemLocked(arg)
-}
-
-func (s *fakeStore) createItemLocked(arg db.CreateItemParams) (db.Item, error) {
-	if s.failItems != nil {
-		return db.Item{}, s.failItems
-	}
-	s.nextItemID++
-	it := db.Item{
-		ID: s.nextItemID, Text: arg.Text, CreatedBy: arg.CreatedBy, Source: arg.Source,
-		CreatedAt: pgtype.Timestamptz{Time: time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC), Valid: true},
-	}
-	s.items = append(s.items, it)
-	return it, nil
-}
-
-func (s *fakeStore) InsertJobRun(_ context.Context, arg db.InsertJobRunParams) (int64, error) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if _, ok := s.jobRuns[arg.IdempotencyKey]; ok {
-		return 0, nil
-	}
-	s.jobRuns[arg.IdempotencyKey] = arg.Job
-	return 1, nil
+	return &fakeStore{members: map[string]bool{}}
 }
 
 // count is the number of stored members rows: the only state a request through the router can create now.
@@ -279,8 +207,6 @@ func TestFakeInTxRollsBackEveryWriteOnError(t *testing.T) {
 	s.seedMembers("keep@x.y")
 	err := s.InTx(ctx, func(q db.Querier) error {
 		_ = q.RecordMember(ctx, "new@x.y")
-		_, _ = q.CreateItem(ctx, db.CreateItemParams{Text: "t", CreatedBy: "c", Source: "task"})
-		_, _ = q.InsertJobRun(ctx, db.InsertJobRunParams{IdempotencyKey: "k", Job: "j"})
 		return errBoom
 	})
 	if !errors.Is(err, errBoom) {
@@ -288,9 +214,6 @@ func TestFakeInTxRollsBackEveryWriteOnError(t *testing.T) {
 	}
 	if rows := s.memberRows(); len(rows) != 1 || rows[0] != "keep@x.y" {
 		t.Fatalf("members after rollback = %v, want only the original row", rows)
-	}
-	if len(s.items) != 0 || len(s.jobRuns) != 0 {
-		t.Fatalf("items %d, job_runs %v survived the rollback", len(s.items), s.jobRuns)
 	}
 }
 
