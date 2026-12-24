@@ -1,4 +1,4 @@
-import { render, screen, waitFor } from "@testing-library/react";
+import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { App } from "./App";
 
@@ -48,11 +48,11 @@ describe("shell", () => {
     mount();
     await loaded();
     expect(screen.getAllByRole("heading", { level: 1 })).toHaveLength(1);
-    expect(screen.getByRole("heading", { level: 1 }).textContent === "done").toBe(true);
-    expect(screen.getByText("alex@example.com").textContent === "alex@example.com").toBe(true);
-    expect(screen.getByRole("link", { name: "Sign out" }).getAttribute("href") === "/cdn-cgi/access/logout").toBe(true);
-    expect(screen.getByText("Signs you out of all family apps").textContent === "Signs you out of all family apps").toBe(true);
-    expect(screen.getByRole("heading", { name: "Nothing here yet" }).textContent === "Nothing here yet").toBe(true);
+    expect(screen.getByRole("heading", { level: 1 }).textContent).toBe("done");
+    expect(screen.getByText("alex@example.com").textContent).toBe("alex@example.com");
+    expect(screen.getByRole("link", { name: "Sign out" }).getAttribute("href")).toBe("/cdn-cgi/access/logout");
+    expect(screen.getByText("Signs you out of all family apps").textContent).toBe("Signs you out of all family apps");
+    expect(screen.getByRole("heading", { name: "Nothing here yet" }).textContent).toBe("Nothing here yet");
     expect(screen.queryByText("Notes")).toBeNull();
     expect(screen.queryByText("Background task")).toBeNull();
     expect(screen.queryByText("Phone notifications", { exact: false })).toBeNull();
@@ -64,14 +64,14 @@ describe("shell", () => {
     await loaded();
     expect(screen.queryByRole("link", { name: "Sign out" })).toBeNull();
     expect(screen.queryByText("Signs you out of all family apps")).toBeNull();
-    expect(screen.getByText("(dev)", { exact: false }).textContent?.includes("(dev)")).toBe(true);
+    expect(screen.getByText("(dev)", { exact: false }).textContent).toContain("(dev)");
   });
 
   it("shows Checking sign-in and the placeholder while /api/me loads", async () => {
     const me = deferred();
     mount(() => me.promise);
-    expect(screen.getByText("Checking sign-in…").textContent === "Checking sign-in…").toBe(true);
-    expect(screen.getByRole("heading", { name: "Nothing here yet" }).textContent === "Nothing here yet").toBe(true);
+    expect(screen.getByText("Checking sign-in…").textContent).toBe("Checking sign-in…");
+    expect(screen.getByRole("heading", { name: "Nothing here yet" }).textContent).toBe("Nothing here yet");
     me.resolve(json({ email: "alex@example.com" }));
     await loaded();
   });
@@ -82,13 +82,13 @@ describe("persistent status region", () => {
     const me = deferred();
     mount(() => me.promise);
     const before = screen.getByRole("status");
-    expect(before.textContent === "").toBe(true);
+    expect(before.textContent).toBe("");
     me.resolve(html(503));
-    await waitFor(() => expect(screen.getByRole("status").textContent === "Sign-in status unavailable").toBe(true));
+    await waitFor(() => expect(screen.getByRole("status").textContent).toBe("Sign-in status unavailable"));
     const after = screen.getByRole("status");
     expect(before === after).toBe(true);
     expect(screen.queryByText("Checking sign-in…")).toBeNull();
-    expect(screen.getByRole("heading", { name: "Nothing here yet" }).textContent === "Nothing here yet").toBe(true);
+    expect(screen.getByRole("heading", { name: "Nothing here yet" }).textContent).toBe("Nothing here yet");
   });
 
   it("has exactly one status element, empty, when signed in", async () => {
@@ -96,7 +96,7 @@ describe("persistent status region", () => {
     mount();
     await loaded();
     expect(statuses()).toHaveLength(1);
-    expect(statuses()[0].textContent === "").toBe(true);
+    expect(statuses()[0].textContent).toBe("");
   });
 
   it("has exactly one status element in the unavailable state", async () => {
@@ -116,7 +116,7 @@ describe("persistent status region", () => {
     expect(screen.queryByText("Signed in as", { exact: false })).toBeNull();
     expect(screen.queryByRole("link", { name: "Sign out" })).toBeNull();
     expect(screen.queryByRole("alert")).toBeNull();
-    expect(screen.getByRole("heading", { name: "Nothing here yet" }).textContent === "Nothing here yet").toBe(true);
+    expect(screen.getByRole("heading", { name: "Nothing here yet" }).textContent).toBe("Nothing here yet");
   });
 });
 
@@ -124,25 +124,34 @@ describe("expired and unconfirmed sign-in", () => {
   it("shows the Reload banner for a non-JSON 401, hides the placeholder and focuses Reload", async () => {
     mount(() => html(401));
     const reload = await screen.findByRole("button", { name: "Reload" });
-    expect(screen.getByText("Your sign-in has expired.").textContent === "Your sign-in has expired.").toBe(true);
-    expect(screen.getByRole("alert").textContent?.includes("Your sign-in has expired.")).toBe(true);
+    expect(screen.getByText("Your sign-in has expired.").textContent).toBe("Your sign-in has expired.");
+    expect(screen.getByRole("alert").textContent).toContain("Your sign-in has expired.");
     expect(screen.queryByText("We couldn't confirm your sign-in.")).toBeNull();
     expect(screen.queryByRole("heading", { name: "Nothing here yet" })).toBeNull();
     await waitFor(() => expect(document.activeElement === reload).toBe(true));
     expect(screen.queryByText("Checking sign-in…")).toBeNull();
     expect(statuses()).toHaveLength(1);
-    expect(statuses()[0].textContent === "").toBe(true);
+    expect(statuses()[0].textContent).toBe("");
   });
 
   it("shows the couldn't-confirm banner for a JSON 401 unauthenticated and focuses Reload", async () => {
     mount(() => json({ error: "unauthenticated" }, 401));
     const reload = await screen.findByRole("button", { name: "Reload" });
-    expect(screen.getByText("We couldn't confirm your sign-in.").textContent === "We couldn't confirm your sign-in.").toBe(true);
-    expect(screen.getByRole("alert").textContent?.includes("We couldn't confirm your sign-in.")).toBe(true);
+    expect(screen.getByText("We couldn't confirm your sign-in.").textContent).toBe("We couldn't confirm your sign-in.");
+    expect(screen.getByRole("alert").textContent).toContain("We couldn't confirm your sign-in.");
     expect(screen.queryByText("Checking sign-in…")).toBeNull();
     expect(statuses()).toHaveLength(1);
     expect(screen.queryByText("Your sign-in has expired.")).toBeNull();
     expect(screen.queryByRole("heading", { name: "Nothing here yet" })).toBeNull();
     await waitFor(() => expect(document.activeElement === reload).toBe(true));
+  });
+
+  it("reloads the page once when Reload is clicked", async () => {
+    const reloadStub = vi.fn();
+    vi.stubGlobal("location", { ...window.location, reload: reloadStub });
+    mount(() => html(401));
+    const reload = await screen.findByRole("button", { name: "Reload" });
+    fireEvent.click(reload);
+    expect(reloadStub).toHaveBeenCalledTimes(1);
   });
 });

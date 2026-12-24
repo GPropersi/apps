@@ -1,10 +1,18 @@
 import { describe, expect, it } from "vitest";
 
 import type { Failure } from "./api";
-import { failureText, MSG_GENERIC } from "./messages";
+import { announce, failureText, MSG_GENERIC } from "./messages";
 
 // Every code the shell can show; each must have its own message, not the generic fallback.
 const SPECIFIC_KINDS: Array<Failure["kind"]> = ["unavailable", "session_expired", "unauthenticated", "rate_limited"];
+
+describe("announce", () => {
+  it("clears the live region, then sets the message, so a repeat is re-announced", () => {
+    const seen: string[] = [];
+    announce((v) => seen.push(v as string), "Saved");
+    expect(seen.join("|")).toBe("|Saved");
+  });
+});
 
 describe("failureText", () => {
   it.each(SPECIFIC_KINDS)("%s has its own non-generic message", (kind) => {

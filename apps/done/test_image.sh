@@ -12,7 +12,7 @@
 #
 # Needs docker; without a usable docker daemon it skips with a loud notice and exits 0. REQUIRE_DOCKER=1 turns a skip
 # into a failure (a skip is not a pass):
-#   REQUIRE_DOCKER=1 bash templates/go-react/test_image.sh > /tmp/claude/image.txt 2>&1
+#   REQUIRE_DOCKER=1 bash apps/done/test_image.sh > /tmp/claude/image.txt 2>&1
 #
 # Isolation: every container, network, volume and image carries the unique prefix tmpl-<pid>-<random>; everything is
 # removed on every exit path. Passwords are throwaway and never leave this run.
