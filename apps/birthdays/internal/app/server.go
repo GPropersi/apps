@@ -52,7 +52,7 @@ type Server struct {
 	Logger  *slog.Logger
 	Auth    func(http.Handler) http.Handler // answers 401 unless the request carries a valid identity
 	EmailOf func(*http.Request) (string, bool)
-	// NotifsAppID is this app's 4irl-notifs app_id (apps_birthdays); it goes in the phone setup link.
+	// NotifsAppID is this app's 4irl-notifs app_id (apps_dates); it goes in the phone setup link.
 	NotifsAppID string
 	// NotifsReturnURL is the optional link back to this app that the setup page shows; empty omits the param.
 	NotifsReturnURL string

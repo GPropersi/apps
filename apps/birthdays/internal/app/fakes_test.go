@@ -319,7 +319,7 @@ func newHarnessWith(t *testing.T, opt func(*Server)) *harness {
 	jobs := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusTeapot) // proves /_jobs/* reaches the jobs handler
 	})
-	srv := &Server{Store: store, Tx: store, Queue: queue, Notifs: notifs, NotifsAppID: "apps_birthdays", Jobs: jobs, Static: testStatic,
+	srv := &Server{Store: store, Tx: store, Queue: queue, Notifs: notifs, NotifsAppID: "apps_dates", Jobs: jobs, Static: testStatic,
 		Logger: logger, Auth: fakeAuth.Middleware, EmailOf: fakeAuth.EmailOf}
 	if opt != nil {
 		opt(srv)
