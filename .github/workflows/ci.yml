@@ -177,7 +177,9 @@ jobs:
 
   # The suite, split into four shards that run side by side (TEST_SHARD, platform/test/shard.sh): one 4-CPU runner was
   # CPU-bound at about 27 minutes for the whole suite. Every shard computes the same partition, so each test file runs on
-  # exactly one shard. Raising the count means editing the matrix and TEST_SHARD's denominator together.
+  # exactly one shard. Raising the count means editing the matrix and TEST_SHARD's denominator together. shard.sh places the
+  # Docker-class groups first, spread evenly by their own weight, then fills the shards with the rest by total weight, so
+  # the heavy Docker tests do not pile onto one shard.
   # The partition uses the weights job's resolved weights (TEST_SHARD_WEIGHTS): each shard writes them to a file, the
   # Verify weights step fails the shard unless that file's sha256 equals the job's, and the Test step logs to test.log.
   # On a push to main each shard then derives its timings from test.log and saves them (best-effort, after the Go cache

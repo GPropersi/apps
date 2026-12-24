@@ -140,11 +140,19 @@ await step('cross-origin', async () => {
   await ctx.route('https://evil.example.test/**', (r) =>
     r.fulfill({
       contentType: 'text/html',
-      body: `<form id="f" method="post" action="${BASE}/add/confirm"><input name="email" value="attacker@example.test"><input name="n" value="3"></form><script>document.getElementById('f').submit()</script>`,
+      body: `<form id="f" method="post" action="${BASE}/add/confirm"><input name="email" value="attacker@example.test"><input name="n" value="3"></form>`,
     }),
   );
   const n0 = auditLines().length;
-  const [resp] = await Promise.all([page.waitForResponse((r) => r.url() === BASE + '/add/confirm' && r.request().method() === 'POST'), page.goto('https://evil.example.test/')]);
+  // Submit only after the evil page has fully loaded: a form submitted from an inline script during parsing is a
+  // navigation that can be superseded by the page's own load under CPU contention, so the POST never left (seen in chromium).
+  await page.goto('https://evil.example.test/', { waitUntil: 'load' });
+  // Also wait for the refused POST's own navigation to commit: the next goto would otherwise be interrupted by it (seen in firefox).
+  const [resp] = await Promise.all([
+    page.waitForResponse((r) => r.url() === BASE + '/add/confirm' && r.request().method() === 'POST'),
+    page.waitForURL((u) => u.pathname === '/add/confirm'),
+    page.evaluate(() => document.getElementById('f').submit()),
+  ]);
   const body = (await resp.text()).trim().slice(0, 40);
   rec('cross-origin POST refused', resp.status() === 403, `status ${resp.status()} body "${body}"`);
   rec('cross-origin POST changed nothing', auditLines().length === n0);

@@ -16,9 +16,13 @@
 # they share the daemon's layer cache), and platform/access/** is one group (its Go, image and browser tests share the
 # host Go build cache); any other file is a group of its own. apps/<name>/ files are not grouped, and are kept on
 # different shards: an app's image, Go -race and web tests are among the heaviest files, run.sh starts the heaviest
-# first, and together on one 4-CPU runner they starved the app's vitest past its per-test timeout (#291). Groups sorted
-# by weight (heaviest first, then by key) are each placed on the least-loaded shard (lowest index on a tie); an
-# apps/<name>/ file only on one holding no other file of that app, unless every shard already does. A file's weight is
+# first, and together on one 4-CPU runner they starved the app's vitest past its per-test timeout (#291). Placement has
+# two phases. Phase 1: the groups holding a docker-class file (by class, not by weight), sorted by their Docker weight
+# (the weight of their docker-class files only; heaviest first, then by key), each go to the shard with the least Docker
+# weight so far (ties: least total load, then lowest index), so no shard gets a clump of Docker tests. Phase 2: every
+# other group, sorted by total weight (heaviest first, then by key), goes to the least-loaded shard (lowest index on a
+# tie). An apps/<name>/ file goes only to a shard holding no other file of that app (across both phases), unless every
+# shard already does (then the phase's plain choice). With no docker lines phase 1 is empty. A file's weight is
 # its seconds in the weights file (default platform/test/weights.txt: `<secs> <file>` lines, `#` comments); a file
 # missing there weighs its class default (docker 90, heavy 45, mocked 5), so a new test still lands somewhere sensible.
 # Stale weights only unbalance the shards; every file still runs on exactly one shard. In CI the weights come from the
@@ -139,6 +143,11 @@ fi
 # Tenths of a second keep the arithmetic integral. Pass 1 reads the weights, pass 2 the input lines, then the groups are
 # sorted heaviest first and placed; the chosen shard's files print in input order.
 awk -v idx="$idx" -v total="$total" '
+  # less(a, b, ph): shard a is a better pick than shard b in phase ph (strictly; the caller walks shards in index order).
+  function less(a, b, ph) {
+    if (ph == 1 && dload[a] != dload[b]) return dload[a] < dload[b]
+    return load[a] < load[b]
+  }
   FNR == NR {
     if ($0 ~ /^[[:space:]]*(#|$)/) next
     if (NF != 2 || $1 !~ /^[0-9]+(\.[0-9])?$/) { print "shard.sh: malformed weights line: " $0 > "/dev/stderr"; bad = 1; exit }
@@ -158,6 +167,9 @@ awk -v idx="$idx" -v total="$total" '
     grp[n] = key
     if (!(key in gw)) { ng++; gkey[ng] = key; gw[key] = 0 }
     gw[key] += wt
+    # A group is a Docker group when any of its files has the docker class (the class, never a nonzero weight); its Docker
+    # weight counts only its docker-class files.
+    if ($1 == "docker") { dk[key] = 1; dw[key] += wt }
   }
   END {
     if (bad) exit 2
@@ -168,18 +180,31 @@ awk -v idx="$idx" -v total="$total" '
       while (j >= 1 && (gw[gkey[j]] < gw[k] || (gw[gkey[j]] == gw[k] && gkey[j] > k))) { gkey[j + 1] = gkey[j]; j-- }
       gkey[j + 1] = k
     }
-    for (s = 1; s <= total; s++) load[s] = 0
-    # An apps/<name>/ file goes to the least-loaded shard holding no other file of that app; when every shard holds one,
-    # or for any other group, to the plain least-loaded shard.
-    for (i = 1; i <= ng; i++) {
-      k = gkey[i]
+    # The Docker groups, sorted the same way on (Docker weight desc, key asc), are placed first.
+    for (i = 1; i <= ng; i++) if (dk[gkey[i]]) { nd++; dkey[nd] = gkey[i] }
+    for (i = 2; i <= nd; i++) {
+      k = dkey[i]
+      j = i - 1
+      while (j >= 1 && (dw[dkey[j]] < dw[k] || (dw[dkey[j]] == dw[k] && dkey[j] > k))) { dkey[j + 1] = dkey[j]; j-- }
+      dkey[j + 1] = k
+    }
+    for (s = 1; s <= total; s++) { load[s] = 0; dload[s] = 0 }
+    # Phase 1: each Docker group goes to the shard with the least Docker-class weight so far (ties: least total load, then
+    # lowest index). Phase 2: every other group goes to the least total load (lowest index on a tie). load counts all
+    # placed weight in both phases. An apps/<name>/ file goes only to a shard holding no other file of that app (has[] is
+    # shared by both phases); when every shard holds one, the fallback is the plain choice of the phase.
+    for (i = 1; i <= nd + ng; i++) {
+      if (i <= nd) { k = dkey[i]; ph = 1 }
+      else { k = gkey[i - nd]; ph = 2 }
+      if (ph == 2 && dk[k]) continue
       best = 0
-      if (k in app) for (s = 1; s <= total; s++) if (!((app[k], s) in has) && (!best || load[s] < load[best])) best = s
+      if (k in app) for (s = 1; s <= total; s++) if (!((app[k], s) in has) && (!best || less(s, best, ph))) best = s
       if (!best) {
         best = 1
-        for (s = 2; s <= total; s++) if (load[s] < load[best]) best = s
+        for (s = 2; s <= total; s++) if (less(s, best, ph)) best = s
       }
       load[best] += gw[k]
+      if (ph == 1) dload[best] += dw[k]
       on[k] = best
       if (k in app) has[app[k], best] = 1
     }
