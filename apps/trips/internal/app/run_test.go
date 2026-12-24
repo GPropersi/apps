@@ -81,7 +81,7 @@ func fakeDeps(t *testing.T, backend *fakeBackend, allowListen bool) (Deps, *[]st
 func TestRunRefusesAJobsMismatchBeforeTheDatabaseAndListener(t *testing.T) {
 	backend := &fakeBackend{fakeStore: newFakeStore()}
 	d, order := fakeDeps(t, backend, false)
-	d.AppYAML = []byte("jobs:\n  - name: add-note\n    timeout: 30s\n  - name: extra-job\n    timeout: 30s\n")
+	d.AppYAML = []byte("jobs:\n  - name: extra-job\n    timeout: 30s\n")
 	err := Run(context.Background(), d)
 	if err == nil || !strings.Contains(err.Error(), "jobs mismatch") || !strings.Contains(err.Error(), "extra-job") {
 		t.Fatalf("Run = %v, want a jobs mismatch naming extra-job", err)

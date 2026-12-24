@@ -129,11 +129,7 @@ func (q *fakeQueue) Enqueue(_ context.Context, job string, payload any) (string,
 	if q.err != nil {
 		return "", q.err
 	}
-	if job != "add-note" {
-		return "", platform.ErrUndeclaredJob
-	}
-	q.calls = append(q.calls, payload.(map[string]string))
-	return "01JTESTULID0000000000000000", nil
+	return "", platform.ErrUndeclaredJob // Trips declares no jobs yet
 }
 
 func (q *fakeQueue) EnqueueUnique(ctx context.Context, job, key string, payload any, _ time.Duration) (string, bool, error) {

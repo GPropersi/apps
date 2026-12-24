@@ -108,7 +108,6 @@ func (s *Server) Handler() http.Handler {
 		api.Get("/members", s.handleSearchMembers)
 		api.Get("/items", s.handleListItems)
 		api.With(s.stateChanging).Post("/items", s.handleCreateItem)
-		api.With(s.stateChanging).Post("/tasks", s.handleEnqueueTask)
 	})
 
 	r.Handle("/*", spaHandler{files: s.Static})
@@ -259,28 +258,6 @@ func (s *Server) handleCreateItem(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusCreated, toItemJSON(item))
-}
-
-func (s *Server) handleEnqueueTask(w http.ResponseWriter, r *http.Request) {
-	email, ok := s.email(w, r)
-	if !ok {
-		return
-	}
-	// The body is ignored entirely, but it is still read so the 4 KiB cap applies.
-	if _, tooLarge := readBody(r); tooLarge {
-		writeError(w, http.StatusRequestEntityTooLarge, "too_large")
-		return
-	}
-	id, err := s.Queue.Enqueue(r.Context(), "add-note", map[string]string{"by": email})
-	switch {
-	case err == nil:
-		writeJSON(w, http.StatusAccepted, map[string]string{"id": id})
-	case errors.Is(err, platform.ErrQueueFull):
-		writeError(w, http.StatusTooManyRequests, "queue_full")
-	default:
-		s.Logger.Error("enqueue failed", "job", "add-note", "error", err)
-		writeError(w, http.StatusInternalServerError, "queue_error")
-	}
 }
 
 // readBody reads the capped request body. tooLarge is true when the cap was hit; any other read error yields whatever

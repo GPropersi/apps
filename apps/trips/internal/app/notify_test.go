@@ -115,15 +115,14 @@ func TestEveryAPIResponseIsNoStore(t *testing.T) {
 	hn := newHarnessWith(t, notifsOn)
 	for name, r := range map[string]req{
 		"200":     {method: "GET", path: "/api/me"},
-		"201":     {method: "POST", path: "/api/items", json: true, body: `{"text":"x"}`},
-		"400":     {method: "POST", path: "/api/items", json: true, body: `{}`},
+		"409":     {method: "POST", path: guardPath, json: true, body: `{}`},
 		"401":     {method: "GET", path: "/api/me", noAuth: true},
 		"401 bad": {method: "GET", path: "/api/nope", noAuth: true},
-		"403":     {method: "POST", path: "/api/items", json: true, body: `{}`, header: map[string]string{"Origin": "https://evil.example"}},
+		"403":     {method: "POST", path: guardPath, json: true, body: `{}`, header: map[string]string{"Origin": "https://evil.example"}},
 		"404":     {method: "GET", path: "/api/nope"},
-		"405":     {method: "DELETE", path: "/api/items"},
-		"413":     {method: "POST", path: "/api/items", json: true, body: strings.Repeat("p", 5000)},
-		"415":     {method: "POST", path: "/api/items", body: `{}`},
+		"405":     {method: "DELETE", path: "/api/me"},
+		"413":     {method: "POST", path: guardPath, json: true, body: strings.Repeat("p", 5000)},
+		"415":     {method: "POST", path: guardPath, body: `{}`},
 	} {
 		rec := hn.do(r)
 		if got := rec.Header().Get("Cache-Control"); got != "no-store" {
@@ -260,8 +259,8 @@ func TestRunEnablesNotifsFromAppYAMLAndFailsClosedOnBadYAML(t *testing.T) {
 		yaml string
 		want bool
 	}{
-		"on":  {"name: demo\nnotifs: true\njobs:\n  - name: add-note\n    timeout: 30s\n", true},
-		"off": {"name: demo\njobs:\n  - name: add-note\n    timeout: 30s\n", false},
+		"on":  {"name: demo\nnotifs: true\n", true},
+		"off": {"name: demo\n", false},
 	} {
 		d, _ := fakeDeps(t, &fakeBackend{fakeStore: newFakeStore()}, true)
 		d.AppYAML = []byte(c.yaml)

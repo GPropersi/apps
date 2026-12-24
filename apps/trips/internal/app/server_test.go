@@ -45,7 +45,7 @@ func TestHealthzNeedsNoAuthAndNoDatabase(t *testing.T) {
 func TestEveryAPIRouteIs401WithoutIdentity(t *testing.T) {
 	hn := newHarness(t)
 	for _, c := range []struct{ method, path string }{
-		{"GET", "/api/me"}, {"GET", "/api/items"}, {"POST", "/api/items"}, {"POST", "/api/tasks"},
+		{"GET", "/api/me"}, {"GET", "/api/items"}, {"POST", "/api/items"},
 		{"GET", "/api/members?q=ab"}, {"GET", "/api/unknown"}, {"DELETE", "/api/items"}, {"GET", "/api"},
 	} {
 		rec := hn.do(req{method: c.method, path: c.path, noAuth: true, json: true, body: `{"text":"x"}`})
@@ -173,6 +173,10 @@ func TestCreateItemStoreFailureIs500(t *testing.T) {
 	wantError(t, rec.Code, rec.Body.String(), "internal", rec)
 }
 
+// guardPath is the shipped state-changing route the shared request-guard tests post to. A request that passes the guards
+// answers 409 ntfy_not_set_up (the caller has no phone yet) and writes nothing; a refused one never reaches the handler.
+const guardPath = "/api/notify/ntfy/reset"
+
 func TestCrossSiteStateChangesAreRefused(t *testing.T) {
 	cases := map[string]map[string]string{
 		"foreign origin":      {"Origin": "https://evil.example"},
@@ -183,17 +187,15 @@ func TestCrossSiteStateChangesAreRefused(t *testing.T) {
 		"origin as subdomain": {"Origin": "https://x." + testHost},
 	}
 	for name, header := range cases {
-		for _, path := range []string{"/api/items", "/api/tasks"} {
-			hn := newHarness(t)
-			rec := hn.do(req{method: "POST", path: path, json: true, body: `{"text":"x"}`, header: header})
-			if rec.Code != 403 {
-				t.Errorf("%s %s = %d, want 403", name, path, rec.Code)
-				continue
-			}
-			wantError(t, rec.Code, rec.Body.String(), "cross_site", rec)
-			if hn.store.count() != 0 || len(hn.queue.calls) != 0 {
-				t.Errorf("%s %s had an effect", name, path)
-			}
+		hn := newHarnessWith(t, notifsOn)
+		rec := hn.do(req{method: "POST", path: guardPath, json: true, body: `{}`, header: header})
+		if rec.Code != 403 {
+			t.Errorf("%s = %d, want 403", name, rec.Code)
+			continue
+		}
+		wantError(t, rec.Code, rec.Body.String(), "cross_site", rec)
+		if len(hn.store.ntfyUsers) != 0 || len(hn.queue.calls) != 0 {
+			t.Errorf("%s had an effect", name)
 		}
 	}
 }
@@ -204,73 +206,73 @@ func TestSameOriginStateChangesPass(t *testing.T) {
 		"same-origin fetch":   {"Origin": "https://" + testHost, "Sec-Fetch-Site": "same-origin"},
 		"no origin":           nil,
 	} {
-		hn := newHarness(t)
-		if rec := hn.do(req{method: "POST", path: "/api/items", json: true, body: `{"text":"x"}`, header: header}); rec.Code != 201 {
-			t.Errorf("%s = %d, want 201", name, rec.Code)
+		hn := newHarnessWith(t, notifsOn)
+		rec := hn.do(req{method: "POST", path: guardPath, json: true, body: `{}`, header: header})
+		if rec.Code != 409 {
+			t.Errorf("%s = %d, want 409", name, rec.Code)
+			continue
 		}
+		wantError(t, rec.Code, rec.Body.String(), "ntfy_not_set_up", rec)
 	}
 }
 
 func TestStateChangesNeedJSONContentType(t *testing.T) {
 	for _, ct := range []string{"", "text/plain", "application/x-www-form-urlencoded", "application/jsonx", "multipart/form-data; boundary=x"} {
-		for _, path := range []string{"/api/items", "/api/tasks"} {
-			hn := newHarness(t)
-			header := map[string]string{}
-			if ct != "" {
-				header["Content-Type"] = ct
-			}
-			rec := hn.do(req{method: "POST", path: path, body: `{"text":"x"}`, header: header})
-			if rec.Code != 415 {
-				t.Errorf("%s with %q = %d, want 415", path, ct, rec.Code)
-				continue
-			}
-			wantError(t, rec.Code, rec.Body.String(), "unsupported_media_type", rec)
-			if hn.store.count() != 0 || len(hn.queue.calls) != 0 {
-				t.Errorf("%s with %q had an effect", path, ct)
-			}
+		hn := newHarnessWith(t, notifsOn)
+		header := map[string]string{}
+		if ct != "" {
+			header["Content-Type"] = ct
+		}
+		rec := hn.do(req{method: "POST", path: guardPath, body: `{}`, header: header})
+		if rec.Code != 415 {
+			t.Errorf("%s with %q = %d, want 415", guardPath, ct, rec.Code)
+			continue
+		}
+		wantError(t, rec.Code, rec.Body.String(), "unsupported_media_type", rec)
+		if len(hn.store.ntfyUsers) != 0 || len(hn.queue.calls) != 0 {
+			t.Errorf("%s with %q had an effect", guardPath, ct)
 		}
 	}
-	hn := newHarness(t)
-	if rec := hn.do(req{method: "POST", path: "/api/items", body: `{"text":"x"}`,
-		header: map[string]string{"Content-Type": "application/json; charset=utf-8"}}); rec.Code != 201 {
-		t.Errorf("json with a charset = %d, want 201", rec.Code)
+	hn := newHarnessWith(t, notifsOn)
+	if rec := hn.do(req{method: "POST", path: guardPath, body: `{}`,
+		header: map[string]string{"Content-Type": "application/json; charset=utf-8"}}); rec.Code != 409 {
+		t.Errorf("json with a charset = %d, want 409", rec.Code)
 	}
 }
 
 func TestBodiesOver4KiBAre413(t *testing.T) {
-	big := `{"text":"x","pad":"` + strings.Repeat("p", 4096) + `"}`
-	for _, path := range []string{"/api/items", "/api/tasks"} {
-		// Known length: refused before the body is read.
-		hn := newHarness(t)
-		rec := hn.do(req{method: "POST", path: path, json: true, body: big})
-		if rec.Code != 413 {
-			t.Fatalf("%s known length = %d, want 413", path, rec.Code)
-		}
-		wantError(t, rec.Code, rec.Body.String(), "too_large", rec)
-		if hn.store.count() != 0 || len(hn.queue.calls) != 0 {
-			t.Fatalf("%s had an effect", path)
-		}
-
-		// Unknown length (chunked): refused by the capped reader.
-		hr, _ := http.NewRequest("POST", path, io.NopCloser(strings.NewReader(big)))
-		hr.ContentLength = -1
-		hr.Host = testHost
-		hr.Header.Set("X-Test-Email", testEmail)
-		hr.Header.Set("Content-Type", "application/json")
-		rr := &recorder{header: http.Header{}}
-		hn.h.ServeHTTP(rr, hr)
-		if rr.status != 413 {
-			t.Fatalf("%s chunked = %d, want 413", path, rr.status)
-		}
+	big := `{"pad":"` + strings.Repeat("p", 4096) + `"}`
+	// Known length: refused before the body is read.
+	hn := newHarnessWith(t, notifsOn)
+	rec := hn.do(req{method: "POST", path: guardPath, json: true, body: big})
+	if rec.Code != 413 {
+		t.Fatalf("%s known length = %d, want 413", guardPath, rec.Code)
 	}
-	// Exactly 4 KiB still passes.
-	hn := newHarness(t)
-	exact := `{"text":"x","pad":"` + strings.Repeat("p", 4096-len(`{"text":"x","pad":""}`)) + `"}`
+	wantError(t, rec.Code, rec.Body.String(), "too_large", rec)
+	if len(hn.store.ntfyUsers) != 0 || len(hn.queue.calls) != 0 {
+		t.Fatalf("%s had an effect", guardPath)
+	}
+
+	// Unknown length (chunked): refused by the capped reader.
+	hr, _ := http.NewRequest("POST", guardPath, io.NopCloser(strings.NewReader(big)))
+	hr.ContentLength = -1
+	hr.Host = testHost
+	hr.Header.Set("X-Test-Email", testEmail)
+	hr.Header.Set("Content-Type", "application/json")
+	rr := &recorder{header: http.Header{}}
+	hn.h.ServeHTTP(rr, hr)
+	if rr.status != 413 {
+		t.Fatalf("%s chunked = %d, want 413", guardPath, rr.status)
+	}
+
+	// Exactly 4 KiB still passes the size check.
+	hn = newHarnessWith(t, notifsOn)
+	exact := `{"pad":"` + strings.Repeat("p", 4096-len(`{"pad":""}`)) + `"}`
 	if len(exact) != 4096 {
 		t.Fatalf("test body is %d bytes", len(exact))
 	}
-	if rec := hn.do(req{method: "POST", path: "/api/items", json: true, body: exact}); rec.Code != 201 {
-		t.Fatalf("a 4096-byte body = %d, want 201", rec.Code)
+	if rec := hn.do(req{method: "POST", path: guardPath, json: true, body: exact}); rec.Code != 409 {
+		t.Fatalf("a 4096-byte body = %d, want 409", rec.Code)
 	}
 }
 
@@ -290,61 +292,24 @@ func (r *recorder) Write(b []byte) (int, error) {
 	return r.body.Write(b)
 }
 
-func TestTasksIgnoreTheBody(t *testing.T) {
-	for name, body := range map[string]string{
-		"empty": ``, "object": `{}`, "malformed": `{"a":`, "array": `[1,2]`, "string": `"hi"`,
-		"non-empty object": `{"by":"someone-else","x":1}`, "not json at all": `<xml/>`,
-	} {
-		hn := newHarness(t)
-		rec := hn.do(req{method: "POST", path: "/api/tasks", json: true, body: body})
-		if rec.Code != 202 {
-			t.Errorf("%s = %d, want 202", name, rec.Code)
-			continue
-		}
-		var got struct{ ID string }
-		decode(t, rec.Body.String(), &got)
-		if got.ID == "" {
-			t.Errorf("%s: no id in %q", name, rec.Body.String())
-		}
-		if len(hn.queue.calls) != 1 || hn.queue.calls[0]["by"] != testEmail || len(hn.queue.calls[0]) != 1 {
-			t.Errorf("%s: payload = %v, want only by=%s", name, hn.queue.calls, testEmail)
-		}
-	}
-}
-
-func TestTasksQueueErrors(t *testing.T) {
-	for name, c := range map[string]struct {
-		err    error
-		status int
-		code   string
-	}{
-		"queue full":    {platform.ErrQueueFull, 429, "queue_full"},
-		"redis failure": {errBoom, 500, "queue_error"},
-		"too large":     {platform.ErrEnvelopeTooLarge, 500, "queue_error"},
-	} {
-		hn := newHarness(t)
-		hn.queue.err = c.err
-		rec := hn.do(req{method: "POST", path: "/api/tasks", json: true, body: `{}`})
-		if rec.Code != c.status {
-			t.Errorf("%s = %d, want %d", name, rec.Code, c.status)
-			continue
-		}
-		wantError(t, rec.Code, rec.Body.String(), c.code, rec)
-	}
-}
-
 func TestAPIUnknownAndWrongMethod(t *testing.T) {
 	hn := newHarness(t)
-	for _, path := range []string{"/api/nope", "/api/items/1", "/api/", "/api"} {
-		rec := hn.do(req{method: "GET", path: path})
+	for _, c := range []struct{ method, path string }{
+		{"GET", "/api/nope"}, {"GET", "/api/trips/1"}, {"GET", "/api/"}, {"GET", "/api"},
+		{"POST", "/api/tasks"}, {"GET", "/api/tasks"}, {"PATCH", "/api/tasks"},
+	} {
+		rec := hn.do(req{method: c.method, path: c.path, json: true, body: `{}`})
 		if rec.Code != 404 {
-			t.Errorf("GET %s = %d, want 404", path, rec.Code)
+			t.Errorf("%s %s = %d, want 404", c.method, c.path, rec.Code)
 			continue
 		}
 		wantError(t, rec.Code, rec.Body.String(), "not_found", rec)
 	}
+	if rec := hn.do(req{method: "POST", path: "/api/tasks", noAuth: true, json: true, body: `{}`}); rec.Code != 401 {
+		t.Errorf("POST /api/tasks without an identity = %d, want 401", rec.Code)
+	}
 	for _, c := range []struct{ method, path string }{
-		{"DELETE", "/api/items"}, {"PUT", "/api/items"}, {"POST", "/api/me"}, {"GET", "/api/tasks"}, {"PATCH", "/api/tasks"},
+		{"POST", "/api/me"}, {"DELETE", "/api/me"}, {"PUT", "/api/me"}, {"PATCH", "/api/me"},
 	} {
 		rec := hn.do(req{method: c.method, path: c.path, json: true, body: `{}`})
 		if rec.Code != 405 {
@@ -356,7 +321,7 @@ func TestAPIUnknownAndWrongMethod(t *testing.T) {
 }
 
 func TestUnsupportedMediaTypeWinsOverTooLarge(t *testing.T) {
-	rec := newHarness(t).do(req{method: "POST", path: "/api/items", body: strings.Repeat("p", 5000)})
+	rec := newHarnessWith(t, notifsOn).do(req{method: "POST", path: guardPath, body: strings.Repeat("p", 5000)})
 	if rec.Code != 415 {
 		t.Fatalf("an oversized non-JSON body = %d, want 415 (the content-type gate runs first)", rec.Code)
 	}
@@ -369,18 +334,18 @@ func TestAPanicAnswers500WithSecurityHeaders(t *testing.T) {
 		Auth: fakeAuth.Middleware, EmailOf: fakeAuth.EmailOf,
 	}
 	rec := httptest.NewRecorder()
-	srv.Handler().ServeHTTP(rec, httptest.NewRequest("POST", "/_jobs/add-note", nil))
+	srv.Handler().ServeHTTP(rec, httptest.NewRequest("POST", "/_jobs/anything", nil))
 	if rec.Code != 500 || rec.Header().Get("X-Content-Type-Options") != "nosniff" {
 		t.Fatalf("panic = %d, headers %v", rec.Code, rec.Header())
 	}
 }
 
 func TestNeverAnswers502503504(t *testing.T) {
-	hn := newHarness(t)
+	hn := newHarnessWith(t, notifsOn)
 	hn.store.failList = errBoom
 	hn.queue.err = errBoom
 	for _, r := range []req{
-		{method: "GET", path: "/api/items"}, {method: "POST", path: "/api/tasks", json: true, body: `{}`},
+		{method: "GET", path: "/api/items"}, {method: "POST", path: guardPath, json: true, body: `{}`},
 		{method: "POST", path: "/api/items", json: true, body: `{"text":"x"}`}, {method: "GET", path: "/nope"},
 	} {
 		if rec := hn.do(r); rec.Code >= 502 && rec.Code <= 504 {
@@ -395,21 +360,19 @@ func TestSecurityHeadersOnEveryResponse(t *testing.T) {
 		"200 healthz":   {method: "GET", path: "/healthz", noAuth: true},
 		"200 spa":       {method: "GET", path: "/", noAuth: true},
 		"200 api":       {method: "GET", path: "/api/me"},
-		"201 create":    {method: "POST", path: "/api/items", json: true, body: `{"text":"x"}`},
-		"202 task":      {method: "POST", path: "/api/tasks", json: true, body: `{}`},
-		"400":           {method: "POST", path: "/api/items", json: true, body: `{}`},
+		"409 reset":     {method: "POST", path: guardPath, json: true, body: `{}`},
 		"401":           {method: "GET", path: "/api/me", noAuth: true},
-		"403":           {method: "POST", path: "/api/items", json: true, body: `{}`, header: map[string]string{"Origin": "https://evil.example"}},
+		"403":           {method: "POST", path: guardPath, json: true, body: `{}`, header: map[string]string{"Origin": "https://evil.example"}},
 		"404 api":       {method: "GET", path: "/api/nope"},
 		"404 spa":       {method: "GET", path: "/favicon.ico", noAuth: true},
-		"405 api":       {method: "DELETE", path: "/api/items"},
+		"405 api":       {method: "DELETE", path: "/api/me"},
 		"405 spa":       {method: "POST", path: "/", noAuth: true},
-		"413":           {method: "POST", path: "/api/items", json: true, body: big},
-		"415":           {method: "POST", path: "/api/items", body: `{}`},
-		"jobs route":    {method: "POST", path: "/_jobs/add-note", noAuth: true},
+		"413":           {method: "POST", path: guardPath, json: true, body: big},
+		"415":           {method: "POST", path: guardPath, body: `{}`},
+		"jobs route":    {method: "POST", path: "/_jobs/anything", noAuth: true},
 		"cdn-cgi route": {method: "GET", path: "/cdn-cgi/access/logout", noAuth: true},
 	} {
-		rec := newHarness(t).do(r)
+		rec := newHarnessWith(t, notifsOn).do(r)
 		for header, want := range map[string]string{
 			"Content-Security-Policy": "default-src 'self'; base-uri 'none'; object-src 'none'; frame-ancestors 'none'",
 			"X-Content-Type-Options":  "nosniff",
@@ -423,9 +386,9 @@ func TestSecurityHeadersOnEveryResponse(t *testing.T) {
 }
 
 func TestJobsRouteReachesTheJobsHandler(t *testing.T) {
-	rec := newHarness(t).do(req{method: "POST", path: "/_jobs/add-note", noAuth: true})
+	rec := newHarness(t).do(req{method: "POST", path: "/_jobs/anything", noAuth: true})
 	if rec.Code != http.StatusTeapot {
-		t.Fatalf("/_jobs/add-note = %d, want the jobs handler", rec.Code)
+		t.Fatalf("/_jobs/anything =%d, want the jobs handler", rec.Code)
 	}
 }
 
@@ -478,16 +441,18 @@ func TestRealAccessGateFailsClosedWithoutAVerifier(t *testing.T) {
 	hn := newHarness(t)
 	srv := &Server{
 		Store: hn.store, Queue: hn.queue, Jobs: http.NotFoundHandler(), Static: testStatic,
-		Logger: slog.New(slog.NewTextHandler(io.Discard, nil)),
-		Auth:   platform.RequireAccess(nil),
+		Logger:        slog.New(slog.NewTextHandler(io.Discard, nil)),
+		NotifsEnabled: true,
+		NotifsName:    "demo",
+		Auth:          platform.RequireAccess(nil),
 		EmailOf: func(r *http.Request) (string, bool) {
 			id, ok := platform.IdentityFrom(r.Context())
 			return id.Email, ok
 		},
 	}
 	h := srv.Handler()
-	for _, c := range []struct{ method, path string }{{"GET", "/api/me"}, {"GET", "/api/items"}, {"POST", "/api/items"}, {"POST", "/api/tasks"}} {
-		hr := httptest.NewRequest(c.method, c.path, strings.NewReader(`{"text":"x"}`))
+	for _, c := range []struct{ method, path string }{{"GET", "/api/me"}, {"GET", "/api/members?q=ab"}, {"POST", guardPath}, {"GET", "/api/unknown"}} {
+		hr := httptest.NewRequest(c.method, c.path, strings.NewReader(`{}`))
 		hr.Header.Set("Content-Type", "application/json")
 		hr.Header.Set("Cf-Access-Jwt-Assertion", "not-a-jwt")
 		rec := httptest.NewRecorder()

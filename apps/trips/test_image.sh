@@ -6,7 +6,7 @@
 #
 # Proves: the image has exactly one exposed port equal to app.yaml `port`, no labels, a numeric non-root user and no
 # `dev` build tag or dev-identity code; the container answers /healthz within deploy's 60 s window; `/` serves the built
-# SPA with the CSP header; /api/me and /_jobs/add-note are 401 without credentials; the job runs once per queue_id; the
+# SPA with the CSP header; /api/me and /_jobs/anything are 401 without the bearer and 404 with it (no jobs declared); the
 # app role holds at most 2 connections; the Step 6 `-tags live` Go tests pass against that Redis; and the container exits
 # non-zero when ACCESS_AUD is unset.
 #
@@ -274,24 +274,15 @@ expect_eq "POST /api/notify/ntfy without a JWT is 401 (flag on, no notifs secret
 expect_eq "the phone-notifications migration ran (notifs_users and destinations exist)" \
   "$(pgsql -d "$pgrole" -c "select count(*) from information_schema.tables where table_schema = 'public' and table_name in ('notifs_users', 'destinations')" < /dev/null)" 2
 
-job_body() { # <queue_id>
-  printf '{"v":1,"run_id":"run-%s","job":"add-note","trigger":"queue","attempt":1,"scheduled_for":null,"queue_id":"%s","enqueued_at":null,"payload":{}}' "$1" "$1"
-}
-jobs_url="$base/_jobs/add-note"
-expect_eq "POST /_jobs/add-note without a bearer is 401" \
-  "$(curl -s -o /dev/null -w '%{http_code}' --max-time 5 -X POST -H 'Content-Type: application/json' -d "$(job_body q1)" "$jobs_url")" 401
-expect_eq "POST /_jobs/add-note with a wrong bearer is 401" \
-  "$(curl -s -o /dev/null -w '%{http_code}' --max-time 5 -X POST -H 'Content-Type: application/json' -H 'Authorization: Bearer wrong' -d "$(job_body q1)" "$jobs_url")" 401
-expect_eq "no item exists before an authorized job call" "$(pgsql -d "$pgrole" -c 'select count(*) from items' < /dev/null)" 0
-
-post_job() { # <queue_id>
-  curl -s -o /dev/null -w '%{http_code}' --max-time 10 -X POST -H 'Content-Type: application/json' \
-    -H "Authorization: Bearer $jobs_secret" -d "$(job_body "$1")" "$jobs_url"
-}
-expect_eq "POST /_jobs/add-note with the bearer is 200" "$(post_job 01TESTQUEUEID00000000000001)" 200
-expect_eq "one items row after the first delivery" "$(pgsql -d "$pgrole" -c "select count(*) from items where source = 'task'" < /dev/null)" 1
-expect_eq "the same queue_id again is 200" "$(post_job 01TESTQUEUEID00000000000001)" 200
-expect_eq "still one items row after the redelivery" "$(pgsql -d "$pgrole" -c "select count(*) from items where source = 'task'" < /dev/null)" 1
+# Trips declares no jobs, so the runner still guards the route: no bearer and a wrong bearer are 401, the right one is 404.
+jobs_url="$base/_jobs/anything"
+job_body='{"v":1,"run_id":"run-1","job":"anything","trigger":"queue","attempt":1,"scheduled_for":null,"queue_id":"q1","enqueued_at":null,"payload":{}}'
+expect_eq "POST /_jobs/anything without a bearer is 401" \
+  "$(curl -s -o /dev/null -w '%{http_code}' --max-time 5 -X POST -H 'Content-Type: application/json' -d "$job_body" "$jobs_url")" 401
+expect_eq "POST /_jobs/anything with a wrong bearer is 401" \
+  "$(curl -s -o /dev/null -w '%{http_code}' --max-time 5 -X POST -H 'Content-Type: application/json' -H 'Authorization: Bearer wrong' -d "$job_body" "$jobs_url")" 401
+expect_eq "POST /_jobs/anything with the bearer is 404 (no jobs declared)" \
+  "$(curl -s -o /dev/null -w '%{http_code}' --max-time 10 -X POST -H 'Content-Type: application/json' -H "Authorization: Bearer $jobs_secret" -d "$job_body" "$jobs_url")" 404
 
 # ---- members: the table, the idempotent record and the prefix search, against the real Postgres ----
 # gen_query <const name in db/queries.sql.go> <$1> [<$2> ...]: the shipped SQL text with its positional parameters
