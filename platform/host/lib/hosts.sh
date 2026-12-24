@@ -44,12 +44,15 @@ HOSTS_ALIAS_RE='^[a-z0-9][a-z0-9-]{0,62}$'
 hosts_components() { printf '%s\n' "$HOSTS_TABLE" | cut -d'|' -f1; }
 
 # hosts_field <component> <n>: field n (2 verify, 3 install, 4 make target) of the component's row; empty when unknown.
+# awk reads the whole table (a `seen` flag, not `exit`): quitting early can leave printf writing into a closed pipe, which
+# bash reports on stderr as "printf: write error: Broken pipe" (it reached a test's captured output once).
 hosts_field() {
-  printf '%s\n' "$HOSTS_TABLE" | awk -F'|' -v c="$1" -v n="$2" '$1 == c { print $n; exit }'
+  printf '%s\n' "$HOSTS_TABLE" | awk -F'|' -v c="$1" -v n="$2" '$1 == c && !seen { print $n; seen = 1 }'
 }
 
-# hosts_known <component>: succeeds for a component in the table.
-hosts_known() { hosts_components | grep -qxF -- "$1"; }
+# hosts_known <component>: succeeds for a component in the table. No `grep -q`: it quits at the first match, which can
+# leave the writer in a closed pipe (and fail the pipeline under pipefail).
+hosts_known() { hosts_components | grep -xF -- "$1" > /dev/null; }
 
 # hosts_make_target <component> <alias>: the by-hand make target with the alias substituted.
 hosts_make_target() {
