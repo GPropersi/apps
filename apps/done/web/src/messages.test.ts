@@ -3,22 +3,8 @@ import { describe, expect, it } from "vitest";
 import type { Failure } from "./api";
 import { failureText, MSG_GENERIC } from "./messages";
 
-// Every notify code the server can answer; each must have its own message, not the generic fallback.
-const SPECIFIC_KINDS: Array<Failure["kind"]> = [
-  "unavailable",
-  "busy",
-  "session_expired",
-  "unauthenticated",
-  "rate_limited",
-  "ntfy_not_set_up",
-  "notify_unavailable",
-  "destination_stale",
-  "not_found",
-  "too_many_destinations",
-  "invalid_label",
-  "invalid_url",
-  "url_not_public",
-];
+// Every code the shell can show; each must have its own message, not the generic fallback.
+const SPECIFIC_KINDS: Array<Failure["kind"]> = ["unavailable", "session_expired", "unauthenticated", "rate_limited"];
 
 describe("failureText", () => {
   it.each(SPECIFIC_KINDS)("%s has its own non-generic message", (kind) => {

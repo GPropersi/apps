@@ -1,20 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import {
-  checkDestination,
-  deleteDestination,
-  getDestinations,
-  getItems,
-  getMe,
-  postDestination,
-  postDestinationTest,
-  postItem,
-  postNtfy,
-  postNtfyReset,
-  postNtfyTest,
-  postTask,
-  searchMembers,
-  validateMembers,
-} from "./api";
+import { getMe, searchMembers, validateMe, validateMembers } from "./api";
 
 const HTML = { "Content-Type": "text/html; charset=utf-8" };
 const JSON_CT = { "Content-Type": "application/json" };
@@ -25,8 +10,6 @@ function respond(body: string | null, status: number, headers: Record<string, st
   return fetchMock;
 }
 
-const ITEM = { id: 1, text: "hi", created_by: "a@example.com", source: "user", created_at: "2026-11-07T14:32:00Z" };
-
 afterEach(() => {
   vi.unstubAllGlobals();
 });
@@ -34,17 +17,22 @@ afterEach(() => {
 describe("api result mapping", () => {
   it("maps a network TypeError to unavailable", async () => {
     vi.stubGlobal("fetch", vi.fn().mockRejectedValue(new TypeError("Failed to fetch")));
-    expect(await getItems()).toEqual({ kind: "unavailable" });
+    expect(await getMe()).toEqual({ kind: "unavailable" });
+  });
+
+  it("maps a non-TypeError fetch rejection to unavailable", async () => {
+    vi.stubGlobal("fetch", vi.fn().mockRejectedValue(new Error("boom")));
+    expect(await getMe()).toEqual({ kind: "unavailable" });
   });
 
   it.each([502, 503, 504])("maps %i with an HTML body to unavailable", async (status) => {
     respond("<html>down</html>", status, HTML);
-    expect(await getItems()).toEqual({ kind: "unavailable" });
+    expect(await getMe()).toEqual({ kind: "unavailable" });
   });
 
   it("maps a 503 with a JSON body to unavailable", async () => {
     respond('{"error":"x"}', 503, JSON_CT);
-    expect(await getItems()).toEqual({ kind: "unavailable" });
+    expect(await getMe()).toEqual({ kind: "unavailable" });
   });
 
   it("maps a 200 HTML body to session_expired", async () => {
@@ -59,7 +47,7 @@ describe("api result mapping", () => {
 
   it("maps a 403 HTML body to session_expired", async () => {
     respond("<html>denied</html>", 403, HTML);
-    expect(await getItems()).toEqual({ kind: "session_expired" });
+    expect(await getMe()).toEqual({ kind: "session_expired" });
   });
 
   it("maps an opaque redirect to session_expired", async () => {
@@ -72,22 +60,22 @@ describe("api result mapping", () => {
 
   it("maps a 520 HTML body to unavailable", async () => {
     respond("<html>cf</html>", 520, HTML);
-    expect(await getItems()).toEqual({ kind: "unavailable" });
+    expect(await getMe()).toEqual({ kind: "unavailable" });
   });
 
   it("maps a 500 plain-text body to unavailable", async () => {
     respond("boom", 500, { "Content-Type": "text/plain" });
-    expect(await getItems()).toEqual({ kind: "unavailable" });
+    expect(await getMe()).toEqual({ kind: "unavailable" });
   });
 
   it("maps a 404 HTML body to generic", async () => {
     respond("<html>nf</html>", 404, HTML);
-    expect(await getItems()).toEqual({ kind: "generic" });
+    expect(await getMe()).toEqual({ kind: "generic" });
   });
 
   it("maps a body with no Content-Type on a 404 to generic", async () => {
     respond(null, 404, {});
-    expect(await getItems()).toEqual({ kind: "generic" });
+    expect(await getMe()).toEqual({ kind: "generic" });
   });
 
   it("maps a JSON 401 unauthenticated to unauthenticated", async () => {
@@ -99,29 +87,24 @@ describe("api result mapping", () => {
     respond('{"error":"other"}', 401, JSON_CT);
     expect(await getMe()).toEqual({ kind: "generic" });
     respond('{"error":"cross_site"}', 403, JSON_CT);
-    expect(await postTask()).toEqual({ kind: "generic" });
+    expect(await getMe()).toEqual({ kind: "generic" });
   });
 
   it("counts application/json; charset=utf-8 as JSON", async () => {
-    respond(JSON.stringify({ items: [ITEM] }), 200, { "Content-Type": "application/json; charset=utf-8" });
-    expect(await getItems()).toEqual({ kind: "ok", data: [ITEM] });
+    respond('{"email":"a@example.com"}', 200, { "Content-Type": "application/json; charset=utf-8" });
+    expect(await getMe()).toEqual({ kind: "ok", data: { email: "a@example.com" } });
   });
 
-  it("maps a 429 queue_full to busy and any other 429 to generic", async () => {
-    respond('{"error":"queue_full"}', 429, JSON_CT);
-    expect(await postTask()).toEqual({ kind: "busy" });
-    respond('{"error":"slow_down"}', 429, JSON_CT);
-    expect(await postTask()).toEqual({ kind: "generic" });
-  });
-
-  it("maps invalid_text to its own result", async () => {
+  it("maps invalid_text to its own result and any other 429 to generic", async () => {
     respond('{"error":"invalid_text"}', 400, JSON_CT);
-    expect(await postItem("x")).toEqual({ kind: "invalid_text" });
+    expect(await getMe()).toEqual({ kind: "invalid_text" });
+    respond('{"error":"slow_down"}', 429, JSON_CT);
+    expect(await getMe()).toEqual({ kind: "generic" });
   });
 
   it("maps a JSON 500 to generic and the code is not exposed", async () => {
     respond('{"error":"internal"}', 500, JSON_CT);
-    expect(await getItems()).toEqual({ kind: "generic" });
+    expect(await getMe()).toEqual({ kind: "generic" });
   });
 
   it.each([
@@ -129,43 +112,13 @@ describe("api result mapping", () => {
     [404, "generic"],
     [500, "unavailable"],
   ])("maps a JSON content type with a truncated body at %i to %s", async (status, kind) => {
-    respond('{"items":[', status, JSON_CT);
-    expect(await getItems()).toEqual({ kind });
+    respond('{"email":', status, JSON_CT);
+    expect(await getMe()).toEqual({ kind });
   });
 
   it("maps a 200 body of the wrong shape to generic", async () => {
-    respond('{"items":"nope"}', 200, JSON_CT);
-    expect(await getItems()).toEqual({ kind: "generic" });
     respond('{"email":5}', 200, JSON_CT);
     expect(await getMe()).toEqual({ kind: "generic" });
-  });
-
-  it("returns typed payloads for OK responses", async () => {
-    respond('{"email":"a@example.com"}', 200, JSON_CT);
-    expect(await getMe()).toEqual({ kind: "ok", data: { email: "a@example.com", notifs: false, phone: null } });
-    respond(JSON.stringify(ITEM), 201, JSON_CT);
-    expect(await postItem("hi")).toEqual({ kind: "ok", data: ITEM });
-    respond('{"id":"01ABC"}', 202, JSON_CT);
-    expect(await postTask()).toEqual({ kind: "ok", data: { id: "01ABC" } });
-  });
-});
-
-describe("api totality", () => {
-  it("maps a non-TypeError fetch rejection on a POST to unavailable", async () => {
-    vi.stubGlobal("fetch", vi.fn().mockRejectedValue(new Error("boom")));
-    expect(await postItem("x")).toEqual({ kind: "unavailable" });
-    expect(await postTask()).toEqual({ kind: "unavailable" });
-  });
-
-  it("maps a truncated JSON body and a wrong-shape 2xx on the POSTs", async () => {
-    respond('{"id":', 202, JSON_CT);
-    expect(await postTask()).toEqual({ kind: "generic" });
-    respond('{"id":5}', 202, JSON_CT);
-    expect(await postTask()).toEqual({ kind: "generic" });
-    respond('{"text":', 201, JSON_CT);
-    expect(await postItem("x")).toEqual({ kind: "generic" });
-    respond('{"id":"nope"}', 201, JSON_CT);
-    expect(await postItem("x")).toEqual({ kind: "generic" });
   });
 
   it.each([
@@ -176,42 +129,40 @@ describe("api totality", () => {
     vi.spyOn(res, "json").mockRejectedValue(new Error("read the body"));
     vi.spyOn(res, "text").mockRejectedValue(new Error("read the body"));
     vi.stubGlobal("fetch", vi.fn().mockResolvedValue(res));
-    expect(await getItems()).toEqual({ kind });
+    expect(await getMe()).toEqual({ kind });
   });
 
   it("maps default text/plain 200 and 401 responses to session_expired", async () => {
     respond("ok", 200, {});
-    expect(await getItems()).toEqual({ kind: "session_expired" });
+    expect(await getMe()).toEqual({ kind: "session_expired" });
     respond("no", 401, {});
-    expect(await getItems()).toEqual({ kind: "session_expired" });
+    expect(await getMe()).toEqual({ kind: "session_expired" });
   });
 });
 
 describe("api requests", () => {
   it("sends same-origin credentials and manual redirects", async () => {
-    const f = respond('{"items":[]}', 200, JSON_CT);
-    await getItems();
+    const f = respond('{"email":"a@example.com"}', 200, JSON_CT);
+    await getMe();
+    expect(f.mock.calls[0][0]).toBe("/api/me");
     expect(f.mock.calls[0][1]).toMatchObject({ credentials: "same-origin", redirect: "manual", method: "GET" });
   });
+});
 
-  it("sends Content-Type application/json on the note POST", async () => {
-    const f = respond(JSON.stringify(ITEM), 201, JSON_CT);
-    await postItem("hello");
-    const init = f.mock.calls[0][1] as RequestInit;
-    expect(f.mock.calls[0][0]).toBe("/api/items");
-    expect(init.method).toBe("POST");
-    expect(init.headers).toMatchObject({ "Content-Type": "application/json" });
-    expect(init.body).toBe('{"text":"hello"}');
+describe("validateMe", () => {
+  it("accepts {email} and ignores extra fields", () => {
+    expect(validateMe({ email: "a@example.com" })).toEqual({ email: "a@example.com" });
+    expect(validateMe({ email: "a@example.com", notifs: true, phone: { ntfy: true } })).toEqual({
+      email: "a@example.com",
+    });
   });
 
-  it("sends Content-Type application/json and body {} on the task POST", async () => {
-    const f = respond('{"id":"x"}', 202, JSON_CT);
-    await postTask();
-    const init = f.mock.calls[0][1] as RequestInit;
-    expect(f.mock.calls[0][0]).toBe("/api/tasks");
-    expect(init.method).toBe("POST");
-    expect(init.headers).toMatchObject({ "Content-Type": "application/json" });
-    expect(init.body).toBe("{}");
+  it("rejects a missing, empty or non-string email", () => {
+    expect(validateMe({})).toBeNull();
+    expect(validateMe({ email: "" })).toBeNull();
+    expect(validateMe({ email: 5 })).toBeNull();
+    expect(validateMe(null)).toBeNull();
+    expect(validateMe(["a@example.com"])).toBeNull();
   });
 });
 
@@ -238,141 +189,5 @@ describe("member search", () => {
     expect(validateMembers({ members: "a@x.test" })).toBeNull();
     expect(validateMembers({ members: ["a@x.test", 5] })).toBeNull();
     expect(validateMembers(["a@x.test"])).toBeNull();
-  });
-});
-
-const P = { ntfy: true, destinations: 1, stale_destinations: 0 };
-const D = { id: 7, kind: "webhook", label: "Hook", hint: "ends 123", stale: false };
-// Built at runtime so no secret-shaped literal sits in the source.
-const PW = ["pw", "one", "time"].join("-");
-const SIG = ["sig", "one", "time"].join("-");
-
-describe("me payload", () => {
-  it("treats a missing or non-true notifs as false and drops phone", async () => {
-    respond(JSON.stringify({ email: "a@example.com", phone: P }), 200, JSON_CT);
-    expect(await getMe()).toEqual({ kind: "ok", data: { email: "a@example.com", notifs: false, phone: null } });
-    respond(JSON.stringify({ email: "a@example.com", notifs: "yes", phone: P }), 200, JSON_CT);
-    expect(await getMe()).toEqual({ kind: "ok", data: { email: "a@example.com", notifs: false, phone: null } });
-  });
-
-  it("accepts notifs with an optional phone", async () => {
-    respond(JSON.stringify({ email: "a@example.com", notifs: true, phone: P }), 200, JSON_CT);
-    expect(await getMe()).toEqual({ kind: "ok", data: { email: "a@example.com", notifs: true, phone: P } });
-    respond(JSON.stringify({ email: "a@example.com", notifs: true }), 200, JSON_CT);
-    expect(await getMe()).toEqual({ kind: "ok", data: { email: "a@example.com", notifs: true, phone: null } });
-  });
-});
-
-describe("notify calls", () => {
-  it("posts the setup, reset and test routes with a JSON body", async () => {
-    let f = respond(JSON.stringify({ user_id: "u", setup_url: "https://x.test/", password: PW, phone: P }), 200, JSON_CT);
-    expect(await postNtfy()).toEqual({ kind: "ok", data: { setup_url: "https://x.test/", password: PW, phone: P } });
-    expect(f.mock.calls[0][0]).toBe("/api/notify/ntfy");
-    f = respond(JSON.stringify({ setup_url: "https://x.test/", password: PW, phone: P }), 200, JSON_CT);
-    expect(await postNtfyReset()).toEqual({ kind: "ok", data: { setup_url: "https://x.test/", password: PW, phone: P } });
-    expect(f.mock.calls[0][0]).toBe("/api/notify/ntfy/reset");
-    f = respond(JSON.stringify({ phone: P }), 200, JSON_CT);
-    expect(await postNtfyTest()).toEqual({ kind: "ok", data: { phone: P } });
-    expect(f.mock.calls[0][0]).toBe("/api/notify/ntfy/test");
-    expect(f.mock.calls[0][1]).toMatchObject({ method: "POST", body: "{}" });
-  });
-
-  it("maps a repeat setup call with password null", async () => {
-    respond(JSON.stringify({ user_id: "u", setup_url: "https://x.test/", password: null, phone: P }), 200, JSON_CT);
-    expect(await postNtfy()).toMatchObject({ kind: "ok", data: { password: null } });
-  });
-
-  it("lists, creates, checks and tests destinations", async () => {
-    let f = respond(JSON.stringify({ destinations: [D] }), 200, JSON_CT);
-    expect(await getDestinations()).toEqual({ kind: "ok", data: [D] });
-    expect(f.mock.calls[0][0]).toBe("/api/notify/destinations");
-    f = respond(JSON.stringify({ destination: D, phone: P, signing_secret: SIG }), 201, JSON_CT);
-    expect(await postDestination({ kind: "webhook", label: "Hook", url: "https://h.test/x" })).toEqual({
-      kind: "ok",
-      data: { destination: D, phone: P, signing_secret: SIG },
-    });
-    expect(JSON.parse((f.mock.calls[0][1] as RequestInit).body as string)).toEqual({
-      kind: "webhook",
-      label: "Hook",
-      url: "https://h.test/x",
-    });
-    respond(JSON.stringify({ destination: D, phone: P }), 201, JSON_CT);
-    expect(await postDestination({ kind: "discord", label: "D", url: "https://h.test/x" })).toMatchObject({
-      data: { signing_secret: null },
-    });
-    f = respond(JSON.stringify({ destination: D, phone: P }), 200, JSON_CT);
-    expect(await checkDestination(7)).toEqual({ kind: "ok", data: { destination: D, phone: P } });
-    expect(f.mock.calls[0][0]).toBe("/api/notify/destinations/7/check");
-    f = respond(JSON.stringify({ phone: P }), 200, JSON_CT);
-    expect(await postDestinationTest(7)).toEqual({ kind: "ok", data: { phone: P } });
-    expect(f.mock.calls[0][0]).toBe("/api/notify/destinations/7/test");
-  });
-
-  it("sends Content-Type application/json and body {} on the destination DELETE", async () => {
-    const f = respond(JSON.stringify({ phone: P }), 200, JSON_CT);
-    expect(await deleteDestination(7)).toEqual({ kind: "ok", data: { phone: P } });
-    expect(f.mock.calls[0][0]).toBe("/api/notify/destinations/7");
-    const init = f.mock.calls[0][1] as RequestInit;
-    expect(init.method).toBe("DELETE");
-    expect(init.headers).toMatchObject({ "Content-Type": "application/json" });
-    expect(init.body).toBe("{}");
-  });
-
-  it.each([
-    [429, "rate_limited"],
-    [409, "ntfy_not_set_up"],
-    [500, "notify_unavailable"],
-    [409, "destination_stale"],
-    [404, "not_found"],
-    [409, "too_many_destinations"],
-    [400, "invalid_label"],
-    [400, "invalid_url"],
-    [400, "url_not_public"],
-  ])("maps %i %s to its own kind", async (status, code) => {
-    respond(JSON.stringify({ error: code }), status, JSON_CT);
-    expect(await postDestinationTest(1)).toEqual({ kind: code });
-  });
-
-  it("maps an unknown error code to generic", async () => {
-    respond('{"error":"nope"}', 400, JSON_CT);
-    expect(await postNtfy()).toEqual({ kind: "generic" });
-  });
-});
-
-describe("check response gone flag", () => {
-  it("returns gone: true, leaves the key absent otherwise and rejects a non-boolean", async () => {
-    respond(JSON.stringify({ destination: D, gone: true }), 200, JSON_CT);
-    expect(await checkDestination(7)).toEqual({ kind: "ok", data: { destination: D, phone: null, gone: true } });
-    respond(JSON.stringify({ destination: D, gone: false }), 200, JSON_CT);
-    const res = await checkDestination(7);
-    expect(res).toEqual({ kind: "ok", data: { destination: D, phone: null } });
-    expect(res.kind === "ok" && "gone" in res.data).toBe(false);
-    respond(JSON.stringify({ destination: D, gone: "yes" }), 200, JSON_CT);
-    expect((await checkDestination(7)).kind).not.toBe("ok");
-  });
-});
-
-describe("write responses without phone", () => {
-  it("never throws and still returns one-time secrets", async () => {
-    respond(JSON.stringify({ setup_url: "https://x.test/", password: PW }), 200, JSON_CT);
-    expect(await postNtfy()).toEqual({ kind: "ok", data: { setup_url: "https://x.test/", password: PW, phone: null } });
-    respond(JSON.stringify({ setup_url: "https://x.test/", password: PW }), 200, JSON_CT);
-    expect(await postNtfyReset()).toEqual({
-      kind: "ok",
-      data: { setup_url: "https://x.test/", password: PW, phone: null },
-    });
-    respond("{}", 200, JSON_CT);
-    expect(await postNtfyTest()).toEqual({ kind: "ok", data: { phone: null } });
-    respond(JSON.stringify({ destination: D, signing_secret: SIG }), 201, JSON_CT);
-    expect(await postDestination({ kind: "webhook", label: "Hook", url: "https://h.test/x" })).toEqual({
-      kind: "ok",
-      data: { destination: D, signing_secret: SIG, phone: null },
-    });
-    respond(JSON.stringify({ destination: D }), 200, JSON_CT);
-    expect(await checkDestination(7)).toEqual({ kind: "ok", data: { destination: D, phone: null } });
-    respond("{}", 200, JSON_CT);
-    expect(await postDestinationTest(7)).toEqual({ kind: "ok", data: { phone: null } });
-    respond("{}", 200, JSON_CT);
-    expect(await deleteDestination(7)).toEqual({ kind: "ok", data: { phone: null } });
   });
 });
