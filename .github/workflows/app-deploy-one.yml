@@ -2,7 +2,8 @@ name: App deploy one
 
 # One app's test -> build -> deploy chain, called once per app by app-deploy.yml (so `needs:` binds within one app and a
 # failing app never stops its siblings). On a push, ci.yml calls app-deploy.yml only after its `ci` job (lint and every
-# test shard) passed, and then this app's own tests gate its deploy again. The called workflow calls nothing else. App names reach steps through env: only.
+# test shard) passed, and then this app's own tests gate its deploy again. The called workflow calls nothing else. App
+# names reach steps through env: only.
 # The `deploy` job holds the only secrets and the `production` environment (limited to main in the repository settings).
 
 on:

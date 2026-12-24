@@ -134,7 +134,6 @@ await step('add-remove', async () => {
   rec('list loads', title.endsWith('Admin portal'), title);
   // Interact only once portal.js has run its init (it moves focus to the h1 and installs the submit lock): a click
   // during first-page startup under CPU contention never produced the /add POST (seen once in chromium, 20 s timeout).
-  await page.waitForLoadState('load');
   await page.waitForFunction(() => document.activeElement && document.activeElement.tagName === 'H1');
   await page.fill('#email', 'newperson@example.test');
   const [review] = await Promise.all([page.waitForResponse((r) => r.url() === BASE + '/add' && r.request().method() === 'POST'), page.click('text=Review add')]);
