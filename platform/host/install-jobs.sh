@@ -55,7 +55,7 @@ export LC_ALL=C
 # getent and friends live in /usr/sbin, which a non-root ssh user's PATH lacks
 export PATH="$PATH:/usr/sbin:/sbin"
 
-readonly INSTALLER_STAMP=9b24b7b40ca1af04
+readonly INSTALLER_STAMP=bfa9b986a1463ac2
 readonly JOBS_GID=64324
 readonly RUNNER_UID=65532
 readonly PROJECT="platform-jobs"
@@ -183,7 +183,7 @@ ARG VERSION=dev
 ENV GOTOOLCHAIN=local
 WORKDIR /src
 COPY go.mod go.sum ./
-RUN go mod download
+RUN --mount=type=cache,target=/go/pkg/mod go mod download
 COPY cmd/runner/runner_healthcheck.go cmd/runner/runner_main.go ./cmd/runner/
 COPY internal/clock/clock.go internal/clock/fake.go internal/clock/real.go ./internal/clock/
 COPY internal/cron/cron.go ./internal/cron/
@@ -197,7 +197,7 @@ COPY internal/queue/consumer.go internal/queue/envelope.go internal/queue/recove
 COPY internal/registry/registry.go internal/registry/reserved-names.txt ./internal/registry/
 COPY internal/sched/queue.go internal/sched/sched.go ./internal/sched/
 COPY internal/window/window.go ./internal/window/
-RUN CGO_ENABLED=0 go build -trimpath -ldflags "-s -w -X main.version=${VERSION}" -o /runner ./cmd/runner
+RUN --mount=type=cache,target=/go/pkg/mod --mount=type=cache,target=/root/.cache/go-build CGO_ENABLED=0 go build -trimpath -ldflags "-s -w -X main.version=${VERSION}" -o /runner ./cmd/runner
 
 FROM gcr.io/distroless/static-debian12:nonroot@sha256:afa5c872c891853ca7fcf1f12c3edb23f7eeef36189728842dd51042ff57f7ab
 COPY --from=build /runner /runner

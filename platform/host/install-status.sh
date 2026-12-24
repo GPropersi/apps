@@ -69,7 +69,7 @@ if [ "${INSTALL_STATUS_TESTING:-}" != "1" ]; then
 fi
 
 # shellcheck disable=SC2034 # maintained by make embed; this installer writes no stamp file (see the header)
-readonly INSTALLER_STAMP=8cd18872c5a34d1c
+readonly INSTALLER_STAMP=3b6143b970e1c115
 readonly JOBS_GID=64324
 readonly PAGE_UID=65532
 readonly PROJECT="platform-status"
@@ -196,12 +196,12 @@ ARG VERSION=dev
 ENV GOTOOLCHAIN=local
 WORKDIR /src
 COPY go.mod go.sum ./
-RUN go mod download
+RUN --mount=type=cache,target=/go/pkg/mod go mod download
 COPY alert.go alerter.go alertstate.go hub.go health.go limits.go main.go model.go parse.go server.go view.go ./
 COPY internal/platform/access.go internal/platform/support.go ./internal/platform/
 COPY templates/page.html ./templates/
 COPY static/status.css static/status.js ./static/
-RUN CGO_ENABLED=0 go build -trimpath -ldflags "-s -w -X main.version=${VERSION}" -o /status .
+RUN --mount=type=cache,target=/go/pkg/mod --mount=type=cache,target=/root/.cache/go-build CGO_ENABLED=0 go build -trimpath -ldflags "-s -w -X main.version=${VERSION}" -o /status .
 
 FROM gcr.io/distroless/static-debian12:nonroot@sha256:afa5c872c891853ca7fcf1f12c3edb23f7eeef36189728842dd51042ff57f7ab
 COPY --from=build /status /status
