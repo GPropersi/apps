@@ -8,6 +8,7 @@ port: 8080
 health_path: /healthz
 notifs_id: svf1e2g3m9
 display_name: Trips
+notifs: true
 jobs:
   - name: add-note
     timeout: 30s
