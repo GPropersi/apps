@@ -14,9 +14,6 @@ import (
 	"testing/fstest"
 	"time"
 
-	"github.com/jackc/pgx/v5/pgtype"
-
-	"github.com/gpropersi/apps/apps/trips/internal/app/db"
 	"github.com/gpropersi/apps/apps/trips/internal/platform"
 )
 
@@ -32,14 +29,9 @@ const (
 // email only.
 type fakeStore struct {
 	mu          sync.Mutex
-	items       []db.Item
-	nextItemID  int64
-	jobRuns     map[string]string
 	ntfyUsers   map[string]string // email -> ntfy user id (notifs_users)
 	dests       []destRow         // ordered by id
 	nextDestID  int64
-	failItems   error // CreateItem returns this when set
-	failList    error
 	failPhone   error // GetNtfyUserID and GetDestinationCounts return this when set
 	failCounts  error // only GetDestinationCounts returns this (a phone read that fails after the mutation)
 	failDelete  error // DeleteOwnDestination returns this when set (a local delete failing after the remote one)
@@ -65,58 +57,7 @@ type destRow struct {
 }
 
 func newFakeStore() *fakeStore {
-	return &fakeStore{jobRuns: map[string]string{}, ntfyUsers: map[string]string{}, locks: map[string]chan struct{}{}, members: map[string]bool{}}
-}
-
-func (s *fakeStore) ListItems(context.Context) ([]db.Item, error) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if s.failList != nil {
-		return nil, s.failList
-	}
-	out := make([]db.Item, 0, len(s.items))
-	for i := len(s.items) - 1; i >= 0; i-- { // newest first
-		out = append(out, s.items[i])
-	}
-	if len(out) > 50 {
-		out = out[:50]
-	}
-	return out, nil
-}
-
-func (s *fakeStore) CreateItem(_ context.Context, arg db.CreateItemParams) (db.Item, error) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	return s.createItemLocked(arg)
-}
-
-func (s *fakeStore) createItemLocked(arg db.CreateItemParams) (db.Item, error) {
-	if s.failItems != nil {
-		return db.Item{}, s.failItems
-	}
-	s.nextItemID++
-	it := db.Item{
-		ID: s.nextItemID, Text: arg.Text, CreatedBy: arg.CreatedBy, Source: arg.Source,
-		CreatedAt: pgtype.Timestamptz{Time: time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC), Valid: true},
-	}
-	s.items = append(s.items, it)
-	return it, nil
-}
-
-func (s *fakeStore) InsertJobRun(_ context.Context, arg db.InsertJobRunParams) (int64, error) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if _, ok := s.jobRuns[arg.IdempotencyKey]; ok {
-		return 0, nil
-	}
-	s.jobRuns[arg.IdempotencyKey] = arg.Job
-	return 1, nil
-}
-
-func (s *fakeStore) count() int {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	return len(s.items)
+	return &fakeStore{ntfyUsers: map[string]string{}, locks: map[string]chan struct{}{}, members: map[string]bool{}}
 }
 
 type fakeQueue struct {

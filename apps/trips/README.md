@@ -59,7 +59,7 @@ itself, because the edge replaces those bodies with the platform down page. The 
 ## Member search
 
 `GET /api/members?q=<prefix>` suggests people who have signed in to this app, by the first letters of their email.
-Migration `00003_members.sql` creates `members` (`email` lowercase primary key, `first_seen_at`) plus a
+Migration `00002_members.sql` creates `members` (`email` lowercase primary key, `first_seen_at`) plus a
 `text_pattern_ops` index; the `recordMember` middleware records the viewer on every authenticated `/api` request, so
 people who signed in before this version appear after their next visit. Answer: `200 {"members": [...]}` (never
 `null`), byte-order ascending, at most 8, never the viewer. `q` is trimmed and lower-cased; shorter than 2 or longer

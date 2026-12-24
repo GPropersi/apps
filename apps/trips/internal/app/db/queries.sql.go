@@ -20,31 +20,6 @@ func (q *Queries) CountDestinations(ctx context.Context, email string) (int64, e
 	return column_1, err
 }
 
-const createItem = `-- name: CreateItem :one
-INSERT INTO items (text, created_by, source)
-VALUES ($1, $2, $3)
-RETURNING id, text, created_by, source, created_at
-`
-
-type CreateItemParams struct {
-	Text      string
-	CreatedBy string
-	Source    string
-}
-
-func (q *Queries) CreateItem(ctx context.Context, arg CreateItemParams) (Item, error) {
-	row := q.db.QueryRow(ctx, createItem, arg.Text, arg.CreatedBy, arg.Source)
-	var i Item
-	err := row.Scan(
-		&i.ID,
-		&i.Text,
-		&i.CreatedBy,
-		&i.Source,
-		&i.CreatedAt,
-	)
-	return i, err
-}
-
 const deleteOwnDestination = `-- name: DeleteOwnDestination :execrows
 DELETE FROM destinations WHERE id = $1 AND email = $2
 `
@@ -168,25 +143,6 @@ func (q *Queries) InsertDestination(ctx context.Context, arg InsertDestinationPa
 	return i, err
 }
 
-const insertJobRun = `-- name: InsertJobRun :execrows
-INSERT INTO job_runs (idempotency_key, job)
-VALUES ($1, $2)
-ON CONFLICT DO NOTHING
-`
-
-type InsertJobRunParams struct {
-	IdempotencyKey string
-	Job            string
-}
-
-func (q *Queries) InsertJobRun(ctx context.Context, arg InsertJobRunParams) (int64, error) {
-	result, err := q.db.Exec(ctx, insertJobRun, arg.IdempotencyKey, arg.Job)
-	if err != nil {
-		return 0, err
-	}
-	return result.RowsAffected(), nil
-}
-
 const listDestinations = `-- name: ListDestinations :many
 SELECT id, notifs_id, kind, label, hint, stale
 FROM destinations
@@ -219,39 +175,6 @@ func (q *Queries) ListDestinations(ctx context.Context, email string) ([]ListDes
 			&i.Label,
 			&i.Hint,
 			&i.Stale,
-		); err != nil {
-			return nil, err
-		}
-		items = append(items, i)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	return items, nil
-}
-
-const listItems = `-- name: ListItems :many
-SELECT id, text, created_by, source, created_at
-FROM items
-ORDER BY id DESC
-LIMIT 50
-`
-
-func (q *Queries) ListItems(ctx context.Context) ([]Item, error) {
-	rows, err := q.db.Query(ctx, listItems)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	var items []Item
-	for rows.Next() {
-		var i Item
-		if err := rows.Scan(
-			&i.ID,
-			&i.Text,
-			&i.CreatedBy,
-			&i.Source,
-			&i.CreatedAt,
 		); err != nil {
 			return nil, err
 		}

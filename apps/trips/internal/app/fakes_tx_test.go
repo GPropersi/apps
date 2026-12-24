@@ -253,35 +253,6 @@ func (t *txStore) LockNotifsEmail(ctx context.Context, email string) error {
 	}
 }
 
-func (t *txStore) CreateItem(_ context.Context, arg db.CreateItemParams) (db.Item, error) {
-	t.mu.Lock()
-	defer t.mu.Unlock()
-	it, err := t.createItemLocked(arg)
-	if err != nil {
-		return it, err
-	}
-	t.record(func() {
-		for i, x := range t.items {
-			if x.ID == it.ID {
-				t.items = append(t.items[:i], t.items[i+1:]...)
-				return
-			}
-		}
-	})
-	return it, nil
-}
-
-func (t *txStore) InsertJobRun(_ context.Context, arg db.InsertJobRunParams) (int64, error) {
-	t.mu.Lock()
-	defer t.mu.Unlock()
-	if _, ok := t.jobRuns[arg.IdempotencyKey]; ok {
-		return 0, nil
-	}
-	t.jobRuns[arg.IdempotencyKey] = arg.Job
-	t.record(func() { delete(t.jobRuns, arg.IdempotencyKey) })
-	return 1, nil
-}
-
 func (t *txStore) SetNtfyUserID(_ context.Context, arg db.SetNtfyUserIDParams) error {
 	t.mu.Lock()
 	defer t.mu.Unlock()

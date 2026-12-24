@@ -273,6 +273,8 @@ expect_eq "POST /api/notify/ntfy without a JWT is 401 (flag on, no notifs secret
   "$(curl -s -o /dev/null -w '%{http_code}' --max-time 5 -X POST -H 'Content-Type: application/json' -d '{}' "$base/api/notify/ntfy")" 401
 expect_eq "the phone-notifications migration ran (notifs_users and destinations exist)" \
   "$(pgsql -d "$pgrole" -c "select count(*) from information_schema.tables where table_schema = 'public' and table_name in ('notifs_users', 'destinations')" < /dev/null)" 2
+expect_eq "a fresh database has exactly the app's three tables (goose's version table left out)" \
+  "$(pgsql -d "$pgrole" -c "select string_agg(table_name, ',' order by table_name) from information_schema.tables where table_schema = 'public' and table_type = 'BASE TABLE' and table_name <> 'goose_db_version'" < /dev/null)" "destinations,members,notifs_users"
 
 # Trips declares no jobs, so the runner still guards the route: no bearer and a wrong bearer are 401, the right one is 404.
 jobs_url="$base/_jobs/anything"

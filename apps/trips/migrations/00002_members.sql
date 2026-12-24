@@ -1,8 +1,7 @@
 -- +goose Up
 -- Everyone who has signed in to this app, recorded by the recordMember middleware on each authenticated request. It
--- backs the member search suggestions (GET /api/members). Additive only: an older app version ignores the table.
--- Rolling the app back to an older version leaves the table in place (the older code ignores it); people who signed in
--- before this version appear after their next visit.
+-- backs the member search suggestions (GET /api/members). Migration 00002 of Trips: 00001 is the phone notifications
+-- tables, and later migrations number on from here.
 CREATE TABLE members (
     email         text PRIMARY KEY CHECK (email = lower(email)),
     first_seen_at timestamptz NOT NULL DEFAULT now()

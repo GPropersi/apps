@@ -320,7 +320,6 @@ func TestFakeInTxRollsBackEveryWriteOnError(t *testing.T) {
 		_ = q.SetNtfyUserID(ctx, db.SetNtfyUserIDParams{Email: "a@x.y", NtfyUserID: "u"})
 		_, _ = q.InsertDestination(ctx, db.InsertDestinationParams{Email: "a@x.y", NotifsID: 2, Kind: "webhook", Label: "new", Hint: "h"})
 		_, _ = q.SetOwnDestinationStale(ctx, db.SetOwnDestinationStaleParams{Stale: true, DestinationID: keep.ID, Email: "a@x.y"})
-		_, _ = q.InsertJobRun(ctx, db.InsertJobRunParams{IdempotencyKey: "k", Job: "j"})
 		if n, _ := q.DeleteOwnDestination(ctx, db.DeleteOwnDestinationParams{DestinationID: keep.ID, Email: "a@x.y"}); n != 1 {
 			t.Fatal("delete inside the transaction did not see the live row")
 		}
@@ -335,9 +334,6 @@ func TestFakeInTxRollsBackEveryWriteOnError(t *testing.T) {
 	}
 	if _, err := s.GetNtfyUserID(ctx, "a@x.y"); !errors.Is(err, pgx.ErrNoRows) {
 		t.Fatalf("ntfy user survived the rollback: %v", err)
-	}
-	if len(s.jobRuns) != 0 {
-		t.Fatalf("job_runs %v survived the rollback", s.jobRuns)
 	}
 }
 

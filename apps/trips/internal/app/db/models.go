@@ -19,20 +19,6 @@ type Destination struct {
 	CreatedAt pgtype.Timestamptz
 }
 
-type Item struct {
-	ID        int64
-	Text      string
-	CreatedBy string
-	Source    string
-	CreatedAt pgtype.Timestamptz
-}
-
-type JobRun struct {
-	IdempotencyKey string
-	Job            string
-	DoneAt         pgtype.Timestamptz
-}
-
 type Member struct {
 	Email       string
 	FirstSeenAt pgtype.Timestamptz
