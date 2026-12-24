@@ -148,6 +148,10 @@ new_root; put_app birthdays 'name: birthdays\nnotifs_id: birthdays\n'; commit_ba
 put_app birthdays 'name: birthdays\nnotifs_id: dates\n'; put_changes 'birthdays birthdays dates'; commit_head; run_check
 expect_pass "exception: a listed change passes without a trailing newline"
 
+new_root; put_app birthdays 'name: birthdays\nnotifs_id: dates\n'; commit_base
+put_changes '# why: x\n\n'; commit_head; run_check
+expect_pass "exception: a comments-only file with an unchanged id passes"
+
 new_root; put_app oldname 'name: oldname\nnotifs_id: oldname\n'; commit_base
 put_app oldname 'name: newname\nnotifs_id: newid\nprevious_names:\n  - oldname\n'; put_changes 'newname oldname newid\n'; commit_head; run_check
 expect_pass "exception: a renamed app's listed change, keyed on the new name, passes"
