@@ -187,7 +187,7 @@ func TestRecordMemberOn404And405AndUnauthenticated(t *testing.T) {
 		t.Errorf("after 404 rows = %v", got)
 	}
 	hn2 := newHarness(t)
-	if rec := hn2.do(req{method: "DELETE", path: "/api/items"}); rec.Code != 405 {
+	if rec := hn2.do(req{method: "DELETE", path: "/api/me"}); rec.Code != 405 {
 		t.Fatalf("method = %d", rec.Code)
 	}
 	if got := hn2.store.memberRows(); !reflect.DeepEqual(got, []string{testEmail}) {

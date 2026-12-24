@@ -113,11 +113,8 @@ func (s *fakeStore) InsertJobRun(_ context.Context, arg db.InsertJobRunParams) (
 	return 1, nil
 }
 
-func (s *fakeStore) count() int {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	return len(s.items)
-}
+// count is the number of stored members rows: the only state a request through the router can create now.
+func (s *fakeStore) count() int { return len(s.memberRows()) }
 
 type fakeQueue struct {
 	err      error

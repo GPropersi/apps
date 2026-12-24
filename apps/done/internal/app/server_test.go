@@ -36,7 +36,8 @@ func wantError(t *testing.T, status int, body, code string, rec interface {
 
 func TestHealthzNeedsNoAuthAndNoDatabase(t *testing.T) {
 	hn := newHarness(t)
-	hn.store.failList = errBoom
+	hn.store.failRecordMember = errBoom
+	hn.store.failSearchMembers = errBoom
 	rec := hn.do(req{method: "GET", path: "/healthz", noAuth: true})
 	if rec.Code != 200 || strings.TrimSpace(rec.Body.String()) != "ok" {
 		t.Fatalf("healthz = %d %q", rec.Code, rec.Body.String())
@@ -46,9 +47,9 @@ func TestHealthzNeedsNoAuthAndNoDatabase(t *testing.T) {
 func TestEveryAPIRouteIs401WithoutIdentity(t *testing.T) {
 	hn := newHarness(t)
 	for _, c := range []struct{ method, path string }{
-		{"GET", "/api/me"}, {"GET", "/api/items"}, {"POST", "/api/items"}, {"POST", "/api/tasks"},
-		{"GET", "/api/members?q=ab"}, {"GET", "/api/notify/ntfy"}, {"POST", "/api/notify/ntfy"},
-		{"GET", "/api/notify/destinations"}, {"GET", "/api/unknown"}, {"DELETE", "/api/items"}, {"GET", "/api"},
+		{"GET", "/api/me"}, {"GET", "/api/members?q=ab"}, {"POST", "/api/members"}, {"DELETE", "/api/me"},
+		{"GET", "/api/items"}, {"POST", "/api/tasks"}, {"GET", "/api/notify/ntfy"}, {"POST", "/api/notify/ntfy"},
+		{"GET", "/api/unknown"}, {"GET", "/api"},
 	} {
 		rec := hn.do(req{method: c.method, path: c.path, noAuth: true, json: true, body: `{"text":"x"}`})
 		if rec.Code != 401 {
@@ -110,234 +111,12 @@ func TestServerClockDefaultsToTimeNow(t *testing.T) {
 	}
 }
 
-func TestListItemsNewestFirstAndEmptyIsAnArray(t *testing.T) {
-	hn := newHarness(t)
-	rec := hn.do(req{method: "GET", path: "/api/items"})
-	if rec.Code != 200 || strings.TrimSpace(rec.Body.String()) != `{"items":[]}` {
-		t.Fatalf("empty list = %d %q", rec.Code, rec.Body.String())
-	}
-	for _, text := range []string{"first", "second"} {
-		hn.do(req{method: "POST", path: "/api/items", json: true, body: `{"text":"` + text + `"}`})
-	}
-	rec = hn.do(req{method: "GET", path: "/api/items"})
-	var got struct {
-		Items []struct {
-			ID        int64  `json:"id"`
-			Text      string `json:"text"`
-			CreatedBy string `json:"created_by"`
-			Source    string `json:"source"`
-			CreatedAt string `json:"created_at"`
-		}
-	}
-	decode(t, rec.Body.String(), &got)
-	if len(got.Items) != 2 || got.Items[0].Text != "second" || got.Items[1].Text != "first" {
-		t.Fatalf("items = %+v", got.Items)
-	}
-	if got.Items[0].CreatedAt != "2026-01-02T03:04:05Z" || got.Items[0].Source != "user" || got.Items[0].CreatedBy != testEmail {
-		t.Fatalf("item fields = %+v", got.Items[0])
-	}
-}
-
-func TestListItemsStoreFailureIs500(t *testing.T) {
-	hn := newHarness(t)
-	hn.store.failList = errBoom
-	rec := hn.do(req{method: "GET", path: "/api/items"})
-	if rec.Code != 500 {
-		t.Fatalf("status %d, want 500", rec.Code)
-	}
-	wantError(t, rec.Code, rec.Body.String(), "internal", rec)
-}
-
-func TestCreateItem(t *testing.T) {
-	hn := newHarness(t)
-	rec := hn.do(req{method: "POST", path: "/api/items", json: true, body: `{"text":"  hello  "}`})
-	if rec.Code != 201 {
-		t.Fatalf("status %d: %s", rec.Code, rec.Body.String())
-	}
-	var got struct {
-		ID        int64  `json:"id"`
-		Text      string `json:"text"`
-		CreatedBy string `json:"created_by"`
-		Source    string `json:"source"`
-	}
-	decode(t, rec.Body.String(), &got)
-	if got.Text != "hello" || got.CreatedBy != testEmail || got.Source != "user" || got.ID == 0 {
-		t.Fatalf("created = %+v", got)
-	}
-	if hn.store.count() != 1 {
-		t.Fatalf("store holds %d items", hn.store.count())
-	}
-}
-
-func TestCreateItemTextLimits(t *testing.T) {
-	ok := []string{strings.Repeat("a", 200), strings.Repeat("é", 200), " x "}
-	for _, text := range ok {
-		hn := newHarness(t)
-		b, _ := json.Marshal(map[string]string{"text": text})
-		if rec := hn.do(req{method: "POST", path: "/api/items", json: true, body: string(b)}); rec.Code != 201 {
-			t.Errorf("text of %d runes = %d, want 201", len([]rune(text)), rec.Code)
-		}
-	}
-	bad := map[string]string{
-		"malformed JSON": `{"text":`,
-		"empty body":     ``,
-		"missing text":   `{}`,
-		"null text":      `{"text":null}`,
-		"number text":    `{"text":5}`,
-		"object text":    `{"text":{"a":1}}`,
-		"array body":     `["x"]`,
-		"empty text":     `{"text":""}`,
-		"blank text":     `{"text":"   \n\t "}`,
-		"201 characters": `{"text":"` + strings.Repeat("a", 201) + `"}`,
-		"201 multibyte":  `{"text":"` + strings.Repeat("é", 201) + `"}`,
-		"NUL character":  `{"text":"a\u0000b"}`,
-	}
-	for name, body := range bad {
-		hn := newHarness(t)
-		rec := hn.do(req{method: "POST", path: "/api/items", json: true, body: body})
-		if rec.Code != 400 {
-			t.Errorf("%s = %d, want 400", name, rec.Code)
-			continue
-		}
-		wantError(t, rec.Code, rec.Body.String(), "invalid_text", rec)
-		if hn.store.count() != 0 {
-			t.Errorf("%s created an item", name)
-		}
-	}
-}
-
-func TestCreateItemStoreFailureIs500(t *testing.T) {
-	hn := newHarness(t)
-	hn.store.failItems = errBoom
-	rec := hn.do(req{method: "POST", path: "/api/items", json: true, body: `{"text":"x"}`})
-	if rec.Code != 500 {
-		t.Fatalf("status %d, want 500", rec.Code)
-	}
-	wantError(t, rec.Code, rec.Body.String(), "internal", rec)
-}
-
-func TestCrossSiteStateChangesAreRefused(t *testing.T) {
-	cases := map[string]map[string]string{
-		"foreign origin":      {"Origin": "https://evil.example"},
-		"null origin":         {"Origin": "null"},
-		"origin other port":   {"Origin": "https://" + testHost + ":8443"},
-		"fetch cross-site":    {"Sec-Fetch-Site": "cross-site"},
-		"origin and fetch":    {"Origin": "https://" + testHost, "Sec-Fetch-Site": "cross-site"},
-		"origin as subdomain": {"Origin": "https://x." + testHost},
-	}
-	for name, header := range cases {
-		for _, path := range []string{"/api/items"} {
-			hn := newHarness(t)
-			rec := hn.do(req{method: "POST", path: path, json: true, body: `{"text":"x"}`, header: header})
-			if rec.Code != 403 {
-				t.Errorf("%s %s = %d, want 403", name, path, rec.Code)
-				continue
-			}
-			wantError(t, rec.Code, rec.Body.String(), "cross_site", rec)
-			if hn.store.count() != 0 {
-				t.Errorf("%s %s had an effect", name, path)
-			}
-		}
-	}
-}
-
-func TestSameOriginStateChangesPass(t *testing.T) {
-	for name, header := range map[string]map[string]string{
-		"origin matches host": {"Origin": "https://" + testHost},
-		"same-origin fetch":   {"Origin": "https://" + testHost, "Sec-Fetch-Site": "same-origin"},
-		"no origin":           nil,
-	} {
-		hn := newHarness(t)
-		if rec := hn.do(req{method: "POST", path: "/api/items", json: true, body: `{"text":"x"}`, header: header}); rec.Code != 201 {
-			t.Errorf("%s = %d, want 201", name, rec.Code)
-		}
-	}
-}
-
-func TestStateChangesNeedJSONContentType(t *testing.T) {
-	for _, ct := range []string{"", "text/plain", "application/x-www-form-urlencoded", "application/jsonx", "multipart/form-data; boundary=x"} {
-		for _, path := range []string{"/api/items"} {
-			hn := newHarness(t)
-			header := map[string]string{}
-			if ct != "" {
-				header["Content-Type"] = ct
-			}
-			rec := hn.do(req{method: "POST", path: path, body: `{"text":"x"}`, header: header})
-			if rec.Code != 415 {
-				t.Errorf("%s with %q = %d, want 415", path, ct, rec.Code)
-				continue
-			}
-			wantError(t, rec.Code, rec.Body.String(), "unsupported_media_type", rec)
-			if hn.store.count() != 0 {
-				t.Errorf("%s with %q had an effect", path, ct)
-			}
-		}
-	}
-	hn := newHarness(t)
-	if rec := hn.do(req{method: "POST", path: "/api/items", body: `{"text":"x"}`,
-		header: map[string]string{"Content-Type": "application/json; charset=utf-8"}}); rec.Code != 201 {
-		t.Errorf("json with a charset = %d, want 201", rec.Code)
-	}
-}
-
-func TestBodiesOver4KiBAre413(t *testing.T) {
-	big := `{"text":"x","pad":"` + strings.Repeat("p", 4096) + `"}`
-	for _, path := range []string{"/api/items"} {
-		// Known length: refused before the body is read.
-		hn := newHarness(t)
-		rec := hn.do(req{method: "POST", path: path, json: true, body: big})
-		if rec.Code != 413 {
-			t.Fatalf("%s known length = %d, want 413", path, rec.Code)
-		}
-		wantError(t, rec.Code, rec.Body.String(), "too_large", rec)
-		if hn.store.count() != 0 {
-			t.Fatalf("%s had an effect", path)
-		}
-
-		// Unknown length (chunked): refused by the capped reader.
-		hr, _ := http.NewRequest("POST", path, io.NopCloser(strings.NewReader(big)))
-		hr.ContentLength = -1
-		hr.Host = testHost
-		hr.Header.Set("X-Test-Email", testEmail)
-		hr.Header.Set("Content-Type", "application/json")
-		rr := &recorder{header: http.Header{}}
-		hn.h.ServeHTTP(rr, hr)
-		if rr.status != 413 {
-			t.Fatalf("%s chunked = %d, want 413", path, rr.status)
-		}
-	}
-	// Exactly 4 KiB still passes.
-	hn := newHarness(t)
-	exact := `{"text":"x","pad":"` + strings.Repeat("p", 4096-len(`{"text":"x","pad":""}`)) + `"}`
-	if len(exact) != 4096 {
-		t.Fatalf("test body is %d bytes", len(exact))
-	}
-	if rec := hn.do(req{method: "POST", path: "/api/items", json: true, body: exact}); rec.Code != 201 {
-		t.Fatalf("a 4096-byte body = %d, want 201", rec.Code)
-	}
-}
-
-// recorder is a bare ResponseWriter, used where the request has an unknown length.
-type recorder struct {
-	header http.Header
-	status int
-	body   strings.Builder
-}
-
-func (r *recorder) Header() http.Header { return r.header }
-func (r *recorder) WriteHeader(s int)   { r.status = s }
-func (r *recorder) Write(b []byte) (int, error) {
-	if r.status == 0 {
-		r.status = 200
-	}
-	return r.body.Write(b)
-}
-
 func TestAPIUnknownAndWrongMethod(t *testing.T) {
 	hn := newHarness(t)
 	for _, c := range []struct{ method, path string }{
 		{"GET", "/api/nope"}, {"GET", "/api/items/1"}, {"GET", "/api/"}, {"GET", "/api"}, {"GET", "/api/notify/ntfy"},
 		{"GET", "/api/notify/destinations"}, {"POST", "/api/tasks"}, {"GET", "/api/tasks"},
+		{"GET", "/api/items"}, {"POST", "/api/items"},
 	} {
 		rec := hn.do(req{method: c.method, path: c.path, json: true, body: `{}`})
 		if rec.Code != 404 {
@@ -347,7 +126,7 @@ func TestAPIUnknownAndWrongMethod(t *testing.T) {
 		wantError(t, rec.Code, rec.Body.String(), "not_found", rec)
 	}
 	for _, c := range []struct{ method, path string }{
-		{"DELETE", "/api/items"}, {"PUT", "/api/items"}, {"POST", "/api/me"},
+		{"DELETE", "/api/me"}, {"PUT", "/api/me"}, {"POST", "/api/me"}, {"POST", "/api/members"},
 	} {
 		rec := hn.do(req{method: c.method, path: c.path, json: true, body: `{}`})
 		if rec.Code != 405 {
@@ -355,13 +134,6 @@ func TestAPIUnknownAndWrongMethod(t *testing.T) {
 			continue
 		}
 		wantError(t, rec.Code, rec.Body.String(), "method_not_allowed", rec)
-	}
-}
-
-func TestUnsupportedMediaTypeWinsOverTooLarge(t *testing.T) {
-	rec := newHarness(t).do(req{method: "POST", path: "/api/items", body: strings.Repeat("p", 5000)})
-	if rec.Code != 415 {
-		t.Fatalf("an oversized non-JSON body = %d, want 415 (the content-type gate runs first)", rec.Code)
 	}
 }
 
@@ -380,8 +152,10 @@ func TestAPanicAnswers500WithSecurityHeaders(t *testing.T) {
 
 func TestNeverAnswers502503504(t *testing.T) {
 	hn := newHarness(t)
-	hn.store.failList = errBoom
+	hn.store.failRecordMember = errBoom
+	hn.store.failSearchMembers = errBoom
 	for _, r := range []req{
+		{method: "GET", path: "/api/me"}, {method: "GET", path: "/api/members?q=ab"},
 		{method: "GET", path: "/api/items"}, {method: "POST", path: "/api/tasks", json: true, body: `{}`},
 		{method: "POST", path: "/api/items", json: true, body: `{"text":"x"}`}, {method: "GET", path: "/nope"},
 	} {
@@ -392,21 +166,17 @@ func TestNeverAnswers502503504(t *testing.T) {
 }
 
 func TestSecurityHeadersOnEveryResponse(t *testing.T) {
-	big := strings.Repeat("p", 5000)
+	// The middleware's 403, 413 and 415 carry the headers too: see TestStateChangingResponsesCarrySecurityHeaders.
 	for name, r := range map[string]req{
 		"200 healthz":   {method: "GET", path: "/healthz", noAuth: true},
 		"200 spa":       {method: "GET", path: "/", noAuth: true},
 		"200 api":       {method: "GET", path: "/api/me"},
-		"201 create":    {method: "POST", path: "/api/items", json: true, body: `{"text":"x"}`},
-		"400":           {method: "POST", path: "/api/items", json: true, body: `{}`},
 		"401":           {method: "GET", path: "/api/me", noAuth: true},
-		"403":           {method: "POST", path: "/api/items", json: true, body: `{}`, header: map[string]string{"Origin": "https://evil.example"}},
 		"404 api":       {method: "GET", path: "/api/nope"},
+		"404 items":     {method: "GET", path: "/api/items"},
 		"404 spa":       {method: "GET", path: "/favicon.ico", noAuth: true},
-		"405 api":       {method: "DELETE", path: "/api/items"},
+		"405 api":       {method: "DELETE", path: "/api/me"},
 		"405 spa":       {method: "POST", path: "/", noAuth: true},
-		"413":           {method: "POST", path: "/api/items", json: true, body: big},
-		"415":           {method: "POST", path: "/api/items", body: `{}`},
 		"jobs route":    {method: "POST", path: "/_jobs/anything", noAuth: true},
 		"cdn-cgi route": {method: "GET", path: "/cdn-cgi/access/logout", noAuth: true},
 	} {
@@ -487,7 +257,7 @@ func TestRealAccessGateFailsClosedWithoutAVerifier(t *testing.T) {
 		},
 	}
 	h := srv.Handler()
-	for _, c := range []struct{ method, path string }{{"GET", "/api/me"}, {"GET", "/api/items"}, {"POST", "/api/items"}, {"POST", "/api/tasks"}} {
+	for _, c := range []struct{ method, path string }{{"GET", "/api/me"}, {"GET", "/api/members?q=ab"}, {"GET", "/api/items"}, {"POST", "/api/items"}, {"POST", "/api/tasks"}} {
 		hr := httptest.NewRequest(c.method, c.path, strings.NewReader(`{"text":"x"}`))
 		hr.Header.Set("Content-Type", "application/json")
 		hr.Header.Set("Cf-Access-Jwt-Assertion", "not-a-jwt")
