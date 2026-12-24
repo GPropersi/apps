@@ -128,3 +128,6 @@ monorepo (an app's notifs id is `apps_<name>`, with `-` written as `_`).
   parse them as JSON and the app uses 4xx or 500 for its own errors.
 - **Migrations stay backward-compatible.** A rollback restores the old container but never reverts the schema, so each
   migration must work with the previous version of the app (add first, remove or rename in a later release).
+
+<!-- Throwaway docs-only change: merging it only produces a main CI run to sample the shard balance. -->
+
