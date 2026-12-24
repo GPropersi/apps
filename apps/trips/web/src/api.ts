@@ -2,14 +2,6 @@
 // Access) can answer with HTML for 502-504, 5xx and expired sessions, so the Content-Type is checked before any body
 // is read, and nothing here ever rejects.
 
-export type Item = {
-  id: number;
-  text: string;
-  created_by: string;
-  source: string;
-  created_at: string;
-};
-
 // Server error codes the phone-notifications section shows by name (the code itself is never displayed).
 const NOTIFY_CODES = [
   "rate_limited",
@@ -29,7 +21,6 @@ export type Failure =
   | { kind: "session_expired" }
   | { kind: "unauthenticated" }
   | { kind: "invalid_text" }
-  | { kind: "busy" }
   | { kind: "generic" }
   | { kind: NotifyCode };
 
@@ -47,17 +38,6 @@ const GENERIC: Failure = { kind: "generic" };
 
 function isRecord(v: unknown): v is Record<string, unknown> {
   return typeof v === "object" && v !== null && !Array.isArray(v);
-}
-
-function isItem(v: unknown): v is Item {
-  return (
-    isRecord(v) &&
-    typeof v.id === "number" &&
-    typeof v.text === "string" &&
-    typeof v.created_by === "string" &&
-    typeof v.source === "string" &&
-    typeof v.created_at === "string"
-  );
 }
 
 function isPhone(v: unknown): v is Phone {
@@ -140,18 +120,10 @@ export const validateDestinationChecked: Validate<DestinationChecked> = (b) => {
   return b.gone === true ? { ...out, gone: true } : out;
 };
 
-export const validateItems: Validate<Item[]> = (b) =>
-  isRecord(b) && Array.isArray(b.items) && b.items.every(isItem) ? (b.items as Item[]) : null;
-
-export const validateItem: Validate<Item> = (b) => (isItem(b) ? b : null);
-
 export const validateMembers: Validate<string[]> = (b) =>
   isRecord(b) && Array.isArray(b.members) && b.members.every((m) => typeof m === "string")
     ? (b.members as string[])
     : null;
-
-export const validateTask: Validate<{ id: string }> = (b) =>
-  isRecord(b) && typeof b.id === "string" ? { id: b.id } : null;
 
 function isJSON(res: Response): boolean {
   return (res.headers.get("Content-Type") ?? "").toLowerCase().startsWith("application/json");
@@ -205,9 +177,6 @@ async function request<T>(path: string, init: RequestInit, validate: Validate<T>
   if (notify !== undefined) {
     return { kind: notify };
   }
-  if (res.status === 429 && code === "queue_full") {
-    return { kind: "busy" };
-  }
 
   // 5. Every other JSON error. The code is never shown.
   return GENERIC;
@@ -219,20 +188,8 @@ export function getMe(): Promise<ApiResult<Me>> {
   return request("/api/me", { method: "GET" }, validateMe);
 }
 
-export function getItems(): Promise<ApiResult<Item[]>> {
-  return request("/api/items", { method: "GET" }, validateItems);
-}
-
 export function searchMembers(q: string): Promise<ApiResult<string[]>> {
   return request("/api/members?q=" + encodeURIComponent(q), { method: "GET" }, validateMembers);
-}
-
-export function postItem(text: string): Promise<ApiResult<Item>> {
-  return request("/api/items", { method: "POST", headers: JSON_HEADERS, body: JSON.stringify({ text }) }, validateItem);
-}
-
-export function postTask(): Promise<ApiResult<{ id: string }>> {
-  return request("/api/tasks", { method: "POST", headers: JSON_HEADERS, body: "{}" }, validateTask);
 }
 
 // Every write route (POST and DELETE) goes through the server's stateChanging wrapper, which answers 415 unless the

@@ -6,7 +6,6 @@ import { failureText, MSG_GENERIC } from "./messages";
 // Every notify code the server can answer; each must have its own message, not the generic fallback.
 const SPECIFIC_KINDS: Array<Failure["kind"]> = [
   "unavailable",
-  "busy",
   "session_expired",
   "unauthenticated",
   "rate_limited",

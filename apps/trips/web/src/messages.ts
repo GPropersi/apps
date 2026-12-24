@@ -4,7 +4,6 @@ import type { Failure } from "./api";
 
 export const MSG_UNAVAILABLE = "Can't reach the app right now. Try again in a minute.";
 export const MSG_GENERIC = "Something went wrong on our side. Try again in a minute.";
-export const MSG_BUSY = "Too many background tasks are waiting. Try again in a few minutes.";
 
 // Clear, then set, so a repeated identical message is announced again by a screen reader.
 export function announce(set: Dispatch<SetStateAction<string>>, message: string): void {
@@ -15,7 +14,6 @@ export function announce(set: Dispatch<SetStateAction<string>>, message: string)
 // One user-facing message per server code. The code itself is never shown.
 const BY_KIND: Partial<Record<Failure["kind"], string>> = {
   unavailable: MSG_UNAVAILABLE,
-  busy: MSG_BUSY,
   generic: MSG_GENERIC,
   session_expired: "Your sign-in has expired. Reload the page to sign in again.",
   unauthenticated: "We couldn't confirm your sign-in. Reload the page to try again.",

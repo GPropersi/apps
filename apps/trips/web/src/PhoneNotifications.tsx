@@ -56,7 +56,7 @@ function focusSel(sel: string): boolean {
 }
 
 // The phone-notifications section, rendered only when /api/me says notifs is true. It owns the phone state P after the
-// first render and does its own /api/me fetch for refresh, so the Notes form in App is never touched. One-time secrets
+// first render and does its own /api/me fetch for refresh, so the rest of the page is never touched. One-time secrets
 // live in memory only.
 export function PhoneNotifications({
   initialPhone,

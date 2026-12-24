@@ -48,7 +48,6 @@ function mount(routes: Routes = {}, phone: Phone | null = P_OFF, notifs: boolean
   bodies = {};
   const table: Routes = {
     "GET /api/me": () => json(meBody(phone, notifs)),
-    "GET /api/items": () => json({ items: [] }),
     "GET /api/notify/destinations": LIST([]),
     ...routes,
   };
@@ -95,7 +94,6 @@ describe("visibility", () => {
     expect(screen.getByText("Not set up yet")).toBeInTheDocument();
     expect(btn("Set up phone")).toBeInTheDocument();
     expect(screen.queryByRole("button", { name: /Send test/ })).not.toBeInTheDocument();
-    // The Notes list is untouched.
     expect(document.querySelector("ul.items.dests")).not.toBeNull();
     expect(document.querySelectorAll("ul.items.dests")).toHaveLength(1);
   });
@@ -466,22 +464,6 @@ describe("loading, retry and phone status", () => {
     await screen.findByText("Team");
     expect(screen.queryByRole("button", { name: "Try again" })).not.toBeInTheDocument();
     expect(heading()).toHaveFocus();
-  });
-
-  it("Try again never remounts the Notes form or clears what was typed", async () => {
-    let fail = true;
-    const { user } = mount({
-      "GET /api/notify/destinations": () => (fail ? json({ error: "internal" }, 500) : json({ destinations: [] })),
-    });
-    await ready();
-    const note = screen.getByLabelText("New note");
-    await user.type(note, "draft text");
-    fail = false;
-    await user.click(await screen.findByRole("button", { name: "Try again" }));
-    await waitFor(() => expect(screen.queryByRole("button", { name: "Try again" })).not.toBeInTheDocument());
-    expect(screen.getByLabelText("New note")).toBe(note);
-    expect(note).toHaveValue("draft text");
-    expect(count("GET /api/items")).toBe(1);
   });
 
   it("a /api/me without phone shows phone unavailable, locks every control, and Try again recovers", async () => {
