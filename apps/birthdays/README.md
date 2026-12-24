@@ -12,7 +12,7 @@ jobs stay `birthdays`. Since the move, `birthdays.<domain>` returns 404, with no
 
 Its hub `app_id` is `apps_dates` (`notifs_id: dates`). It was `apps_birthdays` until the operator hub rename
 (4IRL/4irl-notifs#367) moved the hub binding and the installed key to `apps_dates` in place, so no new key exchange
-was needed. The rename ran on 2026-12-24, and its one-off `platform/lint/notifs-id-changes.txt` entry was then
+was needed. The rename ran on 2026-12-24 (UTC), and its one-off `platform/lint/notifs-id-changes.txt` entry was then
 removed.
 
 ## Notifications
