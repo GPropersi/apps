@@ -1,0 +1,11 @@
+schema_version: 1
+name: done
+owner: gpropersi
+purpose: Log things you did with one tap and look back at calendars and stats
+template: go-react
+memory_cap: 40m
+notifs: false
+port: 8080
+health_path: /healthz
+notifs_id: jzkwq38fpe
+display_name: Done

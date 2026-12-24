@@ -1,0 +1,72 @@
+package app
+
+import (
+	"context"
+
+	"github.com/gpropersi/apps/apps/done/internal/app/db"
+)
+
+// undo reverses one write; it runs under fakeStore.mu.
+type undo func()
+
+// ---- transactions -----------------------------------------------------------------------------------------------------
+
+// txStore is the view InTx hands to fn: it reads and writes the parent's live state, and records the inverse of every
+// write so a failed or cancelled transaction can be rolled back.
+type txStore struct {
+	*fakeStore
+	ctx  context.Context
+	undo []undo
+}
+
+// InTx runs fn on a transaction view. fn's error, or a context that ended by the time fn returned, rolls back every
+// write the view made (in reverse order); success discards the log.
+func (s *fakeStore) InTx(ctx context.Context, fn func(db.Querier) error) error {
+	tx := &txStore{fakeStore: s, ctx: ctx}
+	done := false
+	defer func() {
+		if !done { // fn panicked: roll back like a real aborted transaction, then let the panic continue
+			tx.rollback()
+		}
+	}()
+	err := fn(tx)
+	done = true
+	if err == nil {
+		err = ctx.Err() // a context that ended fails the commit, as with pgx
+	}
+	if err != nil {
+		tx.rollback()
+		return err
+	}
+	return nil
+}
+
+func (t *txStore) rollback() {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	for i := len(t.undo) - 1; i >= 0; i-- {
+		t.undo[i]()
+	}
+	t.undo = nil
+}
+
+func (t *txStore) record(u undo) {
+	if u != nil {
+		t.undo = append(t.undo, u)
+	}
+}
+
+// RecordMember is the one write that survives in the product; inside a transaction it records its inverse.
+func (t *txStore) RecordMember(_ context.Context, email string) error {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	t.recordMemberCalls++
+	if t.failRecordMember != nil {
+		return t.failRecordMember
+	}
+	if !t.members[email] {
+		t.members[email] = true
+		t.record(func() { delete(t.members, email) })
+	}
+	return nil
+}
