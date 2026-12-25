@@ -18,7 +18,7 @@ import { EditForm } from "./EditForm";
 import { countLabel, feb29Text, isPassed, withDates } from "./format";
 import { MSG_GENERIC, MSG_UNAVAILABLE, failureText } from "./messages";
 import { Avatar, Chip, ConfirmPrompt, KindBadge } from "./parts";
-import { DateHour } from "./DateHour";
+import { AdvancedHour } from "./DateHour";
 import { DateRouting } from "./DateRouting";
 import { MyGifts, OthersGifts, Reminders } from "./DetailSections";
 import type { Track } from "./DetailSections";
@@ -809,7 +809,7 @@ export function Detail({
               No reminders are on for this date, so these choices apply once you turn one on.
             </p>
           )}
-          <DateHour
+          <AdvancedHour
             id={b.id}
             sendHour={b.send_hour}
             settings={settings}

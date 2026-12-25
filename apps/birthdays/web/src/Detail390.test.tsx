@@ -233,6 +233,7 @@ describe("per-date overrides at 390px", () => {
 
   it("a per-date hour override: choose, Custom, Reset back to Default", async () => {
     const { user } = mount(owned());
+    await user.click(await screen.findByText("Advanced options"));
     const g = await screen.findByRole("group", { name: "Send hour for this date" });
     expect(chipOf(g)).toBe("Default");
     await user.selectOptions(hourSel(), "9");
@@ -240,7 +241,7 @@ describe("per-date overrides at 390px", () => {
     await waitFor(() => expect(live()).toHaveTextContent("Send hour for this date saved."));
     await user.click(screen.getByRole("button", { name: "Reset to default" }));
     await waitFor(() => expect(chipOf(g)).toBe("Default"));
-    expect(hourSel().value).toBe("7");
+    expect(hourSel().value).toBe("");
     expect(count("DELETE /api/birthdays/1/send-hour")).toBe(1);
   });
 
