@@ -75,6 +75,7 @@ export type Draft = {
   offsets: number[] | null; // null = untouched: follows the person's default_offsets
   kindId: number; // the picked kind (Birthday by default); kept after a successful add
   yearly: boolean; // "Repeats every year"; false makes a one-off that needs its year
+  sendHour: number | null; // this date's own send hour 0..23; null = follow the person's Settings hour
 };
 
 export const EMPTY_DRAFT: Draft = {
@@ -86,6 +87,7 @@ export const EMPTY_DRAFT: Draft = {
   offsets: null,
   kindId: BIRTHDAY_KIND_ID,
   yearly: true,
+  sendHour: null,
 };
 
 const KEY = "birthdays:add-draft";
@@ -99,6 +101,7 @@ export function isEmptyDraft(d: Draft): boolean {
     d.year === "" &&
     d.remind === null &&
     d.offsets === null &&
+    d.sendHour === null &&
     d.yearly
   );
 }
@@ -170,6 +173,10 @@ export function loadDraft(tag: string): Draft | null {
       offsets: isCanonicalOffsets(r.offsets) ? r.offsets : null,
       kindId: typeof r.kindId === "number" && Number.isInteger(r.kindId) && r.kindId >= 1 ? r.kindId : BIRTHDAY_KIND_ID,
       yearly: typeof r.yearly === "boolean" ? r.yearly : true,
+      sendHour:
+        typeof r.sendHour === "number" && Number.isInteger(r.sendHour) && r.sendHour >= 0 && r.sendHour <= 23
+          ? r.sendHour
+          : null,
     };
   } catch {
     return null;

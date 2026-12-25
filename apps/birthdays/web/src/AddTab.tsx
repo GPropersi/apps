@@ -5,7 +5,8 @@ import type { Birthday, ColorScheme, KindWithCount, KindsInfo, SessionFail, Sett
 import { EMPTY_DRAFT } from "./draft";
 import type { Draft } from "./draft";
 import { MONTHS, MON, daysInMonth } from "./dates";
-import { addedText, noDestination, sentAtText, withDates } from "./format";
+import { addedText, hourLabel, noDestination, sentAtText, withDates } from "./format";
+import { HourPicker } from "./HourPicker";
 import { failureText } from "./messages";
 import { BirthdayRow, DestinationNotice } from "./parts";
 import type { OpenDetail } from "./parts";
@@ -120,6 +121,10 @@ export function AddTab({
   const [status, setStatus] = useState("");
   const [alert, setAlert] = useState("");
   const [offsetsError, setOffsetsError] = useState("");
+  const [hourError, setHourError] = useState("");
+  const [advOpen, setAdvOpen] = useState(draft.sendHour !== null);
+  const hourSelectRef = useRef<HTMLSelectElement>(null);
+  const focusHourPending = useRef(false);
   const [adding, setAdding] = useState(false);
   const addingRef = useRef(false);
   const monthsRef = useRef<HTMLDivElement>(null);
@@ -269,6 +274,34 @@ export function AddTab({
     }
   }, [disabled, autofocusPending, nameRef]);
 
+  // After an invalid_hour the disclosure is forced open; focus lands once that commit has rendered it open.
+  useEffect(() => {
+    if (focusHourPending.current && advOpen && hourSelectRef.current !== null) {
+      focusHourPending.current = false;
+      hourSelectRef.current.focus();
+    }
+  });
+
+  // A draft restored after this tab mounted (the draft loads with the session) arrives with its hour already set: open it.
+  useEffect(() => {
+    if (draft.sendHour !== null) {
+      setAdvOpen(true);
+    }
+  }, [draft.sendHour]);
+
+  function pickHour(hour: number) {
+    setDraft((d) => ({ ...d, sendHour: hour }));
+    setHourError("");
+    announce(setStatus, `Send hour set to ${hourLabel(hour)}.`);
+  }
+
+  function resetHour() {
+    setDraft((d) => ({ ...d, sendHour: null }));
+    setHourError("");
+    hourSelectRef.current?.focus();
+    announce(setStatus, "Send hour back to default.");
+  }
+
   function focusMonthGroup() {
     const group = monthsRef.current;
     const target = group?.querySelector<HTMLInputElement>("input:checked") ?? group?.querySelector("input");
@@ -298,6 +331,7 @@ export function AddTab({
       return;
     }
     setAlert("");
+    setHourError("");
     const found = validateAdd(draft, draft.yearly);
     setErrors(found);
     const emptyPicker = remind && pickerValue.length === 0;
@@ -334,6 +368,7 @@ export function AddTab({
       offsets: remind ? pickerValue : [],
       kind_id: draft.kindId,
       yearly: draft.yearly,
+      ...(remind && draft.sendHour !== null ? { send_hour: draft.sendHour } : {}),
     });
     addingRef.current = false;
     setAdding(false);
@@ -343,6 +378,8 @@ export function AddTab({
       setDraft((d) => ({ ...EMPTY_DRAFT, kindId: d.kindId }));
       setErrors(NO_ERRORS);
       setOffsetsError("");
+      setHourError("");
+      setAdvOpen(false);
       // The server saved the timing as the new default (non-empty only); adopt its canonical copy locally.
       if (res.data.reminder_offsets.length > 0) {
         onDefaultOffsets(res.data.reminder_offsets);
@@ -370,6 +407,11 @@ export function AddTab({
       setErrors(found);
       setOffsetsError(NO_OFFSETS_TEXT);
       focusPicker();
+    } else if (res.kind === "invalid_hour") {
+      setErrors(found);
+      setHourError(failureText("invalid_hour"));
+      focusHourPending.current = true;
+      setAdvOpen(true);
     } else if (res.kind === "invalid_kind_target") {
       // The kind is stale: back to Birthday, kinds refreshed through the App, the user told, never resubmitted.
       setErrors(found);
@@ -616,6 +658,7 @@ export function AddTab({
                 setDraft((d) => ({ ...d, remind: e.target.checked }));
                 if (!e.target.checked) {
                   setOffsetsError("");
+                  setHourError("");
                 }
               }}
             />
@@ -637,8 +680,9 @@ export function AddTab({
                 }}
               />
               <p className="hint" id="add-timing-hint">
-                {sentAtText(settings)}. Your choice is kept for next time. A time that has already passed this year
-                starts next year.
+                {draft.sendHour === null
+                  ? `${sentAtText(settings)}. Your choice is kept for next time. A time that has already passed this year starts next year.`
+                  : `${sentAtText(settings, draft.sendHour)} for this date only. Your timing choice is kept for next time. A time that has already passed this year starts next year.`}
               </p>
             </>
           )}
@@ -646,6 +690,28 @@ export function AddTab({
             <div id="add-remind-hint">
               <DestinationNotice kind={dest} />
             </div>
+          )}
+          {remind && (
+            <details
+              className="advanced"
+              open={advOpen}
+              onToggle={(e) => setAdvOpen(e.currentTarget.open)}
+              data-testid="add-advanced"
+            >
+              <summary>
+                {draft.sendHour === null ? "Advanced options" : `Advanced options · ${hourLabel(draft.sendHour)}`}
+              </summary>
+              <HourPicker
+                idPrefix="add"
+                value={draft.sendHour}
+                settings={settings}
+                disabled={disabled}
+                error={hourError}
+                onPick={pickHour}
+                onReset={resetHour}
+                selectRef={hourSelectRef}
+              />
+            </details>
           )}
 
           <button

@@ -63,7 +63,23 @@ describe("draft storage", () => {
       offsets: null,
       kindId: 1,
       yearly: true,
+      sendHour: null,
     });
+  });
+
+  it("round-trips a send hour and counts it as non-empty", () => {
+    const tag = draftTag("a@example.com");
+    saveDraft(tag, { ...DRAFT, sendHour: 21 });
+    expect(loadDraft(tag)?.sendHour).toBe(21);
+    expect(isEmptyDraft({ ...EMPTY_DRAFT, sendHour: 0 })).toBe(false);
+    expect(isEmptyDraft({ ...EMPTY_DRAFT, sendHour: null })).toBe(true);
+  });
+
+  it.each([["x"], [24], [-1], [1.5], [null]])("maps a stored sendHour of %j to null and keeps the draft", (sendHour) => {
+    const tag = draftTag("a@example.com");
+    window.sessionStorage.setItem("birthdays:add-draft", JSON.stringify({ ...DRAFT, sendHour, who: tag }));
+    expect(loadDraft(tag)?.sendHour).toBeNull();
+    expect(loadDraft(tag)?.name).toBe("Kept");
   });
 
   it("restores a draft stored before kinds existed with Birthday and Repeats on", () => {
