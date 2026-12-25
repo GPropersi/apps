@@ -103,19 +103,25 @@ const newCtx = async (opts = {}) => {
   ctx.setDefaultTimeout(stepTimeout);
   ctx.setDefaultNavigationTimeout(stepTimeout);
   // Chromium aborts a navigation with net::ERR_NETWORK_CHANGED when a host network interface appears or goes away, which
-  // the Docker tests running beside this one do (bridge networks). Nothing reached the server then, so one retry of that
-  // exact error is safe; any other navigation error still fails the step.
+  // the Docker tests running beside this one do (bridge networks). Nothing reached the server then, so a retry of that
+  // exact error is safe; any other navigation error still fails the step. Chromium then loads its own error page
+  // (chrome-error://chromewebdata/), and a goto issued at once is "interrupted by another navigation" to it (seen on
+  // main after the first retry was added), so each retry waits for the error page to settle and that interruption
+  // counts as the same network blip. Up to 3 attempts: interface changes can arrive in a burst.
+  const networkBlip = (e) => /ERR_NETWORK_CHANGED|interrupted by another navigation to "chrome-error:/.test(String(e.message));
   const newPage = ctx.newPage.bind(ctx);
   ctx.newPage = async () => {
     const page = await newPage();
     const goto = page.goto.bind(page);
     page.goto = async (...args) => {
-      try {
-        return await goto(...args);
-      } catch (e) {
-        if (!String(e.message).includes('ERR_NETWORK_CHANGED')) throw e;
-        log(`retrying goto after ERR_NETWORK_CHANGED: ${args[0]}`);
-        return await goto(...args);
+      for (let attempt = 1; ; attempt++) {
+        try {
+          return await goto(...args);
+        } catch (e) {
+          if (!networkBlip(e) || attempt === 3) throw e;
+          log(`retrying goto (attempt ${attempt + 1}) after a network change: ${args[0]}`);
+          await page.waitForLoadState('load').catch(() => {});
+        }
       }
     };
     return page;
