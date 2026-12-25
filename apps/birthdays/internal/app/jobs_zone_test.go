@@ -143,6 +143,56 @@ func TestScanPerDateOverrideHour(t *testing.T) {
 	f.wantKeys(t, "rem-1-1-2026-12-12-0", "rem-1-2-2026-12-12-0")
 }
 
+func TestScanFallsBackToTheGlobalHourOnceTheOverrideIsCleared(t *testing.T) {
+	f := newScanFx(t, 2026, 12, 12, 7)
+	id := f.add(12, 12, 0)
+	f.store.sendHours = append(f.store.sendHours, fSendHour{UserID: 1, BirthdayID: id, SendHour: 9})
+	f.scan(t)
+	f.wantKeys(t) // 07:00 is before the override of 9
+	if err := f.store.DeleteViewerSendHour(context.Background(), db.DeleteViewerSendHourParams{UserID: 1, BirthdayID: id}); err != nil {
+		t.Fatal(err)
+	}
+	f.scan(t)
+	f.wantKeys(t, "rem-1-1-2026-12-12-0") // the global hour of 7 applies again
+}
+
+func TestScanOverrideEarlierThanGlobalSendsEarlier(t *testing.T) {
+	f := newScanFx(t, 2026, 12, 12, 4)
+	f.zoned(platform.ScheduleZoneName, 9)
+	id := f.add(12, 12, 0)
+	f.store.sendHours = append(f.store.sendHours, fSendHour{UserID: 1, BirthdayID: id, SendHour: 5})
+	f.scan(t)
+	f.wantKeys(t) // 04:00 is before the override
+	f.j.Clock = laClock(t, 2026, 12, 12, 5)
+	f.scan(t)
+	f.wantKeys(t, "rem-1-1-2026-12-12-0")
+}
+
+func TestScanOverrideIsDueAtTheLocalHourInAnotherZone(t *testing.T) {
+	f := newScanFx(t, 2026, 12, 12, 7)
+	f.zoned("Asia/Tokyo", 9)
+	id := f.add(12, 12, 0)
+	f.store.sendHours = append(f.store.sendHours, fSendHour{UserID: 1, BirthdayID: id, SendHour: 1})
+	f.at(t, "2026-12-11T15:59:00Z") // 00:59 Tokyo on 12-12
+	f.scan(t)
+	f.wantKeys(t)
+	f.at(t, "2026-12-11T16:00:00Z") // 01:00 Tokyo
+	f.scan(t)
+	f.wantKeys(t, "rem-1-1-2026-12-12-0")
+}
+
+func TestSendReminderHoldsAnOverrideLaterThanNow(t *testing.T) {
+	f := newScanFx(t, 2026, 12, 12, 7)
+	id := f.add(12, 12, 0)
+	f.scan(t)
+	f.wantKeys(t, "rem-1-1-2026-12-12-0")
+	f.store.sendHours = append(f.store.sendHours, fSendHour{UserID: 1, BirthdayID: id, SendHour: 10})
+	f.sendCall(t, f.q.calls[0], "01QUEUE000000000000000001")
+	if len(f.n.calls) != 0 || len(f.store.remSent) != 0 {
+		t.Fatalf("calls=%v rows=%v, want not_yet with nothing recorded", f.n.calls, f.store.remSent)
+	}
+}
+
 func TestScanHourChangedToOnePassedIsDueAtTheNextRun(t *testing.T) {
 	f := newScanFx(t, 2026, 12, 12, 8)
 	f.zoned(platform.ScheduleZoneName, 9)
