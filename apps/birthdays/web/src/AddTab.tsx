@@ -681,8 +681,9 @@ export function AddTab({
               />
               <p className="hint" id="add-timing-hint">
                 {draft.sendHour === null
-                  ? `${sentAtText(settings)}. Your choice is kept for next time. A time that has already passed this year starts next year.`
-                  : `${sentAtText(settings, draft.sendHour)} for this date only. Your timing choice is kept for next time. A time that has already passed this year starts next year.`}
+                  ? `${sentAtText(settings)}. Your choice`
+                  : `${sentAtText(settings, draft.sendHour)} for this date only. Your timing choice`}
+                {" is kept for next time. A time that has already passed this year starts next year."}
               </p>
             </>
           )}

@@ -149,6 +149,16 @@ describe("Add form: Advanced options hour", () => {
     expect(postBody()).toEqual({ ...BASE, send_hour: 21 });
   });
 
+  it("sends hour 0 (12 AM) rather than dropping it", async () => {
+    const { user } = mount();
+    await fillAdd(user);
+    await openAdvanced(user);
+    await pick(user, "0");
+    await user.click(addButton());
+    await waitFor(() => expect(postCount()).toBe(1));
+    expect(postBody()).toEqual({ ...BASE, send_hour: 0 });
+  });
+
   it("an hour equal to the global hour is a real override", async () => {
     const { user } = mount();
     await fillAdd(user);

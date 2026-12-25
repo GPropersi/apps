@@ -94,12 +94,7 @@ export function AdvancedHour(props: AdvancedHourProps) {
   }, [open]);
 
   return (
-    <details
-      className="advanced"
-      ref={detailsRef}
-      open={open}
-      onToggle={(e) => setOpen(e.currentTarget.open)}
-    >
+    <details className="advanced" ref={detailsRef} open={open} onToggle={(e) => setOpen(e.currentTarget.open)}>
       <summary>Advanced options</summary>
       <DateHour {...props} onAlert={onAlert} />
     </details>

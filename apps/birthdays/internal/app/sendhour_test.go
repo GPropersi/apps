@@ -209,6 +209,19 @@ func TestCreateWithSendHour(t *testing.T) {
 	}
 }
 
+func TestCreateWithBoundarySendHour(t *testing.T) {
+	for _, h := range []int{0, 23} {
+		hn := newHarness(t)
+		d := hn.create(alice, fmt.Sprintf(`{"name":"Sam","month":11,"day":21,"send_hour":%d}`, h))
+		if d.SendHour == nil || *d.SendHour != h {
+			t.Fatalf("create send_hour = %v, want %d", d.SendHour, h)
+		}
+		if got := hn.store.sendHourOf(hn.uid(alice), d.ID); !got.Valid || int(got.Int16) != h {
+			t.Errorf("stored hour = %+v, want %d", got, h)
+		}
+	}
+}
+
 func TestCreateWithoutSendHourStoresNoRow(t *testing.T) {
 	for _, body := range []string{`{"name":"Sam","month":11,"day":21}`, `{"name":"Sam","month":11,"day":21,"send_hour":null}`} {
 		hn := newHarness(t)

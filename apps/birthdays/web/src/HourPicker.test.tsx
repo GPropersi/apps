@@ -77,6 +77,12 @@ describe("HourPicker", () => {
     expect(document.getElementById("x-hour-err")?.textContent).toBe("Nope");
   });
 
+  it("disabled disables the select and Reset", () => {
+    setup({ value: 9, disabled: true });
+    expect(sel()).toBeDisabled();
+    expect(screen.getByRole("button", { name: "Reset to default" })).toBeDisabled();
+  });
+
   it("ids follow idPrefix", () => {
     setup({ idPrefix: "add" });
     expect(sel().id).toBe("add-hour");

@@ -97,7 +97,7 @@ const PUT = "PUT /api/birthdays/1/send-hour";
 const DEL = "DELETE /api/birthdays/1/send-hour";
 const select = () => screen.getByRole("combobox", { name: "Send hour for this date" });
 const isOpen = () => (document.querySelector("details.advanced") as HTMLDetailsElement).open;
-const advSummary =() => screen.findByText("Advanced options");
+const advSummary = () => screen.findByText("Advanced options");
 const advDetails = async () => (await advSummary()).closest("details") as HTMLDetailsElement;
 // Opens Advanced options when it is collapsed, then returns the hour block.
 const hourBlock = async () => {
