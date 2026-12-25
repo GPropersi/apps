@@ -82,6 +82,11 @@ const desc = (page) =>
     return e.tagName.toLowerCase() + (e.id ? '#' + e.id : '') + (al ? '[' + al + ']' : '') + ':' + (e.textContent || '').trim().slice(0, 30);
   });
 
+// portal.js moves focus to the h1 in its init, which runs after the navigation commits; under CPU contention a read of
+// the focus right after goto/waitForURL saw <body> (seen in chromium). Wait (bounded) for it; a focus that never
+// arrives still fails the check that reads it next.
+const h1Focused = (page) => page.waitForFunction(() => document.activeElement && document.activeElement.tagName === 'H1', null, { timeout: 5000 }).catch(() => {});
+
 async function tabTo(page, pred, max = 15) {
   const seen = [];
   for (let i = 0; i < max; i++) {
@@ -200,15 +205,18 @@ await step('keyboard', async () => {
   const page = await ctx.newPage();
   await page.goto(BASE + '/');
   await page.waitForLoadState('load');
+  await h1Focused(page);
   rec('focus starts on h1 after load', (await desc(page)).startsWith('h1'), await desc(page));
   let t = await tabTo(page, (d) => d.startsWith('input#email'));
   rec('Tab reaches the email input', t.ok, t.seen.join(' > '));
   await page.keyboard.type('kbd@example.test');
   await Promise.all([page.waitForURL((u) => u.pathname === '/add'), page.keyboard.press('Enter')]);
+  await h1Focused(page);
   rec('focus on h1 on the confirm page', (await desc(page)).startsWith('h1'), await desc(page));
   t = await tabTo(page, (d) => d.includes('Cancel'));
   rec('Tab reaches Cancel', t.ok, t.seen.join(' > '));
   await Promise.all([page.waitForURL((u) => u.pathname === '/'), page.keyboard.press('Enter')]);
+  await h1Focused(page);
   rec('Enter on Cancel returns to the list, focus on h1', (await desc(page)).startsWith('h1'), await desc(page));
   t = await tabTo(page, (d) => d.startsWith('input#email'));
   rec('Tab reaches the email input after Cancel', t.ok, t.seen.join(' > '));
@@ -217,6 +225,7 @@ await step('keyboard', async () => {
   t = await tabTo(page, (d) => d.startsWith('button') && d.includes('Add kbd@example.test'));
   rec('Tab reaches the Confirm add button', t.ok, t.seen.join(' > '));
   await Promise.all([page.waitForURL((u) => u.pathname === '/'), page.keyboard.press('Enter')]);
+  await h1Focused(page);
   rec('Enter on Confirm lands on the list with a banner, focus on h1', (await page.locator('#result').innerText()).includes('Added kbd@example.test.') && (await desc(page)).startsWith('h1'), await desc(page));
   t = await tabTo(page, (d) => d.includes('[Remove kbd@example.test]'));
   rec('Tab reaches Remove for the new person', t.ok, t.seen.join(' > '));
