@@ -107,8 +107,11 @@ const newCtx = async (opts = {}) => {
   // exact error is safe; any other navigation error still fails the step. Chromium then loads its own error page
   // (chrome-error://chromewebdata/), and a goto issued at once is "interrupted by another navigation" to it (seen on
   // main after the first retry was added), so each retry waits for the error page to settle and that interruption
-  // counts as the same network blip. Up to 3 attempts: interface changes can arrive in a burst.
-  const networkBlip = (e) => /ERR_NETWORK_CHANGED|interrupted by another navigation to "chrome-error:/.test(String(e.message));
+  // counts as the same network blip. Up to 3 attempts: interface changes can arrive in a burst. A retry is safe because
+  // every goto here is a GET that never reached the server. Each retry first waits (up to 2 s) for the chrome-error page
+  // to commit, then for its load, so the next goto does not collide with that pending commit.
+  const networkBlipRe = /ERR_NETWORK_CHANGED|interrupted by another navigation to "chrome-error:/;
+  const networkBlip = (e) => networkBlipRe.test(String(e.message));
   const newPage = ctx.newPage.bind(ctx);
   ctx.newPage = async () => {
     const page = await newPage();
@@ -119,7 +122,9 @@ const newCtx = async (opts = {}) => {
           return await goto(...args);
         } catch (e) {
           if (!networkBlip(e) || attempt === 3) throw e;
-          log(`retrying goto (attempt ${attempt + 1}) after a network change: ${args[0]}`);
+          const why = String(e.message).split('\n')[0].slice(0, 120);
+          log(`retrying goto (attempt ${attempt + 1}) after a network change: ${args[0]} (${why})`);
+          await page.waitForURL(/^chrome-error:/, { timeout: 2000 }).catch(() => {});
           await page.waitForLoadState('load').catch(() => {});
         }
       }
