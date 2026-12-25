@@ -82,6 +82,11 @@ const desc = (page) =>
     return e.tagName.toLowerCase() + (e.id ? '#' + e.id : '') + (al ? '[' + al + ']' : '') + ':' + (e.textContent || '').trim().slice(0, 30);
   });
 
+// portal.js moves focus to the h1 in its init, which runs after the navigation commits; under CPU contention a read of
+// the focus right after goto/waitForURL saw <body> (seen in chromium). Wait (bounded) for it; a focus that never
+// arrives still fails the check that reads it next.
+const h1Focused = (page) => page.waitForFunction(() => document.activeElement && document.activeElement.tagName === 'H1', null, { timeout: 5000 }).catch(() => {});
+
 async function tabTo(page, pred, max = 15) {
   const seen = [];
   for (let i = 0; i < max; i++) {
@@ -103,19 +108,30 @@ const newCtx = async (opts = {}) => {
   ctx.setDefaultTimeout(stepTimeout);
   ctx.setDefaultNavigationTimeout(stepTimeout);
   // Chromium aborts a navigation with net::ERR_NETWORK_CHANGED when a host network interface appears or goes away, which
-  // the Docker tests running beside this one do (bridge networks). Nothing reached the server then, so one retry of that
-  // exact error is safe; any other navigation error still fails the step.
+  // the Docker tests running beside this one do (bridge networks). Nothing reached the server then, so a retry of that
+  // exact error is safe; any other navigation error still fails the step. Chromium then loads its own error page
+  // (chrome-error://chromewebdata/), and a goto issued at once is "interrupted by another navigation" to it (seen on
+  // main after the first retry was added), so each retry waits for the error page to settle and that interruption
+  // counts as the same network blip. Up to 3 attempts: interface changes can arrive in a burst. A retry is safe because
+  // every goto here is a GET that never reached the server. Each retry first waits (up to 2 s) for the chrome-error page
+  // to commit, then for its load, so the next goto does not collide with that pending commit.
+  const networkBlipRe = /ERR_NETWORK_CHANGED|interrupted by another navigation to "chrome-error:/;
+  const networkBlip = (e) => networkBlipRe.test(String(e.message));
   const newPage = ctx.newPage.bind(ctx);
   ctx.newPage = async () => {
     const page = await newPage();
     const goto = page.goto.bind(page);
     page.goto = async (...args) => {
-      try {
-        return await goto(...args);
-      } catch (e) {
-        if (!String(e.message).includes('ERR_NETWORK_CHANGED')) throw e;
-        log(`retrying goto after ERR_NETWORK_CHANGED: ${args[0]}`);
-        return await goto(...args);
+      for (let attempt = 1; ; attempt++) {
+        try {
+          return await goto(...args);
+        } catch (e) {
+          if (!networkBlip(e) || attempt === 3) throw e;
+          const why = String(e.message).split('\n')[0].slice(0, 120);
+          log(`retrying goto (attempt ${attempt + 1}) after a network change: ${args[0]} (${why})`);
+          await page.waitForURL(/^chrome-error:/, { timeout: 2000 }).catch(() => {});
+          await page.waitForLoadState('load').catch(() => {});
+        }
       }
     };
     return page;
@@ -189,15 +205,18 @@ await step('keyboard', async () => {
   const page = await ctx.newPage();
   await page.goto(BASE + '/');
   await page.waitForLoadState('load');
+  await h1Focused(page);
   rec('focus starts on h1 after load', (await desc(page)).startsWith('h1'), await desc(page));
   let t = await tabTo(page, (d) => d.startsWith('input#email'));
   rec('Tab reaches the email input', t.ok, t.seen.join(' > '));
   await page.keyboard.type('kbd@example.test');
   await Promise.all([page.waitForURL((u) => u.pathname === '/add'), page.keyboard.press('Enter')]);
+  await h1Focused(page);
   rec('focus on h1 on the confirm page', (await desc(page)).startsWith('h1'), await desc(page));
   t = await tabTo(page, (d) => d.includes('Cancel'));
   rec('Tab reaches Cancel', t.ok, t.seen.join(' > '));
   await Promise.all([page.waitForURL((u) => u.pathname === '/'), page.keyboard.press('Enter')]);
+  await h1Focused(page);
   rec('Enter on Cancel returns to the list, focus on h1', (await desc(page)).startsWith('h1'), await desc(page));
   t = await tabTo(page, (d) => d.startsWith('input#email'));
   rec('Tab reaches the email input after Cancel', t.ok, t.seen.join(' > '));
@@ -206,6 +225,7 @@ await step('keyboard', async () => {
   t = await tabTo(page, (d) => d.startsWith('button') && d.includes('Add kbd@example.test'));
   rec('Tab reaches the Confirm add button', t.ok, t.seen.join(' > '));
   await Promise.all([page.waitForURL((u) => u.pathname === '/'), page.keyboard.press('Enter')]);
+  await h1Focused(page);
   rec('Enter on Confirm lands on the list with a banner, focus on h1', (await page.locator('#result').innerText()).includes('Added kbd@example.test.') && (await desc(page)).startsWith('h1'), await desc(page));
   t = await tabTo(page, (d) => d.includes('[Remove kbd@example.test]'));
   rec('Tab reaches Remove for the new person', t.ok, t.seen.join(' > '));
