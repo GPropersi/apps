@@ -129,11 +129,17 @@ order="$(grep -E '^== ' <<<"$out" | sed -E 's/^== ([^ ]+) .*/\1/' | paste -sd' '
 expect_eq "TEST_JOBS=1 runs marked files first (given order), then unmarked (given order)" "$order" \
   "platform/a/test_h1.sh platform/a/test_d1.sh platform/a/test_m1.sh platform/a/test_m2.sh"
 
+mk_mem() { printf 'MemTotal:       %d kB\nMemFree:        1 kB\nMemAvailable:   %d kB\n' $(($1 * 1024)) $(($2 * 1024)) > "$3"; }
+mem16="$T_TMP/mem16" mem4="$T_TMP/mem4"
+mk_mem 16384 16384 "$mem16"
+mk_mem 4096 4096 "$mem4"
+
 # --- Concurrency caps ---
+# A fixed meminfo: on a busy host the real one makes memory admission hold files back, which lowers the peaks.
 clear_tests
 reset_probe
 for n in 1 2 3 4 5 6; do probe_fake "platform/a/test_m$n.sh" - 0.5; done
-run_cmd "${ENVU[@]}" env TEST_JOBS=3 bash "$R"
+run_cmd "${ENVU[@]}" env TEST_JOBS=3 PLATFORM_TEST_MEMINFO="$mem16" bash "$R"
 expect_rc "TEST_JOBS=3 run passes" 0
 p="$(peak all)"
 if [ "${p:-0}" -le 3 ] && [ "${p:-0}" -ge 2 ]; then _pass; else _fail "peak concurrency is between 2 and TEST_JOBS (3)" "peak=${p:-none}"; fi
@@ -143,7 +149,7 @@ reset_probe
 for n in 1 2 3 4; do probe_fake "platform/a/test_d$n.sh" docker 0.5; done
 for n in 1 2 3 4; do probe_fake "platform/b/test_h$n.sh" heavy 0.5; done
 for n in 1 2; do probe_fake "platform/a/test_m$n.sh" - 0.5; done
-run_cmd "${ENVU[@]}" env TEST_JOBS=10 TEST_DOCKER_JOBS=2 bash "$R"
+run_cmd "${ENVU[@]}" env TEST_JOBS=10 TEST_DOCKER_JOBS=2 PLATFORM_TEST_MEMINFO="$mem16" bash "$R"
 expect_rc "docker-capped run passes" 0
 pd="$(peak docker)" ph="$(peak heavy)" pa="$(peak all)"
 if [ "${pd:-0}" -le 2 ] && [ "${pd:-0}" -ge 2 ]; then _pass; else _fail "docker peak is exactly TEST_DOCKER_JOBS" "peak=${pd:-none}"; fi
@@ -162,11 +168,7 @@ if [ "${pd:-0}" -eq 1 ]; then _pass; else _fail "the clamped run is serial" "pea
 # --- Automatic job count: fake probes, each case asserts the decision line and the peak concurrency ---
 MIB=1048576
 cg="$T_TMP/cg"
-mem16="$T_TMP/mem16" mem4="$T_TMP/mem4"
-mk_mem() { printf 'MemTotal:       %d kB\nMemFree:        1 kB\nMemAvailable:   %d kB\n' $(($1 * 1024)) $(($2 * 1024)) > "$3"; }
 printf '1:name=systemd:/g\n' > "$T_TMP/no-cgroup"
-mk_mem 16384 16384 "$mem16"
-mk_mem 4096 4096 "$mem4"
 newcg() { rm -rf "$cg"; mkdir -p "$cg/root"; }
 # setlim <dir> <file> <MiB|max|raw text>
 setlim() { mkdir -p "$1"; if [[ "$3" =~ ^[0-9]+$ ]]; then echo $(($3 * MIB)) > "$1/$2"; else echo "$3" > "$1/$2"; fi; }

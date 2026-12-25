@@ -14,7 +14,7 @@ FROM golang:1.26.0@sha256:fb612b7831d53a89cbc0aaa7855b69ad7b0caf603715860cf538df
 ENV GOTOOLCHAIN=local
 WORKDIR /src
 COPY go.mod go.sum ./
-RUN go mod download
+RUN --mount=type=cache,target=/go/pkg/mod go mod download
 COPY internal/cfgroup/client.go internal/cfgroup/email.go internal/cfgroup/group.go internal/cfgroup/rules.go ./internal/cfgroup/
 COPY internal/hostfs/fs.go internal/hostfs/hostfs.go ./internal/hostfs/
 
@@ -24,7 +24,7 @@ ARG VERSION=dev
 COPY cmd/access-user/main.go ./cmd/access-user/
 COPY internal/audit/audit.go ./internal/audit/
 COPY internal/membership/membership.go ./internal/membership/
-RUN CGO_ENABLED=0 GOOS=linux GOARCH=$GOARCH go build -trimpath -ldflags "-s -w -X main.version=${VERSION}" -o /out/access-user ./cmd/access-user
+RUN --mount=type=cache,target=/go/pkg/mod --mount=type=cache,target=/root/.cache/go-build CGO_ENABLED=0 GOOS=linux GOARCH=$GOARCH go build -trimpath -ldflags "-s -w -X main.version=${VERSION}" -o /out/access-user ./cmd/access-user
 
 FROM build AS portal-build
 ARG VERSION=dev
@@ -35,7 +35,7 @@ COPY internal/platform/access.go internal/platform/support.go ./internal/platfor
 COPY internal/adminset/adminset.go ./internal/adminset/
 COPY internal/audit/audit.go ./internal/audit/
 COPY internal/membership/membership.go ./internal/membership/
-RUN CGO_ENABLED=0 GOOS=linux go build -trimpath -ldflags "-s -w -X main.version=${VERSION}" -o /out/admin-portal ./cmd/admin-portal
+RUN --mount=type=cache,target=/go/pkg/mod --mount=type=cache,target=/root/.cache/go-build CGO_ENABLED=0 GOOS=linux go build -trimpath -ldflags "-s -w -X main.version=${VERSION}" -o /out/admin-portal ./cmd/admin-portal
 
 FROM scratch AS cli-export
 COPY --from=cli-build /out/access-user /access-user
