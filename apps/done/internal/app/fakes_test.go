@@ -35,10 +35,13 @@ type fakeStore struct {
 	searchMemberCalls int
 	failRecordMember  error // RecordMember returns this when set
 	failSearchMembers error // SearchMembers returns this when set
+
+	userSettings        map[string]db.UserSetting // seeded user_settings rows by email (fakes_items_test.go)
+	failGetUserSettings error                     // GetUserSettings returns this when set
 }
 
 func newFakeStore() *fakeStore {
-	return &fakeStore{members: map[string]bool{}}
+	return &fakeStore{members: map[string]bool{}, userSettings: map[string]db.UserSetting{}}
 }
 
 // count is the number of stored members rows: the only state a request through the router can create now.

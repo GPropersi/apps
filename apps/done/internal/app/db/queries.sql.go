@@ -7,7 +7,240 @@ package db
 
 import (
 	"context"
+
+	"github.com/jackc/pgx/v5/pgtype"
 )
+
+const countItemMembers = `-- name: CountItemMembers :one
+SELECT count(*)::bigint FROM item_members WHERE item_id = $1
+`
+
+// Membership rows of one item, pending and archived included.
+func (q *Queries) CountItemMembers(ctx context.Context, itemID int64) (int64, error) {
+	row := q.db.QueryRow(ctx, countItemMembers, itemID)
+	var column_1 int64
+	err := row.Scan(&column_1)
+	return column_1, err
+}
+
+const countViewerItems = `-- name: CountViewerItems :one
+SELECT count(*)::bigint FROM item_members WHERE email = $1
+`
+
+// Memberships of one viewer, archived included.
+func (q *Queries) CountViewerItems(ctx context.Context, viewerEmail string) (int64, error) {
+	row := q.db.QueryRow(ctx, countViewerItems, viewerEmail)
+	var column_1 int64
+	err := row.Scan(&column_1)
+	return column_1, err
+}
+
+const getUserSettings = `-- name: GetUserSettings :one
+
+SELECT email, time_zone, day_ends_at, week_start, tap_mode, celebration, haptics, tile_look, scheme, updated_at FROM user_settings WHERE email = $1
+`
+
+// ===== Done base queries (items, settings, locks) =====
+// Visibility rule: an item is visible to a viewer exactly when an item_members row exists for (item, viewer email).
+// The viewer email is already lowercased in Go, so these queries never lowercase it. Every viewer query applies the
+// rule; a non-member reads nothing. Lock order for writers: LockItem first, then any membership read.
+func (q *Queries) GetUserSettings(ctx context.Context, email string) (UserSetting, error) {
+	row := q.db.QueryRow(ctx, getUserSettings, email)
+	var i UserSetting
+	err := row.Scan(
+		&i.Email,
+		&i.TimeZone,
+		&i.DayEndsAt,
+		&i.WeekStart,
+		&i.TapMode,
+		&i.Celebration,
+		&i.Haptics,
+		&i.TileLook,
+		&i.Scheme,
+		&i.UpdatedAt,
+	)
+	return i, err
+}
+
+const getViewerItem = `-- name: GetViewerItem :one
+SELECT i.id, i.name, i.emoji, i.color, i.mode, i.target_kind, i.target_value, i.daily_goal, i.sharing_mode,
+       i.created_at, i.updated_at, im.position, im.archived_at
+FROM items i
+JOIN item_members im ON im.item_id = i.id
+WHERE i.id = $1 AND im.email = $2
+`
+
+type GetViewerItemParams struct {
+	ItemID      int64
+	ViewerEmail string
+}
+
+type GetViewerItemRow struct {
+	ID          int64
+	Name        string
+	Emoji       string
+	Color       int16
+	Mode        string
+	TargetKind  string
+	TargetValue pgtype.Int4
+	DailyGoal   pgtype.Int4
+	SharingMode string
+	CreatedAt   pgtype.Timestamptz
+	UpdatedAt   pgtype.Timestamptz
+	Position    int64
+	ArchivedAt  pgtype.Timestamptz
+}
+
+func (q *Queries) GetViewerItem(ctx context.Context, arg GetViewerItemParams) (GetViewerItemRow, error) {
+	row := q.db.QueryRow(ctx, getViewerItem, arg.ItemID, arg.ViewerEmail)
+	var i GetViewerItemRow
+	err := row.Scan(
+		&i.ID,
+		&i.Name,
+		&i.Emoji,
+		&i.Color,
+		&i.Mode,
+		&i.TargetKind,
+		&i.TargetValue,
+		&i.DailyGoal,
+		&i.SharingMode,
+		&i.CreatedAt,
+		&i.UpdatedAt,
+		&i.Position,
+		&i.ArchivedAt,
+	)
+	return i, err
+}
+
+const isItemMember = `-- name: IsItemMember :one
+SELECT EXISTS (
+  SELECT 1 FROM item_members WHERE item_id = $1 AND email = $2
+)::boolean AS is_member
+`
+
+type IsItemMemberParams struct {
+	ItemID int64
+	Email  string
+}
+
+func (q *Queries) IsItemMember(ctx context.Context, arg IsItemMemberParams) (bool, error) {
+	row := q.db.QueryRow(ctx, isItemMember, arg.ItemID, arg.Email)
+	var is_member bool
+	err := row.Scan(&is_member)
+	return is_member, err
+}
+
+const listItemMembers = `-- name: ListItemMembers :many
+SELECT im.email, im.joined_at,
+       NOT EXISTS (SELECT 1 FROM members m WHERE m.email = im.email) AS pending
+FROM item_members im
+WHERE im.item_id = $1
+  AND EXISTS (SELECT 1 FROM item_members v WHERE v.item_id = $1 AND v.email = $2)
+ORDER BY im.joined_at, im.email
+`
+
+type ListItemMembersParams struct {
+	ItemID      int64
+	ViewerEmail string
+}
+
+type ListItemMembersRow struct {
+	Email    string
+	JoinedAt pgtype.Timestamptz
+	Pending  bool
+}
+
+// Members of an item with their join time and whether they are still pending (no members row). A viewer who is not
+// a member of the item gets no rows.
+func (q *Queries) ListItemMembers(ctx context.Context, arg ListItemMembersParams) ([]ListItemMembersRow, error) {
+	rows, err := q.db.Query(ctx, listItemMembers, arg.ItemID, arg.ViewerEmail)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListItemMembersRow
+	for rows.Next() {
+		var i ListItemMembersRow
+		if err := rows.Scan(&i.Email, &i.JoinedAt, &i.Pending); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listViewerItems = `-- name: ListViewerItems :many
+SELECT i.id, i.name, i.emoji, i.color, i.mode, i.target_kind, i.target_value, i.daily_goal, i.sharing_mode,
+       i.created_at, i.updated_at, im.position, im.archived_at
+FROM items i
+JOIN item_members im ON im.item_id = i.id
+WHERE im.email = $1
+ORDER BY im.position, i.id
+`
+
+type ListViewerItemsRow struct {
+	ID          int64
+	Name        string
+	Emoji       string
+	Color       int16
+	Mode        string
+	TargetKind  string
+	TargetValue pgtype.Int4
+	DailyGoal   pgtype.Int4
+	SharingMode string
+	CreatedAt   pgtype.Timestamptz
+	UpdatedAt   pgtype.Timestamptz
+	Position    int64
+	ArchivedAt  pgtype.Timestamptz
+}
+
+func (q *Queries) ListViewerItems(ctx context.Context, viewerEmail string) ([]ListViewerItemsRow, error) {
+	rows, err := q.db.Query(ctx, listViewerItems, viewerEmail)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListViewerItemsRow
+	for rows.Next() {
+		var i ListViewerItemsRow
+		if err := rows.Scan(
+			&i.ID,
+			&i.Name,
+			&i.Emoji,
+			&i.Color,
+			&i.Mode,
+			&i.TargetKind,
+			&i.TargetValue,
+			&i.DailyGoal,
+			&i.SharingMode,
+			&i.CreatedAt,
+			&i.UpdatedAt,
+			&i.Position,
+			&i.ArchivedAt,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const lockItem = `-- name: LockItem :one
+SELECT id FROM items WHERE id = $1 FOR UPDATE
+`
+
+// Row lock that serialises concurrent writers of one item; take it before reading membership.
+func (q *Queries) LockItem(ctx context.Context, id int64) (int64, error) {
+	row := q.db.QueryRow(ctx, lockItem, id)
+	err := row.Scan(&id)
+	return id, err
+}
 
 const recordMember = `-- name: RecordMember :exec
 INSERT INTO members (email) VALUES ($1)
