@@ -56,6 +56,14 @@ never carry the marker.
 `GET /healthz` needs no sign-in. `/api/*` needs a Cloudflare Access identity. The server never answers 502, 503 or 504
 itself, because the edge replaces those bodies with the platform down page. The listener port is 8080.
 
+## Schema
+
+Migrations create `user_settings` (per-person time zone, day end, display preferences), `items`, `item_members`
+(membership, position and archive state per person), `logs` (per-day counts and notes) and `applied_ops` (idempotency
+record for submitted ops). Constraints are checked in the database and mirrored by the caps in `internal/app/caps.go`.
+`test_pg.sh` runs the Postgres integration tests against a real database; it needs docker, and it skips without it
+unless `REQUIRE_DOCKER=1`, which turns the skip into a failure.
+
 ## Member search
 
 `GET /api/members?q=<prefix>` suggests people who have signed in to this app, by the first letters of their email.
