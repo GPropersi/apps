@@ -12,3 +12,53 @@ WHERE email ~>=~ sqlc.arg(prefix)::text
   AND email <> sqlc.arg(viewer_email)::text
 ORDER BY email COLLATE "C"
 LIMIT sqlc.arg(max_rows);
+
+-- ===== Done base queries (items, settings, locks) =====
+-- Visibility rule: an item is visible to a viewer exactly when an item_members row exists for (item, viewer email).
+-- The viewer email is already lowercased in Go, so these queries never lowercase it. Every viewer query applies the
+-- rule; a non-member reads nothing. Lock order for writers: LockItem first, then any membership read.
+
+-- name: GetUserSettings :one
+SELECT * FROM user_settings WHERE email = sqlc.arg(email);
+
+-- name: LockItem :one
+-- Row lock that serialises concurrent writers of one item; take it before reading membership.
+SELECT id FROM items WHERE id = sqlc.arg(id) FOR UPDATE;
+
+-- name: IsItemMember :one
+SELECT EXISTS (
+  SELECT 1 FROM item_members WHERE item_id = sqlc.arg(item_id) AND email = sqlc.arg(email)
+)::boolean AS is_member;
+
+-- name: GetViewerItem :one
+SELECT i.id, i.name, i.emoji, i.color, i.mode, i.target_kind, i.target_value, i.daily_goal, i.sharing_mode,
+       i.created_at, i.updated_at, im.position, im.archived_at
+FROM items i
+JOIN item_members im ON im.item_id = i.id
+WHERE i.id = sqlc.arg(item_id) AND im.email = sqlc.arg(viewer_email);
+
+-- name: ListViewerItems :many
+SELECT i.id, i.name, i.emoji, i.color, i.mode, i.target_kind, i.target_value, i.daily_goal, i.sharing_mode,
+       i.created_at, i.updated_at, im.position, im.archived_at
+FROM items i
+JOIN item_members im ON im.item_id = i.id
+WHERE im.email = sqlc.arg(viewer_email)
+ORDER BY im.position, i.id;
+
+-- name: ListItemMembers :many
+-- Members of an item with their join time and whether they are still pending (no members row). A viewer who is not
+-- a member of the item gets no rows.
+SELECT im.email, im.joined_at,
+       NOT EXISTS (SELECT 1 FROM members m WHERE m.email = im.email) AS pending
+FROM item_members im
+WHERE im.item_id = sqlc.arg(item_id)
+  AND EXISTS (SELECT 1 FROM item_members v WHERE v.item_id = sqlc.arg(item_id) AND v.email = sqlc.arg(viewer_email))
+ORDER BY im.joined_at, im.email;
+
+-- name: CountViewerItems :one
+-- Memberships of one viewer, archived included.
+SELECT count(*)::bigint FROM item_members WHERE email = sqlc.arg(viewer_email);
+
+-- name: CountItemMembers :one
+-- Membership rows of one item, pending and archived included.
+SELECT count(*)::bigint FROM item_members WHERE item_id = sqlc.arg(item_id);

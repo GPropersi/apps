@@ -9,6 +9,23 @@ import (
 )
 
 type Querier interface {
+	// Membership rows of one item, pending and archived included.
+	CountItemMembers(ctx context.Context, itemID int64) (int64, error)
+	// Memberships of one viewer, archived included.
+	CountViewerItems(ctx context.Context, viewerEmail string) (int64, error)
+	// ===== Done base queries (items, settings, locks) =====
+	// Visibility rule: an item is visible to a viewer exactly when an item_members row exists for (item, viewer email).
+	// The viewer email is already lowercased in Go, so these queries never lowercase it. Every viewer query applies the
+	// rule; a non-member reads nothing. Lock order for writers: LockItem first, then any membership read.
+	GetUserSettings(ctx context.Context, email string) (UserSetting, error)
+	GetViewerItem(ctx context.Context, arg GetViewerItemParams) (GetViewerItemRow, error)
+	IsItemMember(ctx context.Context, arg IsItemMemberParams) (bool, error)
+	// Members of an item with their join time and whether they are still pending (no members row). A viewer who is not
+	// a member of the item gets no rows.
+	ListItemMembers(ctx context.Context, arg ListItemMembersParams) ([]ListItemMembersRow, error)
+	ListViewerItems(ctx context.Context, viewerEmail string) ([]ListViewerItemsRow, error)
+	// Row lock that serialises concurrent writers of one item; take it before reading membership.
+	LockItem(ctx context.Context, id int64) (int64, error)
 	// Records everyone who has signed in (one row per lowercase email); a repeat sign-in is a no-op.
 	RecordMember(ctx context.Context, email string) error
 	// Prefix search as a range (the ~>=~ / ~<~ operators use the text_pattern_ops index under any collation; there is no
