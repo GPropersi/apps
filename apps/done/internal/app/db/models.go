@@ -8,7 +8,61 @@ import (
 	"github.com/jackc/pgx/v5/pgtype"
 )
 
+type AppliedOp struct {
+	ItemID      int64
+	Email       string
+	OpID        string
+	PayloadHash []byte
+	Result      []byte
+	CreatedAt   pgtype.Timestamptz
+}
+
+type Item struct {
+	ID          int64
+	Name        string
+	Emoji       string
+	Color       int16
+	Mode        string
+	TargetKind  string
+	TargetValue pgtype.Int4
+	DailyGoal   pgtype.Int4
+	SharingMode string
+	CreatedAt   pgtype.Timestamptz
+	UpdatedAt   pgtype.Timestamptz
+}
+
+type ItemMember struct {
+	ItemID     int64
+	Email      string
+	Position   int64
+	ArchivedAt pgtype.Timestamptz
+	JoinedAt   pgtype.Timestamptz
+}
+
+type Log struct {
+	ItemID    int64
+	Email     string
+	Day       pgtype.Date
+	Count     int32
+	Note      pgtype.Text
+	LoggedAt  pgtype.Timestamptz
+	UpdatedAt pgtype.Timestamptz
+}
+
 type Member struct {
 	Email       string
 	FirstSeenAt pgtype.Timestamptz
+}
+
+type UserSetting struct {
+	Email       string
+	TimeZone    string
+	DayEndsAt   int16
+	WeekStart   string
+	TapMode     string
+	Celebration string
+	Haptics     bool
+	TileLook    string
+	Scheme      string
+	UpdatedAt   pgtype.Timestamptz
 }

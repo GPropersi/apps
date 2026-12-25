@@ -267,10 +267,10 @@ if grep -qi '<!doctype html' "$body" && grep -q '/assets/' "$body"; then _pass; 
 expect_eq "GET /favicon.svg is 200" "$(curl -s -o /dev/null -w '%{http_code}' --max-time 5 "$base/favicon.svg")" 200
 
 expect_eq "GET /api/me without a JWT is 401" "$(curl -s -o /dev/null -w '%{http_code}' --max-time 5 "$base/api/me")" 401
-expect_eq "the migrated database has exactly one app table, members (plus goose's version table)" \
-  "$(pgsql -d "$pgrole" -c "select string_agg(table_name, ',' order by table_name) from information_schema.tables where table_schema = 'public'" < /dev/null)" "goose_db_version,members"
-expect_eq "the migration version is 1" \
-  "$(pgsql -d "$pgrole" -c "select max(version_id) from goose_db_version" < /dev/null)" 1
+expect_eq "the migrated database has exactly the app tables (plus goose's version table)" \
+  "$(pgsql -d "$pgrole" -c "select string_agg(table_name, ',' order by table_name) from information_schema.tables where table_schema = 'public'" < /dev/null)" "applied_ops,goose_db_version,item_members,items,logs,members,user_settings"
+expect_eq "the migration version is 4" \
+  "$(pgsql -d "$pgrole" -c "select max(version_id) from goose_db_version" < /dev/null)" 4
 
 # Done declares no jobs: /_jobs/<any> is 401 without or with a wrong bearer and 404 with the right one.
 jobs_url="$base/_jobs/anything"
