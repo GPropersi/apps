@@ -380,6 +380,23 @@ type birthdayBody struct {
 	KindID json.RawMessage `json:"kind_id"`
 	// Yearly is the raw value too; interpretYearly reads it after checkDate.
 	Yearly json.RawMessage `json:"yearly"`
+	// SendHour is create-only (interpretSendHour reads it in handleCreateBirthday); PUT ignores it, and later changes
+	// go through PUT/DELETE /api/birthdays/{id}/send-hour.
+	SendHour json.RawMessage `json:"send_hour"`
+}
+
+// interpretSendHour reads a create body's send_hour. An absent key or null means not given (nil, true); an integer
+// 0..23 is that hour; anything else (out of range, fraction, string, bool) is not ok (400 invalid_hour).
+func interpretSendHour(raw json.RawMessage) (*int16, bool) {
+	if raw == nil || string(raw) == "null" {
+		return nil, true
+	}
+	var h int
+	if err := json.Unmarshal(raw, &h); err != nil || h < 0 || h > 23 {
+		return nil, false
+	}
+	v := int16(h)
+	return &v, true
 }
 
 // oneOffConstraint is the name of the DB CHECK that refuses a one-off date without a year (migration 00005).
@@ -553,6 +570,11 @@ func (s *Server) handleCreateBirthday(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "invalid_kind_target")
 		return
 	}
+	sendHour, ok := interpretSendHour(b.SendHour)
+	if !ok {
+		writeError(w, http.StatusBadRequest, "invalid_hour")
+		return
+	}
 	target := int64(kindBirthdayID)
 	if kindID != nil {
 		target = *kindID
@@ -609,9 +631,17 @@ func (s *Server) handleCreateBirthday(w http.ResponseWriter, r *http.Request) {
 				}
 			}
 		}
+		var storedHour *int16
+		if sendHour != nil { // stored whether or not reminders are on: the row outlives reminders being off
+			if _, err := q.UpsertViewerSendHour(r.Context(), db.UpsertViewerSendHourParams{UserID: v.user.ID,
+				SendHour: *sendHour, BirthdayID: row.ID, ViewerEmail: v.email}); err != nil {
+				return err
+			}
+			storedHour = sendHour
+		}
 		out = birthdayJSON{ID: row.ID, Name: row.Name, Month: row.Month, Day: row.Day, Year: yearPtr(row.Year),
 			IsMine: true, OwnerEmail: v.email, ReminderOffsets: offsets, Yearly: row.Yearly,
-			Kind: kindJSONFromRow(kind), KindSource: "owner"}
+			Kind: kindJSONFromRow(kind), KindSource: "owner", SendHour: storedHour}
 		return nil
 	})
 	if isOneOffViolation(err) {

@@ -1,6 +1,7 @@
 package app
 
 import (
+	"context"
 	"fmt"
 	"slices"
 	"strings"
@@ -184,6 +185,100 @@ func TestSendHourDeleteDateGoneBetweenCheckAndTx(t *testing.T) {
 		tx.birthdays = slices.DeleteFunc(tx.birthdays, func(b fBirthday) bool { return b.ID == id })
 	}}
 	hn.wantStatus(hn.as(alice, "DELETE", sendHourPath(d.ID), `{}`), 404, "not_found")
+}
+
+func (hn *harness) ownedCount(email string) int {
+	n, _ := hn.store.CountOwnedBirthdays(context.Background(), hn.uid(email))
+	return int(n)
+}
+
+func TestCreateWithSendHour(t *testing.T) {
+	hn := newHarness(t)
+	d := hn.create(alice, `{"name":"Sam","month":11,"day":21,"send_hour":21}`)
+	if d.SendHour == nil || *d.SendHour != 21 {
+		t.Fatalf("create send_hour = %v, want 21", d.SendHour)
+	}
+	if got := hn.store.sendHourOf(hn.uid(alice), d.ID); !got.Valid || got.Int16 != 21 {
+		t.Errorf("stored hour = %+v, want 21", got)
+	}
+	if got := hn.hourOf(alice, d.ID); got != 21 {
+		t.Errorf("detail hour = %d, want 21", got)
+	}
+	if got := hn.listHour(alice, d.ID); got != 21 {
+		t.Errorf("list hour = %d, want 21", got)
+	}
+}
+
+func TestCreateWithBoundarySendHour(t *testing.T) {
+	for _, h := range []int{0, 23} {
+		hn := newHarness(t)
+		d := hn.create(alice, fmt.Sprintf(`{"name":"Sam","month":11,"day":21,"send_hour":%d}`, h))
+		if d.SendHour == nil || *d.SendHour != h {
+			t.Fatalf("create send_hour = %v, want %d", d.SendHour, h)
+		}
+		if got := hn.store.sendHourOf(hn.uid(alice), d.ID); !got.Valid || int(got.Int16) != h {
+			t.Errorf("stored hour = %+v, want %d", got, h)
+		}
+	}
+}
+
+func TestCreateWithoutSendHourStoresNoRow(t *testing.T) {
+	for _, body := range []string{`{"name":"Sam","month":11,"day":21}`, `{"name":"Sam","month":11,"day":21,"send_hour":null}`} {
+		hn := newHarness(t)
+		d := hn.create(alice, body)
+		if d.SendHour != nil || len(hn.store.sendHours) != 0 {
+			t.Errorf("%s: send_hour = %v rows = %d, want null and none", body, d.SendHour, len(hn.store.sendHours))
+		}
+	}
+}
+
+func TestCreateBadSendHour(t *testing.T) {
+	for _, v := range []string{`24`, `-1`, `7.5`, `"9"`, `true`} {
+		hn := newHarness(t)
+		hn.wantStatus(hn.as(alice, "POST", "/api/birthdays", `{"name":"Sam","month":11,"day":21,"send_hour":`+v+`}`), 400, "invalid_hour")
+		if hn.ownedCount(alice) != 0 {
+			t.Errorf("send_hour %s created a date", v)
+		}
+	}
+}
+
+func TestCreateSendHourFailureRollsBack(t *testing.T) {
+	hn := newHarness(t)
+	hn.store.failUpsertSendHour = errBoom
+	hn.wantStatus(hn.as(alice, "POST", "/api/birthdays", `{"name":"Sam","month":11,"day":21,"send_hour":21}`), 500, "internal")
+	if hn.ownedCount(alice) != 0 || len(hn.store.sendHours) != 0 {
+		t.Errorf("owned = %d rows = %d, want none", hn.ownedCount(alice), len(hn.store.sendHours))
+	}
+}
+
+func TestCreateSendHourWithRemindersOffStillStoresIt(t *testing.T) {
+	for _, extra := range []string{`"remind":false`, `"offsets":[]`} {
+		hn := newHarness(t)
+		d := hn.create(alice, `{"name":"Sam","month":11,"day":21,"send_hour":21,`+extra+`}`)
+		if d.SendHour == nil || *d.SendHour != 21 || !hn.store.sendHourOf(hn.uid(alice), d.ID).Valid {
+			t.Errorf("%s: send_hour = %v, want 21 stored", extra, d.SendHour)
+		}
+	}
+}
+
+func TestCreateEarlierValidationWinsOverBadSendHour(t *testing.T) {
+	hn := newHarness(t)
+	hn.wantStatus(hn.as(alice, "POST", "/api/birthdays", `{"name":"","month":11,"day":21,"send_hour":24}`), 400, "invalid_name")
+}
+
+func TestPutBirthdayIgnoresSendHour(t *testing.T) {
+	hn := newHarness(t)
+	d := hn.create(alice, sam)
+	path := fmt.Sprintf("/api/birthdays/%d", d.ID)
+	hn.wantStatus(hn.as(alice, "PUT", path, `{"name":"Sam","month":11,"day":21,"year":1990,"send_hour":3}`), 200, "")
+	if hn.store.sendHourOf(hn.uid(alice), d.ID).Valid {
+		t.Fatal("PUT created an hour row")
+	}
+	hn.wantStatus(hn.as(alice, "PUT", sendHourPath(d.ID), `{"send_hour":6}`), 200, "")
+	hn.wantStatus(hn.as(alice, "PUT", path, `{"name":"Sam","month":11,"day":21,"year":1990,"send_hour":3}`), 200, "")
+	if got := hn.store.sendHourOf(hn.uid(alice), d.ID); got.Int16 != 6 {
+		t.Errorf("stored hour = %d, want 6", got.Int16)
+	}
 }
 
 func TestSendHourOnEveryDateResponse(t *testing.T) {

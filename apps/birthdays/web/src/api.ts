@@ -649,6 +649,7 @@ export type NewBirthday = {
   offsets: number[];
   kind_id?: number;
   yearly?: boolean;
+  send_hour?: number;
 };
 
 export function postBirthday(b: NewBirthday): Promise<ApiResult<Birthday>> {

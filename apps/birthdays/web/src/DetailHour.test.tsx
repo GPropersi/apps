@@ -96,7 +96,17 @@ const count = (key: string) => calls.filter((c) => c === key).length;
 const PUT = "PUT /api/birthdays/1/send-hour";
 const DEL = "DELETE /api/birthdays/1/send-hour";
 const select = () => screen.getByRole("combobox", { name: "Send hour for this date" });
-const hourBlock = async () => screen.findByRole("group", { name: "Send hour for this date" });
+const isOpen = () => (document.querySelector("details.advanced") as HTMLDetailsElement).open;
+const advSummary = () => screen.findByText("Advanced options");
+const advDetails = async () => (await advSummary()).closest("details") as HTMLDetailsElement;
+// Opens Advanced options when it is collapsed, then returns the hour block.
+const hourBlock = async () => {
+  const d = await advDetails();
+  if (!d.open) {
+    await userEvent.click(await advSummary());
+  }
+  return screen.findByRole("group", { name: "Send hour for this date" });
+};
 const chip = (g: HTMLElement) => g.querySelector(".chip")?.textContent ?? "";
 const resetBtn = () => screen.queryByRole("button", { name: "Reset to default" });
 const live = () => screen.getByTestId("detail-live");
@@ -116,11 +126,12 @@ afterEach(() => {
 });
 
 describe("the per-date send hour", () => {
-  it("Default shows the Settings hour, the Default chip, no Reset", async () => {
+  it("Default shows the Follow Settings placeholder, the Default chip, no Reset", async () => {
     mount();
     const g = await hourBlock();
     expect(chip(g)).toBe("Default");
-    expect((select() as HTMLSelectElement).value).toBe("7");
+    expect((select() as HTMLSelectElement).value).toBe("");
+    expect(select()).toHaveDisplayValue("Follow Settings (7 AM)");
     expect(resetBtn()).toBeNull();
     expect(document.getElementById("dt-hour-hint")).toHaveTextContent(
       "Default follows your send hour in Settings (7 AM).",
@@ -168,8 +179,9 @@ describe("the per-date send hour", () => {
     await user.click(screen.getByRole("button", { name: "Reset to default" }));
     await waitFor(() => expect(chip(g)).toBe("Default"));
     expect(count(DEL)).toBe(1);
-    expect((select() as HTMLSelectElement).value).toBe("7");
+    expect((select() as HTMLSelectElement).value).toBe("");
     expect(select()).toHaveFocus();
+    expect(document.querySelector("details.advanced")).toHaveAttribute("open");
     await waitFor(() => expect(live()).toHaveTextContent("Send hour for this date is back to default."));
   });
 
@@ -199,7 +211,7 @@ describe("the per-date send hour", () => {
     await user.selectOptions(select(), "9");
     await waitFor(() => expect(select()).toHaveAttribute("aria-invalid", "true"));
     expect(screen.getByText("Pick an hour from the list.")).toBeInTheDocument();
-    expect((select() as HTMLSelectElement).value).toBe("7");
+    expect((select() as HTMLSelectElement).value).toBe("");
     expect(select()).toHaveAttribute("aria-describedby", "dt-hour-hint dt-hour-err");
     expect(select()).toHaveAccessibleDescription(/Pick an hour from the list\./);
   });
@@ -248,7 +260,7 @@ describe("the per-date send hour", () => {
     await waitFor(() => expect(chip(g)).toBe("Default"));
     expect(live()).toHaveTextContent("Send hour for this date is back to default.");
     expect(live().textContent).not.toContain("saved");
-    expect((select() as HTMLSelectElement).value).toBe("7");
+    expect((select() as HTMLSelectElement).value).toBe("");
   });
 
   it("a Reset then a change ends Custom", async () => {
@@ -309,6 +321,136 @@ describe("the per-date send hour", () => {
     mount({}, bd(1, "Sam Rivera", { is_mine: false, owner_email: "pat@example.com", kind_source: "default" }));
     await hourBlock();
     expect(document.getElementById("rm-hint")).toHaveTextContent("Only you get these. Sent at 7am Pacific.");
+  });
+});
+
+describe("Advanced options on the date page", () => {
+  it("is collapsed when there is no custom hour", async () => {
+    mount();
+    const d = await advDetails();
+    expect(d.open).toBe(false);
+    expect(select()).not.toBeVisible();
+  });
+
+  it("is open on load when the date has a custom hour", async () => {
+    mount({}, bd(1, "Sam Rivera", { send_hour: 21 }));
+    const d = await advDetails();
+    expect(d.open).toBe(true);
+    expect(select()).toBeVisible();
+  });
+
+  it("stays open after Reset to default", async () => {
+    const { user } = mount({ [DEL]: gone }, bd(1, "Sam Rivera", { send_hour: 9 }));
+    await hourBlock();
+    await user.click(screen.getByRole("button", { name: "Reset to default" }));
+    await waitFor(() => expect(count(DEL)).toBe(1));
+    expect((await advDetails()).open).toBe(true);
+  });
+
+  it("with no override picking the Settings hour sends a PUT and becomes Custom", async () => {
+    const { user } = mount({ [PUT]: (init) => json(JSON.parse(String(init?.body))) });
+    const g = await hourBlock();
+    expect((select() as HTMLSelectElement).value).toBe("");
+    await user.selectOptions(select(), "7");
+    await waitFor(() => expect(chip(g)).toBe("Custom"));
+    expect(bodies).toEqual(['{"send_hour":7}']);
+  });
+
+  it("choosing the placeholder sends DELETE like Reset, with the same announcement and focus", async () => {
+    const { user } = mount({ [DEL]: gone }, bd(1, "Sam Rivera", { send_hour: 9 }));
+    const g = await hourBlock();
+    await user.selectOptions(select(), "");
+    await waitFor(() => expect(chip(g)).toBe("Default"));
+    expect(count(DEL)).toBe(1);
+    expect((select() as HTMLSelectElement).value).toBe("");
+    expect(select()).toHaveFocus();
+    await waitFor(() => expect(live()).toHaveTextContent("Send hour for this date is back to default."));
+  });
+
+  it("a failure while collapsed re-opens it and moves focus to the select, on every failure", async () => {
+    const first = gate();
+    const second = gate();
+    let n = 0;
+    const { user } = mount({ [PUT]: () => (++n === 1 ? first.p : second.p) });
+    await hourBlock();
+    await user.selectOptions(select(), "9");
+    const summary = await advSummary();
+    await user.click(summary);
+    expect((await advDetails()).open).toBe(false);
+    summary.focus();
+    await act(async () => {
+      first.release(json({ error: "invalid_hour" }, 400));
+    });
+    await waitFor(() => expect(isOpen()).toBe(true));
+    expect((await advDetails()).hasAttribute("open")).toBe(true);
+    expect(screen.getByText("Pick an hour from the list.")).toBeVisible();
+    expect(document.activeElement?.id).toBe("dt-hour");
+    // second failure after re-collapse
+    await user.selectOptions(select(), "11");
+    await user.click(summary);
+    expect((await advDetails()).open).toBe(false);
+    await act(async () => {
+      second.release(json({ error: "invalid_hour" }, 400));
+    });
+    await waitFor(() => expect(isOpen()).toBe(true));
+  });
+
+  it("a failure while already open does not move focus", async () => {
+    const first = gate();
+    const { user } = mount({ [PUT]: () => first.p });
+    await hourBlock();
+    await user.selectOptions(select(), "9");
+    const summary = await advSummary();
+    summary.focus();
+    await act(async () => {
+      first.release(json({ error: "invalid_hour" }, 400));
+    });
+    await waitFor(() => expect(select()).toHaveAttribute("aria-invalid", "true"));
+    expect(document.activeElement?.id).not.toBe("dt-hour");
+    expect(document.activeElement).toBe(summary);
+  });
+
+  it("a forced open does not steal focus the user moved outside the disclosure", async () => {
+    const first = gate();
+    const { user } = mount({ [PUT]: () => first.p });
+    await hourBlock();
+    await user.selectOptions(select(), "9");
+    await user.click(await advSummary());
+    const outside = screen.getAllByRole("checkbox")[0];
+    outside.focus();
+    await act(async () => {
+      first.release(json({ error: "invalid_hour" }, 400));
+    });
+    await waitFor(() => expect(isOpen()).toBe(true));
+    expect(document.activeElement).toBe(outside);
+  });
+
+  it("navigating from a custom hour to none shows the second collapsed", async () => {
+    mount({
+      "GET /api/birthdays": () => json({ birthdays: [bd(1, "Sam Rivera", { send_hour: 21 }), bd(2, "Pat Lee")] }),
+      "GET /api/birthdays/2": () => json({ birthday: bd(2, "Pat Lee"), shares: [], gifts: [] }),
+    }, bd(1, "Sam Rivera", { send_hour: 21 }));
+    expect((await advDetails()).open).toBe(true);
+    act(() => {
+      window.location.hash = "#/b/2";
+    });
+    await waitFor(() => expect(screen.getByDisplayValue("Pat Lee")).toBeInTheDocument());
+    expect((await advDetails()).open).toBe(false);
+  });
+
+  it("a passed date has no Advanced options", async () => {
+    mount({}, bd(1, "Sam Rivera", { yearly: false, year: 2020 }));
+    await screen.findByText("passed");
+    expect(screen.queryByText("Advanced options")).toBeNull();
+  });
+
+  it("a recipient sees it collapsed, or open with a custom hour", async () => {
+    const r = { is_mine: false, owner_email: "pat@example.com", kind_source: "default" as const };
+    const { unmount } = mount({}, bd(1, "Sam Rivera", r));
+    expect((await advDetails()).open).toBe(false);
+    unmount();
+    mount({}, bd(1, "Sam Rivera", { ...r, send_hour: 9 }));
+    expect((await advDetails()).open).toBe(true);
   });
 });
 

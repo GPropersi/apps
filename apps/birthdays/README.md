@@ -152,6 +152,20 @@ body's `year` is null or absent, and the DB CHECK `birthdays_one_off_needs_year`
   value is `400 invalid_date`.
 - These checks run right after the year-range and date checks, before `invalid_offsets` and `invalid_kind_target`.
 
+## Per-date send hour
+
+A viewer can override the hour their own reminders for one date go out (table `date_send_hours`, per viewer and date).
+With no override the viewer's Settings hour applies; both are read in the viewer's time zone.
+
+- `POST /api/birthdays` takes an optional `send_hour` (integer 0..23). Absent or `null` means follows Settings (no row
+  stored, `send_hour: null` in the 201). Anything else (out of range, fraction, string, bool) is `400 invalid_hour`,
+  checked after the other body checks and before the transaction. The hour is stored in the create transaction, also
+  when reminders are off, and echoed in the 201; a failure storing it is `500 internal` and no date is created.
+- `PUT /api/birthdays/{id}/send-hour` (`{"send_hour": 0..23}`) sets or replaces it, `DELETE` clears it back to the
+  Settings hour; both are the viewer's own.
+- `PUT /api/birthdays/{id}` ignores `send_hour`: later changes go through `/send-hour`.
+- Every date response carries the viewer's `send_hour` (null when none).
+
 ## Re-files and routing rules (storage)
 
 Migration `00006_routing.sql` adds three tables, all new (no existing table changes): `kind_overrides` (a viewer's
