@@ -7,6 +7,8 @@ package db
 
 import (
 	"context"
+
+	"github.com/jackc/pgx/v5/pgtype"
 )
 
 const countDestinations = `-- name: CountDestinations :one
@@ -15,6 +17,17 @@ SELECT count(*)::bigint FROM destinations WHERE email = $1
 
 func (q *Queries) CountDestinations(ctx context.Context, email string) (int64, error) {
 	row := q.db.QueryRow(ctx, countDestinations, email)
+	var column_1 int64
+	err := row.Scan(&column_1)
+	return column_1, err
+}
+
+const countOwnedTrips = `-- name: CountOwnedTrips :one
+SELECT count(*)::bigint FROM trip_members WHERE email = $1 AND role = 'owner'
+`
+
+func (q *Queries) CountOwnedTrips(ctx context.Context, email string) (int64, error) {
+	row := q.db.QueryRow(ctx, countOwnedTrips, email)
 	var column_1 int64
 	err := row.Scan(&column_1)
 	return column_1, err
@@ -31,6 +44,18 @@ type DeleteOwnDestinationParams struct {
 
 func (q *Queries) DeleteOwnDestination(ctx context.Context, arg DeleteOwnDestinationParams) (int64, error) {
 	result, err := q.db.Exec(ctx, deleteOwnDestination, arg.DestinationID, arg.Email)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
+const deleteTrip = `-- name: DeleteTrip :execrows
+DELETE FROM trips WHERE id = $1
+`
+
+func (q *Queries) DeleteTrip(ctx context.Context, id int64) (int64, error) {
+	result, err := q.db.Exec(ctx, deleteTrip, id)
 	if err != nil {
 		return 0, err
 	}
@@ -100,6 +125,88 @@ func (q *Queries) GetOwnDestination(ctx context.Context, arg GetOwnDestinationPa
 	return i, err
 }
 
+const getPersonSettings = `-- name: GetPersonSettings :one
+SELECT email, color_scheme, updated_at FROM person_settings WHERE email = $1
+`
+
+func (q *Queries) GetPersonSettings(ctx context.Context, email string) (PersonSetting, error) {
+	row := q.db.QueryRow(ctx, getPersonSettings, email)
+	var i PersonSetting
+	err := row.Scan(&i.Email, &i.ColorScheme, &i.UpdatedAt)
+	return i, err
+}
+
+const getTripForMember = `-- name: GetTripForMember :one
+SELECT t.id, t.name, t.start_date, t.end_date, t.time_zone, t.status, t.version, t.created_at, t.updated_at, tm.role
+FROM trips t
+JOIN trip_members tm ON tm.trip_id = t.id
+WHERE t.id = $1 AND tm.email = $2
+`
+
+type GetTripForMemberParams struct {
+	TripID int64
+	Email  string
+}
+
+type GetTripForMemberRow struct {
+	Trip Trip
+	Role string
+}
+
+func (q *Queries) GetTripForMember(ctx context.Context, arg GetTripForMemberParams) (GetTripForMemberRow, error) {
+	row := q.db.QueryRow(ctx, getTripForMember, arg.TripID, arg.Email)
+	var i GetTripForMemberRow
+	err := row.Scan(
+		&i.Trip.ID,
+		&i.Trip.Name,
+		&i.Trip.StartDate,
+		&i.Trip.EndDate,
+		&i.Trip.TimeZone,
+		&i.Trip.Status,
+		&i.Trip.Version,
+		&i.Trip.CreatedAt,
+		&i.Trip.UpdatedAt,
+		&i.Role,
+	)
+	return i, err
+}
+
+const getTripForMemberForUpdate = `-- name: GetTripForMemberForUpdate :one
+SELECT t.id, t.name, t.start_date, t.end_date, t.time_zone, t.status, t.version, t.created_at, t.updated_at, tm.role
+FROM trips t
+JOIN trip_members tm ON tm.trip_id = t.id
+WHERE t.id = $1 AND tm.email = $2
+FOR UPDATE OF t
+`
+
+type GetTripForMemberForUpdateParams struct {
+	TripID int64
+	Email  string
+}
+
+type GetTripForMemberForUpdateRow struct {
+	Trip Trip
+	Role string
+}
+
+func (q *Queries) GetTripForMemberForUpdate(ctx context.Context, arg GetTripForMemberForUpdateParams) (GetTripForMemberForUpdateRow, error) {
+	row := q.db.QueryRow(ctx, getTripForMemberForUpdate, arg.TripID, arg.Email)
+	var i GetTripForMemberForUpdateRow
+	err := row.Scan(
+		&i.Trip.ID,
+		&i.Trip.Name,
+		&i.Trip.StartDate,
+		&i.Trip.EndDate,
+		&i.Trip.TimeZone,
+		&i.Trip.Status,
+		&i.Trip.Version,
+		&i.Trip.CreatedAt,
+		&i.Trip.UpdatedAt,
+		&i.Role,
+	)
+	return i, err
+}
+
 const insertDestination = `-- name: InsertDestination :one
 INSERT INTO destinations (email, notifs_id, kind, label, hint)
 VALUES ($1, $2, $3, $4, $5)
@@ -141,6 +248,103 @@ func (q *Queries) InsertDestination(ctx context.Context, arg InsertDestinationPa
 		&i.Stale,
 	)
 	return i, err
+}
+
+const insertTrip = `-- name: InsertTrip :one
+
+INSERT INTO trips (name, start_date, end_date, time_zone)
+VALUES ($1, $2, $3, $4)
+RETURNING id, name, start_date, end_date, time_zone, status, version, created_at, updated_at
+`
+
+type InsertTripParams struct {
+	Name      string
+	StartDate pgtype.Date
+	EndDate   pgtype.Date
+	TimeZone  string
+}
+
+// ---------------------------------------------------------------- trips, trip members and person settings
+func (q *Queries) InsertTrip(ctx context.Context, arg InsertTripParams) (Trip, error) {
+	row := q.db.QueryRow(ctx, insertTrip,
+		arg.Name,
+		arg.StartDate,
+		arg.EndDate,
+		arg.TimeZone,
+	)
+	var i Trip
+	err := row.Scan(
+		&i.ID,
+		&i.Name,
+		&i.StartDate,
+		&i.EndDate,
+		&i.TimeZone,
+		&i.Status,
+		&i.Version,
+		&i.CreatedAt,
+		&i.UpdatedAt,
+	)
+	return i, err
+}
+
+const insertTripMember = `-- name: InsertTripMember :exec
+INSERT INTO trip_members (trip_id, email, role)
+VALUES ($1, $2, $3)
+`
+
+type InsertTripMemberParams struct {
+	TripID int64
+	Email  string
+	Role   string
+}
+
+func (q *Queries) InsertTripMember(ctx context.Context, arg InsertTripMemberParams) error {
+	_, err := q.db.Exec(ctx, insertTripMember, arg.TripID, arg.Email, arg.Role)
+	return err
+}
+
+const listActiveTripsForMember = `-- name: ListActiveTripsForMember :many
+SELECT t.id, t.name, t.start_date, t.end_date, t.time_zone, t.status, t.version, t.created_at, t.updated_at, tm.role
+FROM trips t
+JOIN trip_members tm ON tm.trip_id = t.id
+WHERE tm.email = $1 AND t.status = 'active'
+ORDER BY t.start_date, t.id
+`
+
+type ListActiveTripsForMemberRow struct {
+	Trip Trip
+	Role string
+}
+
+func (q *Queries) ListActiveTripsForMember(ctx context.Context, email string) ([]ListActiveTripsForMemberRow, error) {
+	rows, err := q.db.Query(ctx, listActiveTripsForMember, email)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListActiveTripsForMemberRow
+	for rows.Next() {
+		var i ListActiveTripsForMemberRow
+		if err := rows.Scan(
+			&i.Trip.ID,
+			&i.Trip.Name,
+			&i.Trip.StartDate,
+			&i.Trip.EndDate,
+			&i.Trip.TimeZone,
+			&i.Trip.Status,
+			&i.Trip.Version,
+			&i.Trip.CreatedAt,
+			&i.Trip.UpdatedAt,
+			&i.Role,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
 }
 
 const listDestinations = `-- name: ListDestinations :many
@@ -196,6 +400,17 @@ SELECT pg_advisory_xact_lock(hashtext($1::text))
 // concurrent first calls provision once and the destination cap holds.
 func (q *Queries) LockNotifsEmail(ctx context.Context, email string) error {
 	_, err := q.db.Exec(ctx, lockNotifsEmail, email)
+	return err
+}
+
+const lockPersonTrips = `-- name: LockPersonTrips :exec
+SELECT pg_advisory_xact_lock(hashtext('trips:' || $1::text))
+`
+
+// Per-person transaction-scoped advisory lock (own namespace, so it never collides with LockNotifsEmail) taken before
+// the owned-trip count, so two concurrent creates cannot both pass the cap.
+func (q *Queries) LockPersonTrips(ctx context.Context, email string) error {
+	_, err := q.db.Exec(ctx, lockPersonTrips, email)
 	return err
 }
 
@@ -287,4 +502,67 @@ func (q *Queries) SetOwnDestinationStale(ctx context.Context, arg SetOwnDestinat
 		return 0, err
 	}
 	return result.RowsAffected(), nil
+}
+
+const updateTripVersioned = `-- name: UpdateTripVersioned :one
+UPDATE trips
+SET name = $1, start_date = $2, end_date = $3, time_zone = $4,
+    version = version + 1, updated_at = now()
+WHERE id = $5 AND version = $6
+RETURNING id, name, start_date, end_date, time_zone, status, version, created_at, updated_at
+`
+
+type UpdateTripVersionedParams struct {
+	Name            string
+	StartDate       pgtype.Date
+	EndDate         pgtype.Date
+	TimeZone        string
+	ID              int64
+	ExpectedVersion int64
+}
+
+// Optimistic concurrency: no row back means the expected version is stale. Status is never written here.
+func (q *Queries) UpdateTripVersioned(ctx context.Context, arg UpdateTripVersionedParams) (Trip, error) {
+	row := q.db.QueryRow(ctx, updateTripVersioned,
+		arg.Name,
+		arg.StartDate,
+		arg.EndDate,
+		arg.TimeZone,
+		arg.ID,
+		arg.ExpectedVersion,
+	)
+	var i Trip
+	err := row.Scan(
+		&i.ID,
+		&i.Name,
+		&i.StartDate,
+		&i.EndDate,
+		&i.TimeZone,
+		&i.Status,
+		&i.Version,
+		&i.CreatedAt,
+		&i.UpdatedAt,
+	)
+	return i, err
+}
+
+const upsertPersonSettings = `-- name: UpsertPersonSettings :one
+INSERT INTO person_settings (email, color_scheme)
+VALUES ($1, COALESCE($2::text, 'confetti'))
+ON CONFLICT (email) DO UPDATE
+SET color_scheme = COALESCE($2::text, person_settings.color_scheme), updated_at = now()
+RETURNING email, color_scheme, updated_at
+`
+
+type UpsertPersonSettingsParams struct {
+	Email       string
+	ColorScheme pgtype.Text
+}
+
+// A NULL narg keeps the stored value; on a new email it inserts the default instead of NULL.
+func (q *Queries) UpsertPersonSettings(ctx context.Context, arg UpsertPersonSettingsParams) (PersonSetting, error) {
+	row := q.db.QueryRow(ctx, upsertPersonSettings, arg.Email, arg.ColorScheme)
+	var i PersonSetting
+	err := row.Scan(&i.Email, &i.ColorScheme, &i.UpdatedAt)
+	return i, err
 }

@@ -57,6 +57,8 @@ type Server struct {
 	NotifsName    string           // the app name from app.yaml, shown on the setup page
 	Now           func() time.Time // nil means time.Now; read only through now()
 
+	Trips *tripService // the only path to trip reads and writes
+
 	limiterOnce sync.Once
 	limiter     *platform.TestLimiter
 
@@ -91,7 +93,13 @@ func (s *Server) Handler() http.Handler {
 			api.With(s.stateChanging).Post("/notify/ntfy/test", s.handleNtfyTest)
 		}
 		api.Get("/me", s.handleMe)
+		api.With(s.stateChanging).Patch("/settings", s.handleSettingsPatch)
 		api.Get("/members", s.handleSearchMembers)
+		api.Get("/trips", s.handleTripsList)
+		api.With(s.stateChanging).Post("/trips", s.handleTripCreate)
+		api.Get("/trips/{tripID}", s.handleTripGet)
+		api.With(s.stateChanging).Put("/trips/{tripID}", s.handleTripUpdate)
+		api.With(s.stateChanging).Delete("/trips/{tripID}", s.handleTripDelete)
 	})
 
 	r.Handle("/*", spaHandler{files: s.Static})
@@ -135,8 +143,9 @@ func (s *Server) requestLog(next http.Handler) http.Handler {
 	})
 }
 
-// stateChanging guards POST routes: a foreign Origin or a cross-site fetch is 403, a body that is not JSON is 415 and a
-// body over 4 KiB is 413 (checked up front by Content-Length, and by the capped reader when the length is unknown).
+// stateChanging guards the POST, PUT, PATCH and DELETE routes: a foreign Origin or a cross-site fetch is 403, a body that
+// is not JSON is 415 and a body over 4 KiB is 413 (checked up front by Content-Length, and by the capped reader when the
+// length is unknown).
 func (s *Server) stateChanging(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if crossSite(r) {
@@ -170,8 +179,11 @@ func crossSite(r *http.Request) bool {
 	return false
 }
 
+// email is the signed-in person's identity, trimmed and lower-cased once so every handler keys on the same form. It
+// answers 401 when nothing is left.
 func (s *Server) email(w http.ResponseWriter, r *http.Request) (string, bool) {
 	email, ok := s.EmailOf(r)
+	email = strings.ToLower(strings.TrimSpace(email))
 	if !ok || email == "" {
 		// Unreachable behind Auth; fail closed anyway.
 		writeError(w, http.StatusUnauthorized, "unauthenticated")
@@ -186,11 +198,17 @@ func (s *Server) handleMe(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	me := meJSON{Email: email, Notifs: s.NotifsEnabled}
+	// Settings fail open like the phone section: a failed read answers the defaults and still 200.
+	settings, err := s.settingsFor(r.Context(), email)
+	if err != nil {
+		s.Logger.Error("settings read failed", "class", errClass(err))
+		settings = settingsJSON{ColorScheme: defaultColorScheme}
+	}
+	me.Settings = settings
 	if s.NotifsEnabled {
 		// The phone section is optional: a failed read never fails the app load; the web reads a missing phone as
 		// "status unavailable".
-		normal := strings.ToLower(strings.TrimSpace(email))
-		if p, err := s.phoneState(r.Context(), normal); err != nil {
+		if p, err := s.phoneState(r.Context(), email); err != nil {
 			s.Logger.Error("phone state read failed", "step", "me", "class", errClass(err))
 		} else {
 			me.Phone = &p

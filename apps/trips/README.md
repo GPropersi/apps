@@ -17,6 +17,41 @@ and destination routes (`/api/notify/*`) are unchanged from the template.
 unchanged from the template (2-character minimum, 8-row cap, 60 requests per rolling minute per viewer, the typed text
 is never logged).
 
+## API
+
+All routes need a signed-in person; every answer is `Cache-Control: no-store`. Writes (POST, PUT, PATCH, DELETE) are JSON
+only, 4 KiB at most, and refuse cross-site requests (403 `cross_site`, 415 `unsupported_media_type`, 413 `too_large`).
+A `trip` is `{id, name, start_date, end_date, time_zone, status, version, role, updated_at}`; `role` is the caller's own.
+
+| Method and path | Who | Body | Success | Failures |
+|---|---|---|---|---|
+| `GET /api/trips` | anyone | none | 200 `{"trips":[...]}` (active trips the caller belongs to, `[]` when none) | none |
+| `POST /api/trips` | anyone | `name`, `start_date`, `end_date`, `time_zone` | 201 `{"trip":...}` (owner, active, version 1) | 400 validation codes, `status_not_allowed`; 409 `too_many_trips` (200 owned) |
+| `GET /api/trips/{tripID}` | any member (a draft: owner only) | none | 200 `{"trip":...}` | 404 `trip_not_found` |
+| `PUT /api/trips/{tripID}` | owner, editor | the four fields plus `version` | 200 `{"trip":...}` (version + 1) | 404; 403 `role_denied`; 400; 409 `version_conflict` |
+| `DELETE /api/trips/{tripID}` | owner | `{"version":n}` | 204, no body | 404; 403 `role_denied`; 400 `invalid_body`, `invalid_version`; 409 `version_conflict` |
+| `PATCH /api/settings` | anyone | `{"color_scheme"?}` (`confetti`, `frosting`, `candle`) | 200 `{"color_scheme":...}` (the full settings object) | 400 `empty`, `invalid_setting`, `invalid_body`; 413 `too_large` |
+
+`GET /api/me` also returns `"settings":{"color_scheme":...}`, the default (`confetti`) for anyone who never picked one.
+
+| Role | Read | Edit trip fields | Delete |
+|---|---|---|---|
+| owner | yes | yes | yes |
+| editor | yes | yes | no |
+| viewer | yes | no | no |
+
+An unknown role gets nothing. 404 `trip_not_found` means the trip is missing, the id is malformed, or the caller is not
+a member (or the trip is a draft and the caller is not its owner); the bodies are identical so a stranger learns nothing.
+403 `role_denied` means the caller is a member whose role cannot do that. Both are decided before any field check, so a
+stranger always gets 404 and a viewer 403 for any JSON-object body; a body that is not a JSON object is 400
+`invalid_body` for everyone.
+
+Validation codes (400, first failure in this order): `invalid_body`, `status_not_allowed` (any `status` key on POST and PUT),
+`invalid_name`, `invalid_date`, `invalid_dates` (end before start, or more than 365 days), `invalid_zone`, `invalid_version`.
+
+Version rule: PUT and DELETE carry the `version` they read. A stale one is 409 `{"error":"version_conflict","current":trip}`
+with the stored record, and nothing changes.
+
 ## Development
 
 Run tests with `make test-app APP=trips`; regenerate sqlc with `make app-sqlc APP=trips` after changing

@@ -25,9 +25,10 @@ type phoneJSON struct {
 
 // meJSON is the GET /api/me answer. Phone is present only when notifs is on and the phone-state read worked.
 type meJSON struct {
-	Email  string     `json:"email"`
-	Notifs bool       `json:"notifs"`
-	Phone  *phoneJSON `json:"phone,omitempty"`
+	Email    string       `json:"email"`
+	Notifs   bool         `json:"notifs"`
+	Phone    *phoneJSON   `json:"phone,omitempty"`
+	Settings settingsJSON `json:"settings"`
 }
 
 // noStore keeps every /api response (including 401) out of caches: it carries personal state and one-time secrets.
@@ -39,7 +40,7 @@ func noStore(next http.Handler) http.Handler {
 }
 
 // notifyEmail is the identity in the form 4irl-notifs and the notify tables use: trimmed and lower-cased. It answers 401
-// when nothing is left. email() stays as it was, so created_by keeps its behaviour.
+// when nothing is left. email() now does the same, so the two agree.
 func (s *Server) notifyEmail(w http.ResponseWriter, r *http.Request) (string, bool) {
 	email, ok := s.EmailOf(r)
 	email = strings.ToLower(strings.TrimSpace(email))

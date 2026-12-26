@@ -273,8 +273,8 @@ expect_eq "POST /api/notify/ntfy without a JWT is 401 (flag on, no notifs secret
   "$(curl -s -o /dev/null -w '%{http_code}' --max-time 5 -X POST -H 'Content-Type: application/json' -d '{}' "$base/api/notify/ntfy")" 401
 expect_eq "the phone-notifications migration ran (notifs_users and destinations exist)" \
   "$(pgsql -d "$pgrole" -c "select count(*) from information_schema.tables where table_schema = 'public' and table_name in ('notifs_users', 'destinations')" < /dev/null)" 2
-expect_eq "a fresh database has exactly the app's three tables (goose's version table left out)" \
-  "$(pgsql -d "$pgrole" -c "select string_agg(table_name, ',' order by table_name) from information_schema.tables where table_schema = 'public' and table_type = 'BASE TABLE' and table_name <> 'goose_db_version'" < /dev/null)" "destinations,members,notifs_users"
+expect_eq "a fresh database has exactly the app's six tables (goose's version table left out)" \
+  "$(pgsql -d "$pgrole" -c "select string_agg(table_name, ',' order by table_name) from information_schema.tables where table_schema = 'public' and table_type = 'BASE TABLE' and table_name <> 'goose_db_version'" < /dev/null)" "destinations,members,notifs_users,person_settings,trip_members,trips"
 
 # Trips declares no jobs, so the runner still guards the route: no bearer and a wrong bearer are 401, the right one is 404.
 jobs_url="$base/_jobs/anything"
@@ -340,6 +340,81 @@ expect_eq "the 8-row cap holds, lowest first" "$(search_members cap caq nobody@t
 expect_eq "the capped rows are the first eight in order" "$(search_members cap caq nobody@t.test 8 | cut -d ',' -f 1,8)" "cap01@t.test,cap08@t.test"
 plan="$(prepare_explain searchMembers 'text, text, text, int' "'ab', 'ac', 'nobody@t.test', 8")"
 if grep -q members_email_prefix_idx <<< "$plan"; then _pass; else _fail "the prepared SearchMembers (generic plan) uses members_email_prefix_idx" "$plan"; fi
+
+# ---- trips, trip members and person settings: the constraints and the shipped queries, against the real Postgres ----
+# cte_of <const name> <$1> ...: the shipped statement wrapped as a data-modifying CTE so psql prints rows, not a command tag.
+cte_of() {
+  local sql
+  sql="$(gen_query "$@")"
+  printf 'WITH q AS (%s)' "${sql%;}"
+}
+d0="'2026-03-01'"
+mdb -c "INSERT INTO trips (id, name, start_date, end_date, time_zone) VALUES (101, 'Alpha', $d0, '2026-03-05', 'UTC'), (102, 'Beta', '2026-02-01', '2026-02-03', 'UTC'), (103, 'Gamma', $d0, '2026-03-02', 'UTC'), (104, 'Draft', '2026-01-01', '2026-01-02', 'UTC')" > /dev/null
+mdb -c "UPDATE trips SET status = 'draft' WHERE id = 104" > /dev/null
+expect_eq "a trip's status defaults to active" "$(mdb -c "select status from trips where id = 101")" active
+expect_eq "a trip's version defaults to 1" "$(mdb -c "select version from trips where id = 101")" 1
+out="$(mdb -c "INSERT INTO trips (name, start_date, end_date, time_zone) VALUES ('Bad', '2026-03-05', '2026-03-01', 'UTC')")"
+expect_out_has_text "$out" 'violates check constraint "trips_dates_check"' "end_date before start_date is refused"
+out="$(mdb -c "INSERT INTO trips (name, start_date, end_date, time_zone) VALUES ('Long', '2026-01-01', '2027-01-02', 'UTC')")"
+expect_out_has_text "$out" 'violates check constraint "trips_dates_check"' "a 366-day span is refused"
+expect_eq "a 365-day span is accepted" "$(mdb -c "WITH i AS (INSERT INTO trips (id, name, start_date, end_date, time_zone) VALUES (110, 'Year', '2026-01-01', '2027-01-01', 'UTC') RETURNING id) SELECT id FROM i")" 110
+
+mdb -c "INSERT INTO trip_members (trip_id, email, role) VALUES (101, 'o@t.test', 'owner'), (101, 'ed@t.test', 'editor'), (102, 'o@t.test', 'owner'), (103, 'o@t.test', 'owner'), (104, 'o@t.test', 'owner'), (110, 'o@t.test', 'owner')" > /dev/null
+out="$(mdb -c "INSERT INTO trip_members (trip_id, email, role) VALUES (101, 'second@t.test', 'owner')")"
+expect_out_has_text "$out" 'violates unique constraint "trip_members_one_owner_idx"' "a second owner for one trip is refused"
+out="$(mdb -c "INSERT INTO trip_members (trip_id, email, role) VALUES (101, 'adm@t.test', 'admin')")"
+expect_out_has_text "$out" 'violates check constraint "trip_members_role_check"' "role admin is refused"
+out="$(mdb -c "INSERT INTO trip_members (trip_id, email, role) VALUES (101, 'Mixed@T.test', 'viewer')")"
+expect_out_has_text "$out" 'violates check constraint "trip_members_email_check"' "a mixed-case member email is refused"
+
+# The version check: stale changes nothing, current bumps by exactly one.
+upd() { # <expected version>
+  mdb -c "$(cte_of updateTripVersioned "'Alpha2'" "'2026-03-01'" "'2026-03-06'" "'UTC'" 101 "$1") SELECT count(*) FROM q"
+}
+expect_eq "UpdateTripVersioned with a stale version updates 0 rows" "$(upd 7)" 0
+expect_eq "a stale update left the version at 1" "$(mdb -c "select version from trips where id = 101")" 1
+expect_eq "UpdateTripVersioned with the current version updates 1 row" "$(upd 1)" 1
+expect_eq "the update bumped the version to 2" "$(mdb -c "select version from trips where id = 101")" 2
+expect_eq "the update stored the new name" "$(mdb -c "select name from trips where id = 101")" Alpha2
+
+# Membership reads.
+expect_eq "GetTripForMember returns the trip and the caller's role for a member" \
+  "$(mdb -c "$(gen_query getTripForMember 101 "'ed@t.test'")" | awk -F'|' '{print $2 "/" $NF}')" "Alpha2/editor"
+expect_eq "GetTripForMember returns no row for a non-member" "$(mdb -c "$(gen_query getTripForMember 101 "'nobody@t.test'")")" ""
+expect_eq "ListActiveTripsForMember skips drafts and orders by start_date, id" \
+  "$(mdb -c "$(gen_query listActiveTripsForMember "'o@t.test'")" | cut -d '|' -f 1 | paste -sd ',' -)" "110,102,101,103"
+expect_eq "CountOwnedTrips counts only owner rows (an editor is not counted)" "$(mdb -c "$(gen_query countOwnedTrips "'ed@t.test'")")" 0
+expect_eq "CountOwnedTrips counts every owned trip, drafts included" "$(mdb -c "$(gen_query countOwnedTrips "'o@t.test'")")" 5
+
+# Delete cascades to the members.
+expect_eq "DeleteTrip (the shipped statement) deletes one row" "$(mdb -c "$(gen_query deleteTrip 103)")" "DELETE 1"
+expect_eq "deleting a trip removes its trip_members rows" "$(mdb -c "select count(*) from trip_members where trip_id = 103")" 0
+expect_eq "DeleteTrip for a missing id deletes no row" "$(mdb -c "$(gen_query deleteTrip 999)")" "DELETE 0"
+
+# The write path: InsertTrip, InsertTripMember and the row-locking read, as the service runs them.
+new_id="$(mdb -c "$(cte_of insertTrip "'Fresh'" "'2026-06-01'" "'2026-06-03'" "'Europe/Lisbon'") SELECT id FROM q")"
+if [[ "$new_id" =~ ^[0-9]+$ ]]; then _pass; else _fail "InsertTrip returns the new id" "got '$new_id'"; fi
+expect_eq "InsertTrip stores the row with the active status and version 1" \
+  "$(mdb -c "select name || '/' || start_date || '/' || end_date || '/' || time_zone || '/' || status || '/' || version from trips where id = $new_id")" \
+  "Fresh/2026-06-01/2026-06-03/Europe/Lisbon/active/1"
+expect_eq "InsertTripMember inserts the owner row" "$(mdb -c "$(gen_query insertTripMember "$new_id" "'o@t.test'" "'owner'")")" "INSERT 0 1"
+out="$(mdb -c "$(gen_query insertTripMember "$new_id" "'second@t.test'" "'owner'")")"
+expect_out_has_text "$out" 'violates unique constraint "trip_members_one_owner_idx"' "InsertTripMember refuses a second owner"
+expect_eq "GetTripForMemberForUpdate returns the trip and the caller's role" \
+  "$(mdb -c "$(gen_query getTripForMemberForUpdate "$new_id" "'o@t.test'")" | awk -F'|' '{print $2 "/" $NF}')" "Fresh/owner"
+expect_eq "GetTripForMemberForUpdate returns no row for a non-member" "$(mdb -c "$(gen_query getTripForMemberForUpdate "$new_id" "'nobody@t.test'")")" ""
+
+# Person settings.
+out="$(mdb -c "INSERT INTO person_settings (email, color_scheme) VALUES ('p@t.test', 'neon')")"
+expect_out_has_text "$out" 'violates check constraint "person_settings_color_scheme_check"' "an unknown colour scheme is refused"
+out="$(mdb -c "INSERT INTO person_settings (email) VALUES ('Mixed@T.test')")"
+expect_out_has_text "$out" 'violates check constraint "person_settings_email_check"' "a mixed-case settings email is refused"
+expect_eq "UpsertPersonSettings with a NULL colour on a new email inserts the default" \
+  "$(mdb -c "$(cte_of upsertPersonSettings "'new@t.test'" 'NULL::text') SELECT color_scheme FROM q")" confetti
+expect_eq "UpsertPersonSettings sets a colour" \
+  "$(mdb -c "$(cte_of upsertPersonSettings "'new@t.test'" "'candle'") SELECT color_scheme FROM q")" candle
+expect_eq "UpsertPersonSettings with a NULL colour keeps the stored one" \
+  "$(mdb -c "$(cte_of upsertPersonSettings "'new@t.test'" 'NULL::text') SELECT color_scheme FROM q")" candle
 
 conns="$(pgsql -c "select count(*) from pg_stat_activity where usename = '$pgrole'" < /dev/null)"
 if [[ "$conns" =~ ^[0-9]+$ ]] && [ "$conns" -ge 1 ] && [ "$conns" -le 2 ]; then _pass; else _fail "the app role holds 1 or 2 connections (at most 2)" "got '$conns'"; fi

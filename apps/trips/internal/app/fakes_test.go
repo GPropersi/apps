@@ -14,6 +14,7 @@ import (
 	"testing/fstest"
 	"time"
 
+	"github.com/gpropersi/apps/apps/trips/internal/app/db"
 	"github.com/gpropersi/apps/apps/trips/internal/platform"
 )
 
@@ -44,6 +45,17 @@ type fakeStore struct {
 	failRecordMember  error // RecordMember returns this when set
 	failSearchMembers error // SearchMembers returns this when set
 
+	trips                []db.Trip                   // stored trips rows (fakes_trips_test.go)
+	tripMembers          []db.TripMember             // stored trip_members rows
+	personSettings       map[string]db.PersonSetting // stored person_settings rows by email
+	nextTripID           int64
+	failInsertTripMember error // InsertTripMember returns this when set
+	failTripStore        error // every trip query other than InsertTripMember returns this when set
+	failGetSettings      error // GetPersonSettings returns this when set
+	failUpdateTrip       error // UpdateTripVersioned returns this when set
+	failDeleteTrip       error // DeleteTrip returns this when set
+	deleteTripNoRows     bool  // DeleteTrip reports 0 rows deleted without removing anything
+
 	lockMu sync.Mutex
 	locks  map[string]chan struct{} // per-email transaction locks (LockNotifsEmail)
 }
@@ -57,7 +69,8 @@ type destRow struct {
 }
 
 func newFakeStore() *fakeStore {
-	return &fakeStore{ntfyUsers: map[string]string{}, locks: map[string]chan struct{}{}, members: map[string]bool{}}
+	return &fakeStore{ntfyUsers: map[string]string{}, locks: map[string]chan struct{}{}, members: map[string]bool{},
+		personSettings: map[string]db.PersonSetting{}}
 }
 
 type fakeQueue struct {
@@ -173,7 +186,8 @@ func buildHarness(t *testing.T, captureLogs bool, tweak func(*Server)) *harness 
 		w.WriteHeader(http.StatusTeapot) // proves /_jobs/* reaches the jobs handler
 	})
 	srv := &Server{Store: store, Queue: queue, Jobs: jobs, Static: testStatic, Logger: logger,
-		Auth: fakeAuth.Middleware, EmailOf: fakeAuth.EmailOf, Tx: store}
+		Auth: fakeAuth.Middleware, EmailOf: fakeAuth.EmailOf, Tx: store,
+		Trips: newTripService(store, store, logger)}
 	if tweak != nil {
 		tweak(srv)
 	}

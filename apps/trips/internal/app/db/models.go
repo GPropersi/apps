@@ -29,3 +29,28 @@ type NotifsUser struct {
 	NtfyUserID string
 	CreatedAt  pgtype.Timestamptz
 }
+
+type PersonSetting struct {
+	Email       string
+	ColorScheme string
+	UpdatedAt   pgtype.Timestamptz
+}
+
+type Trip struct {
+	ID        int64
+	Name      string
+	StartDate pgtype.Date
+	EndDate   pgtype.Date
+	TimeZone  string
+	Status    string
+	Version   int64
+	CreatedAt pgtype.Timestamptz
+	UpdatedAt pgtype.Timestamptz
+}
+
+type TripMember struct {
+	TripID    int64
+	Email     string
+	Role      string
+	CreatedAt pgtype.Timestamptz
+}
