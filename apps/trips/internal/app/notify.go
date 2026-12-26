@@ -39,7 +39,7 @@ func noStore(next http.Handler) http.Handler {
 }
 
 // notifyEmail is the identity in the form 4irl-notifs and the notify tables use: trimmed and lower-cased. It answers 401
-// when nothing is left. email() stays as it was, so created_by keeps its behaviour.
+// when nothing is left. email() now does the same, so the two agree.
 func (s *Server) notifyEmail(w http.ResponseWriter, r *http.Request) (string, bool) {
 	email, ok := s.EmailOf(r)
 	email = strings.ToLower(strings.TrimSpace(email))

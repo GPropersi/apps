@@ -48,6 +48,7 @@ func TestEveryAPIRouteIs401WithoutIdentity(t *testing.T) {
 	for _, c := range []struct{ method, path string }{
 		{"GET", "/api/me"}, {"GET", "/api/items"}, {"POST", "/api/items"},
 		{"GET", "/api/members?q=ab"}, {"GET", "/api/unknown"}, {"DELETE", "/api/me"}, {"GET", "/api"},
+		{"GET", "/api/trips"}, {"POST", "/api/trips"}, {"GET", "/api/trips/1"}, {"PUT", "/api/trips/1"}, {"DELETE", "/api/trips/1"},
 	} {
 		rec := hn.do(req{method: c.method, path: c.path, noAuth: true, json: true, body: `{"text":"x"}`})
 		if rec.Code != 401 {
@@ -203,7 +204,7 @@ func (r *recorder) Write(b []byte) (int, error) {
 func TestAPIUnknownAndWrongMethod(t *testing.T) {
 	hn := newHarness(t)
 	for _, c := range []struct{ method, path string }{
-		{"GET", "/api/nope"}, {"GET", "/api/trips/1"}, {"GET", "/api/"}, {"GET", "/api"},
+		{"GET", "/api/nope"}, {"GET", "/api/trips/1/nope"}, {"GET", "/api/"}, {"GET", "/api"},
 		{"POST", "/api/tasks"}, {"GET", "/api/tasks"}, {"PATCH", "/api/tasks"},
 	} {
 		rec := hn.do(req{method: c.method, path: c.path, json: true, body: `{}`})
@@ -218,6 +219,7 @@ func TestAPIUnknownAndWrongMethod(t *testing.T) {
 	}
 	for _, c := range []struct{ method, path string }{
 		{"POST", "/api/me"}, {"DELETE", "/api/me"}, {"PUT", "/api/me"}, {"PATCH", "/api/me"},
+		{"PATCH", "/api/trips/1"}, {"PATCH", "/api/trips"}, {"PUT", "/api/trips"}, {"DELETE", "/api/trips"}, {"POST", "/api/trips/1"},
 	} {
 		rec := hn.do(req{method: c.method, path: c.path, json: true, body: `{}`})
 		if rec.Code != 405 {
@@ -359,7 +361,8 @@ func TestRealAccessGateFailsClosedWithoutAVerifier(t *testing.T) {
 		},
 	}
 	h := srv.Handler()
-	for _, c := range []struct{ method, path string }{{"GET", "/api/me"}, {"GET", "/api/members?q=ab"}, {"POST", guardPath}, {"GET", "/api/unknown"}} {
+	for _, c := range []struct{ method, path string }{{"GET", "/api/me"}, {"GET", "/api/members?q=ab"}, {"POST", guardPath}, {"GET", "/api/unknown"},
+		{"GET", "/api/trips"}, {"POST", "/api/trips"}, {"GET", "/api/trips/1"}, {"PUT", "/api/trips/1"}, {"DELETE", "/api/trips/1"}} {
 		hr := httptest.NewRequest(c.method, c.path, strings.NewReader(`{}`))
 		hr.Header.Set("Content-Type", "application/json")
 		hr.Header.Set("Cf-Access-Jwt-Assertion", "not-a-jwt")
