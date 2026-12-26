@@ -93,6 +93,7 @@ func (s *Server) Handler() http.Handler {
 			api.With(s.stateChanging).Post("/notify/ntfy/test", s.handleNtfyTest)
 		}
 		api.Get("/me", s.handleMe)
+		api.With(s.stateChanging).Patch("/settings", s.handleSettingsPatch)
 		api.Get("/members", s.handleSearchMembers)
 		api.Get("/trips", s.handleTripsList)
 		api.With(s.stateChanging).Post("/trips", s.handleTripCreate)
@@ -142,7 +143,7 @@ func (s *Server) requestLog(next http.Handler) http.Handler {
 	})
 }
 
-// stateChanging guards the POST, PUT and DELETE routes: a foreign Origin or a cross-site fetch is 403, a body that
+// stateChanging guards the POST, PUT, PATCH and DELETE routes: a foreign Origin or a cross-site fetch is 403, a body that
 // is not JSON is 415 and a body over 4 KiB is 413 (checked up front by Content-Length, and by the capped reader when the
 // length is unknown).
 func (s *Server) stateChanging(next http.Handler) http.Handler {
@@ -197,6 +198,13 @@ func (s *Server) handleMe(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	me := meJSON{Email: email, Notifs: s.NotifsEnabled}
+	// Settings fail open like the phone section: a failed read answers the defaults and still 200.
+	settings, err := s.settingsFor(r.Context(), email)
+	if err != nil {
+		s.Logger.Error("settings read failed", "class", errClass(err))
+		settings = settingsJSON{ColorScheme: defaultColorScheme}
+	}
+	me.Settings = settings
 	if s.NotifsEnabled {
 		// The phone section is optional: a failed read never fails the app load; the web reads a missing phone as
 		// "status unavailable".

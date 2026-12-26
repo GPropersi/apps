@@ -25,9 +25,10 @@ type phoneJSON struct {
 
 // meJSON is the GET /api/me answer. Phone is present only when notifs is on and the phone-state read worked.
 type meJSON struct {
-	Email  string     `json:"email"`
-	Notifs bool       `json:"notifs"`
-	Phone  *phoneJSON `json:"phone,omitempty"`
+	Email    string       `json:"email"`
+	Notifs   bool         `json:"notifs"`
+	Phone    *phoneJSON   `json:"phone,omitempty"`
+	Settings settingsJSON `json:"settings"`
 }
 
 // noStore keeps every /api response (including 401) out of caches: it carries personal state and one-time secrets.

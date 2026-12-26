@@ -422,7 +422,8 @@ func TestEveryTripRouteIsNoStore(t *testing.T) {
 
 // realWrites are the shipped state-changing trip routes; each must carry the write guard.
 func TestEveryTripWriteRouteHasTheWriteGuard(t *testing.T) {
-	realWrites := []struct{ method, path string }{{"POST", "/api/trips"}, {"PUT", "/api/trips/1"}, {"DELETE", "/api/trips/1"}}
+	realWrites := []struct{ method, path string }{{"POST", "/api/trips"}, {"PUT", "/api/trips/1"}, {"DELETE", "/api/trips/1"},
+		{"PATCH", "/api/settings"}}
 	for _, w := range realWrites {
 		hn := newHarness(t)
 		seedFull(hn.store, "active", 1)

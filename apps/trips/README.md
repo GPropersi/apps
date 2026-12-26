@@ -19,7 +19,7 @@ is never logged).
 
 ## API
 
-All routes need a signed-in person; every answer is `Cache-Control: no-store`. Writes (POST, PUT, DELETE) are JSON
+All routes need a signed-in person; every answer is `Cache-Control: no-store`. Writes (POST, PUT, PATCH, DELETE) are JSON
 only, 4 KiB at most, and refuse cross-site requests (403 `cross_site`, 415 `unsupported_media_type`, 413 `too_large`).
 A `trip` is `{id, name, start_date, end_date, time_zone, status, version, role, updated_at}`; `role` is the caller's own.
 
@@ -30,6 +30,9 @@ A `trip` is `{id, name, start_date, end_date, time_zone, status, version, role, 
 | `GET /api/trips/{tripID}` | any member (a draft: owner only) | none | 200 `{"trip":...}` | 404 `trip_not_found` |
 | `PUT /api/trips/{tripID}` | owner, editor | the four fields plus `version` | 200 `{"trip":...}` (version + 1) | 404; 403 `role_denied`; 400; 409 `version_conflict` |
 | `DELETE /api/trips/{tripID}` | owner | `{"version":n}` | 204, no body | 404; 403 `role_denied`; 400 `invalid_body`, `invalid_version`; 409 `version_conflict` |
+| `PATCH /api/settings` | anyone | `{"color_scheme"?}` (`confetti`, `frosting`, `candle`) | 200 `{"color_scheme":...}` (the full settings object) | 400 `empty`, `invalid_setting`, `invalid_body`; 413 `too_large` |
+
+`GET /api/me` also returns `"settings":{"color_scheme":...}`, the default (`confetti`) for anyone who never picked one.
 
 | Role | Read | Edit trip fields | Delete |
 |---|---|---|---|
