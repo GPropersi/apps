@@ -49,7 +49,7 @@ func TestEveryAPIRouteIs401WithoutIdentity(t *testing.T) {
 	for _, c := range []struct{ method, path string }{
 		{"GET", "/api/me"}, {"GET", "/api/members?q=ab"}, {"POST", "/api/members"}, {"DELETE", "/api/me"},
 		{"GET", "/api/items"}, {"POST", "/api/tasks"}, {"GET", "/api/notify/ntfy"}, {"POST", "/api/notify/ntfy"},
-		{"GET", "/api/unknown"}, {"GET", "/api"},
+		{"GET", "/api/unknown"}, {"GET", "/api"}, {"GET", "/api/settings"}, {"PATCH", "/api/settings"},
 	} {
 		rec := hn.do(req{method: c.method, path: c.path, noAuth: true, json: true, body: `{"text":"x"}`})
 		if rec.Code != 401 {
@@ -127,6 +127,7 @@ func TestAPIUnknownAndWrongMethod(t *testing.T) {
 	}
 	for _, c := range []struct{ method, path string }{
 		{"DELETE", "/api/me"}, {"PUT", "/api/me"}, {"POST", "/api/me"}, {"POST", "/api/members"},
+		{"DELETE", "/api/settings"},
 	} {
 		rec := hn.do(req{method: c.method, path: c.path, json: true, body: `{}`})
 		if rec.Code != 405 {

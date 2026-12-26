@@ -67,12 +67,15 @@ func (s *Server) Handler() http.Handler {
 
 	r.Route("/api", func(api chi.Router) {
 		api.Use(noStore, s.Auth, s.recordMember)
+		write := api.With(s.stateChanging)
 		api.NotFound(func(w http.ResponseWriter, _ *http.Request) { writeError(w, http.StatusNotFound, "not_found") })
 		api.MethodNotAllowed(func(w http.ResponseWriter, _ *http.Request) {
 			writeError(w, http.StatusMethodNotAllowed, "method_not_allowed")
 		})
 		api.Get("/me", s.handleMe)
 		api.Get("/members", s.handleSearchMembers)
+		api.Get("/settings", s.handleGetSettings)
+		write.Patch("/settings", s.handlePatchSettings)
 	})
 
 	r.Handle("/*", spaHandler{files: s.Static})
@@ -116,8 +119,8 @@ func (s *Server) requestLog(next http.Handler) http.Handler {
 	})
 }
 
-// stateChanging guards POST routes: a foreign Origin or a cross-site fetch is 403, a body that is not JSON is 415 and a
-// body over 4 KiB is 413 (checked up front by Content-Length, and by the capped reader when the length is unknown).
+// stateChanging guards every write method (POST, PUT, PATCH, DELETE): a foreign Origin or a cross-site fetch is 403, a
+// request without Content-Type: application/json is 415 (even a body-less write) and a body over 4 KiB is 413 (checked up front by Content-Length, and by the capped reader when the length is unknown).
 func (s *Server) stateChanging(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if crossSite(r) {

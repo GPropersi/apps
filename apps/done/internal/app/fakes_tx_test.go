@@ -56,6 +56,23 @@ func (t *txStore) record(u undo) {
 	}
 }
 
+// EnsureUserSettings inside a transaction records its inverse.
+func (t *txStore) EnsureUserSettings(_ context.Context, email string) error {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	t.record(t.ensureUserSettingsLocked(email))
+	return nil
+}
+
+// UpdateUserSettings inside a transaction records its inverse.
+func (t *txStore) UpdateUserSettings(_ context.Context, arg db.UpdateUserSettingsParams) (db.UserSetting, error) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	row, u, err := t.updateUserSettingsLocked(arg)
+	t.record(u)
+	return row, err
+}
+
 // RecordMember is the one write that survives in the product; inside a transaction it records its inverse.
 func (t *txStore) RecordMember(_ context.Context, email string) error {
 	t.mu.Lock()

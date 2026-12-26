@@ -121,8 +121,42 @@ func TestPGMigrateDownUp(t *testing.T) {
 		t.Fatalf("tables after second Up = %s, want %s", got, full)
 	}
 	v, err := provider.GetDBVersion(ctx)
-	if err != nil || v != 4 {
-		t.Fatalf("version = %d err=%v, want 4", v, err)
+	if err != nil || v != 5 {
+		t.Fatalf("version = %d err=%v, want 5", v, err)
+	}
+}
+
+// TestPGMigrateAddsTimeZoneConfirmed upgrades a version-4 database that already holds a settings row: the row reads
+// false and the column default is false.
+func TestPGMigrateAddsTimeZoneConfirmed(t *testing.T) {
+	be, dbName := newEmptyDB(t)
+	ctx := context.Background()
+	pool := newAdminPool(t, dbName)
+
+	sqlDB := stdlib.OpenDBFromPool(pool)
+	defer func() { _ = sqlDB.Close() }()
+	provider, err := goose.NewProvider(goose.DialectPostgres, sqlDB, migrations.FS)
+	if err != nil {
+		t.Fatalf("provider: %v", err)
+	}
+	if _, err := provider.UpTo(ctx, 4); err != nil {
+		t.Fatalf("UpTo(4): %v", err)
+	}
+	if _, err := pool.Exec(ctx, "INSERT INTO user_settings (email) VALUES ('old@t.test')"); err != nil {
+		t.Fatalf("insert user_settings: %v", err)
+	}
+	if _, err := be.Migrate(ctx); err != nil {
+		t.Fatalf("Migrate: %v", err)
+	}
+	var confirmed bool
+	if err := pool.QueryRow(ctx, "SELECT time_zone_confirmed FROM user_settings WHERE email = 'old@t.test'").Scan(&confirmed); err != nil || confirmed {
+		t.Fatalf("existing row time_zone_confirmed = %v err=%v, want false", confirmed, err)
+	}
+	var def string
+	err = pool.QueryRow(ctx, `SELECT column_default FROM information_schema.columns
+		WHERE table_name = 'user_settings' AND column_name = 'time_zone_confirmed'`).Scan(&def)
+	if err != nil || def != "false" {
+		t.Fatalf("column default = %q err=%v, want false", def, err)
 	}
 }
 

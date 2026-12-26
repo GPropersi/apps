@@ -55,14 +55,15 @@ type Member struct {
 }
 
 type UserSetting struct {
-	Email       string
-	TimeZone    string
-	DayEndsAt   int16
-	WeekStart   string
-	TapMode     string
-	Celebration string
-	Haptics     bool
-	TileLook    string
-	Scheme      string
-	UpdatedAt   pgtype.Timestamptz
+	Email             string
+	TimeZone          string
+	DayEndsAt         int16
+	WeekStart         string
+	TapMode           string
+	Celebration       string
+	Haptics           bool
+	TileLook          string
+	Scheme            string
+	UpdatedAt         pgtype.Timestamptz
+	TimeZoneConfirmed bool
 }

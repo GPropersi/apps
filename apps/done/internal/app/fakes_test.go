@@ -38,6 +38,8 @@ type fakeStore struct {
 
 	userSettings        map[string]db.UserSetting // seeded user_settings rows by email (fakes_items_test.go)
 	failGetUserSettings error                     // GetUserSettings returns this when set
+
+	failUpdateUserSettings error // UpdateUserSettings returns this when set (after EnsureUserSettings ran)
 }
 
 func newFakeStore() *fakeStore {

@@ -13,6 +13,8 @@ type Querier interface {
 	CountItemMembers(ctx context.Context, itemID int64) (int64, error)
 	// Memberships of one viewer, archived included.
 	CountViewerItems(ctx context.Context, viewerEmail string) (int64, error)
+	// Creates the person's row with every column at its default; an existing row is left alone.
+	EnsureUserSettings(ctx context.Context, email string) error
 	// ===== Done base queries (items, settings, locks) =====
 	// Visibility rule: an item is visible to a viewer exactly when an item_members row exists for (item, viewer email).
 	// The viewer email is already lowercased in Go, so these queries never lowercase it. Every viewer query applies the
@@ -31,6 +33,8 @@ type Querier interface {
 	// Prefix search as a range (the ~>=~ / ~<~ operators use the text_pattern_ops index under any collation; there is no
 	// LIKE, so no escaping). COLLATE "C" keeps that index in the plan and gives byte order.
 	SearchMembers(ctx context.Context, arg SearchMembersParams) ([]string, error)
+	// A null narg keeps the column. time_zone_confirmed turns true only when this write supplied time_zone.
+	UpdateUserSettings(ctx context.Context, arg UpdateUserSettingsParams) (UserSetting, error)
 }
 
 var _ Querier = (*Queries)(nil)

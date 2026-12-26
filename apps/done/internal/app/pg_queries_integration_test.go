@@ -41,20 +41,26 @@ func TestPGLoadSettingsMatchesColumnDefaults(t *testing.T) {
 	pool := newAdminPool(t, dbName)
 	ctx := context.Background()
 
-	got, err := loadSettings(ctx, be, "new@t.test")
+	got, isDefault, err := loadSettings(ctx, be, "new@t.test")
 	if err != nil {
 		t.Fatal(err)
 	}
 	if got != defaultSettings("new@t.test") {
 		t.Fatalf("no-row loadSettings = %+v, want defaults", got)
 	}
+	if !isDefault {
+		t.Fatal("no-row loadSettings is_default = false, want true")
+	}
 
 	if _, err := pool.Exec(ctx, "INSERT INTO user_settings (email) VALUES ($1)", "new@t.test"); err != nil {
 		t.Fatal(err)
 	}
-	stored, err := loadSettings(ctx, be, "new@t.test")
+	stored, isDefault, err := loadSettings(ctx, be, "new@t.test")
 	if err != nil {
 		t.Fatal(err)
+	}
+	if !isDefault {
+		t.Fatal("admin-inserted row is_default = false, want true")
 	}
 	if !stored.UpdatedAt.Valid {
 		t.Fatalf("stored row has no updated_at")
@@ -62,6 +68,17 @@ func TestPGLoadSettingsMatchesColumnDefaults(t *testing.T) {
 	stored.UpdatedAt = got.UpdatedAt // excluded from the comparison
 	if stored != got {
 		t.Fatalf("column defaults %+v differ from Go defaults %+v", stored, got)
+	}
+
+	if _, err := pool.Exec(ctx, "UPDATE user_settings SET time_zone_confirmed = true WHERE email = $1", "new@t.test"); err != nil {
+		t.Fatal(err)
+	}
+	_, isDefault, err = loadSettings(ctx, be, "new@t.test")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if isDefault {
+		t.Fatal("confirmed row is_default = true, want false")
 	}
 }
 

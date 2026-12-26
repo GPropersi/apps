@@ -21,6 +21,27 @@ LIMIT sqlc.arg(max_rows);
 -- name: GetUserSettings :one
 SELECT * FROM user_settings WHERE email = sqlc.arg(email);
 
+-- name: EnsureUserSettings :exec
+-- Creates the person's row with every column at its default; an existing row is left alone.
+INSERT INTO user_settings (email) VALUES (sqlc.arg(email))
+ON CONFLICT (email) DO NOTHING;
+
+-- name: UpdateUserSettings :one
+-- A null narg keeps the column. time_zone_confirmed turns true only when this write supplied time_zone.
+UPDATE user_settings SET
+  time_zone = COALESCE(sqlc.narg(time_zone), time_zone),
+  day_ends_at = COALESCE(sqlc.narg(day_ends_at), day_ends_at),
+  week_start = COALESCE(sqlc.narg(week_start), week_start),
+  tap_mode = COALESCE(sqlc.narg(tap_mode), tap_mode),
+  celebration = COALESCE(sqlc.narg(celebration), celebration),
+  haptics = COALESCE(sqlc.narg(haptics), haptics),
+  tile_look = COALESCE(sqlc.narg(tile_look), tile_look),
+  scheme = COALESCE(sqlc.narg(scheme), scheme),
+  time_zone_confirmed = (time_zone_confirmed OR sqlc.narg(time_zone) IS NOT NULL),
+  updated_at = now()
+WHERE email = sqlc.arg(email)
+RETURNING *;
+
 -- name: LockItem :one
 -- Row lock that serialises concurrent writers of one item; take it before reading membership.
 SELECT id FROM items WHERE id = sqlc.arg(id) FOR UPDATE;

@@ -35,9 +35,20 @@ func (q *Queries) CountViewerItems(ctx context.Context, viewerEmail string) (int
 	return column_1, err
 }
 
+const ensureUserSettings = `-- name: EnsureUserSettings :exec
+INSERT INTO user_settings (email) VALUES ($1)
+ON CONFLICT (email) DO NOTHING
+`
+
+// Creates the person's row with every column at its default; an existing row is left alone.
+func (q *Queries) EnsureUserSettings(ctx context.Context, email string) error {
+	_, err := q.db.Exec(ctx, ensureUserSettings, email)
+	return err
+}
+
 const getUserSettings = `-- name: GetUserSettings :one
 
-SELECT email, time_zone, day_ends_at, week_start, tap_mode, celebration, haptics, tile_look, scheme, updated_at FROM user_settings WHERE email = $1
+SELECT email, time_zone, day_ends_at, week_start, tap_mode, celebration, haptics, tile_look, scheme, updated_at, time_zone_confirmed FROM user_settings WHERE email = $1
 `
 
 // ===== Done base queries (items, settings, locks) =====
@@ -58,6 +69,7 @@ func (q *Queries) GetUserSettings(ctx context.Context, email string) (UserSettin
 		&i.TileLook,
 		&i.Scheme,
 		&i.UpdatedAt,
+		&i.TimeZoneConfirmed,
 	)
 	return i, err
 }
@@ -294,4 +306,62 @@ func (q *Queries) SearchMembers(ctx context.Context, arg SearchMembersParams) ([
 		return nil, err
 	}
 	return items, nil
+}
+
+const updateUserSettings = `-- name: UpdateUserSettings :one
+UPDATE user_settings SET
+  time_zone = COALESCE($1, time_zone),
+  day_ends_at = COALESCE($2, day_ends_at),
+  week_start = COALESCE($3, week_start),
+  tap_mode = COALESCE($4, tap_mode),
+  celebration = COALESCE($5, celebration),
+  haptics = COALESCE($6, haptics),
+  tile_look = COALESCE($7, tile_look),
+  scheme = COALESCE($8, scheme),
+  time_zone_confirmed = (time_zone_confirmed OR $1 IS NOT NULL),
+  updated_at = now()
+WHERE email = $9
+RETURNING email, time_zone, day_ends_at, week_start, tap_mode, celebration, haptics, tile_look, scheme, updated_at, time_zone_confirmed
+`
+
+type UpdateUserSettingsParams struct {
+	TimeZone    pgtype.Text
+	DayEndsAt   pgtype.Int2
+	WeekStart   pgtype.Text
+	TapMode     pgtype.Text
+	Celebration pgtype.Text
+	Haptics     pgtype.Bool
+	TileLook    pgtype.Text
+	Scheme      pgtype.Text
+	Email       string
+}
+
+// A null narg keeps the column. time_zone_confirmed turns true only when this write supplied time_zone.
+func (q *Queries) UpdateUserSettings(ctx context.Context, arg UpdateUserSettingsParams) (UserSetting, error) {
+	row := q.db.QueryRow(ctx, updateUserSettings,
+		arg.TimeZone,
+		arg.DayEndsAt,
+		arg.WeekStart,
+		arg.TapMode,
+		arg.Celebration,
+		arg.Haptics,
+		arg.TileLook,
+		arg.Scheme,
+		arg.Email,
+	)
+	var i UserSetting
+	err := row.Scan(
+		&i.Email,
+		&i.TimeZone,
+		&i.DayEndsAt,
+		&i.WeekStart,
+		&i.TapMode,
+		&i.Celebration,
+		&i.Haptics,
+		&i.TileLook,
+		&i.Scheme,
+		&i.UpdatedAt,
+		&i.TimeZoneConfirmed,
+	)
+	return i, err
 }

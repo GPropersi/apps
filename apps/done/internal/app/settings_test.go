@@ -17,20 +17,26 @@ func TestLoadSettingsSeededRowReturned(t *testing.T) {
 	want.DayEndsAt = 5
 	want.Haptics = false
 	s.seedUserSettings(want)
-	got, err := loadSettings(context.Background(), s, "a@x.y")
+	got, isDefault, err := loadSettings(context.Background(), s, "a@x.y")
 	if err != nil {
 		t.Fatal(err)
 	}
 	if got != want {
 		t.Fatalf("loadSettings = %+v, want %+v", got, want)
 	}
+	if !isDefault {
+		t.Fatal("an unconfirmed row must be is_default")
+	}
 }
 
 func TestLoadSettingsAbsentEmailGivesDefaults(t *testing.T) {
 	s := newFakeStore()
-	got, err := loadSettings(context.Background(), s, "none@x.y")
+	got, isDefault, err := loadSettings(context.Background(), s, "none@x.y")
 	if err != nil {
 		t.Fatal(err)
+	}
+	if !isDefault {
+		t.Fatal("no row must be is_default")
 	}
 	if got != defaultSettings("none@x.y") {
 		t.Fatalf("loadSettings = %+v, want defaults", got)
@@ -43,7 +49,7 @@ func TestLoadSettingsAbsentEmailGivesDefaults(t *testing.T) {
 func TestLoadSettingsInjectedErrorReturned(t *testing.T) {
 	s := newFakeStore()
 	s.failGetUserSettings = errBoom
-	_, err := loadSettings(context.Background(), s, "a@x.y")
+	_, _, err := loadSettings(context.Background(), s, "a@x.y")
 	if !errors.Is(err, errBoom) {
 		t.Fatalf("loadSettings error = %v, want errBoom", err)
 	}
