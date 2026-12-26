@@ -183,7 +183,8 @@ func buildHarness(t *testing.T, captureLogs bool, tweak func(*Server)) *harness 
 		w.WriteHeader(http.StatusTeapot) // proves /_jobs/* reaches the jobs handler
 	})
 	srv := &Server{Store: store, Queue: queue, Jobs: jobs, Static: testStatic, Logger: logger,
-		Auth: fakeAuth.Middleware, EmailOf: fakeAuth.EmailOf, Tx: store}
+		Auth: fakeAuth.Middleware, EmailOf: fakeAuth.EmailOf, Tx: store,
+		Trips: newTripService(store, store, logger)}
 	if tweak != nil {
 		tweak(srv)
 	}

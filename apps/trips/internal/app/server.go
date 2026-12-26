@@ -57,6 +57,8 @@ type Server struct {
 	NotifsName    string           // the app name from app.yaml, shown on the setup page
 	Now           func() time.Time // nil means time.Now; read only through now()
 
+	Trips *tripService // the only path to trip reads and writes
+
 	limiterOnce sync.Once
 	limiter     *platform.TestLimiter
 
