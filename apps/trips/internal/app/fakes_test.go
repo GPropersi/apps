@@ -14,6 +14,7 @@ import (
 	"testing/fstest"
 	"time"
 
+	"github.com/gpropersi/apps/apps/trips/internal/app/db"
 	"github.com/gpropersi/apps/apps/trips/internal/platform"
 )
 
@@ -44,6 +45,14 @@ type fakeStore struct {
 	failRecordMember  error // RecordMember returns this when set
 	failSearchMembers error // SearchMembers returns this when set
 
+	trips                []db.Trip                   // stored trips rows (fakes_trips_test.go)
+	tripMembers          []db.TripMember             // stored trip_members rows
+	personSettings       map[string]db.PersonSetting // stored person_settings rows by email
+	nextTripID           int64
+	failInsertTripMember error // InsertTripMember returns this when set
+	failTripStore        error // every trip query other than InsertTripMember returns this when set
+	failGetSettings      error // GetPersonSettings returns this when set
+
 	lockMu sync.Mutex
 	locks  map[string]chan struct{} // per-email transaction locks (LockNotifsEmail)
 }
@@ -57,7 +66,8 @@ type destRow struct {
 }
 
 func newFakeStore() *fakeStore {
-	return &fakeStore{ntfyUsers: map[string]string{}, locks: map[string]chan struct{}{}, members: map[string]bool{}}
+	return &fakeStore{ntfyUsers: map[string]string{}, locks: map[string]chan struct{}{}, members: map[string]bool{},
+		personSettings: map[string]db.PersonSetting{}}
 }
 
 type fakeQueue struct {

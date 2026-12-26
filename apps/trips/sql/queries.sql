@@ -59,3 +59,64 @@ WHERE email ~>=~ sqlc.arg(prefix)::text
   AND email <> sqlc.arg(viewer_email)::text
 ORDER BY email COLLATE "C"
 LIMIT sqlc.arg(max_rows);
+
+-- ---------------------------------------------------------------- trips, trip members and person settings
+
+-- name: InsertTrip :one
+INSERT INTO trips (name, start_date, end_date, time_zone)
+VALUES (sqlc.arg(name), sqlc.arg(start_date), sqlc.arg(end_date), sqlc.arg(time_zone))
+RETURNING *;
+
+-- name: InsertTripMember :exec
+INSERT INTO trip_members (trip_id, email, role)
+VALUES (sqlc.arg(trip_id), sqlc.arg(email), sqlc.arg(role));
+
+-- name: LockPersonTrips :exec
+-- Per-person transaction-scoped advisory lock (own namespace, so it never collides with LockNotifsEmail) taken before
+-- the owned-trip count, so two concurrent creates cannot both pass the cap.
+SELECT pg_advisory_xact_lock(hashtext('trips:' || sqlc.arg(email)::text));
+
+-- name: CountOwnedTrips :one
+SELECT count(*)::bigint FROM trip_members WHERE email = sqlc.arg(email) AND role = 'owner';
+
+-- name: GetTripForMember :one
+SELECT sqlc.embed(t), tm.role
+FROM trips t
+JOIN trip_members tm ON tm.trip_id = t.id
+WHERE t.id = sqlc.arg(trip_id) AND tm.email = sqlc.arg(email);
+
+-- name: GetTripForMemberForUpdate :one
+SELECT sqlc.embed(t), tm.role
+FROM trips t
+JOIN trip_members tm ON tm.trip_id = t.id
+WHERE t.id = sqlc.arg(trip_id) AND tm.email = sqlc.arg(email)
+FOR UPDATE OF t;
+
+-- name: ListActiveTripsForMember :many
+SELECT sqlc.embed(t), tm.role
+FROM trips t
+JOIN trip_members tm ON tm.trip_id = t.id
+WHERE tm.email = sqlc.arg(email) AND t.status = 'active'
+ORDER BY t.start_date, t.id;
+
+-- name: UpdateTripVersioned :one
+-- Optimistic concurrency: no row back means the expected version is stale. Status is never written here.
+UPDATE trips
+SET name = sqlc.arg(name), start_date = sqlc.arg(start_date), end_date = sqlc.arg(end_date), time_zone = sqlc.arg(time_zone),
+    version = version + 1, updated_at = now()
+WHERE id = sqlc.arg(id) AND version = sqlc.arg(expected_version)
+RETURNING *;
+
+-- name: DeleteTrip :execrows
+DELETE FROM trips WHERE id = sqlc.arg(id);
+
+-- name: GetPersonSettings :one
+SELECT * FROM person_settings WHERE email = sqlc.arg(email);
+
+-- name: UpsertPersonSettings :one
+-- A NULL narg keeps the stored value; on a new email it inserts the default instead of NULL.
+INSERT INTO person_settings (email, color_scheme)
+VALUES (sqlc.arg(email), COALESCE(sqlc.narg(color_scheme)::text, 'confetti'))
+ON CONFLICT (email) DO UPDATE
+SET color_scheme = COALESCE(sqlc.narg(color_scheme)::text, person_settings.color_scheme), updated_at = now()
+RETURNING *;

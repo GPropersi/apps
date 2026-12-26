@@ -10,16 +10,28 @@ import (
 
 type Querier interface {
 	CountDestinations(ctx context.Context, email string) (int64, error)
+	CountOwnedTrips(ctx context.Context, email string) (int64, error)
 	DeleteOwnDestination(ctx context.Context, arg DeleteOwnDestinationParams) (int64, error)
+	DeleteTrip(ctx context.Context, id int64) (int64, error)
 	GetDestinationCounts(ctx context.Context, email string) (GetDestinationCountsRow, error)
 	GetNtfyUserID(ctx context.Context, email string) (string, error)
 	GetOwnDestination(ctx context.Context, arg GetOwnDestinationParams) (GetOwnDestinationRow, error)
+	GetPersonSettings(ctx context.Context, email string) (PersonSetting, error)
+	GetTripForMember(ctx context.Context, arg GetTripForMemberParams) (GetTripForMemberRow, error)
+	GetTripForMemberForUpdate(ctx context.Context, arg GetTripForMemberForUpdateParams) (GetTripForMemberForUpdateRow, error)
 	InsertDestination(ctx context.Context, arg InsertDestinationParams) (InsertDestinationRow, error)
+	// ---------------------------------------------------------------- trips, trip members and person settings
+	InsertTrip(ctx context.Context, arg InsertTripParams) (Trip, error)
+	InsertTripMember(ctx context.Context, arg InsertTripMemberParams) error
+	ListActiveTripsForMember(ctx context.Context, email string) ([]ListActiveTripsForMemberRow, error)
 	ListDestinations(ctx context.Context, email string) ([]ListDestinationsRow, error)
 	// ---------------------------------------------------------------- phone notifications (per person, keyed by email)
 	// Per-person transaction-scoped advisory lock taken first in every read-then-write of a person's notify rows, so two
 	// concurrent first calls provision once and the destination cap holds.
 	LockNotifsEmail(ctx context.Context, email string) error
+	// Per-person transaction-scoped advisory lock (own namespace, so it never collides with LockNotifsEmail) taken before
+	// the owned-trip count, so two concurrent creates cannot both pass the cap.
+	LockPersonTrips(ctx context.Context, email string) error
 	// ---------------------------------------------------------------- members (everyone who has signed in)
 	RecordMember(ctx context.Context, email string) error
 	// Prefix search as a range (the ~>=~ / ~<~ operators use the text_pattern_ops index under any collation; there is no
@@ -27,6 +39,10 @@ type Querier interface {
 	SearchMembers(ctx context.Context, arg SearchMembersParams) ([]string, error)
 	SetNtfyUserID(ctx context.Context, arg SetNtfyUserIDParams) error
 	SetOwnDestinationStale(ctx context.Context, arg SetOwnDestinationStaleParams) (int64, error)
+	// Optimistic concurrency: no row back means the expected version is stale. Status is never written here.
+	UpdateTripVersioned(ctx context.Context, arg UpdateTripVersionedParams) (Trip, error)
+	// A NULL narg keeps the stored value; on a new email it inserts the default instead of NULL.
+	UpsertPersonSettings(ctx context.Context, arg UpsertPersonSettingsParams) (PersonSetting, error)
 }
 
 var _ Querier = (*Queries)(nil)
