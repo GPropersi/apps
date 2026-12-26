@@ -387,8 +387,22 @@ expect_eq "CountOwnedTrips counts only owner rows (an editor is not counted)" "$
 expect_eq "CountOwnedTrips counts every owned trip, drafts included" "$(mdb -c "$(gen_query countOwnedTrips "'o@t.test'")")" 5
 
 # Delete cascades to the members.
-expect_eq "DeleteTrip deletes one row" "$(mdb -c "WITH d AS (DELETE FROM trips WHERE id = 103 RETURNING id) SELECT count(*) FROM d")" 1
+expect_eq "DeleteTrip (the shipped statement) deletes one row" "$(mdb -c "$(gen_query deleteTrip 103)")" "DELETE 1"
 expect_eq "deleting a trip removes its trip_members rows" "$(mdb -c "select count(*) from trip_members where trip_id = 103")" 0
+expect_eq "DeleteTrip for a missing id deletes no row" "$(mdb -c "$(gen_query deleteTrip 999)")" "DELETE 0"
+
+# The write path: InsertTrip, InsertTripMember and the row-locking read, as the service runs them.
+new_id="$(mdb -c "$(cte_of insertTrip "'Fresh'" "'2026-06-01'" "'2026-06-03'" "'Europe/Lisbon'") SELECT id FROM q")"
+if [[ "$new_id" =~ ^[0-9]+$ ]]; then _pass; else _fail "InsertTrip returns the new id" "got '$new_id'"; fi
+expect_eq "InsertTrip stores the row with the active status and version 1" \
+  "$(mdb -c "select name || '/' || start_date || '/' || end_date || '/' || time_zone || '/' || status || '/' || version from trips where id = $new_id")" \
+  "Fresh/2026-06-01/2026-06-03/Europe/Lisbon/active/1"
+expect_eq "InsertTripMember inserts the owner row" "$(mdb -c "$(gen_query insertTripMember "$new_id" "'o@t.test'" "'owner'")")" "INSERT 0 1"
+out="$(mdb -c "$(gen_query insertTripMember "$new_id" "'second@t.test'" "'owner'")")"
+expect_out_has_text "$out" 'violates unique constraint "trip_members_one_owner_idx"' "InsertTripMember refuses a second owner"
+expect_eq "GetTripForMemberForUpdate returns the trip and the caller's role" \
+  "$(mdb -c "$(gen_query getTripForMemberForUpdate "$new_id" "'o@t.test'")" | awk -F'|' '{print $2 "/" $NF}')" "Fresh/owner"
+expect_eq "GetTripForMemberForUpdate returns no row for a non-member" "$(mdb -c "$(gen_query getTripForMemberForUpdate "$new_id" "'nobody@t.test'")")" ""
 
 # Person settings.
 out="$(mdb -c "INSERT INTO person_settings (email, color_scheme) VALUES ('p@t.test', 'neon')")"

@@ -223,6 +223,47 @@ func TestCreateCap(t *testing.T) {
 	}
 }
 
+// TestCreateCapRace: with one slot left under the cap, two concurrent Creates for the same person must be serialised
+// by LockPersonTrips, so exactly one succeeds and the other is refused with errTooManyTrips.
+func TestCreateCapRace(t *testing.T) {
+	s, st := newSvc(t)
+	ctx := context.Background()
+	for i := 0; i < maxOwnedTrips-1; i++ {
+		id := st.seedTrip(db.Trip{Name: "t", StartDate: dateOf("2027-01-01"), EndDate: dateOf("2027-01-02"), TimeZone: "UTC", Status: "active", Version: 1})
+		st.seedTripMember(id, pOwner, "owner")
+	}
+	start := make(chan struct{})
+	var wg sync.WaitGroup
+	errs := make([]error, 2)
+	for j := range errs {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			<-start
+			_, errs[j] = s.Create(ctx, pOwner, goodReq())
+		}()
+	}
+	close(start)
+	wg.Wait()
+	ok, capped := 0, 0
+	for _, err := range errs {
+		switch {
+		case err == nil:
+			ok++
+		case errors.Is(err, errTooManyTrips):
+			capped++
+		default:
+			t.Fatalf("unexpected error: %v", err)
+		}
+	}
+	if ok != 1 || capped != 1 {
+		t.Fatalf("ok=%d capped=%d, want 1 and 1", ok, capped)
+	}
+	if len(st.tripRows()) != maxOwnedTrips || len(st.tripMemberRows()) != maxOwnedTrips {
+		t.Errorf("rows = %d trips, %d members, want %d each", len(st.tripRows()), len(st.tripMemberRows()), maxOwnedTrips)
+	}
+}
+
 func TestValidationAfterAuthorisationBeforeVersion(t *testing.T) {
 	s, st := newSvc(t)
 	id := seedFull(st, "active", 5)
