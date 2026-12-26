@@ -80,6 +80,8 @@ func (s *Server) Handler() http.Handler {
 		write.Post("/items", s.handleCreateItem)
 		api.Get("/items/{id}", s.handleGetItem)
 		write.Put("/items/{id}", s.handleUpdateItem)
+		write.Put("/items/{id}/archive", s.handleArchiveItem)
+		write.Put("/items/{id}/position", s.handleMoveItem)
 	})
 
 	r.Handle("/*", spaHandler{files: s.Static})

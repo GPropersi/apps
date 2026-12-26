@@ -115,3 +115,24 @@ VALUES (sqlc.arg(item_id), sqlc.arg(email),
 -- name: CountItemMembers :one
 -- Membership rows of one item, pending and archived included.
 SELECT count(*)::bigint FROM item_members WHERE item_id = sqlc.arg(item_id);
+
+-- name: SetItemArchived :execrows
+-- Archives or restores the item for one member only. Re-archiving keeps the first archived_at; position is untouched.
+UPDATE item_members
+SET archived_at = CASE WHEN sqlc.arg(archived)::boolean THEN COALESCE(archived_at, now()) ELSE NULL END
+WHERE item_id = sqlc.arg(item_id) AND email = sqlc.arg(email);
+
+-- name: LockViewerPositions :exec
+-- Locks every membership row of one person in a fixed item_id order; nothing is read from the result. Take it before
+-- ListViewerPositions so the order read afterwards includes any concurrent move that committed.
+SELECT item_id FROM item_members WHERE email = sqlc.arg(email) ORDER BY item_id FOR UPDATE;
+
+-- name: ListViewerPositions :many
+-- The person's item ids in their order, archived included. Read after LockViewerPositions.
+SELECT item_id FROM item_members WHERE email = sqlc.arg(email) ORDER BY position, item_id;
+
+-- name: SetViewerPositions :exec
+-- Rewrites the person's positions to 0..n-1 following the given id order.
+UPDATE item_members im SET position = o.ord - 1
+FROM unnest(sqlc.arg(item_ids)::bigint[]) WITH ORDINALITY AS o(item_id, ord)
+WHERE im.email = sqlc.arg(email) AND im.item_id = o.item_id;

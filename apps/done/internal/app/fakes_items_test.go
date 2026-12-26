@@ -4,8 +4,10 @@ import (
 	"context"
 	"errors"
 	"sort"
+	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgtype"
 
 	"github.com/gpropersi/apps/apps/done/internal/app/db"
 )
@@ -13,6 +15,9 @@ import (
 // errFakeUnimplemented is what the fake's not-yet-needed item queries return: a handler test that reaches one fails
 // loudly instead of reading a zero value.
 var errFakeUnimplemented = errors.New("fakeStore: query not implemented yet")
+
+// errListBeforeLock is what the fake's ListViewerPositions returns when it runs without a preceding LockViewerPositions.
+var errListBeforeLock = errors.New("fakeStore: ListViewerPositions before LockViewerPositions")
 
 // GetUserSettings returns the seeded row, pgx.ErrNoRows when the email has none, or the injected error.
 func (s *fakeStore) GetUserSettings(_ context.Context, email string) (db.UserSetting, error) {
@@ -155,6 +160,107 @@ func (s *fakeStore) UpdateItem(_ context.Context, arg db.UpdateItemParams) (int6
 	defer s.mu.Unlock()
 	n, _, err := s.updateItemLocked(arg)
 	return n, err
+}
+
+// setItemArchivedLocked mirrors the SQL for one member and returns the rows affected and an undo. Caller holds s.mu.
+func (s *fakeStore) setItemArchivedLocked(arg db.SetItemArchivedParams) (int64, undo, error) {
+	s.storeCalls++
+	if s.failSetItemArchived != nil {
+		return 0, nil, s.failSetItemArchived
+	}
+	for i, m := range s.itemMembers {
+		if m.ItemID != arg.ItemID || m.Email != arg.Email {
+			continue
+		}
+		old := m
+		switch {
+		case !arg.Archived:
+			s.itemMembers[i].ArchivedAt = pgtype.Timestamptz{}
+		case !m.ArchivedAt.Valid:
+			s.itemMembers[i].ArchivedAt = pgtype.Timestamptz{Time: time.Now(), Valid: true}
+		}
+		return 1, func() { s.itemMembers[i] = old }, nil
+	}
+	return 0, nil, nil
+}
+
+// SetItemArchived outside a transaction (no undo); inside one, txStore's override records the inverse.
+func (s *fakeStore) SetItemArchived(_ context.Context, arg db.SetItemArchivedParams) (int64, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	n, _, err := s.setItemArchivedLocked(arg)
+	return n, err
+}
+
+// LockViewerPositions is a no-op (the fake has no row locks; lock behaviour is proven in test_pg.sh); it counts itself.
+func (s *fakeStore) LockViewerPositions(_ context.Context, _ string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.storeCalls++
+	s.lockPositionsCalls++
+	return s.failLockViewerPositions
+}
+
+// ListViewerPositions returns the viewer's item ids by position, then item id.
+func (s *fakeStore) ListViewerPositions(_ context.Context, email string) ([]int64, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.storeCalls++
+	if s.failListViewerPositions != nil {
+		return nil, s.failListViewerPositions
+	}
+	s.listPositionsCalls++
+	if s.listPositionsCalls > s.lockPositionsCalls { // the order must be read only after the locks are taken
+		return nil, errListBeforeLock
+	}
+	var rows []db.ItemMember
+	for _, m := range s.itemMembers {
+		if m.Email == email {
+			rows = append(rows, m)
+		}
+	}
+	sort.Slice(rows, func(i, j int) bool {
+		if rows[i].Position != rows[j].Position {
+			return rows[i].Position < rows[j].Position
+		}
+		return rows[i].ItemID < rows[j].ItemID
+	})
+	var out []int64
+	for _, m := range rows {
+		out = append(out, m.ItemID)
+	}
+	return out, nil
+}
+
+// setViewerPositionsLocked mirrors the SQL: positions become 0..n-1 following arg.ItemIds, for the email's rows only.
+// It returns an undo. Caller holds s.mu.
+func (s *fakeStore) setViewerPositionsLocked(arg db.SetViewerPositionsParams) (undo, error) {
+	s.storeCalls++
+	if s.failSetViewerPositions != nil {
+		return nil, s.failSetViewerPositions
+	}
+	oldPos := map[int]int64{} // touched row index -> its previous position
+	for ord, id := range arg.ItemIds {
+		for i, m := range s.itemMembers {
+			if m.Email == arg.Email && m.ItemID == id {
+				oldPos[i] = m.Position
+				s.itemMembers[i].Position = int64(ord)
+			}
+		}
+	}
+	return func() {
+		for i, p := range oldPos {
+			s.itemMembers[i].Position = p
+		}
+	}, nil
+}
+
+// SetViewerPositions outside a transaction (no undo); inside one, txStore's override records the inverse.
+func (s *fakeStore) SetViewerPositions(_ context.Context, arg db.SetViewerPositionsParams) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	_, err := s.setViewerPositionsLocked(arg)
+	return err
 }
 
 // seedItem stores an items row (the id is the row's own).

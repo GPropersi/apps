@@ -100,6 +100,24 @@ func (t *txStore) InsertItemMember(_ context.Context, arg db.InsertItemMemberPar
 	return err
 }
 
+// SetItemArchived inside a transaction records its inverse.
+func (t *txStore) SetItemArchived(_ context.Context, arg db.SetItemArchivedParams) (int64, error) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	n, u, err := t.setItemArchivedLocked(arg)
+	t.record(u)
+	return n, err
+}
+
+// SetViewerPositions inside a transaction records its inverse.
+func (t *txStore) SetViewerPositions(_ context.Context, arg db.SetViewerPositionsParams) error {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	u, err := t.setViewerPositionsLocked(arg)
+	t.record(u)
+	return err
+}
+
 // RecordMember is the one write that survives in the product; inside a transaction it records its inverse.
 func (t *txStore) RecordMember(_ context.Context, email string) error {
 	t.mu.Lock()

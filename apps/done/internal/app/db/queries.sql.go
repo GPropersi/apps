@@ -311,6 +311,31 @@ func (q *Queries) ListViewerItems(ctx context.Context, viewerEmail string) ([]Li
 	return items, nil
 }
 
+const listViewerPositions = `-- name: ListViewerPositions :many
+SELECT item_id FROM item_members WHERE email = $1 ORDER BY position, item_id
+`
+
+// The person's item ids in their order, archived included. Read after LockViewerPositions.
+func (q *Queries) ListViewerPositions(ctx context.Context, email string) ([]int64, error) {
+	rows, err := q.db.Query(ctx, listViewerPositions, email)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []int64
+	for rows.Next() {
+		var item_id int64
+		if err := rows.Scan(&item_id); err != nil {
+			return nil, err
+		}
+		items = append(items, item_id)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const lockItem = `-- name: LockItem :one
 SELECT id FROM items WHERE id = $1 FOR UPDATE
 `
@@ -320,6 +345,17 @@ func (q *Queries) LockItem(ctx context.Context, id int64) (int64, error) {
 	row := q.db.QueryRow(ctx, lockItem, id)
 	err := row.Scan(&id)
 	return id, err
+}
+
+const lockViewerPositions = `-- name: LockViewerPositions :exec
+SELECT item_id FROM item_members WHERE email = $1 ORDER BY item_id FOR UPDATE
+`
+
+// Locks every membership row of one person in a fixed item_id order; nothing is read from the result. Take it before
+// ListViewerPositions so the order read afterwards includes any concurrent move that committed.
+func (q *Queries) LockViewerPositions(ctx context.Context, email string) error {
+	_, err := q.db.Exec(ctx, lockViewerPositions, email)
+	return err
 }
 
 const recordMember = `-- name: RecordMember :exec
@@ -374,6 +410,44 @@ func (q *Queries) SearchMembers(ctx context.Context, arg SearchMembersParams) ([
 		return nil, err
 	}
 	return items, nil
+}
+
+const setItemArchived = `-- name: SetItemArchived :execrows
+UPDATE item_members
+SET archived_at = CASE WHEN $1::boolean THEN COALESCE(archived_at, now()) ELSE NULL END
+WHERE item_id = $2 AND email = $3
+`
+
+type SetItemArchivedParams struct {
+	Archived bool
+	ItemID   int64
+	Email    string
+}
+
+// Archives or restores the item for one member only. Re-archiving keeps the first archived_at; position is untouched.
+func (q *Queries) SetItemArchived(ctx context.Context, arg SetItemArchivedParams) (int64, error) {
+	result, err := q.db.Exec(ctx, setItemArchived, arg.Archived, arg.ItemID, arg.Email)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
+const setViewerPositions = `-- name: SetViewerPositions :exec
+UPDATE item_members im SET position = o.ord - 1
+FROM unnest($2::bigint[]) WITH ORDINALITY AS o(item_id, ord)
+WHERE im.email = $1 AND im.item_id = o.item_id
+`
+
+type SetViewerPositionsParams struct {
+	Email   string
+	ItemIds []int64
+}
+
+// Rewrites the person's positions to 0..n-1 following the given id order.
+func (q *Queries) SetViewerPositions(ctx context.Context, arg SetViewerPositionsParams) error {
+	_, err := q.db.Exec(ctx, setViewerPositions, arg.Email, arg.ItemIds)
+	return err
 }
 
 const updateItem = `-- name: UpdateItem :execrows
