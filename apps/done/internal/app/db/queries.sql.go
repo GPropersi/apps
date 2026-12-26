@@ -76,7 +76,8 @@ func (q *Queries) GetUserSettings(ctx context.Context, email string) (UserSettin
 
 const getViewerItem = `-- name: GetViewerItem :one
 SELECT i.id, i.name, i.emoji, i.color, i.mode, i.target_kind, i.target_value, i.daily_goal, i.sharing_mode,
-       i.created_at, i.updated_at, im.position, im.archived_at
+       i.created_at, i.updated_at, im.position, im.archived_at,
+       EXISTS (SELECT 1 FROM logs l WHERE l.item_id = i.id)::boolean AS has_logs
 FROM items i
 JOIN item_members im ON im.item_id = i.id
 WHERE i.id = $1 AND im.email = $2
@@ -101,6 +102,7 @@ type GetViewerItemRow struct {
 	UpdatedAt   pgtype.Timestamptz
 	Position    int64
 	ArchivedAt  pgtype.Timestamptz
+	HasLogs     bool
 }
 
 func (q *Queries) GetViewerItem(ctx context.Context, arg GetViewerItemParams) (GetViewerItemRow, error) {
@@ -120,6 +122,7 @@ func (q *Queries) GetViewerItem(ctx context.Context, arg GetViewerItemParams) (G
 		&i.UpdatedAt,
 		&i.Position,
 		&i.ArchivedAt,
+		&i.HasLogs,
 	)
 	return i, err
 }
@@ -140,6 +143,18 @@ func (q *Queries) IsItemMember(ctx context.Context, arg IsItemMemberParams) (boo
 	var is_member bool
 	err := row.Scan(&is_member)
 	return is_member, err
+}
+
+const itemHasLogs = `-- name: ItemHasLogs :one
+SELECT EXISTS (SELECT 1 FROM logs WHERE item_id = $1)::boolean AS has_logs
+`
+
+// True when any logs row exists for the item, note-only rows included (the mode lock).
+func (q *Queries) ItemHasLogs(ctx context.Context, itemID int64) (bool, error) {
+	row := q.db.QueryRow(ctx, itemHasLogs, itemID)
+	var has_logs bool
+	err := row.Scan(&has_logs)
+	return has_logs, err
 }
 
 const listItemMembers = `-- name: ListItemMembers :many
@@ -186,7 +201,8 @@ func (q *Queries) ListItemMembers(ctx context.Context, arg ListItemMembersParams
 
 const listViewerItems = `-- name: ListViewerItems :many
 SELECT i.id, i.name, i.emoji, i.color, i.mode, i.target_kind, i.target_value, i.daily_goal, i.sharing_mode,
-       i.created_at, i.updated_at, im.position, im.archived_at
+       i.created_at, i.updated_at, im.position, im.archived_at,
+       EXISTS (SELECT 1 FROM logs l WHERE l.item_id = i.id)::boolean AS has_logs
 FROM items i
 JOIN item_members im ON im.item_id = i.id
 WHERE im.email = $1
@@ -207,6 +223,7 @@ type ListViewerItemsRow struct {
 	UpdatedAt   pgtype.Timestamptz
 	Position    int64
 	ArchivedAt  pgtype.Timestamptz
+	HasLogs     bool
 }
 
 func (q *Queries) ListViewerItems(ctx context.Context, viewerEmail string) ([]ListViewerItemsRow, error) {
@@ -232,6 +249,7 @@ func (q *Queries) ListViewerItems(ctx context.Context, viewerEmail string) ([]Li
 			&i.UpdatedAt,
 			&i.Position,
 			&i.ArchivedAt,
+			&i.HasLogs,
 		); err != nil {
 			return nil, err
 		}

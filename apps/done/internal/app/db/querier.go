@@ -22,6 +22,8 @@ type Querier interface {
 	GetUserSettings(ctx context.Context, email string) (UserSetting, error)
 	GetViewerItem(ctx context.Context, arg GetViewerItemParams) (GetViewerItemRow, error)
 	IsItemMember(ctx context.Context, arg IsItemMemberParams) (bool, error)
+	// True when any logs row exists for the item, note-only rows included (the mode lock).
+	ItemHasLogs(ctx context.Context, itemID int64) (bool, error)
 	// Members of an item with their join time and whether they are still pending (no members row). A viewer who is not
 	// a member of the item gets no rows.
 	ListItemMembers(ctx context.Context, arg ListItemMembersParams) ([]ListItemMembersRow, error)

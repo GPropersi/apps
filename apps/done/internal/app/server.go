@@ -76,6 +76,8 @@ func (s *Server) Handler() http.Handler {
 		api.Get("/members", s.handleSearchMembers)
 		api.Get("/settings", s.handleGetSettings)
 		write.Patch("/settings", s.handlePatchSettings)
+		api.Get("/items", s.handleListItems)
+		api.Get("/items/{id}", s.handleGetItem)
 	})
 
 	r.Handle("/*", spaHandler{files: s.Static})

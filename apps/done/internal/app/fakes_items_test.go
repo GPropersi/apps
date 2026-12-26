@@ -3,6 +3,7 @@ package app
 import (
 	"context"
 	"errors"
+	"sort"
 
 	"github.com/jackc/pgx/v5"
 
@@ -108,12 +109,96 @@ func (s *fakeStore) IsItemMember(context.Context, db.IsItemMemberParams) (bool, 
 	return false, errFakeUnimplemented
 }
 
-func (s *fakeStore) GetViewerItem(context.Context, db.GetViewerItemParams) (db.GetViewerItemRow, error) {
-	return db.GetViewerItemRow{}, errFakeUnimplemented
+// seedItem stores an items row (the id is the row's own).
+func (s *fakeStore) seedItem(item db.Item) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.items[item.ID] = item
 }
 
-func (s *fakeStore) ListViewerItems(context.Context, string) ([]db.ListViewerItemsRow, error) {
-	return nil, errFakeUnimplemented
+// seedItemMember stores an item_members row.
+func (s *fakeStore) seedItemMember(m db.ItemMember) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.itemMembers = append(s.itemMembers, m)
+}
+
+// seedLog stores a logs row (only its existence matters to the Step 3 reads).
+func (s *fakeStore) seedLog(l db.Log) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.logs = append(s.logs, l)
+}
+
+func (s *fakeStore) hasLogsLocked(itemID int64) bool {
+	for _, l := range s.logs {
+		if l.ItemID == itemID {
+			return true
+		}
+	}
+	return false
+}
+
+// viewerRowLocked joins an item with the viewer's membership, like the SQL. Caller holds s.mu.
+func (s *fakeStore) viewerRowLocked(item db.Item, m db.ItemMember) db.GetViewerItemRow {
+	return db.GetViewerItemRow{
+		ID: item.ID, Name: item.Name, Emoji: item.Emoji, Color: item.Color, Mode: item.Mode, TargetKind: item.TargetKind,
+		TargetValue: item.TargetValue, DailyGoal: item.DailyGoal, SharingMode: item.SharingMode,
+		CreatedAt: item.CreatedAt, UpdatedAt: item.UpdatedAt, Position: m.Position, ArchivedAt: m.ArchivedAt,
+		HasLogs: s.hasLogsLocked(item.ID),
+	}
+}
+
+// GetViewerItem is pgx.ErrNoRows for a missing item and for a non-member, like the SQL join.
+func (s *fakeStore) GetViewerItem(_ context.Context, arg db.GetViewerItemParams) (db.GetViewerItemRow, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.failGetViewerItem != nil {
+		return db.GetViewerItemRow{}, s.failGetViewerItem
+	}
+	item, ok := s.items[arg.ItemID]
+	if !ok {
+		return db.GetViewerItemRow{}, pgx.ErrNoRows
+	}
+	for _, m := range s.itemMembers {
+		if m.ItemID == arg.ItemID && m.Email == arg.ViewerEmail {
+			return s.viewerRowLocked(item, m), nil
+		}
+	}
+	return db.GetViewerItemRow{}, pgx.ErrNoRows
+}
+
+// ListViewerItems returns the viewer's rows by position, then item id.
+func (s *fakeStore) ListViewerItems(_ context.Context, email string) ([]db.ListViewerItemsRow, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.failListViewerItems != nil {
+		return nil, s.failListViewerItems
+	}
+	var rows []db.GetViewerItemRow
+	for _, m := range s.itemMembers {
+		if item, ok := s.items[m.ItemID]; ok && m.Email == email {
+			rows = append(rows, s.viewerRowLocked(item, m))
+		}
+	}
+	sort.Slice(rows, func(i, j int) bool {
+		if rows[i].Position != rows[j].Position {
+			return rows[i].Position < rows[j].Position
+		}
+		return rows[i].ID < rows[j].ID
+	})
+	var out []db.ListViewerItemsRow // nil when empty, like the generated code
+	for _, r := range rows {
+		out = append(out, db.ListViewerItemsRow(r))
+	}
+	return out, nil
+}
+
+// ItemHasLogs is true when any logs row exists for the item.
+func (s *fakeStore) ItemHasLogs(_ context.Context, itemID int64) (bool, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.hasLogsLocked(itemID), nil
 }
 
 func (s *fakeStore) ListItemMembers(context.Context, db.ListItemMembersParams) ([]db.ListItemMembersRow, error) {

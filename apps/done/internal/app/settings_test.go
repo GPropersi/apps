@@ -136,12 +136,10 @@ func TestFakeUnimplementedQueriesFailLoudly(t *testing.T) {
 	ctx := context.Background()
 	_, e1 := s.LockItem(ctx, 1)
 	_, e2 := s.IsItemMember(ctx, db.IsItemMemberParams{})
-	_, e3 := s.GetViewerItem(ctx, db.GetViewerItemParams{})
-	_, e4 := s.ListViewerItems(ctx, "")
-	_, e5 := s.ListItemMembers(ctx, db.ListItemMembersParams{})
-	_, e6 := s.CountViewerItems(ctx, "")
-	_, e7 := s.CountItemMembers(ctx, 1)
-	for i, err := range []error{e1, e2, e3, e4, e5, e6, e7} {
+	_, e3 := s.ListItemMembers(ctx, db.ListItemMembersParams{})
+	_, e4 := s.CountViewerItems(ctx, "")
+	_, e5 := s.CountItemMembers(ctx, 1)
+	for i, err := range []error{e1, e2, e3, e4, e5} {
 		if !errors.Is(err, errFakeUnimplemented) {
 			t.Fatalf("unimplemented query #%d err = %v", i, err)
 		}

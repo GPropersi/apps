@@ -48,7 +48,7 @@ func TestEveryAPIRouteIs401WithoutIdentity(t *testing.T) {
 	hn := newHarness(t)
 	for _, c := range []struct{ method, path string }{
 		{"GET", "/api/me"}, {"GET", "/api/members?q=ab"}, {"POST", "/api/members"}, {"DELETE", "/api/me"},
-		{"GET", "/api/items"}, {"POST", "/api/tasks"}, {"GET", "/api/notify/ntfy"}, {"POST", "/api/notify/ntfy"},
+		{"GET", "/api/items"}, {"GET", "/api/items/1"}, {"POST", "/api/tasks"}, {"GET", "/api/notify/ntfy"}, {"POST", "/api/notify/ntfy"},
 		{"GET", "/api/unknown"}, {"GET", "/api"}, {"GET", "/api/settings"}, {"PATCH", "/api/settings"},
 	} {
 		rec := hn.do(req{method: c.method, path: c.path, noAuth: true, json: true, body: `{"text":"x"}`})
@@ -114,9 +114,8 @@ func TestServerClockDefaultsToTimeNow(t *testing.T) {
 func TestAPIUnknownAndWrongMethod(t *testing.T) {
 	hn := newHarness(t)
 	for _, c := range []struct{ method, path string }{
-		{"GET", "/api/nope"}, {"GET", "/api/items/1"}, {"GET", "/api/"}, {"GET", "/api"}, {"GET", "/api/notify/ntfy"},
+		{"GET", "/api/nope"}, {"GET", "/api/nope/1"}, {"GET", "/api/"}, {"GET", "/api"}, {"GET", "/api/notify/ntfy"},
 		{"GET", "/api/notify/destinations"}, {"POST", "/api/tasks"}, {"GET", "/api/tasks"},
-		{"GET", "/api/items"}, {"POST", "/api/items"},
 	} {
 		rec := hn.do(req{method: c.method, path: c.path, json: true, body: `{}`})
 		if rec.Code != 404 {
@@ -127,7 +126,7 @@ func TestAPIUnknownAndWrongMethod(t *testing.T) {
 	}
 	for _, c := range []struct{ method, path string }{
 		{"DELETE", "/api/me"}, {"PUT", "/api/me"}, {"POST", "/api/me"}, {"POST", "/api/members"},
-		{"DELETE", "/api/settings"},
+		{"DELETE", "/api/settings"}, {"POST", "/api/items"},
 	} {
 		rec := hn.do(req{method: c.method, path: c.path, json: true, body: `{}`})
 		if rec.Code != 405 {
@@ -174,7 +173,6 @@ func TestSecurityHeadersOnEveryResponse(t *testing.T) {
 		"200 api":       {method: "GET", path: "/api/me"},
 		"401":           {method: "GET", path: "/api/me", noAuth: true},
 		"404 api":       {method: "GET", path: "/api/nope"},
-		"404 items":     {method: "GET", path: "/api/items"},
 		"404 spa":       {method: "GET", path: "/favicon.ico", noAuth: true},
 		"405 api":       {method: "DELETE", path: "/api/me"},
 		"405 spa":       {method: "POST", path: "/", noAuth: true},

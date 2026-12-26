@@ -53,14 +53,20 @@ SELECT EXISTS (
 
 -- name: GetViewerItem :one
 SELECT i.id, i.name, i.emoji, i.color, i.mode, i.target_kind, i.target_value, i.daily_goal, i.sharing_mode,
-       i.created_at, i.updated_at, im.position, im.archived_at
+       i.created_at, i.updated_at, im.position, im.archived_at,
+       EXISTS (SELECT 1 FROM logs l WHERE l.item_id = i.id)::boolean AS has_logs
 FROM items i
 JOIN item_members im ON im.item_id = i.id
 WHERE i.id = sqlc.arg(item_id) AND im.email = sqlc.arg(viewer_email);
 
+-- name: ItemHasLogs :one
+-- True when any logs row exists for the item, note-only rows included (the mode lock).
+SELECT EXISTS (SELECT 1 FROM logs WHERE item_id = sqlc.arg(item_id))::boolean AS has_logs;
+
 -- name: ListViewerItems :many
 SELECT i.id, i.name, i.emoji, i.color, i.mode, i.target_kind, i.target_value, i.daily_goal, i.sharing_mode,
-       i.created_at, i.updated_at, im.position, im.archived_at
+       i.created_at, i.updated_at, im.position, im.archived_at,
+       EXISTS (SELECT 1 FROM logs l WHERE l.item_id = i.id)::boolean AS has_logs
 FROM items i
 JOIN item_members im ON im.item_id = i.id
 WHERE im.email = sqlc.arg(viewer_email)
