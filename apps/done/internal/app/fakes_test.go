@@ -51,6 +51,11 @@ type fakeStore struct {
 	failCountViewerItems error // CountViewerItems returns this when set
 	failInsertItem       error // InsertItem returns this when set
 	failInsertItemMember error // InsertItemMember returns this when set
+
+	failUpdateItem  error // UpdateItem returns this when set
+	failAfterUpdate error // after a successful UpdateItem, GetViewerItem returns this (the re-read fails)
+	lockItemCalls   int   // LockItem calls, so a test can assert none ran
+	storeCalls      int   // calls to every item query (items, item_members, logs); RecordMember and settings are not counted
 }
 
 func newFakeStore() *fakeStore {

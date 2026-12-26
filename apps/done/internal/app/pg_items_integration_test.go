@@ -5,7 +5,9 @@ package app
 import (
 	"context"
 	"errors"
+	"sync"
 	"testing"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 
@@ -118,5 +120,136 @@ func TestPGCreateItem(t *testing.T) {
 	var itemsAfter int
 	if err := pool.QueryRow(ctx, "SELECT count(*) FROM items").Scan(&itemsAfter); err != nil || itemsAfter != itemsBefore {
 		t.Fatalf("items %d -> %d after a refused create, %v", itemsBefore, itemsAfter, err)
+	}
+}
+
+// TestPGUpdateItemModeLock runs updateItem, the handler's own transaction body, on real Postgres.
+func TestPGUpdateItemModeLock(t *testing.T) {
+	be, dbName := newTestDB(t)
+	pool := newAdminPool(t, dbName)
+	ctx := context.Background()
+	const email = "a@t.test"
+	onceIn := itemInput{Name: "Renamed", Emoji: "y", Color: 3, Mode: "once", TargetKind: "none"}
+	countsIn := itemInput{Name: "Counted", Emoji: "z", Color: 4, Mode: "counts", TargetKind: "none"}
+
+	setup := func(name string) int64 {
+		id := seedItem(t, pool, name)
+		seedMember(t, pool, id, email, 0, 0, false)
+		return id
+	}
+	free, counted, noteOnly := setup("free"), setup("counted"), setup("note-only")
+	if _, err := pool.Exec(ctx, "INSERT INTO logs (item_id, email, day, count) VALUES ($1, $2, '2026-03-01', 2)", counted, email); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := pool.Exec(ctx, "INSERT INTO logs (item_id, email, day, count, note) VALUES ($1, $2, '2026-03-01', 0, 'x')", noteOnly, email); err != nil {
+		t.Fatal(err)
+	}
+	mode := func(id int64) string {
+		var m string
+		if err := pool.QueryRow(ctx, "SELECT mode FROM items WHERE id = $1", id).Scan(&m); err != nil {
+			t.Fatal(err)
+		}
+		return m
+	}
+
+	// A mode change on a log-free item succeeds and the answer is the stored item.
+	out, row, err := updateItem(ctx, be, email, free, countsIn)
+	if err != nil || out != itemUpdated || row.Mode != "counts" || row.Name != "Counted" || mode(free) != "counts" {
+		t.Fatalf("mode change without logs = %v %+v %v, want updated", out, row, err)
+	}
+	// With a counted row, and with only a note-only row, the mode is locked and nothing changes.
+	for name, id := range map[string]int64{"counted": counted, "note-only": noteOnly} {
+		out, _, err := updateItem(ctx, be, email, id, countsIn)
+		if err != nil || out != itemModeLocked || mode(id) != "once" {
+			t.Fatalf("%s: mode change = %v %v, stored mode %q; want mode locked", name, out, err, mode(id))
+		}
+		var stored string
+		if err := pool.QueryRow(ctx, "SELECT name FROM items WHERE id = $1", id).Scan(&stored); err != nil || stored != name {
+			t.Fatalf("%s: name = %q, %v; a locked update must change nothing", name, stored, err)
+		}
+		// Keeping the mode with logs present succeeds.
+		out, row, err = updateItem(ctx, be, email, id, onceIn)
+		if err != nil || out != itemUpdated || row.Name != "Renamed" || !row.HasLogs {
+			t.Fatalf("%s: same-mode update = %v %+v %v, want updated with has_logs", name, out, row, err)
+		}
+	}
+	// A non-member and a missing item are not found.
+	if out, _, err := updateItem(ctx, be, "b@t.test", free, onceIn); err != nil || out != itemNotFound {
+		t.Fatalf("non-member = %v %v, want not found", out, err)
+	}
+	if out, _, err := updateItem(ctx, be, email, free+1000, onceIn); err != nil || out != itemNotFound {
+		t.Fatalf("missing = %v %v, want not found", out, err)
+	}
+}
+
+// TestPGUpdateItemSeesLogCommittedUnderTheLock: tx A takes the item lock and inserts a log row; a mode change blocks
+// on the lock, and once A commits it sees the row and answers mode locked.
+func TestPGUpdateItemSeesLogCommittedUnderTheLock(t *testing.T) {
+	be, dbName := newTestDB(t)
+	pool := newAdminPool(t, dbName)
+	ctx := context.Background()
+	const email = "a@t.test"
+	id := seedItem(t, pool, "x")
+	seedMember(t, pool, id, email, 0, 0, false)
+
+	txA, err := pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// A failing assertion must not leave tx A holding a connection (pool.Close would wait for it).
+	var rollbackOnce sync.Once
+	rollbackA := func() { rollbackOnce.Do(func() { _ = txA.Rollback(context.Background()) }) }
+	type result struct {
+		out itemUpdateOutcome
+		err error
+	}
+	resCh := make(chan result, 1)
+	started := false
+	t.Cleanup(func() {
+		rollbackA() // releases the lock, so a still-blocked update finishes
+		if started {
+			select {
+			case <-resCh:
+			case <-time.After(30 * time.Second):
+			}
+		}
+	})
+
+	var pidA int32
+	if err := txA.QueryRow(ctx, "SELECT pg_backend_pid()").Scan(&pidA); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.New(txA).LockItem(ctx, id); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := txA.Exec(ctx, "INSERT INTO logs (item_id, email, day, count) VALUES ($1, $2, '2026-03-01', 1)", id, email); err != nil {
+		t.Fatal(err)
+	}
+
+	started = true
+	go func() {
+		out, _, err := updateItem(ctx, be, email, id, itemInput{Name: "Changed", Emoji: "x", Color: 0, Mode: "counts", TargetKind: "none"})
+		resCh <- result{out, err}
+	}()
+	waitForLockWaiter(t, pool, pidA)
+	select {
+	case r := <-resCh:
+		t.Fatalf("update returned before tx A committed: %+v", r)
+	default:
+	}
+	if err := txA.Commit(ctx); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case r := <-resCh:
+		if r.err != nil || r.out != itemModeLocked {
+			t.Fatalf("update after A's commit = %v, %v; want mode locked", r.out, r.err)
+		}
+	case <-time.After(30 * time.Second):
+		t.Fatal("update did not finish after tx A committed")
+	}
+	var m, name string
+	if err := pool.QueryRow(ctx, "SELECT mode, name FROM items WHERE id = $1", id).Scan(&m, &name); err != nil || m != "once" || name != "x" {
+		t.Fatalf("stored mode %q name %q, %v; want once and x (nothing written)", m, name, err)
 	}
 }

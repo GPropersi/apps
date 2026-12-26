@@ -376,6 +376,48 @@ func (q *Queries) SearchMembers(ctx context.Context, arg SearchMembersParams) ([
 	return items, nil
 }
 
+const updateItem = `-- name: UpdateItem :execrows
+UPDATE items SET
+  name = $1,
+  emoji = $2,
+  color = $3,
+  mode = $4,
+  target_kind = $5,
+  target_value = $6,
+  daily_goal = $7,
+  updated_at = now()
+WHERE id = $8
+`
+
+type UpdateItemParams struct {
+	Name        string
+	Emoji       string
+	Color       int16
+	Mode        string
+	TargetKind  string
+	TargetValue pgtype.Int4
+	DailyGoal   pgtype.Int4
+	ID          int64
+}
+
+// Whole-item edit; sharing_mode is untouched. Call it under the item lock (LockItem first).
+func (q *Queries) UpdateItem(ctx context.Context, arg UpdateItemParams) (int64, error) {
+	result, err := q.db.Exec(ctx, updateItem,
+		arg.Name,
+		arg.Emoji,
+		arg.Color,
+		arg.Mode,
+		arg.TargetKind,
+		arg.TargetValue,
+		arg.DailyGoal,
+		arg.ID,
+	)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
 const updateUserSettings = `-- name: UpdateUserSettings :one
 UPDATE user_settings SET
   time_zone = COALESCE($1, time_zone),

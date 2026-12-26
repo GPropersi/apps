@@ -149,6 +149,116 @@ func (s *Server) handleCreateItem(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusCreated, itemFromViewerRow(row))
 }
 
+// itemUpdateOutcome is the typed result of a whole-item update.
+type itemUpdateOutcome int
+
+const (
+	itemUpdated    itemUpdateOutcome = iota + 1 // the item was written and re-read
+	itemNotFound                                // a missing item or a non-member
+	itemModeLocked                              // the mode would change but the item has a logs row
+)
+
+// applyItemUpdate is the update transaction body, run on the transaction's querier q. The item lock comes first
+// (lockItemForMember), then the current mode is read; only a requested mode change checks ItemHasLogs (a log
+// committed by a transaction that held the lock is already visible here), then the write and the re-read. It is a
+// plain function over db.Querier so the handler and the integration test run the same code. A mode-locked outcome
+// writes nothing.
+func applyItemUpdate(ctx context.Context, q db.Querier, email string, id int64, in itemInput) (itemUpdateOutcome, db.GetViewerItemRow, error) {
+	if err := lockItemForMember(ctx, q, id, email); err != nil {
+		if errors.Is(err, errItemNotFound) {
+			return itemNotFound, db.GetViewerItemRow{}, nil
+		}
+		return 0, db.GetViewerItemRow{}, err
+	}
+	cur, err := q.GetViewerItem(ctx, db.GetViewerItemParams{ItemID: id, ViewerEmail: email})
+	if errors.Is(err, pgx.ErrNoRows) {
+		return itemNotFound, db.GetViewerItemRow{}, nil
+	}
+	if err != nil {
+		return 0, db.GetViewerItemRow{}, err
+	}
+	if in.Mode != cur.Mode {
+		locked, err := q.ItemHasLogs(ctx, id)
+		if err != nil {
+			return 0, db.GetViewerItemRow{}, err
+		}
+		if locked {
+			return itemModeLocked, db.GetViewerItemRow{}, nil
+		}
+	}
+	n, err := q.UpdateItem(ctx, db.UpdateItemParams{
+		ID: id, Name: in.Name, Emoji: in.Emoji, Color: in.Color, Mode: in.Mode, TargetKind: in.TargetKind,
+		TargetValue: in.TargetValue, DailyGoal: in.DailyGoal,
+	})
+	if err != nil {
+		return 0, db.GetViewerItemRow{}, err
+	}
+	if n != 1 { // the row was locked a moment ago, so this is not expected; fail closed as not found
+		return itemNotFound, db.GetViewerItemRow{}, nil
+	}
+	row, err := q.GetViewerItem(ctx, db.GetViewerItemParams{ItemID: id, ViewerEmail: email})
+	if err != nil {
+		return 0, db.GetViewerItemRow{}, err
+	}
+	return itemUpdated, row, nil
+}
+
+// updateItem runs applyItemUpdate in one transaction.
+func updateItem(ctx context.Context, tx Transactor, email string, id int64, in itemInput) (itemUpdateOutcome, db.GetViewerItemRow, error) {
+	var (
+		outcome itemUpdateOutcome
+		row     db.GetViewerItemRow
+	)
+	err := tx.InTx(ctx, func(q db.Querier) error {
+		var err error
+		outcome, row, err = applyItemUpdate(ctx, q, email, id, in)
+		return err
+	})
+	return outcome, row, err
+}
+
+func (s *Server) handleUpdateItem(w http.ResponseWriter, r *http.Request) {
+	email, ok := s.memberViewer(r)
+	if !ok {
+		writeError(w, http.StatusUnauthorized, "unauthenticated")
+		return
+	}
+	id, ok := pathItemID(r)
+	if !ok {
+		writeError(w, http.StatusNotFound, "not_found")
+		return
+	}
+	o, be := decodeObject(r, itemFields...)
+	if be != nil {
+		be.write(w)
+		return
+	}
+	in, field, ok := parseItemInput(o)
+	if !ok {
+		writeInvalid(w, field)
+		return
+	}
+	outcome, row, err := updateItem(r.Context(), s.Tx, email, id, in)
+	if err != nil {
+		status, code := classifyDBError(err)
+		s.Logger.Error("update item failed", "err_class", errClass(err), "status", status)
+		if status == http.StatusBadRequest {
+			writeInvalid(w, "")
+			return
+		}
+		writeError(w, status, code)
+		return
+	}
+	switch outcome {
+	case itemUpdated:
+		writeJSON(w, http.StatusOK, itemFromViewerRow(row))
+	case itemModeLocked:
+		writeError(w, http.StatusConflict, "mode_locked")
+	default: // itemNotFound and anything unexpected: fail closed
+		writeError(w, http.StatusNotFound, "not_found")
+	}
+}
+
 func (s *Server) handleGetItem(w http.ResponseWriter, r *http.Request) {
 	email, ok := s.memberViewer(r)
 	if !ok {

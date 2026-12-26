@@ -93,6 +93,19 @@ VALUES (sqlc.arg(name), sqlc.arg(emoji), sqlc.arg(color), sqlc.arg(mode), sqlc.a
         sqlc.narg(target_value), sqlc.narg(daily_goal))
 RETURNING id;
 
+-- name: UpdateItem :execrows
+-- Whole-item edit; sharing_mode is untouched. Call it under the item lock (LockItem first).
+UPDATE items SET
+  name = sqlc.arg(name),
+  emoji = sqlc.arg(emoji),
+  color = sqlc.arg(color),
+  mode = sqlc.arg(mode),
+  target_kind = sqlc.arg(target_kind),
+  target_value = sqlc.narg(target_value),
+  daily_goal = sqlc.narg(daily_goal),
+  updated_at = now()
+WHERE id = sqlc.arg(id);
+
 -- name: InsertItemMember :exec
 -- Adds the person at the end of their own order (0 for their first item).
 INSERT INTO item_members (item_id, email, position)

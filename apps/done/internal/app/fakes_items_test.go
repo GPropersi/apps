@@ -101,12 +101,60 @@ func (s *fakeStore) UpdateUserSettings(_ context.Context, arg db.UpdateUserSetti
 	return row, err
 }
 
-func (s *fakeStore) LockItem(context.Context, int64) (int64, error) {
-	return 0, errFakeUnimplemented
+// LockItem is the existence check only (the fake has no row locks; lock behaviour is proven in test_pg.sh). It counts
+// itself in lockItemCalls and storeCalls.
+func (s *fakeStore) LockItem(_ context.Context, id int64) (int64, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.lockItemCalls++
+	s.storeCalls++
+	if _, ok := s.items[id]; !ok {
+		return 0, pgx.ErrNoRows
+	}
+	return id, nil
 }
 
-func (s *fakeStore) IsItemMember(context.Context, db.IsItemMemberParams) (bool, error) {
-	return false, errFakeUnimplemented
+// IsItemMember is true when an item_members row exists for the item and email.
+func (s *fakeStore) IsItemMember(_ context.Context, arg db.IsItemMemberParams) (bool, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.storeCalls++
+	for _, m := range s.itemMembers {
+		if m.ItemID == arg.ItemID && m.Email == arg.Email {
+			return true, nil
+		}
+	}
+	return false, nil
+}
+
+// updateItemLocked mirrors the SQL (sharing_mode untouched) and returns the rows affected and an undo. Caller holds s.mu.
+func (s *fakeStore) updateItemLocked(arg db.UpdateItemParams) (int64, undo, error) {
+	s.storeCalls++
+	if s.failUpdateItem != nil {
+		return 0, nil, s.failUpdateItem
+	}
+	old, ok := s.items[arg.ID]
+	if !ok {
+		return 0, nil, nil
+	}
+	row := old
+	row.Name, row.Emoji, row.Color, row.Mode, row.TargetKind = arg.Name, arg.Emoji, arg.Color, arg.Mode, arg.TargetKind
+	row.TargetValue, row.DailyGoal = arg.TargetValue, arg.DailyGoal
+	s.items[arg.ID] = row
+	if s.failAfterUpdate != nil {
+		s.failGetViewerItem = s.failAfterUpdate // the re-read after the write fails
+		s.failAfterUpdate = nil                 // one-shot
+		return 1, func() { s.items[arg.ID] = old; s.failGetViewerItem = nil }, nil
+	}
+	return 1, func() { s.items[arg.ID] = old }, nil
+}
+
+// UpdateItem outside a transaction (no undo); inside one, txStore's override records the inverse.
+func (s *fakeStore) UpdateItem(_ context.Context, arg db.UpdateItemParams) (int64, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	n, _, err := s.updateItemLocked(arg)
+	return n, err
 }
 
 // seedItem stores an items row (the id is the row's own).
@@ -153,6 +201,7 @@ func (s *fakeStore) viewerRowLocked(item db.Item, m db.ItemMember) db.GetViewerI
 func (s *fakeStore) GetViewerItem(_ context.Context, arg db.GetViewerItemParams) (db.GetViewerItemRow, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	s.storeCalls++
 	if s.failGetViewerItem != nil {
 		return db.GetViewerItemRow{}, s.failGetViewerItem
 	}
@@ -172,6 +221,7 @@ func (s *fakeStore) GetViewerItem(_ context.Context, arg db.GetViewerItemParams)
 func (s *fakeStore) ListViewerItems(_ context.Context, email string) ([]db.ListViewerItemsRow, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	s.storeCalls++
 	if s.failListViewerItems != nil {
 		return nil, s.failListViewerItems
 	}
@@ -198,6 +248,7 @@ func (s *fakeStore) ListViewerItems(_ context.Context, email string) ([]db.ListV
 func (s *fakeStore) ItemHasLogs(_ context.Context, itemID int64) (bool, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	s.storeCalls++
 	return s.hasLogsLocked(itemID), nil
 }
 
@@ -209,6 +260,7 @@ func (s *fakeStore) ListItemMembers(context.Context, db.ListItemMembersParams) (
 func (s *fakeStore) CountViewerItems(_ context.Context, email string) (int64, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	s.storeCalls++
 	if s.failCountViewerItems != nil {
 		return 0, s.failCountViewerItems
 	}
@@ -223,6 +275,7 @@ func (s *fakeStore) CountViewerItems(_ context.Context, email string) (int64, er
 
 // insertItemLocked mirrors the SQL (sharing_mode defaults to each) and returns the new id and an undo. Caller holds s.mu.
 func (s *fakeStore) insertItemLocked(arg db.InsertItemParams) (int64, undo, error) {
+	s.storeCalls++
 	if s.failInsertItem != nil {
 		return 0, nil, s.failInsertItem
 	}
@@ -240,6 +293,7 @@ func (s *fakeStore) insertItemLocked(arg db.InsertItemParams) (int64, undo, erro
 
 // insertItemMemberLocked mirrors the SQL: position is MAX + 1 over the email's rows, 0 for the first. Caller holds s.mu.
 func (s *fakeStore) insertItemMemberLocked(arg db.InsertItemMemberParams) (undo, error) {
+	s.storeCalls++
 	if s.failInsertItemMember != nil {
 		return nil, s.failInsertItemMember
 	}

@@ -73,6 +73,15 @@ func (t *txStore) UpdateUserSettings(_ context.Context, arg db.UpdateUserSetting
 	return row, err
 }
 
+// UpdateItem inside a transaction records its inverse.
+func (t *txStore) UpdateItem(_ context.Context, arg db.UpdateItemParams) (int64, error) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	n, u, err := t.updateItemLocked(arg)
+	t.record(u)
+	return n, err
+}
+
 // InsertItem inside a transaction records its inverse.
 func (t *txStore) InsertItem(_ context.Context, arg db.InsertItemParams) (int64, error) {
 	t.mu.Lock()

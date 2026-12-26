@@ -39,6 +39,8 @@ type Querier interface {
 	// Prefix search as a range (the ~>=~ / ~<~ operators use the text_pattern_ops index under any collation; there is no
 	// LIKE, so no escaping). COLLATE "C" keeps that index in the plan and gives byte order.
 	SearchMembers(ctx context.Context, arg SearchMembersParams) ([]string, error)
+	// Whole-item edit; sharing_mode is untouched. Call it under the item lock (LockItem first).
+	UpdateItem(ctx context.Context, arg UpdateItemParams) (int64, error)
 	// A null narg keeps the column. time_zone_confirmed turns true only when this write supplied time_zone.
 	UpdateUserSettings(ctx context.Context, arg UpdateUserSettingsParams) (UserSetting, error)
 }
