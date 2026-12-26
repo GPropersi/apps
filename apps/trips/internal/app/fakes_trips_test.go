@@ -178,6 +178,9 @@ func (s *fakeStore) updateTripLocked(arg db.UpdateTripVersionedParams) (db.Trip,
 	if s.failTripStore != nil {
 		return db.Trip{}, nil, s.failTripStore
 	}
+	if s.failUpdateTrip != nil {
+		return db.Trip{}, nil, s.failUpdateTrip
+	}
 	for i, t := range s.trips {
 		if t.ID != arg.ID || t.Version != arg.ExpectedVersion {
 			continue
@@ -209,6 +212,12 @@ func (s *fakeStore) DeleteTrip(_ context.Context, id int64) (int64, error) {
 func (s *fakeStore) deleteTripLocked(id int64) (int64, undo, error) {
 	if s.failTripStore != nil {
 		return 0, nil, s.failTripStore
+	}
+	if s.failDeleteTrip != nil {
+		return 0, nil, s.failDeleteTrip
+	}
+	if s.deleteTripNoRows {
+		return 0, nil, nil
 	}
 	for _, t := range s.trips {
 		if t.ID != id {

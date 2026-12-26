@@ -22,7 +22,7 @@ const (
 	pOdd      = "odd@x.y"
 )
 
-func d(s string) pgtype.Date {
+func dateOf(s string) pgtype.Date {
 	t, err := time.Parse(dateLayout, s)
 	if err != nil {
 		panic(err)
@@ -30,16 +30,16 @@ func d(s string) pgtype.Date {
 	return pgtype.Date{Time: t, Valid: true}
 }
 
-func raw(s string) json.RawMessage { return json.RawMessage(s) }
+func rawJSON(s string) json.RawMessage { return json.RawMessage(s) }
 
 func goodReq() tripRequest {
-	return tripRequest{Name: raw(`"Lisbon"`), StartDate: raw(`"2027-05-01"`), EndDate: raw(`"2027-05-05"`),
-		TimeZone: raw(`"Europe/Lisbon"`), Version: raw(`1`)}
+	return tripRequest{Name: rawJSON(`"Lisbon"`), StartDate: rawJSON(`"2027-05-01"`), EndDate: rawJSON(`"2027-05-05"`),
+		TimeZone: rawJSON(`"Europe/Lisbon"`), Version: rawJSON(`1`)}
 }
 
 // seedFull seeds an active trip at version 1 with all five personas.
 func seedFull(st *fakeStore, status string, version int64) int64 {
-	id := st.seedTrip(db.Trip{Name: "Old", StartDate: d("2027-01-01"), EndDate: d("2027-01-03"), TimeZone: "UTC",
+	id := st.seedTrip(db.Trip{Name: "Old", StartDate: dateOf("2027-01-01"), EndDate: dateOf("2027-01-03"), TimeZone: "UTC",
 		Status: status, Version: version})
 	st.seedTripMember(id, pOwner, "owner")
 	st.seedTripMember(id, pEditor, "editor")
@@ -48,7 +48,7 @@ func seedFull(st *fakeStore, status string, version int64) int64 {
 	return id
 }
 
-func svc(t *testing.T) (*tripService, *fakeStore) {
+func newSvc(t *testing.T) (*tripService, *fakeStore) {
 	h := newHarness(t)
 	return h.srv.Trips, h.store
 }
@@ -89,7 +89,7 @@ func TestRoleAllowsTable(t *testing.T) {
 }
 
 func TestUnknownRoleDenied(t *testing.T) {
-	s, st := svc(t)
+	s, st := newSvc(t)
 	id := seedFull(st, "active", 1)
 	ctx := context.Background()
 	if _, err := s.Get(ctx, pOdd, id); !errors.Is(err, errRoleDenied) {
@@ -104,7 +104,7 @@ func TestUnknownRoleDenied(t *testing.T) {
 }
 
 func TestStrangerAndMissingTripNotFound(t *testing.T) {
-	s, st := svc(t)
+	s, st := newSvc(t)
 	id := seedFull(st, "active", 1)
 	ctx := context.Background()
 	for _, tc := range []struct {
@@ -130,7 +130,7 @@ func TestStrangerAndMissingTripNotFound(t *testing.T) {
 }
 
 func TestDraftVisibility(t *testing.T) {
-	s, st := svc(t)
+	s, st := newSvc(t)
 	id := seedFull(st, "draft", 1)
 	ctx := context.Background()
 	if v, err := s.Get(ctx, pOwner, id); err != nil || v.Role != roleOwner {
@@ -155,7 +155,7 @@ func TestDraftVisibility(t *testing.T) {
 }
 
 func TestUnknownStatusOwnerNotFound(t *testing.T) {
-	s, st := svc(t)
+	s, st := newSvc(t)
 	id := seedFull(st, "archived", 1)
 	ctx := context.Background()
 	if _, err := s.Get(ctx, pOwner, id); !errors.Is(err, errTripNotFound) {
@@ -170,7 +170,7 @@ func TestUnknownStatusOwnerNotFound(t *testing.T) {
 }
 
 func TestCreate(t *testing.T) {
-	s, st := svc(t)
+	s, st := newSvc(t)
 	ctx := context.Background()
 	req := goodReq()
 	req.Version = nil
@@ -188,7 +188,7 @@ func TestCreate(t *testing.T) {
 }
 
 func TestCreateRollsBackWhenOwnerInsertFails(t *testing.T) {
-	s, st := svc(t)
+	s, st := newSvc(t)
 	st.mu.Lock()
 	st.failInsertTripMember = errors.New("boom")
 	st.mu.Unlock()
@@ -204,7 +204,7 @@ func TestCreateCap(t *testing.T) {
 	h := newHarnessLogged(t, nil)
 	s, st := h.srv.Trips, h.store
 	for i := 0; i < maxOwnedTrips; i++ {
-		id := st.seedTrip(db.Trip{Name: "t", StartDate: d("2027-01-01"), EndDate: d("2027-01-02"), TimeZone: "UTC", Status: "active", Version: 1})
+		id := st.seedTrip(db.Trip{Name: "t", StartDate: dateOf("2027-01-01"), EndDate: dateOf("2027-01-02"), TimeZone: "UTC", Status: "active", Version: 1})
 		st.seedTripMember(id, pOwner, "owner")
 	}
 	if _, err := s.Create(context.Background(), pOwner, goodReq()); !errors.Is(err, errTooManyTrips) {
@@ -224,12 +224,12 @@ func TestCreateCap(t *testing.T) {
 }
 
 func TestValidationAfterAuthorisationBeforeVersion(t *testing.T) {
-	s, st := svc(t)
+	s, st := newSvc(t)
 	id := seedFull(st, "active", 5)
 	ctx := context.Background()
 	bad := goodReq()
-	bad.Name = raw(`"   "`)
-	bad.Version = raw(`1`) // stale too
+	bad.Name = rawJSON(`"   "`)
+	bad.Version = rawJSON(`1`) // stale too
 	if _, err := s.Update(ctx, pStranger, id, bad); !errors.Is(err, errTripNotFound) {
 		t.Errorf("stranger = %v", err)
 	}
@@ -251,14 +251,14 @@ func TestValidationCodesAndPrecedence(t *testing.T) {
 		mut  func(*tripRequest)
 		want string
 	}{
-		{"name wrong type", func(r *tripRequest) { r.Name = raw(`5`) }, "invalid_body"},
-		{"name null", func(r *tripRequest) { r.Name = raw(`null`) }, "invalid_body"},
+		{"name wrong type", func(r *tripRequest) { r.Name = rawJSON(`5`) }, "invalid_body"},
+		{"name null", func(r *tripRequest) { r.Name = rawJSON(`null`) }, "invalid_body"},
 		{"zone absent", func(r *tripRequest) { r.TimeZone = nil }, "invalid_body"},
-		{"status null", func(r *tripRequest) { r.Status = raw(`null`) }, "status_not_allowed"},
-		{"status string", func(r *tripRequest) { r.Status = raw(`"draft"`) }, "status_not_allowed"},
-		{"status and bad name", func(r *tripRequest) { r.Status = raw(`"draft"`); r.Name = raw(`""`) }, "status_not_allowed"},
-		{"wrong type beats status", func(r *tripRequest) { r.Status = raw(`"x"`); r.Name = raw(`1`) }, "invalid_body"},
-		{"empty name", func(r *tripRequest) { r.Name = raw(`" "`) }, "invalid_name"},
+		{"status null", func(r *tripRequest) { r.Status = rawJSON(`null`) }, "status_not_allowed"},
+		{"status string", func(r *tripRequest) { r.Status = rawJSON(`"draft"`) }, "status_not_allowed"},
+		{"status and bad name", func(r *tripRequest) { r.Status = rawJSON(`"draft"`); r.Name = rawJSON(`""`) }, "status_not_allowed"},
+		{"wrong type beats status", func(r *tripRequest) { r.Status = rawJSON(`"x"`); r.Name = rawJSON(`1`) }, "invalid_body"},
+		{"empty name", func(r *tripRequest) { r.Name = rawJSON(`" "`) }, "invalid_name"},
 		{"101 runes", func(r *tripRequest) {
 			s := make([]rune, 101)
 			for i := range s {
@@ -267,23 +267,23 @@ func TestValidationCodesAndPrecedence(t *testing.T) {
 			b, _ := json.Marshal(string(s))
 			r.Name = b
 		}, "invalid_name"},
-		{"NUL", func(r *tripRequest) { r.Name = raw(`"a\u0000b"`) }, "invalid_name"},
-		{"bad format", func(r *tripRequest) { r.StartDate = raw(`"2027-5-1"`) }, "invalid_date"},
-		{"year range", func(r *tripRequest) { r.StartDate = raw(`"1899-12-31"`); r.EndDate = raw(`"1900-01-02"`) }, "invalid_date"},
-		{"end before start", func(r *tripRequest) { r.EndDate = raw(`"2027-04-30"`) }, "invalid_dates"},
-		{"too long", func(r *tripRequest) { r.StartDate = raw(`"2027-01-01"`); r.EndDate = raw(`"2028-01-02"`) }, "invalid_dates"},
-		{"bad zone", func(r *tripRequest) { r.TimeZone = raw(`"Mars/Base"`) }, "invalid_zone"},
-		{"Local zone", func(r *tripRequest) { r.TimeZone = raw(`"Local"`) }, "invalid_zone"},
-		{"name and zone", func(r *tripRequest) { r.Name = raw(`""`); r.TimeZone = raw(`"Mars/Base"`) }, "invalid_name"},
+		{"NUL", func(r *tripRequest) { r.Name = rawJSON(`"a\u0000b"`) }, "invalid_name"},
+		{"bad format", func(r *tripRequest) { r.StartDate = rawJSON(`"2027-5-1"`) }, "invalid_date"},
+		{"year range", func(r *tripRequest) { r.StartDate = rawJSON(`"1899-12-31"`); r.EndDate = rawJSON(`"1900-01-02"`) }, "invalid_date"},
+		{"end before start", func(r *tripRequest) { r.EndDate = rawJSON(`"2027-04-30"`) }, "invalid_dates"},
+		{"too long", func(r *tripRequest) { r.StartDate = rawJSON(`"2027-01-01"`); r.EndDate = rawJSON(`"2028-01-02"`) }, "invalid_dates"},
+		{"bad zone", func(r *tripRequest) { r.TimeZone = rawJSON(`"Mars/Base"`) }, "invalid_zone"},
+		{"Local zone", func(r *tripRequest) { r.TimeZone = rawJSON(`"Local"`) }, "invalid_zone"},
+		{"name and zone", func(r *tripRequest) { r.Name = rawJSON(`""`); r.TimeZone = rawJSON(`"Mars/Base"`) }, "invalid_name"},
 		{"version missing", func(r *tripRequest) { r.Version = nil }, "invalid_version"},
-		{"version null", func(r *tripRequest) { r.Version = raw(`null`) }, "invalid_version"},
-		{"version float", func(r *tripRequest) { r.Version = raw(`1.0`) }, "invalid_version"},
-		{"version string", func(r *tripRequest) { r.Version = raw(`"1"`) }, "invalid_version"},
-		{"version zero", func(r *tripRequest) { r.Version = raw(`0`) }, "invalid_version"},
-		{"version negative", func(r *tripRequest) { r.Version = raw(`-1`) }, "invalid_version"},
-		{"version huge", func(r *tripRequest) { r.Version = raw(`99999999999999999999`) }, "invalid_version"},
-		{"version bool", func(r *tripRequest) { r.Version = raw(`true`) }, "invalid_version"},
-		{"zone beats version", func(r *tripRequest) { r.TimeZone = raw(`"Mars/Base"`); r.Version = nil }, "invalid_zone"},
+		{"version null", func(r *tripRequest) { r.Version = rawJSON(`null`) }, "invalid_version"},
+		{"version float", func(r *tripRequest) { r.Version = rawJSON(`1.0`) }, "invalid_version"},
+		{"version string", func(r *tripRequest) { r.Version = rawJSON(`"1"`) }, "invalid_version"},
+		{"version zero", func(r *tripRequest) { r.Version = rawJSON(`0`) }, "invalid_version"},
+		{"version negative", func(r *tripRequest) { r.Version = rawJSON(`-1`) }, "invalid_version"},
+		{"version huge", func(r *tripRequest) { r.Version = rawJSON(`99999999999999999999`) }, "invalid_version"},
+		{"version bool", func(r *tripRequest) { r.Version = rawJSON(`true`) }, "invalid_version"},
+		{"zone beats version", func(r *tripRequest) { r.TimeZone = rawJSON(`"Mars/Base"`); r.Version = nil }, "invalid_zone"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -301,7 +301,7 @@ func TestValidationCodesAndPrecedence(t *testing.T) {
 		t.Errorf("null keys decode to %q %q (%v)", decoded.Status, decoded.Version, err)
 	}
 	edge := goodReq()
-	edge.StartDate, edge.EndDate = raw(`"2027-01-01"`), raw(`"2028-01-01"`) // exactly 365 days
+	edge.StartDate, edge.EndDate = rawJSON(`"2027-01-01"`), rawJSON(`"2028-01-01"`) // exactly 365 days
 	if _, _, err := parse(edge, true); err != nil {
 		t.Errorf("365 days refused: %v", err)
 	}
@@ -310,30 +310,113 @@ func TestValidationCodesAndPrecedence(t *testing.T) {
 		t.Errorf("good parse = %+v %d %v", in, v, err)
 	}
 	req := goodReq()
-	req.Name, req.TimeZone, req.Version = raw(`"  Trim  "`), raw(`" UTC "`), nil
+	req.Name, req.TimeZone, req.Version = rawJSON(`"  Trim  "`), rawJSON(`" UTC "`), nil
 	in, _, err = parse(req, false)
 	if err != nil || in.Name != "Trim" || in.TimeZone != "UTC" {
 		t.Errorf("trim parse = %+v %v", in, err)
 	}
 }
 
+func TestValidationAcceptsBoundaries(t *testing.T) {
+	cases := []struct {
+		name string
+		mut  func(*tripRequest)
+		want string // "" means accepted
+	}{
+		{"100 runes", func(r *tripRequest) { r.Name, _ = json.Marshal(strings.Repeat("é", 100)) }, ""},
+		{"time zone 65 chars", func(r *tripRequest) { r.TimeZone, _ = json.Marshal(strings.Repeat("a", 65)) }, "invalid_zone"},
+		{"year 1900", func(r *tripRequest) { r.StartDate, r.EndDate = rawJSON(`"1900-01-01"`), rawJSON(`"1900-01-02"`) }, ""},
+		{"year 2200", func(r *tripRequest) { r.StartDate, r.EndDate = rawJSON(`"2200-12-30"`), rawJSON(`"2200-12-31"`) }, ""},
+		{"year 2201", func(r *tripRequest) { r.StartDate, r.EndDate = rawJSON(`"2200-12-31"`), rawJSON(`"2201-01-01"`) }, "invalid_date"},
+		{"zero-day trip", func(r *tripRequest) { r.StartDate, r.EndDate = rawJSON(`"2027-05-01"`), rawJSON(`"2027-05-01"`) }, ""},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			req := goodReq()
+			tc.mut(&req)
+			_, _, err := parse(req, true)
+			if tc.want == "" {
+				if err != nil {
+					t.Errorf("refused: %v", err)
+				}
+				return
+			}
+			if code := validationCode(t, err); code != tc.want {
+				t.Errorf("code = %s, want %s", code, tc.want)
+			}
+		})
+	}
+}
+
+func TestCreateEmptyActorRefused(t *testing.T) {
+	s, st := newSvc(t)
+	if _, err := s.Create(context.Background(), "", goodReq()); err == nil {
+		t.Fatal("empty actor created a trip")
+	}
+	if len(st.tripRows()) != 0 || len(st.tripMemberRows()) != 0 {
+		t.Errorf("rows left: %v %v", st.tripRows(), st.tripMemberRows())
+	}
+}
+
+func TestUpdateStoreFailureLeavesRowsUnchanged(t *testing.T) {
+	s, st := newSvc(t)
+	id := seedFull(st, "active", 1)
+	boom := errors.New("boom")
+	st.mu.Lock()
+	st.failUpdateTrip = boom
+	st.mu.Unlock()
+	req := goodReq()
+	if _, err := s.Update(context.Background(), pOwner, id, req); !errors.Is(err, boom) {
+		t.Fatalf("err = %v, want boom", err)
+	}
+	if rows := st.tripRows(); len(rows) != 1 || rows[0].Name != "Old" || rows[0].Version != 1 {
+		t.Errorf("stored = %+v", rows)
+	}
+}
+
+func TestDeleteStoreFailureLeavesRowsUnchanged(t *testing.T) {
+	s, st := newSvc(t)
+	id := seedFull(st, "active", 1)
+	boom := errors.New("boom")
+	st.mu.Lock()
+	st.failDeleteTrip = boom
+	st.mu.Unlock()
+	if err := s.Delete(context.Background(), pOwner, id, goodReq()); !errors.Is(err, boom) {
+		t.Fatalf("err = %v, want boom", err)
+	}
+	if len(st.tripRows()) != 1 || len(st.tripMemberRows()) != 4 {
+		t.Errorf("rows changed: %v %v", st.tripRows(), st.tripMemberRows())
+	}
+}
+
+func TestDeleteZeroRowsIsNotFound(t *testing.T) {
+	s, st := newSvc(t)
+	id := seedFull(st, "active", 1)
+	st.mu.Lock()
+	st.deleteTripNoRows = true
+	st.mu.Unlock()
+	if err := s.Delete(context.Background(), pOwner, id, goodReq()); !errors.Is(err, errTripNotFound) {
+		t.Fatalf("err = %v, want errTripNotFound", err)
+	}
+}
+
 func TestUpdate(t *testing.T) {
-	s, st := svc(t)
+	s, st := newSvc(t)
 	id := seedFull(st, "active", 3)
 	ctx := context.Background()
 	req := goodReq()
-	req.Version = raw(`3`)
+	req.Version = rawJSON(`3`)
 	v, err := s.Update(ctx, pEditor, id, req)
 	if err != nil || v.Trip.Version != 4 || v.Trip.Name != "Lisbon" || v.Trip.Status != "active" || v.Role != roleEditor {
 		t.Fatalf("update = %+v %v", v, err)
 	}
 	// viewer is denied even with a stale version
-	req.Version = raw(`1`)
+	req.Version = rawJSON(`1`)
 	if _, err := s.Update(ctx, pViewer, id, req); !errors.Is(err, errRoleDenied) {
 		t.Errorf("viewer = %v", err)
 	}
 	// stale version
-	req.Name = raw(`"Other"`)
+	req.Name = rawJSON(`"Other"`)
 	_, err = s.Update(ctx, pOwner, id, req)
 	var vc *versionConflictError
 	if !errors.As(err, &vc) || vc.current.Trip.Name != "Lisbon" || vc.current.Trip.Version != 4 || vc.expected != 1 {
@@ -345,7 +428,7 @@ func TestUpdate(t *testing.T) {
 }
 
 func TestUpdateRace(t *testing.T) {
-	s, st := svc(t)
+	s, st := newSvc(t)
 	ctx := context.Background()
 	for i := 0; i < 50; i++ {
 		id := seedFull(st, "active", 7)
@@ -357,7 +440,7 @@ func TestUpdateRace(t *testing.T) {
 			go func() {
 				defer wg.Done()
 				req := goodReq()
-				req.Version = raw(`7`)
+				req.Version = rawJSON(`7`)
 				<-start
 				_, errs[j] = s.Update(ctx, who, id, req)
 			}()
@@ -392,11 +475,11 @@ func TestUpdateRace(t *testing.T) {
 }
 
 func TestDelete(t *testing.T) {
-	s, st := svc(t)
+	s, st := newSvc(t)
 	id := seedFull(st, "active", 2)
 	ctx := context.Background()
-	stale := tripRequest{Version: raw(`1`)}
-	cur := tripRequest{Version: raw(`2`)}
+	stale := tripRequest{Version: rawJSON(`1`)}
+	cur := tripRequest{Version: rawJSON(`2`)}
 	if err := s.Delete(ctx, pEditor, id, cur); !errors.Is(err, errRoleDenied) {
 		t.Errorf("editor = %v", err)
 	}
@@ -420,10 +503,10 @@ func TestDelete(t *testing.T) {
 }
 
 func TestList(t *testing.T) {
-	s, st := svc(t)
+	s, st := newSvc(t)
 	ctx := context.Background()
 	mk := func(start string, status string, members map[string]string) int64 {
-		id := st.seedTrip(db.Trip{Name: start, StartDate: d(start), EndDate: d(start), TimeZone: "UTC", Status: status, Version: 1})
+		id := st.seedTrip(db.Trip{Name: start, StartDate: dateOf(start), EndDate: dateOf(start), TimeZone: "UTC", Status: status, Version: 1})
 		for e, r := range members {
 			st.seedTripMember(id, e, r)
 		}
@@ -450,7 +533,7 @@ func TestList(t *testing.T) {
 }
 
 func TestStoreErrorsReturnedUnchanged(t *testing.T) {
-	s, st := svc(t)
+	s, st := newSvc(t)
 	id := seedFull(st, "active", 1)
 	boom := errors.New("boom")
 	st.mu.Lock()
@@ -462,7 +545,7 @@ func TestStoreErrorsReturnedUnchanged(t *testing.T) {
 }
 
 func TestTripJSON(t *testing.T) {
-	v := tripView{Role: roleEditor, Trip: db.Trip{ID: 3, Name: "n", StartDate: d("2027-05-01"), EndDate: d("2027-05-02"),
+	v := tripView{Role: roleEditor, Trip: db.Trip{ID: 3, Name: "n", StartDate: dateOf("2027-05-01"), EndDate: dateOf("2027-05-02"),
 		TimeZone: "UTC", Status: "active", Version: 2, UpdatedAt: pgtype.Timestamptz{Time: time.Date(2027, 1, 2, 3, 4, 5, 0, time.UTC), Valid: true}}}
 	b, _ := json.Marshal(tripJSON(v))
 	want := `{"id":3,"name":"n","start_date":"2027-05-01","end_date":"2027-05-02","time_zone":"UTC","status":"active","version":2,"role":"editor","updated_at":"2027-01-02T03:04:05Z"}`

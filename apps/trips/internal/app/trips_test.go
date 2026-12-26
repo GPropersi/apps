@@ -166,6 +166,17 @@ func TestTripNameAndZoneAreStoredTrimmed(t *testing.T) {
 	}
 }
 
+func TestTripNonCanonicalIDsAre404ForTheOwner(t *testing.T) {
+	hn := newHarness(t)
+	id := seedFull(hn.store, "active", 1)
+	for _, p := range []string{fmt.Sprintf("/api/trips/+%d", id), fmt.Sprintf("/api/trips/00%d", id)} {
+		wantCode(t, "GET "+p, hn.as(pOwner, req{method: "GET", path: p}), 404, "trip_not_found")
+	}
+	if rec := hn.as(pOwner, req{method: "GET", path: tripURL(id)}); rec.Code != 200 {
+		t.Fatalf("canonical id = %d", rec.Code)
+	}
+}
+
 func TestTripUnreachableTripsAreIdentical404s(t *testing.T) {
 	hn := newHarness(t)
 	id := seedFull(hn.store, "active", 1)
@@ -223,7 +234,7 @@ func TestTripWrongRoleIs403WhateverTheBody(t *testing.T) {
 func TestTripCreateAtTheCapIs409AndLogsNoEmail(t *testing.T) {
 	hn := newHarnessLogged(t, nil)
 	for i := 0; i < maxOwnedTrips; i++ {
-		id := hn.store.seedTrip(db.Trip{Name: "T", StartDate: d("2027-01-01"), EndDate: d("2027-01-02"), TimeZone: "UTC", Status: "active", Version: 1})
+		id := hn.store.seedTrip(db.Trip{Name: "T", StartDate: dateOf("2027-01-01"), EndDate: dateOf("2027-01-02"), TimeZone: "UTC", Status: "active", Version: 1})
 		hn.store.seedTripMember(id, pOwner, "owner")
 	}
 	wantCode(t, "create at cap", hn.as(pOwner, req{method: "POST", path: "/api/trips", body: tripGoodBody}), 409, "too_many_trips")

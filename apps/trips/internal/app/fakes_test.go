@@ -52,6 +52,9 @@ type fakeStore struct {
 	failInsertTripMember error // InsertTripMember returns this when set
 	failTripStore        error // every trip query other than InsertTripMember returns this when set
 	failGetSettings      error // GetPersonSettings returns this when set
+	failUpdateTrip       error // UpdateTripVersioned returns this when set
+	failDeleteTrip       error // DeleteTrip returns this when set
+	deleteTripNoRows     bool  // DeleteTrip reports 0 rows deleted without removing anything
 
 	lockMu sync.Mutex
 	locks  map[string]chan struct{} // per-email transaction locks (LockNotifsEmail)

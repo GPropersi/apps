@@ -15,11 +15,13 @@ type tripsOut struct {
 	Trips []tripOut `json:"trips"`
 }
 
-// tripID parses the {tripID} path value. A malformed, zero or negative id answers 404 trip_not_found (never the router's
+// parseTripID parses the {tripID} path value. A malformed, zero or negative id answers 404 trip_not_found (never the router's
 // not_found), so it looks the same as a trip the caller cannot see.
-func tripID(w http.ResponseWriter, r *http.Request) (int64, bool) {
-	id, err := strconv.ParseInt(chi.URLParam(r, "tripID"), 10, 64)
-	if err != nil || id < 1 {
+func parseTripID(w http.ResponseWriter, r *http.Request) (int64, bool) {
+	rawID := chi.URLParam(r, "tripID")
+	id, err := strconv.ParseInt(rawID, 10, 64)
+	// Only the canonical decimal form is accepted: "+5" and "005" are aliases of 5 and answer 404.
+	if err != nil || id < 1 || strconv.FormatInt(id, 10) != rawID {
 		writeError(w, http.StatusNotFound, "trip_not_found")
 		return 0, false
 	}
@@ -82,7 +84,7 @@ func (s *Server) handleTripGet(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	id, ok := tripID(w, r)
+	id, ok := parseTripID(w, r)
 	if !ok {
 		return
 	}
@@ -99,7 +101,7 @@ func (s *Server) handleTripUpdate(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	id, ok := tripID(w, r)
+	id, ok := parseTripID(w, r)
 	if !ok {
 		return
 	}
@@ -120,7 +122,7 @@ func (s *Server) handleTripDelete(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	id, ok := tripID(w, r)
+	id, ok := parseTripID(w, r)
 	if !ok {
 		return
 	}

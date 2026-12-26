@@ -55,6 +55,17 @@ func TestMeSettingsReadFailureFailsOpen(t *testing.T) {
 	}
 }
 
+func TestMeSettingsReadFailureKeepsPhoneSection(t *testing.T) {
+	hn := newHarnessWith(t, notifsOn)
+	hn.store.failGetSettings = errBoom
+	rec := hn.do(req{method: "GET", path: "/api/me"})
+	var got meBody
+	decode(t, rec.Body.String(), &got)
+	if rec.Code != 200 || !got.Notifs || got.Phone == nil {
+		t.Fatalf("me = %d %s", rec.Code, rec.Body.String())
+	}
+}
+
 func TestSettingsPatchSavesAndIsPerPerson(t *testing.T) {
 	hn := newHarness(t)
 	rec := hn.do(req{method: "PATCH", path: "/api/settings", json: true, body: `{"color_scheme":"candle"}`})

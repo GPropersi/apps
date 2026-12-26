@@ -295,7 +295,7 @@ func (s *tripService) logger() *slog.Logger {
 func pgDate(t time.Time) pgtype.Date { return pgtype.Date{Time: t, Valid: true} }
 
 func (s *tripService) Create(ctx context.Context, actor string, req tripRequest) (tripView, error) {
-	if actor == "" {
+	if actor == "" { // deliberate fail-closed defence in depth: the handler never passes an empty actor
 		return tripView{}, errors.New("create trip: empty actor")
 	}
 	in, _, err := parse(req, false)
