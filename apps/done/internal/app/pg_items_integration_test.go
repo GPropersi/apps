@@ -73,3 +73,50 @@ func TestPGHasLogs(t *testing.T) {
 		t.Fatalf("bob ListViewerItems = %+v, %v", bobList, err)
 	}
 }
+
+// TestPGCreateItem runs the create transaction sequence: one items row, one item_members row for the creator at
+// MAX + 1 of their own positions (0 for their first), sharing_mode each, and the cap refuses with nothing stored.
+func TestPGCreateItem(t *testing.T) {
+	be, dbName := newTestDB(t)
+	pool := newAdminPool(t, dbName)
+	ctx := context.Background()
+	in := itemInput{Name: "Walk", Emoji: "x", Color: 2, Mode: "once", TargetKind: "none"}
+
+	first, err := createItem(ctx, be, "alice@t.test", in)
+	if err != nil || first.Position != 0 || first.SharingMode != "each" || first.HasLogs || first.ArchivedAt.Valid {
+		t.Fatalf("first create = %+v, %v; want position 0, each, no logs, not archived", first, err)
+	}
+	// bob's rows do not move alice's next position; alice's own highest position does.
+	other := seedItem(t, pool, "bobs")
+	seedMember(t, pool, other, "bob@t.test", 40, 0, false)
+	seeded := seedItem(t, pool, "seeded")
+	seedMember(t, pool, seeded, "alice@t.test", 9, 0, false)
+	next, err := createItem(ctx, be, "alice@t.test", in)
+	if err != nil || next.Position != 10 {
+		t.Fatalf("next create = %+v, %v; want position 10", next, err)
+	}
+	var members int
+	if err := pool.QueryRow(ctx, "SELECT count(*) FROM item_members WHERE item_id = $1", next.ID).Scan(&members); err != nil || members != 1 {
+		t.Fatalf("members of the new item = %d, %v; want 1", members, err)
+	}
+
+	// The cap: 500 memberships make the next create fail before any insert.
+	if _, err := pool.Exec(ctx, `INSERT INTO items (name) SELECT 'bulk' FROM generate_series(1, 500)`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := pool.Exec(ctx, `INSERT INTO item_members (item_id, email, position)
+		SELECT id, 'carol@t.test', id FROM items WHERE name = 'bulk'`); err != nil {
+		t.Fatal(err)
+	}
+	var itemsBefore int
+	if err := pool.QueryRow(ctx, "SELECT count(*) FROM items").Scan(&itemsBefore); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := createItem(ctx, be, "carol@t.test", in); !errors.Is(err, errTooManyItems) {
+		t.Fatalf("501st create err = %v, want errTooManyItems", err)
+	}
+	var itemsAfter int
+	if err := pool.QueryRow(ctx, "SELECT count(*) FROM items").Scan(&itemsAfter); err != nil || itemsAfter != itemsBefore {
+		t.Fatalf("items %d -> %d after a refused create, %v", itemsBefore, itemsAfter, err)
+	}
+}

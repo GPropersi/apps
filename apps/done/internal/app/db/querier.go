@@ -21,6 +21,10 @@ type Querier interface {
 	// rule; a non-member reads nothing. Lock order for writers: LockItem first, then any membership read.
 	GetUserSettings(ctx context.Context, email string) (UserSetting, error)
 	GetViewerItem(ctx context.Context, arg GetViewerItemParams) (GetViewerItemRow, error)
+	// sharing_mode, created_at and updated_at take their column defaults.
+	InsertItem(ctx context.Context, arg InsertItemParams) (int64, error)
+	// Adds the person at the end of their own order (0 for their first item).
+	InsertItemMember(ctx context.Context, arg InsertItemMemberParams) error
 	IsItemMember(ctx context.Context, arg IsItemMemberParams) (bool, error)
 	// True when any logs row exists for the item, note-only rows included (the mode lock).
 	ItemHasLogs(ctx context.Context, itemID int64) (bool, error)

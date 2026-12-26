@@ -73,6 +73,24 @@ func (t *txStore) UpdateUserSettings(_ context.Context, arg db.UpdateUserSetting
 	return row, err
 }
 
+// InsertItem inside a transaction records its inverse.
+func (t *txStore) InsertItem(_ context.Context, arg db.InsertItemParams) (int64, error) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	id, u, err := t.insertItemLocked(arg)
+	t.record(u)
+	return id, err
+}
+
+// InsertItemMember inside a transaction records its inverse.
+func (t *txStore) InsertItemMember(_ context.Context, arg db.InsertItemMemberParams) error {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	u, err := t.insertItemMemberLocked(arg)
+	t.record(u)
+	return err
+}
+
 // RecordMember is the one write that survives in the product; inside a transaction it records its inverse.
 func (t *txStore) RecordMember(_ context.Context, email string) error {
 	t.mu.Lock()

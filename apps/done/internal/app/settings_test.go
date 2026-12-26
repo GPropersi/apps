@@ -137,9 +137,8 @@ func TestFakeUnimplementedQueriesFailLoudly(t *testing.T) {
 	_, e1 := s.LockItem(ctx, 1)
 	_, e2 := s.IsItemMember(ctx, db.IsItemMemberParams{})
 	_, e3 := s.ListItemMembers(ctx, db.ListItemMembersParams{})
-	_, e4 := s.CountViewerItems(ctx, "")
-	_, e5 := s.CountItemMembers(ctx, 1)
-	for i, err := range []error{e1, e2, e3, e4, e5} {
+	_, e4 := s.CountItemMembers(ctx, 1)
+	for i, err := range []error{e1, e2, e3, e4} {
 		if !errors.Is(err, errFakeUnimplemented) {
 			t.Fatalf("unimplemented query #%d err = %v", i, err)
 		}

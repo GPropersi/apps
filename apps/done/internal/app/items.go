@@ -1,6 +1,7 @@
 package app
 
 import (
+	"context"
 	"errors"
 	"net/http"
 	"strconv"
@@ -81,6 +82,71 @@ func (s *Server) handleListItems(w http.ResponseWriter, r *http.Request) {
 		out.Items = append(out.Items, itemFromListRow(row))
 	}
 	writeJSON(w, http.StatusOK, out)
+}
+
+// errTooManyItems aborts a create's transaction when the viewer already holds maxItemsPerPerson memberships.
+var errTooManyItems = errors.New("too many items")
+
+// createItem inserts the item and the creator's only membership at the end of their order, then re-reads it, in one
+// transaction. The cap is soft: count-then-insert with no lock, so concurrent creates by one person may overshoot.
+func createItem(ctx context.Context, tx Transactor, email string, in itemInput) (db.GetViewerItemRow, error) {
+	var row db.GetViewerItemRow
+	err := tx.InTx(ctx, func(q db.Querier) error {
+		n, err := q.CountViewerItems(ctx, email)
+		if err != nil {
+			return err
+		}
+		if n >= maxItemsPerPerson {
+			return errTooManyItems
+		}
+		id, err := q.InsertItem(ctx, db.InsertItemParams{
+			Name: in.Name, Emoji: in.Emoji, Color: in.Color, Mode: in.Mode, TargetKind: in.TargetKind,
+			TargetValue: in.TargetValue, DailyGoal: in.DailyGoal,
+		})
+		if err != nil {
+			return err
+		}
+		if err := q.InsertItemMember(ctx, db.InsertItemMemberParams{ItemID: id, Email: email}); err != nil {
+			return err
+		}
+		row, err = q.GetViewerItem(ctx, db.GetViewerItemParams{ItemID: id, ViewerEmail: email})
+		return err
+	})
+	return row, err
+}
+
+func (s *Server) handleCreateItem(w http.ResponseWriter, r *http.Request) {
+	email, ok := s.memberViewer(r)
+	if !ok {
+		writeError(w, http.StatusUnauthorized, "unauthenticated")
+		return
+	}
+	o, be := decodeObject(r, itemFields...)
+	if be != nil {
+		be.write(w)
+		return
+	}
+	in, field, ok := parseItemInput(o)
+	if !ok {
+		writeInvalid(w, field)
+		return
+	}
+	row, err := createItem(r.Context(), s.Tx, email, in)
+	if errors.Is(err, errTooManyItems) {
+		writeError(w, http.StatusConflict, "too_many_items")
+		return
+	}
+	if err != nil {
+		status, code := classifyDBError(err)
+		s.Logger.Error("create item failed", "err_class", errClass(err), "status", status)
+		if status == http.StatusBadRequest {
+			writeInvalid(w, "")
+			return
+		}
+		writeError(w, status, code)
+		return
+	}
+	writeJSON(w, http.StatusCreated, itemFromViewerRow(row))
 }
 
 func (s *Server) handleGetItem(w http.ResponseWriter, r *http.Request) {

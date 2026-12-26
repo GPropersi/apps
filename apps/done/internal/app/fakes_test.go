@@ -46,6 +46,11 @@ type fakeStore struct {
 	logs                []db.Log          // seeded logs rows
 	failGetViewerItem   error             // GetViewerItem returns this when set
 	failListViewerItems error             // ListViewerItems returns this when set
+
+	lastItemID           int64 // id of the newest InsertItem row; seeded items keep their own ids
+	failCountViewerItems error // CountViewerItems returns this when set
+	failInsertItem       error // InsertItem returns this when set
+	failInsertItemMember error // InsertItemMember returns this when set
 }
 
 func newFakeStore() *fakeStore {

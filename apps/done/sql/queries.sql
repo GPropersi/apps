@@ -86,6 +86,19 @@ ORDER BY im.joined_at, im.email;
 -- Memberships of one viewer, archived included.
 SELECT count(*)::bigint FROM item_members WHERE email = sqlc.arg(viewer_email);
 
+-- name: InsertItem :one
+-- sharing_mode, created_at and updated_at take their column defaults.
+INSERT INTO items (name, emoji, color, mode, target_kind, target_value, daily_goal)
+VALUES (sqlc.arg(name), sqlc.arg(emoji), sqlc.arg(color), sqlc.arg(mode), sqlc.arg(target_kind),
+        sqlc.narg(target_value), sqlc.narg(daily_goal))
+RETURNING id;
+
+-- name: InsertItemMember :exec
+-- Adds the person at the end of their own order (0 for their first item).
+INSERT INTO item_members (item_id, email, position)
+VALUES (sqlc.arg(item_id), sqlc.arg(email),
+        (SELECT COALESCE(MAX(position) + 1, 0) FROM item_members WHERE email = sqlc.arg(email)));
+
 -- name: CountItemMembers :one
 -- Membership rows of one item, pending and archived included.
 SELECT count(*)::bigint FROM item_members WHERE item_id = sqlc.arg(item_id);

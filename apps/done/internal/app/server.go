@@ -77,6 +77,7 @@ func (s *Server) Handler() http.Handler {
 		api.Get("/settings", s.handleGetSettings)
 		write.Patch("/settings", s.handlePatchSettings)
 		api.Get("/items", s.handleListItems)
+		write.Post("/items", s.handleCreateItem)
 		api.Get("/items/{id}", s.handleGetItem)
 	})
 

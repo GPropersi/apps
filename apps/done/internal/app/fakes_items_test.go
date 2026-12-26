@@ -205,8 +205,69 @@ func (s *fakeStore) ListItemMembers(context.Context, db.ListItemMembersParams) (
 	return nil, errFakeUnimplemented
 }
 
-func (s *fakeStore) CountViewerItems(context.Context, string) (int64, error) {
-	return 0, errFakeUnimplemented
+// CountViewerItems counts the viewer's item_members rows, archived included.
+func (s *fakeStore) CountViewerItems(_ context.Context, email string) (int64, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.failCountViewerItems != nil {
+		return 0, s.failCountViewerItems
+	}
+	var n int64
+	for _, m := range s.itemMembers {
+		if m.Email == email {
+			n++
+		}
+	}
+	return n, nil
+}
+
+// insertItemLocked mirrors the SQL (sharing_mode defaults to each) and returns the new id and an undo. Caller holds s.mu.
+func (s *fakeStore) insertItemLocked(arg db.InsertItemParams) (int64, undo, error) {
+	if s.failInsertItem != nil {
+		return 0, nil, s.failInsertItem
+	}
+	s.lastItemID++
+	for _, taken := s.items[s.lastItemID]; taken; _, taken = s.items[s.lastItemID] {
+		s.lastItemID++ // never reuse a seeded id
+	}
+	id := s.lastItemID
+	s.items[id] = db.Item{
+		ID: id, Name: arg.Name, Emoji: arg.Emoji, Color: arg.Color, Mode: arg.Mode, TargetKind: arg.TargetKind,
+		TargetValue: arg.TargetValue, DailyGoal: arg.DailyGoal, SharingMode: "each",
+	}
+	return id, func() { delete(s.items, id) }, nil
+}
+
+// insertItemMemberLocked mirrors the SQL: position is MAX + 1 over the email's rows, 0 for the first. Caller holds s.mu.
+func (s *fakeStore) insertItemMemberLocked(arg db.InsertItemMemberParams) (undo, error) {
+	if s.failInsertItemMember != nil {
+		return nil, s.failInsertItemMember
+	}
+	var pos int64
+	for _, m := range s.itemMembers {
+		if m.Email == arg.Email && m.Position+1 > pos {
+			pos = m.Position + 1
+		}
+	}
+	s.itemMembers = append(s.itemMembers, db.ItemMember{ItemID: arg.ItemID, Email: arg.Email, Position: pos})
+	n := len(s.itemMembers)
+	return func() { s.itemMembers = s.itemMembers[:n-1] }, nil
+}
+
+// InsertItem outside a transaction (no undo); inside one, txStore's override records the inverse.
+func (s *fakeStore) InsertItem(_ context.Context, arg db.InsertItemParams) (int64, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	id, _, err := s.insertItemLocked(arg)
+	return id, err
+}
+
+// InsertItemMember outside a transaction (no undo); inside one, txStore's override records the inverse.
+func (s *fakeStore) InsertItemMember(_ context.Context, arg db.InsertItemMemberParams) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	_, err := s.insertItemMemberLocked(arg)
+	return err
 }
 
 func (s *fakeStore) CountItemMembers(context.Context, int64) (int64, error) {

@@ -43,6 +43,18 @@ func TestPGCaps(t *testing.T) {
 		{"weekly total one over",
 			"INSERT INTO items (name, mode, target_kind, target_value) VALUES ('x', 'counts', 'total', $1)",
 			"items_target_check", []any{maxWeeklyTotal + 1}},
+		{"days target max",
+			"INSERT INTO items (name, mode, target_kind, target_value) VALUES ('x', 'once', 'days', $1)",
+			"", []any{maxDaysTarget}},
+		{"days target one over",
+			"INSERT INTO items (name, mode, target_kind, target_value) VALUES ('x', 'once', 'days', $1)",
+			"items_target_check", []any{maxDaysTarget + 1}},
+		{"emoji max bytes",
+			"INSERT INTO items (name, emoji) VALUES ('x', $1)",
+			"", []any{strings.Repeat("a", maxEmojiBytes)}},
+		{"emoji one byte over",
+			"INSERT INTO items (name, emoji) VALUES ('x', $1)",
+			"items_emoji_check", []any{strings.Repeat("a", maxEmojiBytes+1)}},
 	}
 
 	for _, c := range cases {

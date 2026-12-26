@@ -127,6 +127,56 @@ func (q *Queries) GetViewerItem(ctx context.Context, arg GetViewerItemParams) (G
 	return i, err
 }
 
+const insertItem = `-- name: InsertItem :one
+INSERT INTO items (name, emoji, color, mode, target_kind, target_value, daily_goal)
+VALUES ($1, $2, $3, $4, $5,
+        $6, $7)
+RETURNING id
+`
+
+type InsertItemParams struct {
+	Name        string
+	Emoji       string
+	Color       int16
+	Mode        string
+	TargetKind  string
+	TargetValue pgtype.Int4
+	DailyGoal   pgtype.Int4
+}
+
+// sharing_mode, created_at and updated_at take their column defaults.
+func (q *Queries) InsertItem(ctx context.Context, arg InsertItemParams) (int64, error) {
+	row := q.db.QueryRow(ctx, insertItem,
+		arg.Name,
+		arg.Emoji,
+		arg.Color,
+		arg.Mode,
+		arg.TargetKind,
+		arg.TargetValue,
+		arg.DailyGoal,
+	)
+	var id int64
+	err := row.Scan(&id)
+	return id, err
+}
+
+const insertItemMember = `-- name: InsertItemMember :exec
+INSERT INTO item_members (item_id, email, position)
+VALUES ($1, $2,
+        (SELECT COALESCE(MAX(position) + 1, 0) FROM item_members WHERE email = $2))
+`
+
+type InsertItemMemberParams struct {
+	ItemID int64
+	Email  string
+}
+
+// Adds the person at the end of their own order (0 for their first item).
+func (q *Queries) InsertItemMember(ctx context.Context, arg InsertItemMemberParams) error {
+	_, err := q.db.Exec(ctx, insertItemMember, arg.ItemID, arg.Email)
+	return err
+}
+
 const isItemMember = `-- name: IsItemMember :one
 SELECT EXISTS (
   SELECT 1 FROM item_members WHERE item_id = $1 AND email = $2
