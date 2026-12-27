@@ -346,7 +346,7 @@ func (s *Server) handleItemDelete(w http.ResponseWriter, r *http.Request) {
 
 // ---- errors ----------------------------------------------------------------------------------------------------------------
 
-// writeRecordsInUse answers 409 with the refusal code and the items it names. writeTripError uses it too from Step 4.
+// writeRecordsInUse answers 409 with the refusal code and the items it names. writeTripError uses it too, for a trip delete refused by items.
 func writeRecordsInUse(w http.ResponseWriter, e *recordsInUseError) {
 	refs := make([]itemRefOut, 0, len(e.items))
 	for _, it := range e.items {

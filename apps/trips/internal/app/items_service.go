@@ -6,6 +6,7 @@ import (
 	"errors"
 	"log/slog"
 	"net/url"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -78,7 +79,7 @@ func parseTypeInput(req typeRequest) (typeInput, error) {
 		return typeInput{}, &validationError{code: "invalid_name"}
 	}
 	icon, ok := rawString(req.Icon)
-	if !ok || !containsString(typeIcons, icon) {
+	if !ok || !slices.Contains(typeIcons, icon) {
 		return typeInput{}, &validationError{code: "invalid_icon"}
 	}
 	rawTint := strings.TrimSpace(string(req.Tint))
@@ -90,15 +91,6 @@ func parseTypeInput(req typeRequest) (typeInput, error) {
 		return typeInput{}, &validationError{code: "invalid_tint"}
 	}
 	return typeInput{Name: name, Icon: icon, Tint: int16(tint)}, nil
-}
-
-func containsString(list []string, s string) bool {
-	for _, v := range list {
-		if v == s {
-			return true
-		}
-	}
-	return false
 }
 
 // isTypeNameViolation reports whether err is the unique-name index refusing a duplicate (SQLSTATE 23505).
@@ -132,7 +124,7 @@ func (s *itemService) ListTypes(ctx context.Context, actor string, tripID int64)
 // case-insensitively. The type with id exceptID is left out, so an update may keep or recase its own name.
 func nameTaken(name string, types []db.CustomType, exceptID int64) bool {
 	lower := strings.ToLower(name)
-	if containsString(builtInTypeLabels, lower) {
+	if slices.Contains(builtInTypeLabels, lower) {
 		return true
 	}
 	for _, t := range types {
@@ -411,7 +403,7 @@ func parseItem(req itemRequest, defaultZone string, needVersion bool) (itemInput
 
 	// invalid_type: shape only.
 	typ, ok := rawString(req.Type)
-	if !ok || !containsString(itemTypes, typ) {
+	if !ok || !slices.Contains(itemTypes, typ) {
 		return in, 0, invalid("invalid_type")
 	}
 	in.Type = typ
@@ -480,7 +472,7 @@ func parseItem(req itemRequest, defaultZone string, needVersion bool) (itemInput
 		return in, 0, invalid("invalid_slot")
 	}
 	if slotPresent {
-		if !containsString(itemSlots, slotS) || startTPresent || endTPresent || typ == itemTypeStay || typ == itemTypeTravel {
+		if !slices.Contains(itemSlots, slotS) || startTPresent || endTPresent || typ == itemTypeStay || typ == itemTypeTravel {
 			return in, 0, invalid("invalid_slot")
 		}
 		in.Slot = pgtype.Text{String: slotS, Valid: true}
