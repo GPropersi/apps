@@ -1,0 +1,26 @@
+import { createContext, useContext } from "react";
+import type { Dispatch, SetStateAction } from "react";
+import type { ApiResult, Failure } from "./api";
+
+export type Api = {
+  // Awaits an api.ts call. A session failure (session_expired, unauthenticated) is reported to App, which raises the
+  // page banner, and is also returned; every other result is returned unchanged.
+  // role_denied / trip_not_found handling is added later, here inside run.
+  run: <T>(call: () => Promise<ApiResult<T>>) => Promise<ApiResult<T>>;
+  // True while the page banner shows (expired or unconfirmed sign-in).
+  pageDown: boolean;
+  // The session failure that raised the banner, null while the page is normal.
+  pageFailure: Failure | null;
+  // Setter of the always-rendered app-notice live region; write through announce(setNotice, message).
+  setNotice: Dispatch<SetStateAction<string>>;
+};
+
+export const ApiContext = createContext<Api | null>(null);
+
+export function useApi(): Api {
+  const api = useContext(ApiContext);
+  if (api === null) {
+    throw new Error("useApi outside ApiContext");
+  }
+  return api;
+}

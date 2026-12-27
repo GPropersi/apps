@@ -28,7 +28,7 @@ import {
 import { ConfirmPrompt, SecretPanel, safeHref } from "./parts";
 import type { NewSecret, Secret } from "./parts";
 
-type Fail = (f: Failure | { kind: "ok" }) => boolean;
+export type Fail =(f: Failure | { kind: "ok" }) => boolean;
 type Kind = "discord" | "webhook";
 type Confirm = ({ k: "remove"; id: number; label: string } | { k: "reset" }) & { n: number };
 type RefreshOpts = { withMe: boolean; focus?: () => boolean };
@@ -63,11 +63,14 @@ export function PhoneNotifications({
   pageDown,
   onSessionFailure,
   resetRef,
+  refreshWithMe = false,
 }: {
   initialPhone: Phone | null;
   pageDown: boolean;
   onSessionFailure: Fail;
   resetRef: MutableRefObject<(() => void) | null>;
+  // Settings sets this so the first refresh also reads /api/me (the phone state is current after every remount).
+  refreshWithMe?: boolean;
 }) {
   const [phone, setPhone] = useState<Phone | null>(initialPhone);
   const [dests, setDests] = useState<Destination[] | null>(null);
@@ -219,12 +222,12 @@ export function PhoneNotifications({
 
   useEffect(() => {
     alive.current = true;
-    void refresh({ withMe: false });
+    void refresh({ withMe: refreshWithMe });
     return () => {
       alive.current = false;
       seqRef.current += 1;
     };
-  }, [refresh]);
+  }, [refresh, refreshWithMe]);
 
   // Clears every guard and pending UI state after a page-level session failure, so a later recovery starts clean.
   useEffect(() => {
