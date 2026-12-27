@@ -7,6 +7,8 @@ export default defineConfig({
   build: {
     outDir: "../internal/app/static",
     emptyOutDir: true,
+    // The CSP is default-src 'self' (no data: sources), so fonts must stay real files, never inlined.
+    assetsInlineLimit: 0,
   },
   server: {
     proxy: {

@@ -1,15 +1,21 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   checkDestination,
+  createTrip,
   deleteDestination,
+  deleteTrip,
   getDestinations,
   getMe,
+  listTrips,
   postDestination,
   postDestinationTest,
   postNtfy,
   postNtfyReset,
   postNtfyTest,
+  saveSettings,
   searchMembers,
+  tripFieldFor,
+  updateTrip,
   validateMembers,
 } from "./api";
 
@@ -99,7 +105,7 @@ describe("api result mapping", () => {
 
   it("counts application/json; charset=utf-8 as JSON", async () => {
     respond('{"email":"a@example.com"}', 200, { "Content-Type": "application/json; charset=utf-8" });
-    expect(await getMe()).toEqual({ kind: "ok", data: { email: "a@example.com", notifs: false, phone: null } });
+    expect(await getMe()).toEqual({ kind: "ok", data: ME_BASE });
   });
 
   it("maps an unknown 429 code to generic", async () => {
@@ -135,7 +141,7 @@ describe("api result mapping", () => {
 
   it("returns typed payloads for OK responses", async () => {
     respond('{"email":"a@example.com"}', 200, JSON_CT);
-    expect(await getMe()).toEqual({ kind: "ok", data: { email: "a@example.com", notifs: false, phone: null } });
+    expect(await getMe()).toEqual({ kind: "ok", data: ME_BASE });
     respond('{"members":["a@example.com"]}', 200, JSON_CT);
     expect(await searchMembers("a")).toEqual({ kind: "ok", data: ["a@example.com"] });
   });
@@ -217,6 +223,7 @@ describe("member search", () => {
   });
 });
 
+const ME_BASE = { email: "a@example.com", notifs: false, phone: null, settings: { color_scheme: "confetti" } };
 const P = { ntfy: true, destinations: 1, stale_destinations: 0 };
 const D = { id: 7, kind: "webhook", label: "Hook", hint: "ends 123", stale: false };
 // Built at runtime so no secret-shaped literal sits in the source.
@@ -226,16 +233,25 @@ const SIG = ["sig", "one", "time"].join("-");
 describe("me payload", () => {
   it("treats a missing or non-true notifs as false and drops phone", async () => {
     respond(JSON.stringify({ email: "a@example.com", phone: P }), 200, JSON_CT);
-    expect(await getMe()).toEqual({ kind: "ok", data: { email: "a@example.com", notifs: false, phone: null } });
+    expect(await getMe()).toEqual({ kind: "ok", data: ME_BASE });
     respond(JSON.stringify({ email: "a@example.com", notifs: "yes", phone: P }), 200, JSON_CT);
-    expect(await getMe()).toEqual({ kind: "ok", data: { email: "a@example.com", notifs: false, phone: null } });
+    expect(await getMe()).toEqual({ kind: "ok", data: ME_BASE });
   });
 
   it("accepts notifs with an optional phone", async () => {
     respond(JSON.stringify({ email: "a@example.com", notifs: true, phone: P }), 200, JSON_CT);
-    expect(await getMe()).toEqual({ kind: "ok", data: { email: "a@example.com", notifs: true, phone: P } });
+    expect(await getMe()).toEqual({ kind: "ok", data: { ...ME_BASE, notifs: true, phone: P } });
     respond(JSON.stringify({ email: "a@example.com", notifs: true }), 200, JSON_CT);
-    expect(await getMe()).toEqual({ kind: "ok", data: { email: "a@example.com", notifs: true, phone: null } });
+    expect(await getMe()).toEqual({ kind: "ok", data: { ...ME_BASE, notifs: true } });
+  });
+
+  it("reads settings.color_scheme and defaults an unknown or missing value to confetti", async () => {
+    respond(JSON.stringify({ email: "a@example.com", settings: { color_scheme: "candle" } }), 200, JSON_CT);
+    expect(await getMe()).toMatchObject({ data: { settings: { color_scheme: "candle" } } });
+    respond(JSON.stringify({ email: "a@example.com", settings: { color_scheme: "neon" } }), 200, JSON_CT);
+    expect(await getMe()).toMatchObject({ data: { settings: { color_scheme: "confetti" } } });
+    respond(JSON.stringify({ email: "a@example.com", settings: 5 }), 200, JSON_CT);
+    expect(await getMe()).toMatchObject({ data: { settings: { color_scheme: "confetti" } } });
   });
 });
 
@@ -350,5 +366,152 @@ describe("write responses without phone", () => {
     expect(await postDestinationTest(7)).toEqual({ kind: "ok", data: { phone: null } });
     respond("{}", 200, JSON_CT);
     expect(await deleteDestination(7)).toEqual({ kind: "ok", data: { phone: null } });
+  });
+});
+
+const T = {
+  id: 3,
+  name: "Lisbon",
+  start_date: "2027-03-01",
+  end_date: "2027-03-08",
+  time_zone: "Europe/Lisbon",
+  status: "active",
+  version: 2,
+  role: "owner",
+  updated_at: "2026-12-27T10:00:00Z",
+};
+const INPUT = { name: "Lisbon", start_date: "2027-03-01", end_date: "2027-03-08", time_zone: "Europe/Lisbon" };
+
+describe("trip calls", () => {
+  it("lists trips", async () => {
+    const f = respond(JSON.stringify({ trips: [T] }), 200, JSON_CT);
+    expect(await listTrips()).toEqual({ kind: "ok", data: [T] });
+    expect(f.mock.calls[0][0]).toBe("/api/trips");
+  });
+
+  it("creates a trip with POST and returns the wrapped trip", async () => {
+    const f = respond(JSON.stringify({ trip: T }), 201, JSON_CT);
+    expect(await createTrip(INPUT)).toEqual({ kind: "ok", data: T });
+    const init = f.mock.calls[0][1] as RequestInit;
+    expect(init.method).toBe("POST");
+    expect(JSON.parse(init.body as string)).toEqual(INPUT);
+  });
+
+  it("updateTrip sends PUT with the fields and version and a JSON Content-Type", async () => {
+    const f = respond(JSON.stringify({ trip: T }), 200, JSON_CT);
+    expect(await updateTrip(3, INPUT, 2)).toEqual({ kind: "ok", data: T });
+    expect(f.mock.calls[0][0]).toBe("/api/trips/3");
+    const init = f.mock.calls[0][1] as RequestInit;
+    expect(init.method).toBe("PUT");
+    expect(init.headers).toMatchObject({ "Content-Type": "application/json" });
+    expect(JSON.parse(init.body as string)).toEqual({ ...INPUT, version: 2 });
+  });
+
+  it("deleteTrip sends {version} with a JSON Content-Type and a 204 resolves ok", async () => {
+    const f = respond(null, 204, {});
+    expect(await deleteTrip(3, 2)).toEqual({ kind: "ok", data: true });
+    const init = f.mock.calls[0][1] as RequestInit;
+    expect(init.method).toBe("DELETE");
+    expect(init.headers).toMatchObject({ "Content-Type": "application/json" });
+    expect(init.body).toBe('{"version":2}');
+  });
+
+  it("a 204 on a route that must return a body resolves generic", async () => {
+    respond(null, 204, {});
+    expect(await createTrip(INPUT)).toEqual({ kind: "generic" });
+    respond(null, 204, {});
+    expect(await getMe()).toEqual({ kind: "generic" });
+    respond(null, 204, {});
+    expect(await saveSettings({ color_scheme: "candle" })).toEqual({ kind: "generic" });
+  });
+
+  it("saveSettings sends PATCH {color_scheme} and returns the bare body", async () => {
+    const f = respond('{"color_scheme":"candle"}', 200, JSON_CT);
+    expect(await saveSettings({ color_scheme: "candle" })).toEqual({ kind: "ok", data: { color_scheme: "candle" } });
+    expect(f.mock.calls[0][0]).toBe("/api/settings");
+    const init = f.mock.calls[0][1] as RequestInit;
+    expect(init.method).toBe("PATCH");
+    expect(init.headers).toMatchObject({ "Content-Type": "application/json" });
+    expect(init.body).toBe('{"color_scheme":"candle"}');
+  });
+
+  it("saveSettings fails closed on an unknown scheme or an empty body", async () => {
+    respond('{"color_scheme":"neon"}', 200, JSON_CT);
+    expect(await saveSettings({ color_scheme: "candle" })).toEqual({ kind: "generic" });
+    respond("{}", 200, JSON_CT);
+    expect(await saveSettings({ color_scheme: "candle" })).toEqual({ kind: "generic" });
+  });
+
+  it("softens an unknown or missing role to viewer and keeps the trip", async () => {
+    respond(JSON.stringify({ trips: [{ ...T, role: "admin" }, { ...T, id: 4, role: undefined }, { ...T, id: 5, role: "editor" }] }), 200, JSON_CT);
+    const res = await listTrips();
+    expect(res.kind === "ok" ? res.data.map((t) => t.role).join(",") : "").toBe("viewer,viewer,editor");
+    respond(JSON.stringify({ trip: { ...T, role: 7 } }), 200, JSON_CT);
+    expect(await createTrip(INPUT)).toMatchObject({ kind: "ok", data: { id: 3, role: "viewer" } });
+  });
+
+  it("rejects a malformed trip list", async () => {
+    respond(JSON.stringify({ trips: [{ ...T, id: "x" }] }), 200, JSON_CT);
+    expect(await listTrips()).toEqual({ kind: "generic" });
+  });
+
+  it.each([
+    [400, "invalid_name"],
+    [400, "invalid_date"],
+    [400, "invalid_dates"],
+    [400, "invalid_zone"],
+    [409, "too_many_trips"],
+    [409, "version_conflict"],
+    [409, "dates_strand_items"],
+    [400, "invalid_setting"],
+  ])("maps %i %s to its own kind", async (status, code) => {
+    respond(JSON.stringify({ error: code }), status, JSON_CT);
+    expect(await updateTrip(3, INPUT, 2)).toEqual({ kind: code });
+  });
+
+  it("maps invalid_text to its own result and role_denied and trip_not_found to generic", async () => {
+    respond('{"error":"invalid_text"}', 400, JSON_CT);
+    expect(await createTrip(INPUT)).toEqual({ kind: "invalid_text" });
+    respond('{"error":"role_denied"}', 403, JSON_CT);
+    expect(await updateTrip(3, INPUT, 2)).toEqual({ kind: "generic" });
+    respond('{"error":"trip_not_found"}', 404, JSON_CT);
+    expect(await deleteTrip(3, 2)).toEqual({ kind: "generic" });
+  });
+});
+
+describe("tripFieldFor", () => {
+  const ok = { start_date: "2027-03-01", end_date: "2027-03-08" };
+
+  it("maps name and zone codes to their fields", () => {
+    expect(tripFieldFor("invalid_name", ok)).toBe("name");
+    expect(tripFieldFor("invalid_zone", ok)).toBe("zone");
+  });
+
+  it("puts invalid_date on the first bad date input, start first", () => {
+    expect(tripFieldFor("invalid_date", { start_date: "", end_date: "2027-03-08" })).toBe("start");
+    expect(tripFieldFor("invalid_date", { start_date: "1800-01-01", end_date: "2027-03-08" })).toBe("start");
+    expect(tripFieldFor("invalid_date", { start_date: "2027-3-1", end_date: "2027-03-08" })).toBe("start");
+    expect(tripFieldFor("invalid_date", { start_date: "2027-03-01", end_date: "2300-01-01" })).toBe("end");
+    expect(tripFieldFor("invalid_date", ok)).toBe("end");
+  });
+
+  it.each([
+    ["1900-01-01", "end"],
+    ["2200-12-31", "end"],
+    ["1899-12-31", "start"],
+    ["2201-01-01", "start"],
+  ])("invalid_date with start %s lands on %s (year bounds are inclusive)", (start, field) => {
+    expect(tripFieldFor("invalid_date", { start_date: start, end_date: "2027-03-08" })).toBe(field);
+  });
+
+  it("a 502 with no body is unavailable, not the 204 branch", async () => {
+    respond(null, 502, {});
+    expect(await deleteTrip(3, 2)).toEqual({ kind: "unavailable" });
+  });
+
+  it("puts invalid_dates on End date and other kinds on no field", () => {
+    expect(tripFieldFor("invalid_dates", { start_date: "", end_date: "" })).toBe("end");
+    expect(tripFieldFor("too_many_trips", ok)).toBeNull();
+    expect(tripFieldFor("generic", ok)).toBeNull();
   });
 });
