@@ -23,7 +23,19 @@ const (
 	scanWindowDays  = 2               // a reminder missed this many days ago is still sent
 	maxScanEnqueues = 900             // one scan queues at most this many sends
 	jobSendReminder = "send-reminder" // the queued job's name in app.yaml
+	jobNotifyBatch  = "notify-batch"  // the queued job that tells a recipient about a new batch
 )
+
+// notifyBatchDedupeTTL keeps the queue's dedupe key for a batch for a day, so a repeated enqueue never double-queues.
+const notifyBatchDedupeTTL = 24 * time.Hour
+
+// notifyBatchPayload is what a committed send queues: the batch id only, no personal data in Redis.
+type notifyBatchPayload struct {
+	BatchID int64 `json:"batch_id"`
+}
+
+// batchNotifyKey is both the queue dedupe key and the delivery idempotency key of a batch's notification.
+func batchNotifyKey(id int64) string { return fmt.Sprintf("batch-%d", id) }
 
 // scanDedupeTTL is shorter than the hourly scan period (60 min) minus the scan timeout (55s), so the next hourly scan
 // can re-enqueue a reminder that was queued but not recorded (not_yet, an exhausted send, a dropped enqueue). Duplicate
@@ -61,6 +73,7 @@ func (j *Jobs) Funcs() map[string]platform.JobFunc {
 	return map[string]platform.JobFunc{
 		"reminder-scan": j.ReminderScan,
 		"send-reminder": j.SendReminder,
+		jobNotifyBatch:  j.NotifyBatch,
 	}
 }
 

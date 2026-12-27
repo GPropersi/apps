@@ -38,8 +38,8 @@ func TestDeclaredJobsMatchTheHandlers(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got := strings.Join(declared, ","); got != "reminder-scan,send-reminder" {
-		t.Fatalf("declared jobs = %q, want reminder-scan,send-reminder", got)
+	if got := strings.Join(declared, ","); got != "reminder-scan,send-reminder,notify-batch" {
+		t.Fatalf("declared jobs = %q, want reminder-scan,send-reminder,notify-batch", got)
 	}
 	if err := platform.VerifyJobs(declared, newJobs(newFakeStore()).Funcs()); err != nil {
 		t.Fatal(err)
@@ -52,6 +52,7 @@ func TestAppYAMLDeclaresTheReminderContract(t *testing.T) {
 		"notifs: true", "memory_cap: 40m",
 		"name: reminder-scan", `schedule: "0 * * * *"`, "timeout: 55s", "catch_up: true",
 		"name: send-reminder", "timeout: 45s",
+		"name: notify-batch",
 	} {
 		if !strings.Contains(y, want) {
 			t.Errorf("app.yaml lacks %q", want)
@@ -65,7 +66,7 @@ func TestJobsHandlerAuthAndSuccess(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, job := range []string{"reminder-scan", "send-reminder"} {
+	for _, job := range []string{"reminder-scan", "send-reminder", "notify-batch"} {
 		body := `{"v":1,"run_id":"R1","job":"` + job + `","trigger":"queue","attempt":1,"queue_id":"01Z","payload":{}}`
 		post := func(auth string) int {
 			r := httptest.NewRequest(http.MethodPost, "/_jobs/"+job, strings.NewReader(body))

@@ -285,7 +285,7 @@ post_job() { # <job> <queue_id> [bearer]
   curl -s -o /dev/null -w '%{http_code}' --max-time 10 -X POST -H 'Content-Type: application/json' \
     "${auth[@]+"${auth[@]}"}" -d "$(job_body "$1" "$2")" "$base/_jobs/$1"
 }
-for job in reminder-scan send-reminder; do
+for job in reminder-scan send-reminder notify-batch; do
   expect_eq "POST /_jobs/$job without a bearer is 401" "$(post_job "$job" q1)" 401
   expect_eq "POST /_jobs/$job with a wrong bearer is 401" "$(post_job "$job" q1 wrong)" 401
 done

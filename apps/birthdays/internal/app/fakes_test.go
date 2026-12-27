@@ -218,6 +218,10 @@ type fakeQueue struct {
 	now       func() time.Time
 	// uniqueCtxs records the ctx each EnqueueUnique got, so a test can prove the scan's job instant reaches the queue.
 	uniqueCtxs []context.Context
+	// uniqueErrs is each of those contexts' Err() at call time (the caller cancels its derived ctx once it returns).
+	uniqueErrs []error
+	// uniqueDeadlines is each ctx's deadline at call time (zero when none).
+	uniqueDeadlines []time.Time
 }
 
 type queued struct {
@@ -240,7 +244,7 @@ func (q *fakeQueue) enqueueLocked(job string, payload any) (string, error) {
 	if q.fullAfter > 0 && len(q.calls) >= q.fullAfter {
 		return "", platform.ErrQueueFull
 	}
-	if job != "send-reminder" {
+	if job != "send-reminder" && job != "notify-batch" {
 		return "", platform.ErrUndeclaredJob
 	}
 	q.calls = append(q.calls, queued{job: job, payload: payload})
@@ -251,6 +255,9 @@ func (q *fakeQueue) EnqueueUnique(ctx context.Context, job, key string, payload 
 	q.mu.Lock()
 	defer q.mu.Unlock()
 	q.uniqueCtxs = append(q.uniqueCtxs, ctx)
+	q.uniqueErrs = append(q.uniqueErrs, ctx.Err())
+	dl, _ := ctx.Deadline()
+	q.uniqueDeadlines = append(q.uniqueDeadlines, dl)
 	if q.seenKeys == nil {
 		q.seenKeys = map[string]time.Time{}
 	}

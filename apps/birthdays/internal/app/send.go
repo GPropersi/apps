@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"slices"
 	"strconv"
@@ -253,7 +254,30 @@ func (s *Server) sendCopies(ctx context.Context, v viewer, raw []byte) (sendResu
 	case err != nil:
 		return sendResult{}, err
 	}
+	if res.batchID != 0 {
+		s.enqueueBatchNotify(ctx, res.batchID)
+	}
 	return res, nil
+}
+
+// notifyBatchEnqueueTimeout bounds the post-commit enqueue, so a hung Redis holds the response at most this long.
+const notifyBatchEnqueueTimeout = 3 * time.Second
+
+// enqueueBatchNotify queues the batch's one notification after the send committed. It never changes the send's
+// outcome: a missing queue, a full queue or any other error is a log line. It runs on a context detached from the
+// request, so a client disconnect after the commit cannot drop the notification.
+func (s *Server) enqueueBatchNotify(ctx context.Context, batchID int64) {
+	if s.Queue == nil {
+		s.Logger.Warn("notify batch: no queue", "batch_id", batchID)
+		return
+	}
+	enqCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), notifyBatchEnqueueTimeout)
+	defer cancel()
+	if _, _, err := s.Queue.EnqueueUnique(enqCtx, jobNotifyBatch, batchNotifyKey(batchID),
+		notifyBatchPayload{BatchID: batchID}, notifyBatchDedupeTTL); err != nil {
+		s.Logger.Error("notify batch: enqueue failed", "batch_id", batchID, "error_class", fmt.Sprintf("%T", err),
+			"full", errors.Is(err, platform.ErrQueueFull))
+	}
 }
 
 // sendHTTPStatus is sendStatus plus the log line for an unknown result code (never a 2xx; the code is a fixed enum
