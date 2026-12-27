@@ -30,15 +30,28 @@ const (
 
 // Notifier is the part of the 4irl-notifs client the notification settings routes use; *platform.NotifsClient
 // satisfies it and tests fake it. A nil Notifier answers every notify call 500 notify_unavailable.
-type Notifier = platform.Notifier
+//
+// It is app-local rather than a widening of platform.Notifier: that interface is copied byte-identically into five
+// places (and faked in trips, done and both templates), and only Dates needs the web push key. *platform.NotifsClient
+// already has WebPushKey, so only Dates' fake changes.
+type Notifier interface {
+	platform.Notifier
+	WebPushKey(ctx context.Context) (platform.WebPushKey, error)
+}
 
-// destinationJSON is D from the HTTP API contract. It never carries the URL.
+var _ Notifier = (*platform.NotifsClient)(nil)
+
+// destinationJSON is D from the HTTP API contract. It never carries the URL or any push endpoint or key. Discord and
+// webhook rows keep exactly {id, kind, label, hint, stale}; webpush rows add fingerprint and expired (expired equals
+// stale and is present even when false, so it is a *bool, never a bool with omitempty).
 type destinationJSON struct {
-	ID    int64  `json:"id"`
-	Kind  string `json:"kind"`
-	Label string `json:"label"`
-	Hint  string `json:"hint"`
-	Stale bool   `json:"stale"`
+	ID          int64  `json:"id"`
+	Kind        string `json:"kind"`
+	Label       string `json:"label"`
+	Hint        string `json:"hint"`
+	Stale       bool   `json:"stale"`
+	Fingerprint string `json:"fingerprint,omitempty"`
+	Expired     *bool  `json:"expired,omitempty"`
 }
 
 // noStore marks a response as uncacheable: notify answers can carry one-time secrets.
@@ -189,8 +202,14 @@ func (s *Server) casRowGone(w http.ResponseWriter, r *http.Request, userID, id, 
 	return false
 }
 
-func destJSON(id int64, kind, label, hint string, stale bool) destinationJSON {
-	return destinationJSON{ID: id, Kind: kind, Label: label, Hint: hint, Stale: stale}
+func destJSON(id int64, kind, label, hint string, stale bool, fingerprint pgtype.Text) destinationJSON {
+	out := destinationJSON{ID: id, Kind: kind, Label: label, Hint: hint, Stale: stale}
+	if kind == "webpush" {
+		out.Fingerprint = fingerprint.String
+		expired := stale
+		out.Expired = &expired
+	}
+	return out
 }
 
 func (s *Server) handleNtfy(w http.ResponseWriter, r *http.Request) {
@@ -318,7 +337,7 @@ func (s *Server) handleListDestinations(w http.ResponseWriter, r *http.Request) 
 	}
 	out := make([]destinationJSON, 0, len(rows))
 	for _, d := range rows {
-		out = append(out, destJSON(d.ID, d.Kind, d.Label, d.Hint, d.Stale))
+		out = append(out, destJSON(d.ID, d.Kind, d.Label, d.Hint, d.Stale, d.Fingerprint))
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"destinations": out})
 }
@@ -440,7 +459,7 @@ func (s *Server) handlePostDestination(w http.ResponseWriter, r *http.Request) {
 		s.internal(w, r, "settings", err)
 		return
 	}
-	resp := map[string]any{"destination": destJSON(row.ID, row.Kind, row.Label, row.Hint, row.Stale), "settings": set}
+	resp := map[string]any{"destination": destJSON(row.ID, row.Kind, row.Label, row.Hint, row.Stale, row.Fingerprint), "settings": set}
 	if signingSecret != "" {
 		resp["signing_secret"] = signingSecret
 	}
@@ -495,7 +514,7 @@ func (s *Server) handleCheckDestination(w http.ResponseWriter, r *http.Request) 
 				s.internal(w, r, "settings", err)
 				return
 			}
-			writeJSON(w, http.StatusOK, map[string]any{"destination": destJSON(d.ID, d.Kind, d.Label, d.Hint, d.Stale), "gone": true, "settings": set})
+			writeJSON(w, http.StatusOK, map[string]any{"destination": destJSON(d.ID, d.Kind, d.Label, d.Hint, d.Stale, d.Fingerprint), "gone": true, "settings": set})
 			return
 		}
 		// Only a deliverable id (enabled and opted in) clears the flag; opt-in is never changed here.
@@ -519,7 +538,7 @@ func (s *Server) handleCheckDestination(w http.ResponseWriter, r *http.Request) 
 		s.internal(w, r, "settings", err)
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"destination": destJSON(d.ID, d.Kind, d.Label, d.Hint, d.Stale), "settings": set})
+	writeJSON(w, http.StatusOK, map[string]any{"destination": destJSON(d.ID, d.Kind, d.Label, d.Hint, d.Stale, d.Fingerprint), "settings": set})
 }
 
 func (s *Server) handleDeleteDestination(w http.ResponseWriter, r *http.Request) {

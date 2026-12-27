@@ -120,6 +120,7 @@ func (s *Server) Handler() http.Handler {
 		write.Post("/notify/ntfy", s.handleNtfy)
 		write.Post("/notify/ntfy/reset", s.handleNtfyReset)
 		write.Post("/notify/ntfy/test", s.handleNtfyTest)
+		api.Get("/notify/webpush-key", s.handleWebPushKey)
 		api.Get("/notify/destinations", s.handleListDestinations)
 		write.Post("/notify/destinations", s.handlePostDestination)
 		write.Post("/notify/destinations/{id}/check", s.handleCheckDestination)

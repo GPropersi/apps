@@ -35,6 +35,16 @@ type fakeNotifs struct {
 	sendErrs                                                []error // consumed in order, one per Send; a nil entry succeeds
 	ensurePublisherErr                                      error
 	ensurePublishers                                        int
+	webpushKey                                              platform.WebPushKey // what WebPushKey returns
+	webpushKeyErr                                           error
+	webpushKeyCalls                                         int
+}
+
+func (f *fakeNotifs) WebPushKey(context.Context) (platform.WebPushKey, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.webpushKeyCalls++
+	return f.webpushKey, f.webpushKeyErr
 }
 
 func (f *fakeNotifs) Send(_ context.Context, m platform.Message) (platform.Result, error) {
