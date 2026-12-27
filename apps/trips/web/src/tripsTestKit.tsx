@@ -1,0 +1,119 @@
+// Shared helpers for the trips list and dialog tests (not a test file itself). They render the real App against a
+// fetch route table keyed "METHOD /path", and never expose DOM nodes to assertions: only strings, booleans, lengths.
+import { fireEvent, render, screen } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+import type { UserEvent } from "@testing-library/user-event";
+import { vi } from "vitest";
+import { App } from "./App";
+import type { Trip } from "./api";
+
+export type Handler = (init?: RequestInit) => Response | Promise<Response>;
+export type Routes = Record<string, Handler>;
+
+const JSON_CT = { "Content-Type": "application/json" };
+
+export function json(body: unknown, status = 200): Response {
+  return new Response(JSON.stringify(body), { status, headers: JSON_CT });
+}
+export function html(status: number): Response {
+  return new Response("<html>edge</html>", { status, headers: { "Content-Type": "text/html" } });
+}
+export function deferred() {
+  let resolve!: (r: Response) => void;
+  const promise = new Promise<Response>((r) => {
+    resolve = r;
+  });
+  return { promise, resolve };
+}
+
+export const rec: { calls: string[]; bodies: Record<string, string[]> } = { calls: [], bodies: {} };
+
+const ME = {
+  email: "alex@example.com",
+  notifs: false,
+  settings: { color_scheme: "confetti" },
+};
+
+export function mountTrips(routes: Routes = {}, hash = "#/trips"): { user: UserEvent } {
+  rec.calls = [];
+  rec.bodies = {};
+  window.location.hash = hash;
+  const table: Routes = { "GET /api/me": () => json(ME), ...routes };
+  vi.stubGlobal(
+    "fetch",
+    vi.fn((path: string, init?: RequestInit) => {
+      const key = `${init?.method ?? "GET"} ${path}`;
+      rec.calls.push(key);
+      (rec.bodies[key] ??= []).push(String(init?.body ?? ""));
+      const h = table[key];
+      return Promise.resolve(h ? h(init) : html(404));
+    }),
+  );
+  const user = userEvent.setup();
+  render(<App />);
+  return { user };
+}
+
+export function trip(over: Partial<Trip> & { id: number }): Trip {
+  return {
+    name: `Trip ${over.id}`,
+    start_date: "2027-01-03",
+    end_date: "2027-01-05",
+    time_zone: "America/Los_Angeles",
+    status: "active",
+    version: 1,
+    role: "owner",
+    updated_at: "2026-12-01T00:00:00Z",
+    ...over,
+  };
+}
+
+export const listOf = (trips: unknown[]) => () => json({ trips });
+export const count = (key: string) => rec.calls.filter((c) => c === key).length;
+export const bodyOf = (key: string, n = 0) => JSON.parse(rec.bodies[key]?.[n] ?? "null") as Record<string, unknown>;
+
+export const notice = () => screen.getByTestId("app-notice").textContent ?? "";
+export const dialog = () => screen.queryByRole("dialog");
+export const btn = (name: string) => screen.getByRole("button", { name });
+export const maybeBtn = (name: string) => screen.queryByRole("button", { name });
+
+// A short string for the focused element: its aria-label, id for a field, else its text.
+export function focusName(): string {
+  const a = document.activeElement;
+  if (a === null || a === document.body) {
+    return "body";
+  }
+  const label = a.getAttribute("aria-label");
+  if (label !== null) {
+    return label;
+  }
+  if (a instanceof HTMLInputElement || a instanceof HTMLSelectElement) {
+    return a.id;
+  }
+  return a.textContent ?? "";
+}
+
+export function setField(label: string, value: string) {
+  fireEvent.change(screen.getByLabelText(label), { target: { value } });
+}
+
+export function fillTrip(f: { name?: string; start?: string; end?: string; zone?: string }) {
+  if (f.name !== undefined) {
+    setField("Name", f.name);
+  }
+  if (f.start !== undefined) {
+    setField("Start date", f.start);
+  }
+  if (f.end !== undefined) {
+    setField("End date", f.end);
+  }
+  if (f.zone !== undefined) {
+    setField("Time zone", f.zone);
+  }
+}
+
+export const alertLine = () => {
+  const d = screen.getByRole("dialog");
+  return d.querySelector('[role="alert"]')?.textContent ?? "";
+};
+export const dialogStatus = () => screen.getByRole("dialog").querySelector('p[role="status"]')?.textContent ?? "";
