@@ -6,6 +6,7 @@ import (
 	"encoding/base64"
 	"encoding/hex"
 	"errors"
+	"net/http"
 	"net/url"
 	"strings"
 	"unicode"
@@ -197,13 +198,13 @@ func ClassifyWebPushRegister(err error) WebPushRegisterFailure {
 		return WebPushRegisterUnavailable
 	}
 	switch {
-	case ne.Status == 422:
+	case ne.Status == http.StatusUnprocessableEntity:
 		return WebPushRegisterDisabled
-	case ne.Status == 400 && ne.Message == MsgOldHubWebPushType:
+	case ne.Status == http.StatusBadRequest && ne.Message == MsgOldHubWebPushType:
 		return WebPushRegisterDisabled
-	case ne.Status == 400:
+	case ne.Status == http.StatusBadRequest:
 		return WebPushRegisterInvalidEndpoint
-	case ne.Status == 409 && ne.Message == MsgPersonalLimit:
+	case ne.Status == http.StatusConflict && ne.Message == MsgPersonalLimit:
 		return WebPushRegisterLimit
 	default:
 		return WebPushRegisterUnavailable

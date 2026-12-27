@@ -116,7 +116,8 @@ section only when `notifs` is true. Every `/api` response of the template (inclu
 | `DELETE /api/notify/destinations/{id}` | remove a destination |
 
 The pure helpers live in `internal/platform/` (`notifs_flow.go`: `Notifier`, `NotifsSetupURL`, `TestLimiter`,
-`TestMessage`, `SendWithPublisher`; `notifs_destination.go`: `ValidDestination`, `DestinationHint`; `webpush.go`: `ValidPushEndpoint`, `ValidWebPushSubscription`, `CleanDeviceLabel`, `EndpointFingerprint`, `WebPushInput`, `ClassifyWebPushRegister`; `declared_app.go`:
+`TestMessage`, `SendWithPublisher`; `notifs_destination.go`: `ValidDestination`, `DestinationHint`; `webpush.go`: `ValidPushEndpoint`, `ValidWebPushSubscription`, `CleanDeviceLabel`,
+`EndpointFingerprint`, `WebPushInput`, `ClassifyWebPushRegister`; `declared_app.go`:
 `DeclaredApp`; `window_limiter.go`: `WindowLimiter`, the rolling-window per-key limiter behind member search), so they
 stay byte-identical across apps. The handlers, SQL and wire shapes are the app's own
 (`internal/app/`). Per-person state lives in `notifs_users` (the person's ntfy user id, keyed by lowercase email) and

@@ -128,12 +128,15 @@ func TestValidWebPushSubscription(t *testing.T) {
 	offCurve := append([]byte{}, raw...)
 	offCurve[64] ^= 0x01
 	std := strings.NewReplacer("-", "+", "_", "/")
+	// These bytes encode to "+" and "/" in the standard alphabet, which must be rejected.
+	stdAuthKey := base64.StdEncoding.EncodeToString([]byte{0xfb, 0xff, 0xfe, 0xfb, 0xff, 0xfe, 0xfb, 0xff, 0xfe, 0xfb, 0xff, 0xfe, 0xfb, 0xff, 0xfe, 0xfb})
 	badKeys := []struct {
 		name, p, a string
 	}{
 		{"third =", c.GoodP256DH, c.GoodAuth + "==="},
 		{"std alphabet p256dh", std.Replace(base64.StdEncoding.EncodeToString(raw)), c.GoodAuth},
-		{"newline", c.GoodP256DH[:10] + "\n" + c.GoodP256DH[10:], c.GoodAuth},
+		{"std alphabet auth", c.GoodP256DH, stdAuthKey},
+		{"newline",c.GoodP256DH[:10] + "\n" + c.GoodP256DH[10:], c.GoodAuth},
 		{"64 byte p256dh", base64.RawURLEncoding.EncodeToString(raw[:64]), c.GoodAuth},
 		{"off curve", base64.RawURLEncoding.EncodeToString(offCurve), c.GoodAuth},
 		{"auth 15", c.GoodP256DH, base64.RawURLEncoding.EncodeToString(make([]byte, 15))},
@@ -144,14 +147,6 @@ func TestValidWebPushSubscription(t *testing.T) {
 		if err := ValidWebPushSubscription(sub(tt.p, tt.a)); !errors.Is(err, ErrInvalidPushKeys) {
 			t.Errorf("%s: want ErrInvalidPushKeys, got %v", tt.name, err)
 		}
-	}
-	// "+" and "/" must be rejected in the standard alphabet; use bytes that produce them.
-	stdAuth := base64.StdEncoding.EncodeToString([]byte{0xfb, 0xff, 0xfe, 0xfb, 0xff, 0xfe, 0xfb, 0xff, 0xfe, 0xfb, 0xff, 0xfe, 0xfb, 0xff, 0xfe, 0xfb})
-	if !strings.ContainsAny(stdAuth, "+/") {
-		t.Fatal("test bytes should hit the std alphabet")
-	}
-	if err := ValidWebPushSubscription(sub(c.GoodP256DH, stdAuth)); !errors.Is(err, ErrInvalidPushKeys) {
-		t.Errorf("std alphabet auth: got %v", err)
 	}
 	// Up to two trailing "=" are stripped; a 16-byte auth has 2 chars of padding in std base64.
 	for _, pad := range []string{"=", "=="} {
