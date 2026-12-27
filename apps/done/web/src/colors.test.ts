@@ -40,5 +40,7 @@ describe("initials", () => {
     expect(initials("\u{1F600} Party")).toBe("P");
     expect(initials("1234")).toBe("\u{1F382}");
     expect(initials("\u{1F600}")).toBe("\u{1F382}");
+    expect(initials("")).toBe("\u{1F382}");
+    expect(tintIndex("")).toBe(0);
   });
 });
