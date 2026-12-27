@@ -68,7 +68,7 @@ export function Dialog({ labelledBy, describedBy, initialFocus, onClose, childre
       if (!(el instanceof HTMLInputElement) || el.type !== "radio" || el.name === "") {
         return true;
       }
-      const group = Array.from(all).filter((o) => o instanceof HTMLInputElement && o.type === "radio" && o.name === el.name);
+      const group = all.filter((o) => o instanceof HTMLInputElement && o.type === "radio" && o.name === el.name);
       const stop = group.find((o) => o instanceof HTMLInputElement && o.checked) ?? group[0];
       if (el !== stop || seen.has(el.name)) {
         return false;
