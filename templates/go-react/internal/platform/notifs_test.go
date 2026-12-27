@@ -722,6 +722,15 @@ func TestNotifsWebPushKey(t *testing.T) {
 	if got, err := c.WebPushKey(ctx); err != nil || got.State != WebPushKeyDisabled || got.PublicKey != "" {
 		t.Fatalf("disabled: %+v, %v", got, err)
 	}
+	srv.set(200, `{"enabled":false,"public_key":"!!garbage!!"}`)
+	if got, err := c.WebPushKey(ctx); err != nil || got.State != WebPushKeyDisabled || got.PublicKey != "" {
+		t.Fatalf("disabled with a garbage key: %+v, %v", got, err)
+	}
+	cctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	if got, err := c.WebPushKey(cctx); got.State != WebPushKeyUnavailable || !errors.Is(err, ErrNotifsRetryable) || !errors.Is(err, context.Canceled) {
+		t.Fatalf("cancelled context: %+v, %v", got, err)
+	}
 	if len(fx.KeyOldHubStatuses) == 0 {
 		t.Fatal("fixture has no old-hub statuses")
 	}
@@ -761,6 +770,7 @@ func TestNotifsWebPushKey(t *testing.T) {
 	malformed := badKeyBodies()
 	malformed["empty object"] = `{}`
 	malformed["not json"] = `not json`
+	malformed["enabled null"] = `{"enabled":null}`
 	for name, body := range malformed {
 		srv.set(200, body)
 		got, err := c.WebPushKey(ctx)

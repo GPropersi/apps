@@ -84,7 +84,9 @@ func TestValidPushEndpointExtras(t *testing.T) {
 		{"double dot", "https://a..b.push.apple.com/x", false},
 		{"too long", long, false},
 		{"empty", "", false},
-		{"uppercase host not allowlisted exact", "https://FCM.googleapis.com/x", true},
+		{"uppercase host is lowercased and accepted", "https://FCM.googleapis.com/x", true},
+		{"ipv6 literal host", "https://[::1]/x", false},
+		{"control character in host", "https://fcm.googleapis.com\x01/x", false},
 		{"non-ascii host", "https://fcm.googleapis.cöm/x", false},
 	}
 	for _, tt := range tests {
@@ -130,17 +132,23 @@ func TestValidWebPushSubscription(t *testing.T) {
 	std := strings.NewReplacer("-", "+", "_", "/")
 	// These bytes encode to "+" and "/" in the standard alphabet, which must be rejected.
 	stdAuthKey := base64.StdEncoding.EncodeToString([]byte{0xfb, 0xff, 0xfe, 0xfb, 0xff, 0xfe, 0xfb, 0xff, 0xfe, 0xfb, 0xff, 0xfe, 0xfb, 0xff, 0xfe, 0xfb})
+	// The last char of a 16-byte auth carries 4 data bits and 2 trailing bits that must be zero;
+	// setting one makes a string that only a non-strict decoder accepts.
+	const b64url = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_"
+	lastIdx := strings.IndexByte(b64url, c.GoodAuth[len(c.GoodAuth)-1])
+	trailingBitsAuth := c.GoodAuth[:len(c.GoodAuth)-1] + string(b64url[lastIdx|1])
 	badKeys := []struct {
 		name, p, a string
 	}{
 		{"third =", c.GoodP256DH, c.GoodAuth + "==="},
 		{"std alphabet p256dh", std.Replace(base64.StdEncoding.EncodeToString(raw)), c.GoodAuth},
 		{"std alphabet auth", c.GoodP256DH, stdAuthKey},
-		{"newline",c.GoodP256DH[:10] + "\n" + c.GoodP256DH[10:], c.GoodAuth},
+		{"newline", c.GoodP256DH[:10] + "\n" + c.GoodP256DH[10:], c.GoodAuth},
 		{"64 byte p256dh", base64.RawURLEncoding.EncodeToString(raw[:64]), c.GoodAuth},
 		{"off curve", base64.RawURLEncoding.EncodeToString(offCurve), c.GoodAuth},
 		{"auth 15", c.GoodP256DH, base64.RawURLEncoding.EncodeToString(make([]byte, 15))},
 		{"auth 17", c.GoodP256DH, base64.RawURLEncoding.EncodeToString(make([]byte, 17))},
+		{"auth non-zero trailing bits", c.GoodP256DH, trailingBitsAuth},
 		{"empty", "", ""},
 	}
 	for _, tt := range badKeys {
@@ -153,6 +161,10 @@ func TestValidWebPushSubscription(t *testing.T) {
 		if err := ValidWebPushSubscription(sub(c.GoodP256DH, c.GoodAuth+pad)); err != nil {
 			t.Errorf("auth with %q: %v", pad, err)
 		}
+	}
+	// A 65-byte p256dh needs one "=" of padding in std base64; it is stripped like the auth's.
+	if err := ValidWebPushSubscription(sub(c.GoodP256DH+"=", c.GoodAuth)); err != nil {
+		t.Errorf("padded p256dh: %v", err)
 	}
 	if err := ValidWebPushSubscription(WebPushSubscription{Endpoint: "http://x", P256DH: "bad", Auth: "bad"}); !errors.Is(err, ErrInvalidPushEndpoint) {
 		t.Errorf("endpoint is checked first, got %v", err)
