@@ -139,12 +139,12 @@ var realWrites = []struct {
 	{"PUT", "/api/kinds/1/routing"}, {"DELETE", "/api/kinds/1/routing"},
 	{"PUT", "/api/birthdays/1/routing"}, {"DELETE", "/api/birthdays/1/routing"},
 	{"DELETE", "/api/birthdays/sent/1"},
-	{"POST", "/api/birthdays/incoming/1/decline"},
+	{"POST", "/api/birthdays/incoming/1/decline"}, {"POST", "/api/birthdays/incoming/1/accept"},
 }
 
 // bodyCap is the repeat count of "p" that overflows a route's body cap: 4 KiB for most routes, 16 KiB for the bulk route.
 func bodyCap(path string) int {
-	if path == "/api/birthdays/kind" {
+	if path == "/api/birthdays/kind" || path == "/api/birthdays/incoming/1/accept" {
 		return 16384
 	}
 	return 4096

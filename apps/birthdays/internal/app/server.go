@@ -98,6 +98,7 @@ func (s *Server) Handler() http.Handler {
 		api.Get("/birthdays/sent", s.handleListSent)
 		write.Delete("/birthdays/sent/{batch_id}", s.handleCancelSent)
 		api.Get("/birthdays/incoming", s.handleListIncoming)
+		api.With(s.stateChangingBulk).Post("/birthdays/incoming/{batch_id}/accept", s.handleAcceptIncoming)
 		write.Post("/birthdays/incoming/{batch_id}/decline", s.handleDeclineIncoming)
 		api.Get("/birthdays/{id}", s.handleGetBirthday)
 		write.Put("/birthdays/{id}", s.handlePutBirthday)
@@ -181,7 +182,7 @@ func (s *Server) requestLog(next http.Handler) http.Handler {
 // length is unknown).
 func (s *Server) stateChanging(next http.Handler) http.Handler { return writeGuard(maxBody, next) }
 
-// stateChangingBulk is stateChanging with the 16 KiB bulk cap; only the bulk change-kind route uses it.
+// stateChangingBulk is stateChanging with the 16 KiB bulk cap; only the bulk change-kind and accept-incoming routes use it.
 func (s *Server) stateChangingBulk(next http.Handler) http.Handler {
 	return writeGuard(maxBulkBody, next)
 }

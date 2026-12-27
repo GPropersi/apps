@@ -82,7 +82,7 @@ type fakeStore struct {
 	sendItems                []fSendItem
 	linkGroups               []int64 // link_groups ids
 	linkCuts                 []fLinkCut
-	lockLog                  *[]string  // "lock-user:<id>" / "lock-shared:<id>" in call order (nil = not recording)
+	lockLog                  *[]string  // "lock-user:<id>", "lock-shared:<id>", "lock-batch:<id>", "lock-user-nokey:<id>", "lock-owned:<id>" in call order (nil = not recording)
 	onLockShared             *lockHook  // one-shot: runs in LockBirthdayShared before its existence check
 	onLockOwned              *lockHook  // one-shot: runs in LockOwnedBirthdaysForSend before it locks (id = the owner)
 	onLockUserNoKey          *userHook  // one-shot: runs in LockUserNoKey for its user, before the existence check
@@ -93,6 +93,8 @@ type fakeStore struct {
 	forceRecipientID         int64      // GetUserIDByEmail returns this id for any email when non-zero
 	failListIncoming         error      // ListIncomingBatches and ListIncomingItems return this when set
 	failDeleteIncoming       error      // DeleteIncomingBatch returns this when set
+	shortInsertCopies        bool       // InsertBirthdayCopies inserts every row but returns one id fewer
+	shortCopyReminders       bool       // InsertCopyReminders reports one row fewer than it inserted
 	failListSent             error      // ListSentBatches returns this when set
 	failDeleteSent           error      // DeleteSentBatch returns this when set
 	onLockBatch              *batchHook // one-shot: runs in LockIncomingBatch before the existence check
@@ -170,6 +172,7 @@ func (s *fakeStore) InTx(_ context.Context, fn func(db.Querier) error) error {
 		failInsertSendBatch: s.failInsertSendBatch, failInsertSendItems: s.failInsertSendItems,
 		failListIncoming: s.failListIncoming, failDeleteIncoming: s.failDeleteIncoming,
 		failListSent: s.failListSent, failDeleteSent: s.failDeleteSent,
+		shortInsertCopies: s.shortInsertCopies, shortCopyReminders: s.shortCopyReminders,
 		onLockBatch: s.onLockBatch, afterListIncomingBatches: s.afterListIncomingBatches,
 		failLinkGroupShort: s.failLinkGroupShort, failSendItemsShort: s.failSendItemsShort, forceRecipientID: s.forceRecipientID,
 		failUpsertOverride: s.failUpsertOverride, failDeleteOverride: s.failDeleteOverride,
