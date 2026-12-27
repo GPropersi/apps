@@ -197,6 +197,7 @@ type fDest struct {
 	ID, UserID, NotifsID int64
 	Kind, Label, Hint    string
 	Stale                bool
+	Fingerprint          string // "" is NULL (discord/webhook rows)
 }
 
 func (s *fakeStore) logCall(name string) {
@@ -237,7 +238,7 @@ func (s *fakeStore) ListDestinations(_ context.Context, userID int64) ([]db.List
 	var out []db.ListDestinationsRow
 	for _, d := range s.dests {
 		if d.UserID == userID {
-			out = append(out, db.ListDestinationsRow{ID: d.ID, NotifsID: d.NotifsID, Kind: d.Kind, Label: d.Label, Hint: d.Hint, Stale: d.Stale})
+			out = append(out, db.ListDestinationsRow{ID: d.ID, NotifsID: d.NotifsID, Kind: d.Kind, Label: d.Label, Hint: d.Hint, Stale: d.Stale, Fingerprint: textOf(d.Fingerprint)})
 		}
 	}
 	return out, nil
@@ -257,15 +258,30 @@ func (s *fakeStore) InsertDestination(_ context.Context, a db.InsertDestinationP
 	if s.failInsertDest != nil {
 		return db.InsertDestinationRow{}, s.failInsertDest
 	}
+	if s.inTx && s.insert23505NoRow.take() {
+		return db.InsertDestinationRow{}, uniqueViolation()
+	}
+	if a.Fingerprint.Valid && a.Kind == "webpush" { // the partial unique index destinations_user_fingerprint_idx
+		for _, d := range s.dests {
+			if d.UserID == a.UserID && d.Kind == "webpush" && d.Fingerprint == a.Fingerprint.String {
+				return db.InsertDestinationRow{}, uniqueViolation()
+			}
+		}
+	}
 	s.nextID++
-	s.dests = append(s.dests, fDest{ID: s.nextID, UserID: a.UserID, NotifsID: a.NotifsID, Kind: a.Kind, Label: a.Label, Hint: a.Hint})
-	return db.InsertDestinationRow{ID: s.nextID, NotifsID: a.NotifsID, Kind: a.Kind, Label: a.Label, Hint: a.Hint}, nil
+	s.dests = append(s.dests, fDest{ID: s.nextID, UserID: a.UserID, NotifsID: a.NotifsID, Kind: a.Kind, Label: a.Label, Hint: a.Hint, Fingerprint: a.Fingerprint.String})
+	return db.InsertDestinationRow{ID: s.nextID, NotifsID: a.NotifsID, Kind: a.Kind, Label: a.Label, Hint: a.Hint, Fingerprint: a.Fingerprint}, nil
 }
 
 func (s *fakeStore) GetOwnDestination(_ context.Context, a db.GetOwnDestinationParams) (db.GetOwnDestinationRow, error) {
+	if s.sameIDZero != nil && s.sameIDZero.seen.Load() && s.getDestErr.take() {
+		return db.GetOwnDestinationRow{}, errDestReread // the re-read after the CAS reported zero rows fails
+	}
 	for _, d := range s.dests {
 		if d.ID == a.DestinationID && d.UserID == a.UserID {
-			return db.GetOwnDestinationRow{ID: d.ID, NotifsID: d.NotifsID, Kind: d.Kind, Label: d.Label, Hint: d.Hint, Stale: d.Stale}, nil
+			row := db.GetOwnDestinationRow{ID: d.ID, NotifsID: d.NotifsID, Kind: d.Kind, Label: d.Label, Hint: d.Hint, Stale: d.Stale, Fingerprint: textOf(d.Fingerprint)}
+			fireHook(s.afterGetDest, s, d.ID) // a replace commits between this read and the caller's write
+			return row, nil
 		}
 	}
 	return db.GetOwnDestinationRow{}, pgx.ErrNoRows
@@ -275,8 +291,11 @@ func (s *fakeStore) SetOwnDestinationStale(_ context.Context, a db.SetOwnDestina
 	if s.failStaleDest != nil {
 		return 0, s.failStaleDest
 	}
+	if s.casZero() {
+		return 0, nil
+	}
 	for i, d := range s.dests {
-		if d.ID == a.DestinationID && d.UserID == a.UserID {
+		if d.ID == a.DestinationID && d.UserID == a.UserID && d.NotifsID == a.NotifsID {
 			s.dests[i].Stale = a.Stale
 			return 1, nil
 		}
@@ -288,8 +307,13 @@ func (s *fakeStore) DeleteOwnDestination(_ context.Context, a db.DeleteOwnDestin
 	if s.failDeleteDest != nil {
 		return 0, s.failDeleteDest
 	}
+	if s.casZero() {
+		return 0, nil
+	}
 	before := len(s.dests)
-	s.dests = slices.DeleteFunc(s.dests, func(d fDest) bool { return d.ID == a.DestinationID && d.UserID == a.UserID })
+	s.dests = slices.DeleteFunc(s.dests, func(d fDest) bool {
+		return d.ID == a.DestinationID && d.UserID == a.UserID && d.NotifsID == a.NotifsID
+	})
 	if s.deleteReportsZero {
 		return 0, nil
 	}
@@ -461,6 +485,9 @@ func (s *fakeStore) DeleteSharedPersonReminders(_ context.Context, a db.DeleteSh
 // Row locks are no-ops in the single-threaded fake; they only report a missing row like the SQL.
 func (s *fakeStore) LockUser(_ context.Context, id int64) (int64, error) {
 	s.logLock("lock-user:" + strconv.FormatInt(id, 10))
+	if s.inTx {
+		fireHook(s.onLockUser, s, id)
+	}
 	if _, ok := s.userByID(id); !ok {
 		return 0, pgx.ErrNoRows
 	}

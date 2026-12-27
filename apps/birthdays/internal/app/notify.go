@@ -139,6 +139,56 @@ func (s *Server) notifyUnavailable(w http.ResponseWriter, r *http.Request, op st
 	writeError(w, http.StatusInternalServerError, "notify_unavailable")
 }
 
+// casOutcome is what a re-read by id says after a compare-and-set on notifs_id reported zero rows.
+type casOutcome int
+
+const (
+	casGone      casOutcome = iota // no row: deleted since the caller read it
+	casChanged                     // a row with a different notifs_id: a replace committed in between
+	casUnchanged                   // a row with the same notifs_id: nothing legitimate produces this
+)
+
+// destinationChanged re-reads the row by id after a zero-row compare-and-set. It is total over the re-read: gone,
+// changed or unchanged, or an error (any failure other than no row), which the caller answers 500 with no write.
+func (s *Server) destinationChanged(ctx context.Context, userID, id, notifsID int64) (casOutcome, error) {
+	cur, err := s.Store.GetOwnDestination(ctx, db.GetOwnDestinationParams{DestinationID: id, UserID: userID})
+	switch {
+	case errors.Is(err, pgx.ErrNoRows):
+		return casGone, nil
+	case err != nil:
+		return 0, err
+	case cur.NotifsID != notifsID:
+		return casChanged, nil
+	default:
+		return casUnchanged, nil
+	}
+}
+
+// casRowGone handles a zero-row compare-and-set. It returns true when the row is gone (the caller gives its own
+// "already gone" answer). Otherwise it has already answered: 409 destination_changed (a replace committed in between),
+// or 500 internal, failing closed with no write, when the re-read failed or the row is unchanged.
+func (s *Server) casRowGone(w http.ResponseWriter, r *http.Request, userID, id, notifsID int64) bool {
+	out, err := s.destinationChanged(r.Context(), userID, id, notifsID)
+	if err != nil {
+		s.Logger.Error("destination cas reread failed", "destination_id", id, "class", "store")
+		writeError(w, http.StatusInternalServerError, "internal")
+		return false
+	}
+	switch out {
+	case casGone:
+		return true
+	case casChanged:
+		if r.Method == http.MethodDelete {
+			s.Logger.Warn("destination changed during remove", "destination_id", id)
+		}
+		writeError(w, http.StatusConflict, "destination_changed")
+	default:
+		s.Logger.Error("destination cas zero rows, row unchanged", "destination_id", id)
+		writeError(w, http.StatusInternalServerError, "internal")
+	}
+	return false
+}
+
 func destJSON(id int64, kind, label, hint string, stale bool) destinationJSON {
 	return destinationJSON{ID: id, Kind: kind, Label: label, Hint: hint, Stale: stale}
 }
@@ -429,13 +479,15 @@ func (s *Server) handleCheckDestination(w http.ResponseWriter, r *http.Request) 
 		}
 		// Absent from a successful lookup: deleted in notifications, so drop the local row. Nothing is called on notifs.
 		if ok[d.NotifsID] == platform.DestGone {
-			n, err := s.Store.DeleteOwnDestination(ctx, db.DeleteOwnDestinationParams{DestinationID: id, UserID: v.user.ID})
+			n, err := s.Store.DeleteOwnDestination(ctx, db.DeleteOwnDestinationParams{DestinationID: id, UserID: v.user.ID, NotifsID: d.NotifsID})
 			if err != nil {
 				s.internal(w, r, "delete gone destination", err)
 				return
 			}
-			if n == 0 { // deleted concurrently
-				writeError(w, http.StatusNotFound, "not_found")
+			if n == 0 {
+				if s.casRowGone(w, r, v.user.ID, id, d.NotifsID) {
+					writeError(w, http.StatusNotFound, "not_found") // deleted concurrently
+				}
 				return
 			}
 			set, err := s.settingsFor(ctx, v.user)
@@ -448,13 +500,15 @@ func (s *Server) handleCheckDestination(w http.ResponseWriter, r *http.Request) 
 		}
 		// Only a deliverable id (enabled and opted in) clears the flag; opt-in is never changed here.
 		if ok[d.NotifsID] == platform.DestDeliverable {
-			n, err := s.Store.SetOwnDestinationStale(ctx, db.SetOwnDestinationStaleParams{Stale: false, DestinationID: id, UserID: v.user.ID})
+			n, err := s.Store.SetOwnDestinationStale(ctx, db.SetOwnDestinationStaleParams{Stale: false, DestinationID: id, UserID: v.user.ID, NotifsID: d.NotifsID})
 			if err != nil {
 				s.internal(w, r, "clear stale", err)
 				return
 			}
-			if n == 0 { // deleted concurrently
-				writeError(w, http.StatusNotFound, "not_found")
+			if n == 0 {
+				if s.casRowGone(w, r, v.user.ID, id, d.NotifsID) {
+					writeError(w, http.StatusNotFound, "not_found") // deleted concurrently
+				}
 				return
 			}
 			d.Stale = false
@@ -497,8 +551,13 @@ func (s *Server) handleDeleteDestination(w http.ResponseWriter, r *http.Request)
 		s.notifyUnavailable(w, r, "delete destination", err)
 		return
 	}
-	if _, err := s.Store.DeleteOwnDestination(ctx, db.DeleteOwnDestinationParams{DestinationID: id, UserID: v.user.ID}); err != nil {
+	n, err := s.Store.DeleteOwnDestination(ctx, db.DeleteOwnDestinationParams{DestinationID: id, UserID: v.user.ID, NotifsID: d.NotifsID})
+	if err != nil {
 		s.internal(w, r, "delete destination row", err)
+		return
+	}
+	// 0 rows: already gone answers as today (200); a replace that committed in between is 409 and the row stays.
+	if n == 0 && !s.casRowGone(w, r, v.user.ID, id, d.NotifsID) {
 		return
 	}
 	set, err := s.settingsFor(ctx, v.user)

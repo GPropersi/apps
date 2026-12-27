@@ -51,14 +51,15 @@ type DateSendHour struct {
 }
 
 type Destination struct {
-	ID        int64
-	UserID    int64
-	NotifsID  int64
-	Kind      string
-	Label     string
-	Hint      string
-	Stale     bool
-	CreatedAt pgtype.Timestamptz
+	ID          int64
+	UserID      int64
+	NotifsID    int64
+	Kind        string
+	Label       string
+	Hint        string
+	Stale       bool
+	CreatedAt   pgtype.Timestamptz
+	Fingerprint pgtype.Text
 }
 
 type GiftIdea struct {

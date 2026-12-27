@@ -511,13 +511,14 @@ func (j *Jobs) staleUndeliverable(ctx context.Context, email string, userID int6
 	}
 	err = j.Tx.InTx(ctx, func(q db.Querier) error {
 		for _, id := range removed {
-			// 0 rows affected (the user removed the row first) is not an error: the destination is gone either way.
-			if _, err := q.DeleteOwnDestination(ctx, db.DeleteOwnDestinationParams{DestinationID: local[id], UserID: userID}); err != nil {
+			// Compare-and-set on the notifs id the loop read: 0 rows affected (the user removed the row first, or a
+			// replace swapped its notifs id) is not an error, and the job leaves the row as it is.
+			if _, err := q.DeleteOwnDestination(ctx, db.DeleteOwnDestinationParams{DestinationID: local[id], UserID: userID, NotifsID: id}); err != nil {
 				return err
 			}
 		}
 		for _, id := range staled {
-			if _, err := q.SetOwnDestinationStale(ctx, db.SetOwnDestinationStaleParams{DestinationID: local[id], UserID: userID, Stale: true}); err != nil {
+			if _, err := q.SetOwnDestinationStale(ctx, db.SetOwnDestinationStaleParams{DestinationID: local[id], UserID: userID, NotifsID: id, Stale: true}); err != nil {
 				return err
 			}
 		}

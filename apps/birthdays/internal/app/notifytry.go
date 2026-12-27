@@ -148,21 +148,27 @@ func (s *Server) staleAfterRejectedTest(w http.ResponseWriter, r *http.Request, 
 	}
 	if ok[d.NotifsID] == platform.DestGone {
 		// Deleted in notifications: drop the local row; the web treats 404 as "row gone". Notifs is never called.
-		// 0 rows (deleted concurrently) answers the same 404.
-		if _, err := s.Store.DeleteOwnDestination(ctx, db.DeleteOwnDestinationParams{DestinationID: d.ID, UserID: v.user.ID}); err != nil {
+		// 0 rows: a re-read says whether it was deleted concurrently (the same 404) or replaced (409 destination_changed).
+		n, err := s.Store.DeleteOwnDestination(ctx, db.DeleteOwnDestinationParams{DestinationID: d.ID, UserID: v.user.ID, NotifsID: d.NotifsID})
+		if err != nil {
 			s.internal(w, r, "delete gone destination", err)
 			return
+		}
+		if n == 0 && !s.casRowGone(w, r, v.user.ID, d.ID, d.NotifsID) {
+			return // 409 destination_changed or 500 already written
 		}
 		writeError(w, http.StatusNotFound, "not_found")
 		return
 	}
-	n, err := s.Store.SetOwnDestinationStale(ctx, db.SetOwnDestinationStaleParams{Stale: true, DestinationID: d.ID, UserID: v.user.ID})
+	n, err := s.Store.SetOwnDestinationStale(ctx, db.SetOwnDestinationStaleParams{Stale: true, DestinationID: d.ID, UserID: v.user.ID, NotifsID: d.NotifsID})
 	if err != nil {
 		s.internal(w, r, "stale destination", err)
 		return
 	}
-	if n == 0 { // deleted concurrently
-		writeError(w, http.StatusNotFound, "not_found")
+	if n == 0 {
+		if s.casRowGone(w, r, v.user.ID, d.ID, d.NotifsID) {
+			writeError(w, http.StatusNotFound, "not_found") // deleted concurrently
+		}
 		return
 	}
 	writeError(w, http.StatusConflict, "destination_stale")

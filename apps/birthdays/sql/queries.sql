@@ -315,7 +315,7 @@ WHERE birthday_id = sqlc.arg(birthday_id) AND author_id = sqlc.arg(viewer_id);
 -- ---------------------------------------------------------------- notification destinations (owner-scoped)
 
 -- name: ListDestinations :many
-SELECT id, notifs_id, kind, label, hint, stale
+SELECT id, notifs_id, kind, label, hint, stale, fingerprint
 FROM destinations
 WHERE user_id = sqlc.arg(user_id)
 ORDER BY id;
@@ -324,21 +324,37 @@ ORDER BY id;
 SELECT count(*)::bigint FROM destinations WHERE user_id = sqlc.arg(user_id);
 
 -- name: InsertDestination :one
-INSERT INTO destinations (user_id, notifs_id, kind, label, hint)
-VALUES (sqlc.arg(user_id), sqlc.arg(notifs_id), sqlc.arg(kind), sqlc.arg(label), sqlc.arg(hint))
-RETURNING id, notifs_id, kind, label, hint, stale;
+INSERT INTO destinations (user_id, notifs_id, kind, label, hint, fingerprint)
+VALUES (sqlc.arg(user_id), sqlc.arg(notifs_id), sqlc.arg(kind), sqlc.arg(label), sqlc.arg(hint), sqlc.narg(fingerprint))
+RETURNING id, notifs_id, kind, label, hint, stale, fingerprint;
 
 -- name: GetOwnDestination :one
-SELECT id, notifs_id, kind, label, hint, stale
+SELECT id, notifs_id, kind, label, hint, stale, fingerprint
 FROM destinations
 WHERE id = sqlc.arg(destination_id) AND user_id = sqlc.arg(user_id);
 
+-- name: GetOwnWebPushByFingerprint :one
+SELECT id, notifs_id, kind, label, hint, stale, fingerprint
+FROM destinations
+WHERE user_id = sqlc.arg(user_id) AND kind = 'webpush' AND fingerprint = sqlc.arg(fingerprint)::text;
+
+-- name: UpdateOwnWebPushDestination :one
+-- Replace a device in place: only the caller's own webpush row (another user's id or a non-webpush row matches nothing).
+UPDATE destinations
+SET notifs_id = sqlc.arg(notifs_id), label = sqlc.arg(label), fingerprint = sqlc.arg(fingerprint)::text,
+    hint = sqlc.arg(hint), stale = false
+WHERE id = sqlc.arg(destination_id) AND user_id = sqlc.arg(user_id) AND kind = 'webpush'
+RETURNING id, notifs_id, kind, label, hint, stale, fingerprint;
+
 -- name: SetOwnDestinationStale :execrows
+-- Compare-and-set on notifs_id: a replace that committed since the caller read the row changes nothing.
 UPDATE destinations SET stale = sqlc.arg(stale)
-WHERE id = sqlc.arg(destination_id) AND user_id = sqlc.arg(user_id);
+WHERE id = sqlc.arg(destination_id) AND user_id = sqlc.arg(user_id) AND notifs_id = sqlc.arg(notifs_id);
 
 -- name: DeleteOwnDestination :execrows
-DELETE FROM destinations WHERE id = sqlc.arg(destination_id) AND user_id = sqlc.arg(user_id);
+-- Compare-and-set on notifs_id, like SetOwnDestinationStale.
+DELETE FROM destinations
+WHERE id = sqlc.arg(destination_id) AND user_id = sqlc.arg(user_id) AND notifs_id = sqlc.arg(notifs_id);
 
 -- ---------------------------------------------------------------- kinds (owner-scoped)
 -- Built-ins are user_id NULL (ids 1 Birthday, 2 Anniversary, 3 Other kinds). Other kinds (3) is never listed.

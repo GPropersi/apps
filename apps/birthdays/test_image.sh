@@ -352,6 +352,26 @@ rejects_by() {
 }
 expect_eq "an old-binary-shaped INSERT (no kind_id) reads as Birthday" "$(dbq "$(ins 6 1 NULL) RETURNING kind_id" | head -n 1)" 1
 dbq "DELETE FROM birthdays" > /dev/null
+
+# Web push destinations (migration 00009): the kind CHECK is widened, fingerprint is a nullable column with its own CHECKs,
+# and one user cannot hold two webpush rows with the same fingerprint.
+wp_fp1="$(printf 'a%.0s' {1..32})"
+wp_fp2="$(printf 'b%.0s' {1..32})"
+expect_eq "the kind CHECK keeps its inline name destinations_kind_check" \
+  "$(dbq "SELECT count(*) FROM pg_constraint WHERE conrelid = 'destinations'::regclass AND conname = 'destinations_kind_check'")" 1
+expect_eq "an old-binary-shaped 5-column discord INSERT still works with a NULL fingerprint" \
+  "$(dbq "INSERT INTO destinations (user_id, notifs_id, kind, label, hint) VALUES ($owner_id, 8001, 'discord', 'wp-old', 'abc') RETURNING fingerprint IS NULL" | head -n 1)" t
+expect_eq "a webpush row with a fingerprint is accepted" \
+  "$(dbq "INSERT INTO destinations (user_id, notifs_id, kind, label, hint, fingerprint) VALUES ($owner_id, 8002, 'webpush', 'wp-a', 'aaaa', '$wp_fp1') RETURNING kind" | head -n 1)" webpush
+rejects "kind sms" destinations_kind_check "INSERT INTO destinations (user_id, notifs_id, kind, label, hint) VALUES ($owner_id, 8003, 'sms', 'wp-x', 'abc')"
+rejects "a webpush row without a fingerprint" destinations_webpush_fingerprint_check "INSERT INTO destinations (user_id, notifs_id, kind, label, hint) VALUES ($owner_id, 8004, 'webpush', 'wp-x', 'abc')"
+rejects "a discord row with a fingerprint" destinations_webpush_fingerprint_check "INSERT INTO destinations (user_id, notifs_id, kind, label, hint, fingerprint) VALUES ($owner_id, 8005, 'discord', 'wp-x', 'abc', '$wp_fp2')"
+rejects "an upper-case fingerprint" destinations_fingerprint_check "INSERT INTO destinations (user_id, notifs_id, kind, label, hint, fingerprint) VALUES ($owner_id, 8006, 'webpush', 'wp-x', 'abc', '${wp_fp2^^}')"
+rejects "a 31-char fingerprint" destinations_fingerprint_check "INSERT INTO destinations (user_id, notifs_id, kind, label, hint, fingerprint) VALUES ($owner_id, 8007, 'webpush', 'wp-x', 'abc', '${wp_fp2:1}')"
+rejects_by "a duplicate (user, fingerprint) webpush row" destinations_user_fingerprint_idx "INSERT INTO destinations (user_id, notifs_id, kind, label, hint, fingerprint) VALUES ($owner_id, 8008, 'webpush', 'wp-dup', 'aaaa', '$wp_fp1')"
+expect_eq "the same fingerprint under another user is accepted" \
+  "$(dbq "INSERT INTO destinations (user_id, notifs_id, kind, label, hint, fingerprint) VALUES ($friend_id, 8009, 'webpush', 'wp-f', 'aaaa', '$wp_fp1') RETURNING kind" | head -n 1)" webpush
+dbq "DELETE FROM destinations WHERE notifs_id BETWEEN 8001 AND 8009" > /dev/null
 expect_eq "built-in kinds are ids 1,2,3 with a NULL owner" "$(dbq "SELECT string_agg(id || ':' || name, ',' ORDER BY id) FROM kinds WHERE user_id IS NULL")" "1:Birthday,2:Anniversary,3:Other kinds"
 expect_eq "there are exactly three kinds before any custom one" "$(dbq "SELECT count(*) FROM kinds")" 3
 k_a="$(dbq "INSERT INTO kinds (user_id, name) VALUES ($owner_id, 'Pet') RETURNING id" | head -n 1)"
@@ -1071,14 +1091,31 @@ expect_eq "ListDestinations: the owner's rows in id order, not another user's" \
   "$(db -c "$(gen_query listDestinations "$o5") " < /dev/null | cut -d '|' -f 4 | paste -sd ',' -)" "first,second"
 expect_eq "GetOwnDestination: the owner reads their row" "$(db -c "$(gen_query getOwnDestination "$d_own" "$o5") " < /dev/null | head -n 1 | cut -d '|' -f 1)" "$d_own"
 expect_eq "GetOwnDestination: another user's id gets nothing" "$(db -c "$(gen_query getOwnDestination "$d_own" "$x5") " < /dev/null | head -n 1)" ""
-dml "$(gen_query setOwnDestinationStale true "$d_own" "$x5")"
+dml "$(gen_query setOwnDestinationStale true "$d_own" "$x5" 9001)"
 expect_eq "SetOwnDestinationStale: another user changes nothing" "$(dest_state)" "first:false,second:false,foreign:false"
-dml "$(gen_query setOwnDestinationStale true "$d_own" "$o5")"
+dml "$(gen_query setOwnDestinationStale true "$d_own" "$o5" 9999)"
+expect_eq "SetOwnDestinationStale: a wrong notifs_id changes nothing" "$(dest_state)" "first:false,second:false,foreign:false"
+dml "$(gen_query setOwnDestinationStale true "$d_own" "$o5" 9001)"
 expect_eq "SetOwnDestinationStale: the owner marks their row" "$(dest_state)" "first:true,second:false,foreign:false"
-dml "$(gen_query deleteOwnDestination "$d_own" "$x5")"
+dml "$(gen_query deleteOwnDestination "$d_own" "$x5" 9001)"
 expect_eq "DeleteOwnDestination: another user deletes nothing" "$(dest_state)" "first:true,second:false,foreign:false"
-dml "$(gen_query deleteOwnDestination "$d_own" "$o5")"
+dml "$(gen_query deleteOwnDestination "$d_own" "$o5" 9999)"
+expect_eq "DeleteOwnDestination: a wrong notifs_id deletes nothing" "$(dest_state)" "first:true,second:false,foreign:false"
+dml "$(gen_query deleteOwnDestination "$d_own" "$o5" 9001)"
 expect_eq "DeleteOwnDestination: the owner deletes their row" "$(dest_state)" "second:false,foreign:false"
+# UpdateOwnWebPushDestination replaces a device in place: only the caller's own webpush row matches.
+wp_fp3="$(printf 'c%.0s' {1..32})"
+wp_fp4="$(printf 'd%.0s' {1..32})"
+dbq "INSERT INTO destinations (user_id, notifs_id, kind, label, hint, fingerprint, stale) VALUES ($o5, 6001, 'webpush', 'phone', 'cccc', '$wp_fp3', true)" > /dev/null
+d_wp="$(dbq "SELECT id FROM destinations WHERE label = 'phone'")"
+d_second="$(dbq "SELECT id FROM destinations WHERE label = 'second'")"
+expect_eq "UpdateOwnWebPushDestination: another user's id matches nothing" "$(db -c "$(gen_query updateOwnWebPushDestination 6002 "'tablet'" "'$wp_fp4'" "'dddd'" "$d_wp" "$x5")" < /dev/null | head -n 1)" "UPDATE 0"
+expect_eq "UpdateOwnWebPushDestination: a discord row matches nothing" "$(db -c "$(gen_query updateOwnWebPushDestination 6002 "'tablet'" "'$wp_fp4'" "'dddd'" "$d_second" "$o5")" < /dev/null | head -n 1)" "UPDATE 0"
+expect_eq "UpdateOwnWebPushDestination: the owner's webpush row is replaced in place and un-staled" \
+  "$(db -c "$(gen_query updateOwnWebPushDestination 6002 "'tablet'" "'$wp_fp4'" "'dddd'" "$d_wp" "$o5")" < /dev/null | head -n 1)" "$d_wp|6002|webpush|tablet|dddd|f|$wp_fp4"
+expect_eq "GetOwnWebPushByFingerprint: finds the replaced row by its new fingerprint" "$(db -c "$(gen_query getOwnWebPushByFingerprint "$o5" "'$wp_fp4'")" < /dev/null | head -n 1 | cut -d '|' -f 1)" "$d_wp"
+expect_eq "GetOwnWebPushByFingerprint: another user finds nothing" "$(db -c "$(gen_query getOwnWebPushByFingerprint "$x5" "'$wp_fp4'")" < /dev/null | head -n 1)" ""
+dbq "DELETE FROM destinations WHERE id = $d_wp" > /dev/null
 expect_eq "a foreign id is untouched by the owner's delete" "$(dbq "SELECT count(*) FROM destinations WHERE id = $d_foreign")" "1"
 dbq "DELETE FROM destinations WHERE user_id IN ($o5, $x5)" > /dev/null
 

@@ -30,6 +30,7 @@ type fakeNotifs struct {
 	beforeProvision                                         func()
 	resetEmptyPassword                                      bool
 	onLookup                                                func()
+	onDelete                                                func() // runs inside DeletePersonalDestination, before it records (a replace commits mid-remove)
 	sends                                                   []platform.Message
 	sendErrs                                                []error // consumed in order, one per Send; a nil entry succeeds
 	ensurePublisherErr                                      error
@@ -92,6 +93,7 @@ func (f *fakeNotifs) CreatePersonalDestination(_ context.Context, _ string, in p
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.creates++
+	f.rec("create")
 	f.created = append(f.created, in)
 	if f.createErr != nil {
 		return 0, f.createErr
@@ -101,9 +103,13 @@ func (f *fakeNotifs) CreatePersonalDestination(_ context.Context, _ string, in p
 }
 
 func (f *fakeNotifs) DeletePersonalDestination(_ context.Context, _ string, id int64) error {
+	if f.onDelete != nil {
+		f.onDelete() // outside f.mu, like beforeProvision, so the hook may call back into the store
+	}
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.deletes++
+	f.rec("delete")
 	f.deleted = append(f.deleted, id)
 	return f.deleteErr
 }
@@ -113,8 +119,9 @@ func (f *fakeNotifs) LookupPersonalDestinations(_ context.Context, _ string, ids
 	defer f.mu.Unlock()
 	f.lookups++
 	f.lookedUp = append(f.lookedUp, ids)
-	if f.onLookup != nil {
-		f.onLookup()
+	if hook := f.onLookup; hook != nil {
+		f.onLookup = nil // one-shot
+		hook()
 	}
 	if f.lookupErr != nil {
 		return nil, f.lookupErr
