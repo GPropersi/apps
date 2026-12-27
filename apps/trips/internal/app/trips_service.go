@@ -46,6 +46,7 @@ const (
 	actRead tripAction = iota + 1 // trip fields, visible to every member
 	actEdit                       // trip fields, owner and editor
 	actDelete
+	actEditPlan // custom types and items, owner and editor
 )
 
 // allows is the one role table. Fail closed: only the pairs listed here are true; an unknown role or action is false.
@@ -53,12 +54,12 @@ func (r role) allows(a tripAction) bool {
 	switch r {
 	case roleOwner:
 		switch a {
-		case actRead, actEdit, actDelete:
+		case actRead, actEdit, actDelete, actEditPlan:
 			return true
 		}
 	case roleEditor:
 		switch a {
-		case actRead, actEdit:
+		case actRead, actEdit, actEditPlan:
 			return true
 		}
 	case roleViewer:
@@ -170,8 +171,8 @@ func rawString(raw json.RawMessage) (string, bool) {
 }
 
 // parseVersion reads the expected version: a JSON integer of at least 1, nothing else.
-func parseVersion(req tripRequest) (int64, error) {
-	raw := strings.TrimSpace(string(req.Version))
+func parseVersion(rawVersion json.RawMessage) (int64, error) {
+	raw := strings.TrimSpace(string(rawVersion))
 	if !integerRE.MatchString(raw) {
 		return 0, &validationError{code: "invalid_version"}
 	}
@@ -236,7 +237,7 @@ func parse(req tripRequest, needVersion bool) (tripInput, int64, error) {
 	}
 	var version int64
 	if needVersion {
-		v, err := parseVersion(req)
+		v, err := parseVersion(req.Version)
 		if err != nil {
 			return tripInput{}, 0, err
 		}
@@ -354,6 +355,8 @@ func (s *tripService) Get(ctx context.Context, actor string, tripID int64) (trip
 	return tripView{Trip: acc.trip, Role: acc.role}, nil
 }
 
+// Update checks, in order: authorize (trip row locked), parse (invalid body wins), version compare (stale beats strand),
+// strand check (409 dates_strand_items naming the items the new dates would leave outside), then the versioned update.
 func (s *tripService) Update(ctx context.Context, actor string, tripID int64, req tripRequest) (tripView, error) {
 	var out tripView
 	err := s.tx.InTx(ctx, func(q db.Querier) error {
@@ -364,6 +367,22 @@ func (s *tripService) Update(ctx context.Context, actor string, tripID int64, re
 		in, expected, err := parse(req, true)
 		if err != nil {
 			return err
+		}
+		if acc.trip.Version != expected {
+			return &versionConflictError{current: tripView{Trip: acc.trip, Role: acc.role}, expected: expected}
+		}
+		stranded, err := q.ListItemsOutsideDates(ctx, db.ListItemsOutsideDatesParams{TripID: tripID,
+			StartDate: pgDate(in.Start), EndDate: pgDate(in.End)})
+		if err != nil {
+			return err
+		}
+		if len(stranded) > 0 {
+			s.log.Info("trip dates strand items", "trip_id", tripID, "count", len(stranded))
+			refs := make([]itemRef, 0, len(stranded))
+			for _, u := range stranded {
+				refs = append(refs, itemRef{ID: u.ID, Title: u.Title, StartDate: u.StartDate, EndDate: u.EndDate})
+			}
+			return &recordsInUseError{code: "dates_strand_items", items: refs}
 		}
 		t, err := q.UpdateTripVersioned(ctx, db.UpdateTripVersionedParams{Name: in.Name, StartDate: pgDate(in.Start),
 			EndDate: pgDate(in.End), TimeZone: in.TimeZone, ID: tripID, ExpectedVersion: expected})
@@ -388,7 +407,7 @@ func (s *tripService) Delete(ctx context.Context, actor string, tripID int64, re
 		if err != nil {
 			return err
 		}
-		expected, err := parseVersion(req)
+		expected, err := parseVersion(req.Version)
 		if err != nil {
 			return err
 		}

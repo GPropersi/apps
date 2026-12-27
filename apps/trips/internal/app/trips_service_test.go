@@ -63,11 +63,11 @@ func validationCode(t *testing.T, err error) string {
 }
 
 func TestRoleAllowsTable(t *testing.T) {
-	acts := []tripAction{actRead, actEdit, actDelete}
-	want := map[role][3]bool{
-		roleOwner:  {true, true, true},
-		roleEditor: {true, true, false},
-		roleViewer: {true, false, false},
+	acts := []tripAction{actRead, actEdit, actDelete, actEditPlan}
+	want := map[role][4]bool{
+		roleOwner:  {true, true, true, true},
+		roleEditor: {true, true, false, true},
+		roleViewer: {true, false, false, false},
 	}
 	for r, w := range want {
 		for i, a := range acts {
@@ -77,7 +77,7 @@ func TestRoleAllowsTable(t *testing.T) {
 		}
 	}
 	for _, r := range []role{"", "admin", "OWNER", "owner "} {
-		for _, a := range append(acts, 0, 99) {
+		for _, a := range append(acts, 0, 99) { // 99 is no action; actEditPlan is covered by acts
 			if r.allows(a) {
 				t.Errorf("role %q allows action %d", r, a)
 			}

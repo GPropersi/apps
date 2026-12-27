@@ -10,21 +10,35 @@ import (
 
 type Querier interface {
 	CountDestinations(ctx context.Context, email string) (int64, error)
+	CountItems(ctx context.Context, tripID int64) (int64, error)
 	CountOwnedTrips(ctx context.Context, email string) (int64, error)
+	DeleteCustomType(ctx context.Context, arg DeleteCustomTypeParams) (int64, error)
+	DeleteItem(ctx context.Context, arg DeleteItemParams) (int64, error)
 	DeleteOwnDestination(ctx context.Context, arg DeleteOwnDestinationParams) (int64, error)
 	DeleteTrip(ctx context.Context, id int64) (int64, error)
+	GetCustomType(ctx context.Context, arg GetCustomTypeParams) (CustomType, error)
 	GetDestinationCounts(ctx context.Context, email string) (GetDestinationCountsRow, error)
+	GetItem(ctx context.Context, arg GetItemParams) (Item, error)
 	GetNtfyUserID(ctx context.Context, email string) (string, error)
 	GetOwnDestination(ctx context.Context, arg GetOwnDestinationParams) (GetOwnDestinationRow, error)
 	GetPersonSettings(ctx context.Context, email string) (PersonSetting, error)
 	GetTripForMember(ctx context.Context, arg GetTripForMemberParams) (GetTripForMemberRow, error)
 	GetTripForMemberForUpdate(ctx context.Context, arg GetTripForMemberForUpdateParams) (GetTripForMemberForUpdateRow, error)
+	InsertCustomType(ctx context.Context, arg InsertCustomTypeParams) (CustomType, error)
 	InsertDestination(ctx context.Context, arg InsertDestinationParams) (InsertDestinationRow, error)
+	InsertItem(ctx context.Context, arg InsertItemParams) (Item, error)
 	// ---------------------------------------------------------------- trips, trip members and person settings
 	InsertTrip(ctx context.Context, arg InsertTripParams) (Trip, error)
 	InsertTripMember(ctx context.Context, arg InsertTripMemberParams) error
 	ListActiveTripsForMember(ctx context.Context, email string) ([]ListActiveTripsForMemberRow, error)
+	// ---------------------------------------------------------------- custom types and items (every query scoped by trip_id)
+	// COLLATE "C" gives byte order whatever the database collation, so the test fake's Go sort is equivalent.
+	ListCustomTypes(ctx context.Context, tripID int64) ([]CustomType, error)
 	ListDestinations(ctx context.Context, email string) ([]ListDestinationsRow, error)
+	ListItems(ctx context.Context, tripID int64) ([]Item, error)
+	// The items a trip's new date range would strand: the mirror of the service's itemWithinTrip rule.
+	ListItemsOutsideDates(ctx context.Context, arg ListItemsOutsideDatesParams) ([]ListItemsOutsideDatesRow, error)
+	ListItemsUsingType(ctx context.Context, arg ListItemsUsingTypeParams) ([]ListItemsUsingTypeRow, error)
 	// ---------------------------------------------------------------- phone notifications (per person, keyed by email)
 	// Per-person transaction-scoped advisory lock taken first in every read-then-write of a person's notify rows, so two
 	// concurrent first calls provision once and the destination cap holds.
@@ -39,6 +53,10 @@ type Querier interface {
 	SearchMembers(ctx context.Context, arg SearchMembersParams) ([]string, error)
 	SetNtfyUserID(ctx context.Context, arg SetNtfyUserIDParams) error
 	SetOwnDestinationStale(ctx context.Context, arg SetOwnDestinationStaleParams) (int64, error)
+	// Optimistic concurrency: no row back means the expected version is stale (or the type is gone).
+	UpdateCustomTypeVersioned(ctx context.Context, arg UpdateCustomTypeVersionedParams) (CustomType, error)
+	// Optimistic concurrency: no row back means the expected version is stale (or the item is gone).
+	UpdateItemVersioned(ctx context.Context, arg UpdateItemVersionedParams) (Item, error)
 	// Optimistic concurrency: no row back means the expected version is stale. Status is never written here.
 	UpdateTripVersioned(ctx context.Context, arg UpdateTripVersionedParams) (Trip, error)
 	// A NULL narg keeps the stored value; on a new email it inserts the default instead of NULL.

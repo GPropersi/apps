@@ -33,7 +33,9 @@ func (hn *harness) as(email string, r req) *httptest.ResponseRecorder {
 
 func tripURL(id int64) string { return fmt.Sprintf("/api/trips/%d", id) }
 
-func snapshot(st *fakeStore) string { return fmt.Sprintf("%v|%v", st.tripRows(), st.tripMemberRows()) }
+func snapshot(st *fakeStore) string {
+	return fmt.Sprintf("%v|%v|%v|%v", st.tripRows(), st.tripMemberRows(), st.customTypeRows(), st.itemRows())
+}
 
 func wantCode(t *testing.T, label string, rec *httptest.ResponseRecorder, status int, code string) {
 	t.Helper()
@@ -423,6 +425,12 @@ func TestEveryTripRouteIsNoStore(t *testing.T) {
 		{"GET", "/api/trips", ""}, {"POST", "/api/trips", tripGoodBody}, {"GET", tripURL(id), ""},
 		{"PUT", tripURL(id), tripGoodBody}, {"DELETE", tripURL(id), `{"version":1}`},
 		{"GET", "/api/trips/abc", ""}, {"PATCH", tripURL(id), `{}`},
+		{"GET", tripURL(id) + "/types", ""}, {"POST", tripURL(id) + "/types", typeGoodBody},
+		{"PUT", tripURL(id) + "/types/1", typeGoodBody}, {"DELETE", tripURL(id) + "/types/1", `{"version":1}`},
+		{"PUT", tripURL(id) + "/types/01", typeGoodBody},
+		{"GET", tripURL(id) + "/items", ""}, {"POST", tripURL(id) + "/items", itemGoodBody},
+		{"PUT", tripURL(id) + "/items/1", itemGoodBody}, {"DELETE", tripURL(id) + "/items/1", `{"version":1}`},
+		{"PUT", tripURL(id) + "/items/01", itemGoodBody},
 	} {
 		rec := hn.as(pOwner, req{method: c.method, path: c.path, body: c.body})
 		if got := rec.Header().Get("Cache-Control"); got != "no-store" {
@@ -433,8 +441,14 @@ func TestEveryTripRouteIsNoStore(t *testing.T) {
 
 // realWrites are the shipped state-changing trip routes; each must carry the write guard.
 func TestEveryTripWriteRouteHasTheWriteGuard(t *testing.T) {
-	realWrites := []struct{ method, path string }{{"POST", "/api/trips"}, {"PUT", "/api/trips/1"}, {"DELETE", "/api/trips/1"},
-		{"PATCH", "/api/settings"}}
+	// limit is the route's body cap; the over-limit case is limit+1 bytes.
+	realWrites := []struct {
+		method, path string
+		limit        int
+	}{{"POST", "/api/trips", maxBody}, {"PUT", "/api/trips/1", maxBody}, {"DELETE", "/api/trips/1", maxBody},
+		{"PATCH", "/api/settings", maxBody}, {"POST", "/api/trips/1/types", maxBody}, {"PUT", "/api/trips/1/types/1", maxBody},
+		{"DELETE", "/api/trips/1/types/1", maxBody}, {"POST", "/api/trips/1/items", maxItemBody},
+		{"PUT", "/api/trips/1/items/1", maxItemBody}, {"DELETE", "/api/trips/1/items/1", maxBody}}
 	for _, w := range realWrites {
 		hn := newHarness(t)
 		seedFull(hn.store, "active", 1)
@@ -449,7 +463,7 @@ func TestEveryTripWriteRouteHasTheWriteGuard(t *testing.T) {
 			"foreign origin": {map[string]string{"Origin": "https://evil.example"}, true, tripGoodBody, 403, "cross_site"},
 			"cross-site":     {map[string]string{"Sec-Fetch-Site": "cross-site"}, true, tripGoodBody, 403, "cross_site"},
 			"text/plain":     {map[string]string{"Content-Type": "text/plain"}, false, tripGoodBody, 415, "unsupported_media_type"},
-			"4097 bytes":     {nil, true, strings.Repeat("p", 4097), 413, "too_large"},
+			"over the limit": {nil, true, strings.Repeat("p", w.limit+1), 413, "too_large"},
 		} {
 			rec := hn.do(req{method: w.method, path: w.path, json: c.json, body: c.body, header: c.header})
 			wantCode(t, w.method+" "+w.path+" "+name, rec, c.status, c.code)

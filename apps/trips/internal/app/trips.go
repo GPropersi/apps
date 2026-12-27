@@ -148,7 +148,10 @@ func writeConflict(w http.ResponseWriter, current any) {
 func (s *Server) writeTripError(w http.ResponseWriter, r *http.Request, op string, err error) {
 	var ve *validationError
 	var vc *versionConflictError
+	var ru *recordsInUseError
 	switch {
+	case errors.As(err, &ru):
+		writeRecordsInUse(w, ru)
 	case errors.Is(err, errTripNotFound):
 		writeError(w, http.StatusNotFound, "trip_not_found")
 	case errors.Is(err, errRoleDenied):

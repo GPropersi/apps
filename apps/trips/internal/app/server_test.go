@@ -50,6 +50,7 @@ func TestEveryAPIRouteIs401WithoutIdentity(t *testing.T) {
 		{"GET", "/api/members?q=ab"}, {"GET", "/api/unknown"}, {"DELETE", "/api/me"}, {"GET", "/api"},
 		{"GET", "/api/trips"}, {"POST", "/api/trips"}, {"GET", "/api/trips/1"}, {"PUT", "/api/trips/1"}, {"DELETE", "/api/trips/1"},
 		{"PATCH", "/api/settings"},
+		{"GET", "/api/trips/1/types"}, {"POST", "/api/trips/1/types"}, {"PUT", "/api/trips/1/types/1"}, {"DELETE", "/api/trips/1/types/1"},
 	} {
 		rec := hn.do(req{method: c.method, path: c.path, noAuth: true, json: true, body: `{"text":"x"}`})
 		if rec.Code != 401 {
@@ -222,6 +223,8 @@ func TestAPIUnknownAndWrongMethod(t *testing.T) {
 		{"POST", "/api/me"}, {"DELETE", "/api/me"}, {"PUT", "/api/me"}, {"PATCH", "/api/me"},
 		{"GET", "/api/settings"}, {"POST", "/api/settings"}, {"PUT", "/api/settings"}, {"DELETE", "/api/settings"},
 		{"PATCH", "/api/trips/1"}, {"PATCH", "/api/trips"}, {"PUT", "/api/trips"}, {"DELETE", "/api/trips"}, {"POST", "/api/trips/1"},
+		{"PATCH", "/api/trips/1/types"}, {"PUT", "/api/trips/1/types"}, {"DELETE", "/api/trips/1/types"},
+		{"GET", "/api/trips/1/types/1"}, {"POST", "/api/trips/1/types/1"}, {"PATCH", "/api/trips/1/types/1"},
 	} {
 		rec := hn.do(req{method: c.method, path: c.path, json: true, body: `{}`})
 		if rec.Code != 405 {
@@ -365,7 +368,8 @@ func TestRealAccessGateFailsClosedWithoutAVerifier(t *testing.T) {
 	h := srv.Handler()
 	for _, c := range []struct{ method, path string }{{"GET", "/api/me"}, {"GET", "/api/members?q=ab"}, {"POST", guardPath}, {"GET", "/api/unknown"},
 		{"GET", "/api/trips"}, {"POST", "/api/trips"}, {"GET", "/api/trips/1"}, {"PUT", "/api/trips/1"}, {"DELETE", "/api/trips/1"},
-		{"PATCH", "/api/settings"}} {
+		{"PATCH", "/api/settings"},
+		{"GET", "/api/trips/1/types"}, {"POST", "/api/trips/1/types"}, {"PUT", "/api/trips/1/types/1"}, {"DELETE", "/api/trips/1/types/1"}} {
 		hr := httptest.NewRequest(c.method, c.path, strings.NewReader(`{}`))
 		hr.Header.Set("Content-Type", "application/json")
 		hr.Header.Set("Cf-Access-Jwt-Assertion", "not-a-jwt")
