@@ -29,6 +29,9 @@ type testItems struct {
 	Items []testItem `json:"items"`
 }
 
+// otherEmail is a second person, for isolation tests.
+const otherEmail = "other@example.test"
+
 // seedViewerItem seeds an item and the viewer's membership of it.
 func seedViewerItem(s *fakeStore, id int64, name, email string, position int64, archived bool) {
 	s.seedItem(db.Item{ID: id, Name: name, Emoji: "x", Color: 2, Mode: "once", TargetKind: "none", SharingMode: "each"})
@@ -52,7 +55,7 @@ func TestListItemsOrderAndArchivedPerPerson(t *testing.T) {
 	seedViewerItem(hn.store, 3, "c", testEmail, 1, false)
 	seedViewerItem(hn.store, 1, "a", testEmail, 2, true)
 	seedViewerItem(hn.store, 2, "b", testEmail, 2, false)
-	hn.store.seedItemMember(db.ItemMember{ItemID: 1, Email: "other@example.test", Position: 0})
+	hn.store.seedItemMember(db.ItemMember{ItemID: 1, Email: otherEmail, Position: 0})
 	hn.store.seedLog(db.Log{ItemID: 2, Email: testEmail, Count: 1})
 	rec := hn.do(req{method: "GET", path: "/api/items"})
 	if rec.Code != 200 {
@@ -74,7 +77,7 @@ func TestListItemsOrderAndArchivedPerPerson(t *testing.T) {
 		t.Fatalf("has_logs flags = %+v, want only item 2", got.Items)
 	}
 	// The second member archived nothing: they see item 1 unarchived.
-	rec = hn.do(req{method: "GET", path: "/api/items", header: map[string]string{"X-Test-Email": "other@example.test"}})
+	rec = hn.do(req{method: "GET", path: "/api/items", header: map[string]string{"X-Test-Email": otherEmail}})
 	var other testItems
 	decode(t, rec.Body.String(), &other)
 	if len(other.Items) != 1 || other.Items[0].ID != 1 || other.Items[0].Archived {
@@ -127,7 +130,7 @@ func TestGetItemNullTargetsAndNoLogs(t *testing.T) {
 
 func TestGetItemNotFoundBodiesAreIdentical(t *testing.T) {
 	hn := newHarness(t)
-	seedViewerItem(hn.store, 1, "theirs", "other@example.test", 1, false)
+	seedViewerItem(hn.store, 1, "theirs", otherEmail, 1, false)
 	var bodies []string
 	for _, path := range []string{"/api/items/1", "/api/items/99", "/api/items/abc", "/api/items/0", "/api/items/-4", "/api/items/99999999999999999999", "/api/items/+1", "/api/items/01"} {
 		rec := hn.do(req{method: "GET", path: path})

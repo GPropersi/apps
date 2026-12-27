@@ -1,18 +1,12 @@
 package app
 
 import (
-	"net/http/httptest"
 	"slices"
 	"strconv"
 	"testing"
 
 	"github.com/gpropersi/apps/apps/done/internal/app/db"
 )
-
-func putJSON(hn *harness, path, body, email string) *httptest.ResponseRecorder {
-	hn.t.Helper()
-	return putItem(hn, path, body, email)
-}
 
 // seedOrder seeds items 1..n for testEmail with positions 0..n-1 (item k at position k-1).
 func seedOrder(hn *harness, n int64) {
@@ -24,14 +18,7 @@ func seedOrder(hn *harness, n int64) {
 // listIDs reads GET /api/items as the viewer and returns the ids in answer order.
 func listIDs(hn *harness) []int64 {
 	hn.t.Helper()
-	rec := hn.do(req{method: "GET", path: "/api/items"})
-	var got testItems
-	decode(hn.t, rec.Body.String(), &got)
-	var ids []int64
-	for _, it := range got.Items {
-		ids = append(ids, it.ID)
-	}
-	return ids
+	return idsOf(hn.t, hn.do(req{method: "GET", path: "/api/items"}).Body.String())
 }
 
 func idsOf(t *testing.T, body string) []int64 {
@@ -50,7 +37,7 @@ func TestArchiveRestoreRoundTripIsPerPerson(t *testing.T) {
 	seedViewerItem(hn.store, 1, "a", testEmail, 0, false)
 	hn.store.seedItemMember(db.ItemMember{ItemID: 1, Email: otherEmail, Position: 7})
 
-	rec := putJSON(hn, "/api/items/1/archive", `{"archived":true}`, "")
+	rec := putItem(hn, "/api/items/1/archive", `{"archived":true}`, "")
 	var got testItem
 	decode(t, rec.Body.String(), &got)
 	if rec.Code != 200 || !got.Archived || got.ID != 1 {
@@ -71,7 +58,7 @@ func TestArchiveRestoreRoundTripIsPerPerson(t *testing.T) {
 		}
 	}
 	// Re-archiving is idempotent and keeps the first timestamp.
-	if rec := putJSON(hn, "/api/items/1/archive", `{"archived":true}`, ""); rec.Code != 200 {
+	if rec := putItem(hn, "/api/items/1/archive", `{"archived":true}`, ""); rec.Code != 200 {
 		t.Fatalf("re-archive = %d", rec.Code)
 	}
 	for _, m := range hn.store.itemMembers {
@@ -79,7 +66,7 @@ func TestArchiveRestoreRoundTripIsPerPerson(t *testing.T) {
 			t.Fatalf("re-archive changed archived_at: %v -> %v", first.ArchivedAt.Time, m.ArchivedAt.Time)
 		}
 	}
-	rec = putJSON(hn, "/api/items/1/archive", `{"archived":false}`, "")
+	rec = putItem(hn, "/api/items/1/archive", `{"archived":false}`, "")
 	decode(t, rec.Body.String(), &got)
 	if rec.Code != 200 || got.Archived {
 		t.Fatalf("restore = %d %q, want 200 not archived", rec.Code, rec.Body.String())
@@ -90,7 +77,7 @@ func TestArchiveNonMemberAndMissingAre404(t *testing.T) {
 	hn := newHarness(t)
 	seedViewerItem(hn.store, 1, "theirs", otherEmail, 0, false)
 	for name, path := range map[string]string{"non-member": "/api/items/1/archive", "missing": "/api/items/9/archive", "bad id": "/api/items/x/archive"} {
-		wantBody(t, name, putJSON(hn, path, `{"archived":true}`, ""), 404, `{"error":"not_found"}`)
+		wantBody(t, name, putItem(hn, path, `{"archived":true}`, ""), 404, `{"error":"not_found"}`)
 	}
 	if hn.store.itemMembers[0].ArchivedAt.Valid {
 		t.Fatal("a non-member archived another person's row")
@@ -108,21 +95,21 @@ func TestArchiveInvalidBodies(t *testing.T) {
 		"invalid utf8": {"{\"archived\":true,\"a\":\"\xff\"}", `{"error":"invalid"}`},
 		"array":        {`[]`, `{"error":"invalid"}`},
 	} {
-		wantBody(t, name, putJSON(hn, "/api/items/1/archive", c.body, ""), 400, c.want)
+		wantBody(t, name, putItem(hn, "/api/items/1/archive", c.body, ""), 400, c.want)
 	}
 	if hn.store.itemMembers[0].ArchivedAt.Valid {
 		t.Fatal("an invalid body archived the item")
 	}
 	// A non-member with an invalid body still gets 400, which reveals nothing.
 	seedViewerItem(hn.store, 2, "theirs", otherEmail, 0, false)
-	wantBody(t, "non-member", putJSON(hn, "/api/items/2/archive", `{}`, ""), 400, `{"error":"invalid","field":"archived"}`)
+	wantBody(t, "non-member", putItem(hn, "/api/items/2/archive", `{}`, ""), 400, `{"error":"invalid","field":"archived"}`)
 }
 
 func TestArchiveFailureIs500(t *testing.T) {
 	hn := newHarness(t)
 	seedViewerItem(hn.store, 1, "a", testEmail, 0, false)
 	hn.store.failSetItemArchived = errBoom
-	wantBody(t, "archive", putJSON(hn, "/api/items/1/archive", `{"archived":true}`, ""), 500, `{"error":"internal"}`)
+	wantBody(t, "archive", putItem(hn, "/api/items/1/archive", `{"archived":true}`, ""), 500, `{"error":"internal"}`)
 }
 
 func TestMovePositions(t *testing.T) {
@@ -139,7 +126,7 @@ func TestMovePositions(t *testing.T) {
 	} {
 		hn := newHarness(t)
 		seedOrder(hn, 4)
-		rec := putJSON(hn, "/api/items/"+strconv.FormatInt(c.id, 10)+"/position", c.body, "")
+		rec := putItem(hn, "/api/items/"+strconv.FormatInt(c.id, 10)+"/position", c.body, "")
 		if rec.Code != 200 {
 			t.Errorf("%s: %d %q", name, rec.Code, rec.Body.String())
 			continue
@@ -178,7 +165,7 @@ func TestMoveOntoArchivedSlotKeepsArchivedItemInPlace(t *testing.T) {
 	seedViewerItem(hn.store, 1, "a", testEmail, 0, false)
 	seedViewerItem(hn.store, 2, "b", testEmail, 1, true)
 	seedViewerItem(hn.store, 3, "c", testEmail, 2, false)
-	rec := putJSON(hn, "/api/items/3/position", `{"before_id":2}`, "")
+	rec := putItem(hn, "/api/items/3/position", `{"before_id":2}`, "")
 	if got := idsOf(t, rec.Body.String()); rec.Code != 200 || !slices.Equal(got, []int64{1, 3, 2}) {
 		t.Fatalf("move before an archived item = %d %v, want [1 3 2]", rec.Code, got)
 	}
@@ -195,7 +182,7 @@ func TestMoveOnlyChangesTheViewersOrder(t *testing.T) {
 	for id := int64(1); id <= 3; id++ {
 		hn.store.seedItemMember(db.ItemMember{ItemID: id, Email: otherEmail, Position: 10 + id})
 	}
-	if rec := putJSON(hn, "/api/items/1/position", `{"before_id":null}`, ""); rec.Code != 200 {
+	if rec := putItem(hn, "/api/items/1/position", `{"before_id":null}`, ""); rec.Code != 200 {
 		t.Fatalf("move = %d", rec.Code)
 	}
 	for _, m := range orderedMembers(hn, otherEmail) {
@@ -222,7 +209,7 @@ func TestMoveInvalidBodiesLeaveOrderUnchanged(t *testing.T) {
 		"not an object":   {`null`, `{"error":"invalid"}`},
 		"too big integer": {`{"before_id":99999999999999999999}`, `{"error":"invalid","field":"before_id"}`},
 	} {
-		wantBody(t, name, putJSON(hn, "/api/items/2/position", c.body, ""), 400, c.want)
+		wantBody(t, name, putItem(hn, "/api/items/2/position", c.body, ""), 400, c.want)
 		if got := listIDs(hn); !slices.Equal(got, want) {
 			t.Errorf("%s changed the order: %v", name, got)
 		}
@@ -234,7 +221,7 @@ func TestMoveStaleBeforeIDIs409AndChangesNothing(t *testing.T) {
 	seedOrder(hn, 3)
 	seedViewerItem(hn.store, 9, "theirs", otherEmail, 0, false) // exists, but not the viewer's
 	for name, body := range map[string]string{"gone": `{"before_id":42}`, "not the viewer's": `{"before_id":9}`} {
-		wantBody(t, name, putJSON(hn, "/api/items/1/position", body, ""), 409, `{"error":"order_stale"}`)
+		wantBody(t, name, putItem(hn, "/api/items/1/position", body, ""), 409, `{"error":"order_stale"}`)
 	}
 	if got := listIDs(hn); !slices.Equal(got, []int64{1, 2, 3}) {
 		t.Fatalf("a stale move changed the order: %v", got)
@@ -245,8 +232,8 @@ func TestMoveNonMemberIs404AndChangesNothing(t *testing.T) {
 	hn := newHarness(t)
 	seedOrder(hn, 2)
 	seedViewerItem(hn.store, 9, "theirs", otherEmail, 5, false)
-	wantBody(t, "non-member", putJSON(hn, "/api/items/9/position", `{"before_id":null}`, ""), 404, `{"error":"not_found"}`)
-	wantBody(t, "missing", putJSON(hn, "/api/items/77/position", `{"before_id":1}`, ""), 404, `{"error":"not_found"}`)
+	wantBody(t, "non-member", putItem(hn, "/api/items/9/position", `{"before_id":null}`, ""), 404, `{"error":"not_found"}`)
+	wantBody(t, "missing", putItem(hn, "/api/items/77/position", `{"before_id":1}`, ""), 404, `{"error":"not_found"}`)
 	if got := listIDs(hn); !slices.Equal(got, []int64{1, 2}) {
 		t.Fatalf("order changed: %v", got)
 	}
@@ -254,13 +241,13 @@ func TestMoveNonMemberIs404AndChangesNothing(t *testing.T) {
 		t.Fatalf("a non-member move touched the other row: %+v", m)
 	}
 	// A non-member with an invalid body gets 400, not 404.
-	wantBody(t, "invalid", putJSON(hn, "/api/items/9/position", `{}`, ""), 400, `{"error":"invalid","field":"before_id"}`)
+	wantBody(t, "invalid", putItem(hn, "/api/items/9/position", `{}`, ""), 400, `{"error":"invalid","field":"before_id"}`)
 }
 
 func TestMoveTakesLocksFirstAndNeverTheItemLock(t *testing.T) {
 	hn := newHarness(t)
 	seedOrder(hn, 3)
-	if rec := putJSON(hn, "/api/items/1/position", `{"before_id":null}`, ""); rec.Code != 200 {
+	if rec := putItem(hn, "/api/items/1/position", `{"before_id":null}`, ""); rec.Code != 200 {
 		t.Fatalf("move = %d", rec.Code)
 	}
 	if hn.store.lockPositionsCalls != 1 || hn.store.lockItemCalls != 0 {
@@ -271,8 +258,8 @@ func TestMoveTakesLocksFirstAndNeverTheItemLock(t *testing.T) {
 func TestMoveAndArchiveInvalidBodyMakeNoStoreCall(t *testing.T) {
 	hn := newHarness(t)
 	seedOrder(hn, 2)
-	putJSON(hn, "/api/items/1/position", `{"before_id":1}`, "")
-	putJSON(hn, "/api/items/1/archive", `{}`, "")
+	putItem(hn, "/api/items/1/position", `{"before_id":1}`, "")
+	putItem(hn, "/api/items/1/archive", `{}`, "")
 	if hn.store.storeCalls != 0 || hn.store.lockPositionsCalls != 0 {
 		t.Fatalf("an invalid body reached the store: %d calls", hn.store.storeCalls)
 	}
@@ -282,13 +269,13 @@ func TestMoveFailureRollsBack(t *testing.T) {
 	hn := newHarness(t)
 	seedOrder(hn, 3)
 	hn.store.failSetViewerPositions = errBoom
-	wantBody(t, "set", putJSON(hn, "/api/items/1/position", `{"before_id":null}`, ""), 500, `{"error":"internal"}`)
+	wantBody(t, "set", putItem(hn, "/api/items/1/position", `{"before_id":null}`, ""), 500, `{"error":"internal"}`)
 	hn.store.failSetViewerPositions = nil
 	hn.store.failLockViewerPositions = errBoom
-	wantBody(t, "lock", putJSON(hn, "/api/items/1/position", `{"before_id":null}`, ""), 500, `{"error":"internal"}`)
+	wantBody(t, "lock", putItem(hn, "/api/items/1/position", `{"before_id":null}`, ""), 500, `{"error":"internal"}`)
 	hn.store.failLockViewerPositions = nil
 	hn.store.failListViewerPositions = errBoom
-	wantBody(t, "list", putJSON(hn, "/api/items/1/position", `{"before_id":null}`, ""), 500, `{"error":"internal"}`)
+	wantBody(t, "list", putItem(hn, "/api/items/1/position", `{"before_id":null}`, ""), 500, `{"error":"internal"}`)
 	hn.store.failListViewerPositions = nil
 	if got := listIDs(hn); !slices.Equal(got, []int64{1, 2, 3}) {
 		t.Fatalf("a failed move changed the order: %v", got)
@@ -301,7 +288,7 @@ func TestMoveFailureAfterTheWriteRollsBack(t *testing.T) {
 	hn := newHarness(t)
 	seedOrder(hn, 3)
 	hn.store.failListViewerItems = errBoom
-	wantBody(t, "move", putJSON(hn, "/api/items/1/position", `{"before_id":null}`, ""), 500, `{"error":"internal"}`)
+	wantBody(t, "move", putItem(hn, "/api/items/1/position", `{"before_id":null}`, ""), 500, `{"error":"internal"}`)
 	hn.store.failListViewerItems = nil
 	if got := listIDs(hn); !slices.Equal(got, []int64{1, 2, 3}) {
 		t.Fatalf("a move whose re-read failed left its write: %v", got)
@@ -312,7 +299,7 @@ func TestArchiveFailureAfterTheWriteRollsBack(t *testing.T) {
 	hn := newHarness(t)
 	seedViewerItem(hn.store, 1, "a", testEmail, 0, false)
 	hn.store.failGetViewerItem = errBoom
-	wantBody(t, "archive", putJSON(hn, "/api/items/1/archive", `{"archived":true}`, ""), 500, `{"error":"internal"}`)
+	wantBody(t, "archive", putItem(hn, "/api/items/1/archive", `{"archived":true}`, ""), 500, `{"error":"internal"}`)
 	if hn.store.itemMembers[0].ArchivedAt.Valid {
 		t.Fatal("an archive whose re-read failed left its write")
 	}
@@ -321,7 +308,7 @@ func TestArchiveFailureAfterTheWriteRollsBack(t *testing.T) {
 func TestArchiveNeverTakesTheItemLock(t *testing.T) {
 	hn := newHarness(t)
 	seedViewerItem(hn.store, 1, "a", testEmail, 0, false)
-	if rec := putJSON(hn, "/api/items/1/archive", `{"archived":true}`, ""); rec.Code != 200 || hn.store.lockItemCalls != 0 {
+	if rec := putItem(hn, "/api/items/1/archive", `{"archived":true}`, ""); rec.Code != 200 || hn.store.lockItemCalls != 0 {
 		t.Fatalf("archive = %d, LockItem calls %d; want 200 and 0", rec.Code, hn.store.lockItemCalls)
 	}
 }
@@ -339,17 +326,17 @@ func TestFakeRefusesListBeforeLock(t *testing.T) {
 func TestPositionRoutesPrecedence(t *testing.T) {
 	hn := newHarness(t)
 	seedOrder(hn, 2)
-	if rec := putJSON(hn, "/api/items/1/position", `{"before_id":null}`, ""); rec.Code != 200 || len(idsOf(t, rec.Body.String())) != 2 {
+	if rec := putItem(hn, "/api/items/1/position", `{"before_id":null}`, ""); rec.Code != 200 || len(idsOf(t, rec.Body.String())) != 2 {
 		t.Fatalf("position route = %d %q", rec.Code, rec.Body.String())
 	}
 	var one testItem
-	rec := putJSON(hn, "/api/items/1/archive", `{"archived":true}`, "")
+	rec := putItem(hn, "/api/items/1/archive", `{"archived":true}`, "")
 	decode(t, rec.Body.String(), &one)
 	if rec.Code != 200 || one.ID != 1 || !one.Archived {
 		t.Fatalf("archive route = %d %q", rec.Code, rec.Body.String())
 	}
 	calls := hn.store.storeCalls
-	wantBody(t, "/items/position", putJSON(hn, "/api/items/position", itemBody(), ""), 404, `{"error":"not_found"}`)
+	wantBody(t, "/items/position", putItem(hn, "/api/items/position", itemBody(), ""), 404, `{"error":"not_found"}`)
 	if hn.store.storeCalls != calls || hn.store.lockItemCalls != 0 {
 		t.Fatalf("PUT /api/items/position reached the store")
 	}

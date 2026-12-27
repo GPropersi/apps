@@ -162,7 +162,7 @@ func TestSettingsGetFailureIs500(t *testing.T) {
 func TestSettingsArePerPerson(t *testing.T) {
 	hn := newHarness(t)
 	patchSettings(hn, `{"tap_mode":"hold","time_zone":"Europe/Paris"}`)
-	wantBody(t, "other person", getSettings(hn, "other@example.test"), 200, defaultsBody)
+	wantBody(t, "other person", getSettings(hn, otherEmail), 200, defaultsBody)
 }
 
 func TestSettingsIsDefaultFollowsTimeZoneConfirmation(t *testing.T) {
@@ -179,7 +179,7 @@ func TestSettingsIsDefaultFollowsTimeZoneConfirmation(t *testing.T) {
 	isDefault(patchSettings(hn, `{"time_zone":"America/Los_Angeles"}`), "false") // equal to the current zone still counts
 	isDefault(getSettings(hn, testEmail), "false")
 	isDefault(patchSettings(hn, `{"scheme":"candle"}`), "false")
-	isDefault(getSettings(hn, "other@example.test"), "true")
+	isDefault(getSettings(hn, otherEmail), "true")
 }
 
 func TestIsDefaultZone(t *testing.T) {

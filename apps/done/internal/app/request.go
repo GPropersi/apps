@@ -5,11 +5,9 @@ import (
 	"errors"
 	"net/http"
 	"slices"
-	"strconv"
 	"strings"
 	"unicode/utf8"
 
-	"github.com/go-chi/chi/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 )
 
@@ -100,17 +98,6 @@ func writeInvalid(w http.ResponseWriter, field string) {
 		body["field"] = field
 	}
 	writeJSON(w, http.StatusBadRequest, body)
-}
-
-// pathID reads the {id} URL parameter as an int64 >= 1. Anything else answers 404 not_found and reports false.
-func pathID(w http.ResponseWriter, r *http.Request) (int64, bool) {
-	s := chi.URLParam(r, "id")
-	id, err := strconv.ParseInt(s, 10, 64)
-	if err != nil || id < 1 || strings.TrimLeft(s, "0123456789") != "" {
-		writeError(w, http.StatusNotFound, "not_found")
-		return 0, false
-	}
-	return id, true
 }
 
 // classifyDBError maps a write error to the response: a check violation (23514) of a constraint named items_* is

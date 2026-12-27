@@ -8,7 +8,6 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/go-chi/chi/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 )
 
@@ -96,31 +95,6 @@ func TestWriteInvalid(t *testing.T) {
 	writeInvalid(rec, "name")
 	if rec.Code != 400 || strings.TrimSpace(rec.Body.String()) != `{"error":"invalid","field":"name"}` {
 		t.Errorf("field = %d %s", rec.Code, rec.Body.String())
-	}
-}
-
-func TestPathID(t *testing.T) {
-	for in, want := range map[string]int64{"1": 1, "42": 42, "0": 0, "-3": 0, "abc": 0, "": 0, "+5": 0, "1.5": 0,
-		"99999999999999999999": 0} {
-		r := chi.NewRouter()
-		var got int64
-		r.Get("/items/{id}", func(w http.ResponseWriter, req *http.Request) {
-			id, ok := pathID(w, req)
-			if ok {
-				got = id
-			}
-		})
-		rec := httptest.NewRecorder()
-		r.ServeHTTP(rec, httptest.NewRequest("GET", "/items/"+in, nil))
-		if in == "" {
-			continue // "/items/" is not this route at all
-		}
-		if got != want {
-			t.Errorf("pathID(%q) = %d, want %d", in, got, want)
-		}
-		if want == 0 && (rec.Code != 404 || strings.TrimSpace(rec.Body.String()) != `{"error":"not_found"}`) {
-			t.Errorf("pathID(%q) answered %d %s, want 404 not_found", in, rec.Code, rec.Body.String())
-		}
 	}
 }
 

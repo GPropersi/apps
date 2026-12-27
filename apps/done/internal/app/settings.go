@@ -35,7 +35,7 @@ func defaultSettings(email string) db.UserSetting {
 func loadSettings(ctx context.Context, q db.Querier, email string) (row db.UserSetting, isDefault bool, err error) {
 	row, err = q.GetUserSettings(ctx, email)
 	if errors.Is(err, pgx.ErrNoRows) {
-		return defaultSettings(email), isDefaultZone(db.UserSetting{}, false), nil
+		return defaultSettings(email), true, nil
 	}
 	if err != nil {
 		return db.UserSetting{}, false, err
@@ -44,8 +44,8 @@ func loadSettings(ctx context.Context, q db.Querier, email string) (row db.UserS
 }
 
 // isDefaultZone is the one definition of is_default: the time zone has not been explicitly confirmed. It is true when
-// the person has no user_settings row (found false) or the row's time_zone_confirmed is false. The settings handler and
-// the home handler both call it; nothing recomputes it.
+// the person has no user_settings row (found false) or the row's time_zone_confirmed is false. loadSettings (and so the settings
+// handler) calls it, and Step 6's home handler will too; nothing recomputes it.
 func isDefaultZone(row db.UserSetting, found bool) bool {
 	return !found || !row.TimeZoneConfirmed
 }

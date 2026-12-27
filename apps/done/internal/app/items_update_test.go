@@ -10,8 +10,6 @@ import (
 	"github.com/gpropersi/apps/apps/done/internal/app/db"
 )
 
-const otherEmail = "other@example.test"
-
 func putItem(hn *harness, path, body string, email string) *httptest.ResponseRecorder {
 	hn.t.Helper()
 	r := req{method: "PUT", path: path, json: true, body: body}
