@@ -20,7 +20,7 @@ is never logged).
 ## API
 
 All routes need a signed-in person; every answer is `Cache-Control: no-store`. Writes (POST, PUT, PATCH, DELETE) are JSON
-only, 4 KiB at most (the guard also exists in a 64 KiB form for the item create and update routes, which arrive in the next step), and refuse cross-site requests (403 `cross_site`, 415 `unsupported_media_type`, 413 `too_large`).
+only, 4 KiB at most (the item create and update routes use the 64 KiB form of the guard), and refuse cross-site requests (403 `cross_site`, 415 `unsupported_media_type`, 413 `too_large`).
 A `trip` is `{id, name, start_date, end_date, time_zone, status, version, role, updated_at}`; `role` is the caller's own.
 
 | Method and path | Who | Body | Success | Failures |

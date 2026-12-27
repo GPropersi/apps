@@ -70,21 +70,6 @@ func (s *fakeStore) GetCustomType(_ context.Context, arg db.GetCustomTypeParams)
 	return db.CustomType{}, pgx.ErrNoRows
 }
 
-func (s *fakeStore) CountCustomTypes(_ context.Context, tripID int64) (int64, error) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if s.failCustomTypeStore != nil {
-		return 0, s.failCustomTypeStore
-	}
-	var n int64
-	for _, t := range s.customTypes {
-		if t.TripID == tripID {
-			n++
-		}
-	}
-	return n, nil
-}
-
 func (s *fakeStore) InsertCustomType(_ context.Context, arg db.InsertCustomTypeParams) (db.CustomType, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()

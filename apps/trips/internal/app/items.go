@@ -130,7 +130,7 @@ func itemJSON(it db.Item) itemOut {
 
 // ---- request plumbing ------------------------------------------------------------------------------------------------------
 
-// parseRecordID parses a record path value ({typeID}, later {itemID}). Only the canonical decimal form of a positive id is
+// parseRecordID parses a record path value ({typeID} and {itemID}). Only the canonical decimal form of a positive id is
 // accepted; anything else answers 410 item_gone, exactly like a record that does not exist. It runs in the handler before
 // the service's authorize, so the answer is the same for a viewer and for a missing trip and leaks nothing.
 func parseRecordID(w http.ResponseWriter, r *http.Request, param string) (int64, bool) {

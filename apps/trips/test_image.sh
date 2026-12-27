@@ -511,7 +511,6 @@ expect_eq "ListItems orders by date, time with nulls last, then id" \
 for n in "ab" "a b" "B" "é" "Z"; do new_type 204 "'$n'" > /dev/null; done
 expect_eq "ListCustomTypes orders by lower(name) in byte order" \
   "$(mdb -c "$(gen_query listCustomTypes 204)" | cut -d '|' -f 3 | paste -sd ',' -)" "a b,ab,B,Z,é"
-expect_eq "CountCustomTypes counts the trip's types" "$(mdb -c "$(gen_query countCustomTypes 204)")" 5
 expect_eq "CountItems counts the trip's items" "$(mdb -c "$(gen_query countItems 204)")" 5
 
 # ListItemsOutsideDates against the range 2026-04-01..2026-04-10.

@@ -130,9 +130,6 @@ SELECT * FROM custom_types WHERE trip_id = sqlc.arg(trip_id) ORDER BY lower(name
 -- name: GetCustomType :one
 SELECT * FROM custom_types WHERE trip_id = sqlc.arg(trip_id) AND id = sqlc.arg(id);
 
--- name: CountCustomTypes :one
-SELECT count(*)::bigint FROM custom_types WHERE trip_id = sqlc.arg(trip_id);
-
 -- name: InsertCustomType :one
 INSERT INTO custom_types (trip_id, name, icon, tint)
 VALUES (sqlc.arg(trip_id), sqlc.arg(name), sqlc.arg(icon), sqlc.arg(tint))

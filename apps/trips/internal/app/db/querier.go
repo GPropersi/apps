@@ -9,7 +9,6 @@ import (
 )
 
 type Querier interface {
-	CountCustomTypes(ctx context.Context, tripID int64) (int64, error)
 	CountDestinations(ctx context.Context, email string) (int64, error)
 	CountItems(ctx context.Context, tripID int64) (int64, error)
 	CountOwnedTrips(ctx context.Context, email string) (int64, error)

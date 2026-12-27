@@ -31,7 +31,7 @@ var (
 	errTooManyTypes   = errors.New("too many types")
 	errTooManyItems   = errors.New("too many items")
 	errDuplicateType  = errors.New("duplicate type")
-	builtInTypeLabels = []string{"travel", "stay", "food", "activity", "rest", "explore"}
+	builtInTypeLabels = itemTypes[:6]
 )
 
 // recordConflictError is a stale save or delete of an item or custom type. current is the stored record, already rendered
@@ -44,7 +44,7 @@ type recordConflictError struct {
 
 func (e *recordConflictError) Error() string { return e.kind + " version conflict" }
 
-// recordsInUseError refuses a change that would leave items stranded: a type still in use, or (Step 4) trip dates.
+// recordsInUseError refuses a change that would leave items stranded: a type still in use, or trip dates that would strand items.
 type recordsInUseError struct {
 	code  string
 	items []itemRef

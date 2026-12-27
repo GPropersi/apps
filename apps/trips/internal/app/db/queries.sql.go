@@ -11,17 +11,6 @@ import (
 	"github.com/jackc/pgx/v5/pgtype"
 )
 
-const countCustomTypes = `-- name: CountCustomTypes :one
-SELECT count(*)::bigint FROM custom_types WHERE trip_id = $1
-`
-
-func (q *Queries) CountCustomTypes(ctx context.Context, tripID int64) (int64, error) {
-	row := q.db.QueryRow(ctx, countCustomTypes, tripID)
-	var column_1 int64
-	err := row.Scan(&column_1)
-	return column_1, err
-}
-
 const countDestinations = `-- name: CountDestinations :one
 SELECT count(*)::bigint FROM destinations WHERE email = $1
 `
