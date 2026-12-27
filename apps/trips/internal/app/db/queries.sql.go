@@ -11,12 +11,34 @@ import (
 	"github.com/jackc/pgx/v5/pgtype"
 )
 
+const countCustomTypes = `-- name: CountCustomTypes :one
+SELECT count(*)::bigint FROM custom_types WHERE trip_id = $1
+`
+
+func (q *Queries) CountCustomTypes(ctx context.Context, tripID int64) (int64, error) {
+	row := q.db.QueryRow(ctx, countCustomTypes, tripID)
+	var column_1 int64
+	err := row.Scan(&column_1)
+	return column_1, err
+}
+
 const countDestinations = `-- name: CountDestinations :one
 SELECT count(*)::bigint FROM destinations WHERE email = $1
 `
 
 func (q *Queries) CountDestinations(ctx context.Context, email string) (int64, error) {
 	row := q.db.QueryRow(ctx, countDestinations, email)
+	var column_1 int64
+	err := row.Scan(&column_1)
+	return column_1, err
+}
+
+const countItems = `-- name: CountItems :one
+SELECT count(*)::bigint FROM items WHERE trip_id = $1
+`
+
+func (q *Queries) CountItems(ctx context.Context, tripID int64) (int64, error) {
+	row := q.db.QueryRow(ctx, countItems, tripID)
 	var column_1 int64
 	err := row.Scan(&column_1)
 	return column_1, err
@@ -31,6 +53,40 @@ func (q *Queries) CountOwnedTrips(ctx context.Context, email string) (int64, err
 	var column_1 int64
 	err := row.Scan(&column_1)
 	return column_1, err
+}
+
+const deleteCustomType = `-- name: DeleteCustomType :execrows
+DELETE FROM custom_types WHERE id = $1 AND trip_id = $2
+`
+
+type DeleteCustomTypeParams struct {
+	ID     int64
+	TripID int64
+}
+
+func (q *Queries) DeleteCustomType(ctx context.Context, arg DeleteCustomTypeParams) (int64, error) {
+	result, err := q.db.Exec(ctx, deleteCustomType, arg.ID, arg.TripID)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
+const deleteItem = `-- name: DeleteItem :execrows
+DELETE FROM items WHERE id = $1 AND trip_id = $2
+`
+
+type DeleteItemParams struct {
+	ID     int64
+	TripID int64
+}
+
+func (q *Queries) DeleteItem(ctx context.Context, arg DeleteItemParams) (int64, error) {
+	result, err := q.db.Exec(ctx, deleteItem, arg.ID, arg.TripID)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
 }
 
 const deleteOwnDestination = `-- name: DeleteOwnDestination :execrows
@@ -62,6 +118,31 @@ func (q *Queries) DeleteTrip(ctx context.Context, id int64) (int64, error) {
 	return result.RowsAffected(), nil
 }
 
+const getCustomType = `-- name: GetCustomType :one
+SELECT id, trip_id, name, icon, tint, version, created_at, updated_at FROM custom_types WHERE trip_id = $1 AND id = $2
+`
+
+type GetCustomTypeParams struct {
+	TripID int64
+	ID     int64
+}
+
+func (q *Queries) GetCustomType(ctx context.Context, arg GetCustomTypeParams) (CustomType, error) {
+	row := q.db.QueryRow(ctx, getCustomType, arg.TripID, arg.ID)
+	var i CustomType
+	err := row.Scan(
+		&i.ID,
+		&i.TripID,
+		&i.Name,
+		&i.Icon,
+		&i.Tint,
+		&i.Version,
+		&i.CreatedAt,
+		&i.UpdatedAt,
+	)
+	return i, err
+}
+
 const getDestinationCounts = `-- name: GetDestinationCounts :one
 SELECT count(*)::bigint AS total, (count(*) FILTER (WHERE stale))::bigint AS stale
 FROM destinations
@@ -77,6 +158,43 @@ func (q *Queries) GetDestinationCounts(ctx context.Context, email string) (GetDe
 	row := q.db.QueryRow(ctx, getDestinationCounts, email)
 	var i GetDestinationCountsRow
 	err := row.Scan(&i.Total, &i.Stale)
+	return i, err
+}
+
+const getItem = `-- name: GetItem :one
+SELECT id, trip_id, type, custom_type_id, title, start_date, start_time, slot, time_zone, end_date, end_time, end_time_zone, confirmation_number, address, link, cost, notes, version, created_at, updated_at FROM items WHERE trip_id = $1 AND id = $2
+`
+
+type GetItemParams struct {
+	TripID int64
+	ID     int64
+}
+
+func (q *Queries) GetItem(ctx context.Context, arg GetItemParams) (Item, error) {
+	row := q.db.QueryRow(ctx, getItem, arg.TripID, arg.ID)
+	var i Item
+	err := row.Scan(
+		&i.ID,
+		&i.TripID,
+		&i.Type,
+		&i.CustomTypeID,
+		&i.Title,
+		&i.StartDate,
+		&i.StartTime,
+		&i.Slot,
+		&i.TimeZone,
+		&i.EndDate,
+		&i.EndTime,
+		&i.EndTimeZone,
+		&i.ConfirmationNumber,
+		&i.Address,
+		&i.Link,
+		&i.Cost,
+		&i.Notes,
+		&i.Version,
+		&i.CreatedAt,
+		&i.UpdatedAt,
+	)
 	return i, err
 }
 
@@ -207,6 +325,40 @@ func (q *Queries) GetTripForMemberForUpdate(ctx context.Context, arg GetTripForM
 	return i, err
 }
 
+const insertCustomType = `-- name: InsertCustomType :one
+INSERT INTO custom_types (trip_id, name, icon, tint)
+VALUES ($1, $2, $3, $4)
+RETURNING id, trip_id, name, icon, tint, version, created_at, updated_at
+`
+
+type InsertCustomTypeParams struct {
+	TripID int64
+	Name   string
+	Icon   string
+	Tint   int16
+}
+
+func (q *Queries) InsertCustomType(ctx context.Context, arg InsertCustomTypeParams) (CustomType, error) {
+	row := q.db.QueryRow(ctx, insertCustomType,
+		arg.TripID,
+		arg.Name,
+		arg.Icon,
+		arg.Tint,
+	)
+	var i CustomType
+	err := row.Scan(
+		&i.ID,
+		&i.TripID,
+		&i.Name,
+		&i.Icon,
+		&i.Tint,
+		&i.Version,
+		&i.CreatedAt,
+		&i.UpdatedAt,
+	)
+	return i, err
+}
+
 const insertDestination = `-- name: InsertDestination :one
 INSERT INTO destinations (email, notifs_id, kind, label, hint)
 VALUES ($1, $2, $3, $4, $5)
@@ -246,6 +398,80 @@ func (q *Queries) InsertDestination(ctx context.Context, arg InsertDestinationPa
 		&i.Label,
 		&i.Hint,
 		&i.Stale,
+	)
+	return i, err
+}
+
+const insertItem = `-- name: InsertItem :one
+INSERT INTO items (trip_id, type, custom_type_id, title, start_date, start_time, slot, time_zone, end_date, end_time,
+                   end_time_zone, confirmation_number, address, link, cost, notes)
+VALUES ($1, $2, $3, $4, $5,
+        $6, $7, $8, $9, $10,
+        $11, $12, $13, $14, $15,
+        $16)
+RETURNING id, trip_id, type, custom_type_id, title, start_date, start_time, slot, time_zone, end_date, end_time, end_time_zone, confirmation_number, address, link, cost, notes, version, created_at, updated_at
+`
+
+type InsertItemParams struct {
+	TripID             int64
+	Type               string
+	CustomTypeID       pgtype.Int8
+	Title              string
+	StartDate          pgtype.Date
+	StartTime          pgtype.Time
+	Slot               pgtype.Text
+	TimeZone           string
+	EndDate            pgtype.Date
+	EndTime            pgtype.Time
+	EndTimeZone        pgtype.Text
+	ConfirmationNumber string
+	Address            string
+	Link               string
+	Cost               string
+	Notes              string
+}
+
+func (q *Queries) InsertItem(ctx context.Context, arg InsertItemParams) (Item, error) {
+	row := q.db.QueryRow(ctx, insertItem,
+		arg.TripID,
+		arg.Type,
+		arg.CustomTypeID,
+		arg.Title,
+		arg.StartDate,
+		arg.StartTime,
+		arg.Slot,
+		arg.TimeZone,
+		arg.EndDate,
+		arg.EndTime,
+		arg.EndTimeZone,
+		arg.ConfirmationNumber,
+		arg.Address,
+		arg.Link,
+		arg.Cost,
+		arg.Notes,
+	)
+	var i Item
+	err := row.Scan(
+		&i.ID,
+		&i.TripID,
+		&i.Type,
+		&i.CustomTypeID,
+		&i.Title,
+		&i.StartDate,
+		&i.StartTime,
+		&i.Slot,
+		&i.TimeZone,
+		&i.EndDate,
+		&i.EndTime,
+		&i.EndTimeZone,
+		&i.ConfirmationNumber,
+		&i.Address,
+		&i.Link,
+		&i.Cost,
+		&i.Notes,
+		&i.Version,
+		&i.CreatedAt,
+		&i.UpdatedAt,
 	)
 	return i, err
 }
@@ -347,6 +573,42 @@ func (q *Queries) ListActiveTripsForMember(ctx context.Context, email string) ([
 	return items, nil
 }
 
+const listCustomTypes = `-- name: ListCustomTypes :many
+
+SELECT id, trip_id, name, icon, tint, version, created_at, updated_at FROM custom_types WHERE trip_id = $1 ORDER BY lower(name) COLLATE "C", id
+`
+
+// ---------------------------------------------------------------- custom types and items (every query scoped by trip_id)
+// COLLATE "C" gives byte order whatever the database collation, so the test fake's Go sort is equivalent.
+func (q *Queries) ListCustomTypes(ctx context.Context, tripID int64) ([]CustomType, error) {
+	rows, err := q.db.Query(ctx, listCustomTypes, tripID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []CustomType
+	for rows.Next() {
+		var i CustomType
+		if err := rows.Scan(
+			&i.ID,
+			&i.TripID,
+			&i.Name,
+			&i.Icon,
+			&i.Tint,
+			&i.Version,
+			&i.CreatedAt,
+			&i.UpdatedAt,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const listDestinations = `-- name: ListDestinations :many
 SELECT id, notifs_id, kind, label, hint, stale
 FROM destinations
@@ -379,6 +641,142 @@ func (q *Queries) ListDestinations(ctx context.Context, email string) ([]ListDes
 			&i.Label,
 			&i.Hint,
 			&i.Stale,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listItems = `-- name: ListItems :many
+SELECT id, trip_id, type, custom_type_id, title, start_date, start_time, slot, time_zone, end_date, end_time, end_time_zone, confirmation_number, address, link, cost, notes, version, created_at, updated_at FROM items WHERE trip_id = $1 ORDER BY start_date, start_time NULLS LAST, id
+`
+
+func (q *Queries) ListItems(ctx context.Context, tripID int64) ([]Item, error) {
+	rows, err := q.db.Query(ctx, listItems, tripID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []Item
+	for rows.Next() {
+		var i Item
+		if err := rows.Scan(
+			&i.ID,
+			&i.TripID,
+			&i.Type,
+			&i.CustomTypeID,
+			&i.Title,
+			&i.StartDate,
+			&i.StartTime,
+			&i.Slot,
+			&i.TimeZone,
+			&i.EndDate,
+			&i.EndTime,
+			&i.EndTimeZone,
+			&i.ConfirmationNumber,
+			&i.Address,
+			&i.Link,
+			&i.Cost,
+			&i.Notes,
+			&i.Version,
+			&i.CreatedAt,
+			&i.UpdatedAt,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listItemsOutsideDates = `-- name: ListItemsOutsideDates :many
+SELECT id, title, start_date, end_date
+FROM items
+WHERE trip_id = $1
+  AND (start_date < $2::date OR coalesce(end_date, start_date) > $3::date)
+ORDER BY start_date, start_time NULLS LAST, id
+`
+
+type ListItemsOutsideDatesParams struct {
+	TripID    int64
+	StartDate pgtype.Date
+	EndDate   pgtype.Date
+}
+
+type ListItemsOutsideDatesRow struct {
+	ID        int64
+	Title     string
+	StartDate pgtype.Date
+	EndDate   pgtype.Date
+}
+
+// The items a trip's new date range would strand: the mirror of the service's itemWithinTrip rule.
+func (q *Queries) ListItemsOutsideDates(ctx context.Context, arg ListItemsOutsideDatesParams) ([]ListItemsOutsideDatesRow, error) {
+	rows, err := q.db.Query(ctx, listItemsOutsideDates, arg.TripID, arg.StartDate, arg.EndDate)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListItemsOutsideDatesRow
+	for rows.Next() {
+		var i ListItemsOutsideDatesRow
+		if err := rows.Scan(
+			&i.ID,
+			&i.Title,
+			&i.StartDate,
+			&i.EndDate,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listItemsUsingType = `-- name: ListItemsUsingType :many
+SELECT id, title, start_date, end_date
+FROM items
+WHERE trip_id = $1 AND custom_type_id = $2
+ORDER BY start_date, start_time NULLS LAST, id
+`
+
+type ListItemsUsingTypeParams struct {
+	TripID       int64
+	CustomTypeID pgtype.Int8
+}
+
+type ListItemsUsingTypeRow struct {
+	ID        int64
+	Title     string
+	StartDate pgtype.Date
+	EndDate   pgtype.Date
+}
+
+func (q *Queries) ListItemsUsingType(ctx context.Context, arg ListItemsUsingTypeParams) ([]ListItemsUsingTypeRow, error) {
+	rows, err := q.db.Query(ctx, listItemsUsingType, arg.TripID, arg.CustomTypeID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListItemsUsingTypeRow
+	for rows.Next() {
+		var i ListItemsUsingTypeRow
+		if err := rows.Scan(
+			&i.ID,
+			&i.Title,
+			&i.StartDate,
+			&i.EndDate,
 		); err != nil {
 			return nil, err
 		}
@@ -502,6 +900,127 @@ func (q *Queries) SetOwnDestinationStale(ctx context.Context, arg SetOwnDestinat
 		return 0, err
 	}
 	return result.RowsAffected(), nil
+}
+
+const updateCustomTypeVersioned = `-- name: UpdateCustomTypeVersioned :one
+UPDATE custom_types
+SET name = $1, icon = $2, tint = $3, version = version + 1, updated_at = now()
+WHERE id = $4 AND trip_id = $5 AND version = $6
+RETURNING id, trip_id, name, icon, tint, version, created_at, updated_at
+`
+
+type UpdateCustomTypeVersionedParams struct {
+	Name            string
+	Icon            string
+	Tint            int16
+	ID              int64
+	TripID          int64
+	ExpectedVersion int64
+}
+
+// Optimistic concurrency: no row back means the expected version is stale (or the type is gone).
+func (q *Queries) UpdateCustomTypeVersioned(ctx context.Context, arg UpdateCustomTypeVersionedParams) (CustomType, error) {
+	row := q.db.QueryRow(ctx, updateCustomTypeVersioned,
+		arg.Name,
+		arg.Icon,
+		arg.Tint,
+		arg.ID,
+		arg.TripID,
+		arg.ExpectedVersion,
+	)
+	var i CustomType
+	err := row.Scan(
+		&i.ID,
+		&i.TripID,
+		&i.Name,
+		&i.Icon,
+		&i.Tint,
+		&i.Version,
+		&i.CreatedAt,
+		&i.UpdatedAt,
+	)
+	return i, err
+}
+
+const updateItemVersioned = `-- name: UpdateItemVersioned :one
+UPDATE items
+SET type = $1, custom_type_id = $2, title = $3,
+    start_date = $4, start_time = $5, slot = $6,
+    time_zone = $7, end_date = $8, end_time = $9,
+    end_time_zone = $10, confirmation_number = $11,
+    address = $12, link = $13, cost = $14, notes = $15,
+    version = version + 1, updated_at = now()
+WHERE id = $16 AND trip_id = $17 AND version = $18
+RETURNING id, trip_id, type, custom_type_id, title, start_date, start_time, slot, time_zone, end_date, end_time, end_time_zone, confirmation_number, address, link, cost, notes, version, created_at, updated_at
+`
+
+type UpdateItemVersionedParams struct {
+	Type               string
+	CustomTypeID       pgtype.Int8
+	Title              string
+	StartDate          pgtype.Date
+	StartTime          pgtype.Time
+	Slot               pgtype.Text
+	TimeZone           string
+	EndDate            pgtype.Date
+	EndTime            pgtype.Time
+	EndTimeZone        pgtype.Text
+	ConfirmationNumber string
+	Address            string
+	Link               string
+	Cost               string
+	Notes              string
+	ID                 int64
+	TripID             int64
+	ExpectedVersion    int64
+}
+
+// Optimistic concurrency: no row back means the expected version is stale (or the item is gone).
+func (q *Queries) UpdateItemVersioned(ctx context.Context, arg UpdateItemVersionedParams) (Item, error) {
+	row := q.db.QueryRow(ctx, updateItemVersioned,
+		arg.Type,
+		arg.CustomTypeID,
+		arg.Title,
+		arg.StartDate,
+		arg.StartTime,
+		arg.Slot,
+		arg.TimeZone,
+		arg.EndDate,
+		arg.EndTime,
+		arg.EndTimeZone,
+		arg.ConfirmationNumber,
+		arg.Address,
+		arg.Link,
+		arg.Cost,
+		arg.Notes,
+		arg.ID,
+		arg.TripID,
+		arg.ExpectedVersion,
+	)
+	var i Item
+	err := row.Scan(
+		&i.ID,
+		&i.TripID,
+		&i.Type,
+		&i.CustomTypeID,
+		&i.Title,
+		&i.StartDate,
+		&i.StartTime,
+		&i.Slot,
+		&i.TimeZone,
+		&i.EndDate,
+		&i.EndTime,
+		&i.EndTimeZone,
+		&i.ConfirmationNumber,
+		&i.Address,
+		&i.Link,
+		&i.Cost,
+		&i.Notes,
+		&i.Version,
+		&i.CreatedAt,
+		&i.UpdatedAt,
+	)
+	return i, err
 }
 
 const updateTripVersioned = `-- name: UpdateTripVersioned :one

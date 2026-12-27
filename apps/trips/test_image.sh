@@ -273,8 +273,8 @@ expect_eq "POST /api/notify/ntfy without a JWT is 401 (flag on, no notifs secret
   "$(curl -s -o /dev/null -w '%{http_code}' --max-time 5 -X POST -H 'Content-Type: application/json' -d '{}' "$base/api/notify/ntfy")" 401
 expect_eq "the phone-notifications migration ran (notifs_users and destinations exist)" \
   "$(pgsql -d "$pgrole" -c "select count(*) from information_schema.tables where table_schema = 'public' and table_name in ('notifs_users', 'destinations')" < /dev/null)" 2
-expect_eq "a fresh database has exactly the app's six tables (goose's version table left out)" \
-  "$(pgsql -d "$pgrole" -c "select string_agg(table_name, ',' order by table_name) from information_schema.tables where table_schema = 'public' and table_type = 'BASE TABLE' and table_name <> 'goose_db_version'" < /dev/null)" "destinations,members,notifs_users,person_settings,trip_members,trips"
+expect_eq "a fresh database has exactly the app's eight tables (goose's version table left out)" \
+  "$(pgsql -d "$pgrole" -c "select string_agg(table_name, ',' order by table_name) from information_schema.tables where table_schema = 'public' and table_type = 'BASE TABLE' and table_name <> 'goose_db_version'" < /dev/null)" "custom_types,destinations,items,members,notifs_users,person_settings,trip_members,trips"
 
 # Trips declares no jobs, so the runner still guards the route: no bearer and a wrong bearer are 401, the right one is 404.
 jobs_url="$base/_jobs/anything"
@@ -295,10 +295,11 @@ gen_query() {
   shopt -u patsub_replacement 2> /dev/null || true # bash 5.2: an & in a replacement would expand to the match (a% upper bound)
   sql="$(awk -v n="$n" '$0 ~ "^const " n " = `" { f = 1; next } f && /^`$/ { exit } f { print }' "$here/internal/app/db/queries.sql.go")"
   [ -n "$sql" ] || { echo "FAIL: cannot read $n from db/queries.sql.go"; exit 1; }
-  local i=1 v
-  for v in "$@"; do
+  local i=$# v # highest placeholder first, so $1 never rewrites the front of $10..$18
+  while [ "$i" -ge 1 ]; do
+    v="${!i}"
     sql="${sql//\$$i/$v}"
-    i=$((i + 1))
+    i=$((i - 1))
   done
   printf '%s' "$sql"
 }
@@ -415,6 +416,112 @@ expect_eq "UpsertPersonSettings sets a colour" \
   "$(mdb -c "$(cte_of upsertPersonSettings "'new@t.test'" "'candle'") SELECT color_scheme FROM q")" candle
 expect_eq "UpsertPersonSettings with a NULL colour keeps the stored one" \
   "$(mdb -c "$(cte_of upsertPersonSettings "'new@t.test'" 'NULL::text') SELECT color_scheme FROM q")" candle
+
+# ---- custom types and items: the constraints and the shipped queries, against the real Postgres ----
+mdb -c "INSERT INTO trips (id, name, start_date, end_date, time_zone) VALUES (201, 'Items', '2026-04-01', '2026-04-10', 'UTC'), (202, 'Other', '2026-04-01', '2026-04-10', 'UTC'), (203, 'Cascade', '2026-04-01', '2026-04-10', 'UTC'), (204, 'Order', '2026-04-01', '2026-05-10', 'UTC'), (205, 'Outside', '2026-04-01', '2026-04-10', 'UTC')" > /dev/null
+new_type() { # <trip id> <quoted name> -> the new type's id
+  mdb -c "$(cte_of insertCustomType "$1" "$2" "'star'" 1) SELECT id FROM q"
+}
+new_item() { # <trip id> <type> <title> <start_date> <start_time|NULL> <end_date|NULL> <custom_type_id|NULL> -> the new item's id (all quoted values)
+  mdb -c "$(cte_of insertItem "$1" "'$2'" "$7" "'$3'" "'$4'" "$5" NULL "'UTC'" "$6" NULL NULL "''" "''" "''" "''" "''") SELECT id FROM q"
+}
+type_a="$(new_type 201 "'Spa'")"
+if [[ "$type_a" =~ ^[0-9]+$ ]]; then _pass; else _fail "InsertCustomType returns the new id" "got '$type_a'"; fi
+type_other="$(new_type 202 "'Other spa'")"
+out="$(mdb -c "INSERT INTO custom_types (trip_id, name, icon, tint) VALUES (201, 'Bad icon', 'rocket', 0)")"
+expect_out_has_text "$out" 'violates check constraint "custom_types_icon_check"' "an icon outside the list is refused"
+out="$(mdb -c "INSERT INTO custom_types (trip_id, name, icon, tint) VALUES (201, 'Bad tint', 'star', 6)")"
+expect_out_has_text "$out" 'violates check constraint "custom_types_tint_check"' "tint 6 is refused"
+out="$(mdb -c "INSERT INTO custom_types (trip_id, name, icon, tint) VALUES (201, '   ', 'star', 0)")"
+expect_out_has_text "$out" 'violates check constraint "custom_types_name_check"' "a blank type name is refused"
+out="$(mdb -c "INSERT INTO custom_types (trip_id, name, icon, tint) VALUES (201, 'SPA', 'star', 0)")"
+expect_out_has_text "$out" 'violates unique constraint "custom_types_trip_name_idx"' "a type name differing only in case is refused within a trip"
+expect_eq "the same type name is allowed in another trip" "$(mdb -c "INSERT INTO custom_types (trip_id, name, icon, tint) VALUES (202, 'Spa', 'star', 0)")" "INSERT 0 1"
+
+out="$(mdb -c "INSERT INTO items (trip_id, type, title, start_date, time_zone) VALUES (201, 'custom', 'x', '2026-04-02', 'UTC')")"
+expect_out_has_text "$out" 'violates check constraint "items_custom_type_check"' "type custom without custom_type_id is refused"
+out="$(mdb -c "INSERT INTO items (trip_id, type, custom_type_id, title, start_date, time_zone) VALUES (201, 'food', $type_a, 'x', '2026-04-02', 'UTC')")"
+expect_out_has_text "$out" 'violates check constraint "items_custom_type_check"' "a built-in type with a custom_type_id is refused"
+out="$(mdb -c "INSERT INTO items (trip_id, type, custom_type_id, title, start_date, time_zone) VALUES (201, 'custom', $type_other, 'x', '2026-04-02', 'UTC')")"
+expect_out_has_text "$out" 'violates foreign key constraint "items_custom_type_fkey"' "an item naming another trip's custom type is refused by the composite FK"
+out="$(mdb -c "INSERT INTO items (trip_id, type, title, start_date, start_time, slot, time_zone) VALUES (201, 'food', 'x', '2026-04-02', '09:00', 'morning', 'UTC')")"
+expect_out_has_text "$out" 'violates check constraint "items_slot_time_check"' "a slot together with a start time is refused"
+out="$(mdb -c "INSERT INTO items (trip_id, type, title, start_date, end_time, slot, time_zone) VALUES (201, 'food', 'x', '2026-04-02', '09:00', 'morning', 'UTC')")"
+expect_out_has_text "$out" 'violates check constraint "items_slot_time_check"' "a slot together with an end time is refused"
+out="$(mdb -c "INSERT INTO items (trip_id, type, title, start_date, slot, time_zone) VALUES (201, 'food', 'x', '2026-04-02', 'night', 'UTC')")"
+expect_out_has_text "$out" 'violates check constraint "items_slot_check"' "an unknown slot is refused"
+out="$(mdb -c "INSERT INTO items (trip_id, type, title, start_date, end_date, time_zone) VALUES (201, 'food', 'x', '2026-04-02', '2026-04-01', 'UTC')")"
+expect_out_has_text "$out" 'violates check constraint "items_end_date_check"' "end_date before start_date is refused"
+out="$(mdb -c "INSERT INTO items (trip_id, type, title, start_date, time_zone, end_time_zone) VALUES (201, 'food', 'x', '2026-04-02', 'UTC', 'Asia/Tokyo')")"
+expect_out_has_text "$out" 'violates check constraint "items_end_time_zone_check"' "end_time_zone on a non-travel item is refused"
+expect_eq "end_time_zone on a travel item is accepted" "$(mdb -c "INSERT INTO items (trip_id, type, title, start_date, time_zone, end_time_zone) VALUES (201, 'travel', 'Flight', '2026-04-02', 'UTC', 'Asia/Tokyo')")" "INSERT 0 1"
+
+item_a="$(new_item 201 custom 'Massage' 2026-04-03 NULL NULL "$type_a")"
+if [[ "$item_a" =~ ^[0-9]+$ ]]; then _pass; else _fail "InsertItem returns the new id" "got '$item_a'"; fi
+expect_eq "InsertItem stores the defaults (version 1, empty booking fields)" \
+  "$(mdb -c "select version || '/' || link || '/' || notes || '/' || time_zone from items where id = $item_a")" "1///UTC"
+# A used type cannot be deleted: the composite FK is deferred, so the refusal comes at COMMIT.
+out="$(mdb -c "BEGIN; $(gen_query deleteCustomType "$type_a" 201); COMMIT;")"
+expect_out_has_text "$out" 'violates foreign key constraint "items_custom_type_fkey"' "deleting a used custom type is refused at COMMIT"
+expect_eq "the refused delete left the type row" "$(mdb -c "select count(*) from custom_types where id = $type_a")" 1
+expect_eq "DeleteCustomType for a type of another trip deletes no row" "$(mdb -c "$(gen_query deleteCustomType "$type_a" 202)")" "DELETE 0"
+expect_eq "ListItemsUsingType names the items using the type" \
+  "$(mdb -c "$(gen_query listItemsUsingType 201 "$type_a")" | cut -d '|' -f 2 | paste -sd ',' -)" "Massage"
+
+# A trip delete cascades items and types even when an item uses a type.
+type_c="$(new_type 203 "'Cascade type'")"
+new_item 203 custom 'Cascade item' 2026-04-02 NULL NULL "$type_c" > /dev/null
+expect_eq "DeleteTrip succeeds for a trip whose item uses its custom type" "$(mdb -c "$(gen_query deleteTrip 203)")" "DELETE 1"
+expect_eq "the trip delete removed its items and custom types" \
+  "$(mdb -c "select (select count(*) from items where trip_id = 203) || '/' || (select count(*) from custom_types where trip_id = 203)")" "0/0"
+
+# The version check on items and types: stale changes nothing, current bumps by exactly one.
+upd_item() { # <expected version>
+  mdb -c "$(cte_of updateItemVersioned "'food'" NULL "'Renamed'" "'2026-04-03'" NULL NULL "'UTC'" NULL NULL NULL "''" "''" "''" "''" "''" "$item_a" 201 "$1") SELECT count(*) FROM q"
+}
+expect_eq "UpdateItemVersioned with a stale version updates 0 rows" "$(upd_item 7)" 0
+expect_eq "a stale item update left the version at 1" "$(mdb -c "select version from items where id = $item_a")" 1
+expect_eq "UpdateItemVersioned with the current version updates 1 row" "$(upd_item 1)" 1
+expect_eq "the item update bumped the version to 2 and stored the change" \
+  "$(mdb -c "select version || '/' || title || '/' || type || '/' || coalesce(custom_type_id::text, 'null') from items where id = $item_a")" "2/Renamed/food/null"
+expect_eq "UpdateItemVersioned for another trip's id updates 0 rows" \
+  "$(mdb -c "$(cte_of updateItemVersioned "'food'" NULL "'x'" "'2026-04-03'" NULL NULL "'UTC'" NULL NULL NULL "''" "''" "''" "''" "''" "$item_a" 202 2) SELECT count(*) FROM q")" 0
+upd_type() { # <expected version>
+  mdb -c "$(cte_of updateCustomTypeVersioned "'Spa2'" "'sun'" 2 "$type_a" 201 "$1") SELECT count(*) FROM q"
+}
+expect_eq "UpdateCustomTypeVersioned with a stale version updates 0 rows" "$(upd_type 7)" 0
+expect_eq "UpdateCustomTypeVersioned with the current version updates 1 row" "$(upd_type 1)" 1
+expect_eq "the type update bumped the version and stored the change" \
+  "$(mdb -c "select version || '/' || name || '/' || icon || '/' || tint from custom_types where id = $type_a")" "2/Spa2/sun/2"
+expect_eq "GetItem is scoped by trip" "$(mdb -c "$(gen_query getItem 202 "$item_a")")" ""
+expect_eq "GetCustomType is scoped by trip" "$(mdb -c "$(gen_query getCustomType 202 "$type_a")")" ""
+expect_eq "GetCustomType returns the trip's own type" "$(mdb -c "$(gen_query getCustomType 201 "$type_a")" | cut -d '|' -f 3)" "Spa2"
+expect_eq "DeleteItem (the shipped statement) deletes one row" "$(mdb -c "$(gen_query deleteItem "$item_a" 201)")" "DELETE 1"
+expect_eq "DeleteItem for a missing id deletes no row" "$(mdb -c "$(gen_query deleteItem "$item_a" 201)")" "DELETE 0"
+
+# ListItems order: start_date, start_time nulls last, id.
+new_item 204 food 'e' 2026-05-01 NULL NULL NULL > /dev/null
+new_item 204 food 'a' 2026-05-02 NULL NULL NULL > /dev/null
+new_item 204 food 'b' 2026-05-02 "'10:00'" NULL NULL > /dev/null
+new_item 204 food 'c' 2026-05-02 "'09:00'" NULL NULL > /dev/null
+new_item 204 food 'd' 2026-05-02 NULL NULL NULL > /dev/null
+expect_eq "ListItems orders by date, time with nulls last, then id" \
+  "$(mdb -c "$(gen_query listItems 204)" | cut -d '|' -f 5 | paste -sd ',' -)" "e,c,b,a,d"
+# ListCustomTypes order: lower(name) COLLATE "C", id (bytes, so 'a b' < 'ab' and a non-ASCII name sorts last).
+for n in "ab" "a b" "B" "é" "Z"; do new_type 204 "'$n'" > /dev/null; done
+expect_eq "ListCustomTypes orders by lower(name) in byte order" \
+  "$(mdb -c "$(gen_query listCustomTypes 204)" | cut -d '|' -f 3 | paste -sd ',' -)" "a b,ab,B,Z,é"
+expect_eq "CountCustomTypes counts the trip's types" "$(mdb -c "$(gen_query countCustomTypes 204)")" 5
+expect_eq "CountItems counts the trip's items" "$(mdb -c "$(gen_query countItems 204)")" 5
+
+# ListItemsOutsideDates against the range 2026-04-01..2026-04-10.
+new_item 205 food 'inside' 2026-04-02 NULL "'2026-04-03'" NULL > /dev/null
+new_item 205 food 'edge' 2026-04-01 NULL "'2026-04-10'" NULL > /dev/null
+new_item 205 food 'before' 2026-03-31 NULL NULL NULL > /dev/null
+new_item 205 food 'ends-after' 2026-04-09 NULL "'2026-04-12'" NULL > /dev/null
+new_item 205 food 'starts-after' 2026-04-11 NULL NULL NULL > /dev/null
+expect_eq "ListItemsOutsideDates returns exactly the items outside the range, in list order" \
+  "$(mdb -c "$(gen_query listItemsOutsideDates 205 "'2026-04-01'" "'2026-04-10'")" | cut -d '|' -f 2 | paste -sd ',' -)" "before,ends-after,starts-after"
 
 conns="$(pgsql -c "select count(*) from pg_stat_activity where usename = '$pgrole'" < /dev/null)"
 if [[ "$conns" =~ ^[0-9]+$ ]] && [ "$conns" -ge 1 ] && [ "$conns" -le 2 ]; then _pass; else _fail "the app role holds 1 or 2 connections (at most 2)" "got '$conns'"; fi

@@ -8,6 +8,17 @@ import (
 	"github.com/jackc/pgx/v5/pgtype"
 )
 
+type CustomType struct {
+	ID        int64
+	TripID    int64
+	Name      string
+	Icon      string
+	Tint      int16
+	Version   int64
+	CreatedAt pgtype.Timestamptz
+	UpdatedAt pgtype.Timestamptz
+}
+
 type Destination struct {
 	ID        int64
 	Email     string
@@ -17,6 +28,29 @@ type Destination struct {
 	Hint      string
 	Stale     bool
 	CreatedAt pgtype.Timestamptz
+}
+
+type Item struct {
+	ID                 int64
+	TripID             int64
+	Type               string
+	CustomTypeID       pgtype.Int8
+	Title              string
+	StartDate          pgtype.Date
+	StartTime          pgtype.Time
+	Slot               pgtype.Text
+	TimeZone           string
+	EndDate            pgtype.Date
+	EndTime            pgtype.Time
+	EndTimeZone        pgtype.Text
+	ConfirmationNumber string
+	Address            string
+	Link               string
+	Cost               string
+	Notes              string
+	Version            int64
+	CreatedAt          pgtype.Timestamptz
+	UpdatedAt          pgtype.Timestamptz
 }
 
 type Member struct {

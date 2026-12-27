@@ -208,7 +208,7 @@ func (s *fakeStore) DeleteTrip(_ context.Context, id int64) (int64, error) {
 	return n, err
 }
 
-// deleteTripLocked deletes the trip and cascades to its members; the undo restores both.
+// deleteTripLocked deletes the trip and cascades to its members, items and custom types; the undo restores them all.
 func (s *fakeStore) deleteTripLocked(id int64) (int64, undo, error) {
 	if s.failTripStore != nil {
 		return 0, nil, s.failTripStore
@@ -233,10 +233,33 @@ func (s *fakeStore) deleteTripLocked(id int64) (int64, undo, error) {
 			}
 		}
 		s.tripMembers = kept
+		// The cascade also removes the trip's items and custom types, whatever references what.
+		var goneItems []db.Item
+		keptItems := s.items[:0:0]
+		for _, it := range s.items {
+			if it.TripID == id {
+				goneItems = append(goneItems, it)
+			} else {
+				keptItems = append(keptItems, it)
+			}
+		}
+		s.items = keptItems
+		var goneTypes []db.CustomType
+		keptTypes := s.customTypes[:0:0]
+		for _, ct := range s.customTypes {
+			if ct.TripID == id {
+				goneTypes = append(goneTypes, ct)
+			} else {
+				keptTypes = append(keptTypes, ct)
+			}
+		}
+		s.customTypes = keptTypes
 		s.removeTripLocked(id)
 		return 1, func() {
 			s.trips = append(s.trips, t)
 			s.tripMembers = append(s.tripMembers, gone...)
+			s.items = append(s.items, goneItems...)
+			s.customTypes = append(s.customTypes, goneTypes...)
 		}, nil
 	}
 	return 0, nil, nil

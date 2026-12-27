@@ -56,6 +56,13 @@ type fakeStore struct {
 	failDeleteTrip       error // DeleteTrip returns this when set
 	deleteTripNoRows     bool  // DeleteTrip reports 0 rows deleted without removing anything
 
+	customTypes         []db.CustomType // stored custom_types rows (fakes_items_test.go)
+	items               []db.Item       // stored items rows
+	nextTypeID          int64
+	nextItemID          int64
+	failCustomTypeStore error // every custom-type query returns this when set
+	failItemStore       error // every item query returns this when set
+
 	lockMu sync.Mutex
 	locks  map[string]chan struct{} // per-email transaction locks (LockNotifsEmail)
 }
