@@ -155,3 +155,57 @@ func WebPushInput(device string, s WebPushSubscription) PersonalDestinationInput
 		Secrets: map[string]string{"endpoint": s.Endpoint, "p256dh": s.P256DH, "auth": s.Auth},
 	}
 }
+
+const (
+	// MsgOldHubWebPushType is the exact 400 text of an old hub that does not know the webpush type.
+	MsgOldHubWebPushType = "type must be discord or webhook"
+	// MsgPersonalLimit is the exact 409 text when the person has reached the personal destination limit.
+	MsgPersonalLimit = "personal destination limit reached"
+)
+
+// WebPushRegisterFailure is the outcome class of a failed webpush registration. The zero value is Unavailable (fail
+// closed).
+type WebPushRegisterFailure int
+
+const (
+	WebPushRegisterUnavailable WebPushRegisterFailure = iota
+	WebPushRegisterDisabled
+	WebPushRegisterInvalidEndpoint
+	WebPushRegisterLimit
+)
+
+// String is the stable wire name of the failure; an unknown value is "unavailable".
+func (f WebPushRegisterFailure) String() string {
+	switch f {
+	case WebPushRegisterDisabled:
+		return "disabled"
+	case WebPushRegisterInvalidEndpoint:
+		return "invalid_endpoint"
+	case WebPushRegisterLimit:
+		return "limit"
+	default:
+		return "unavailable"
+	}
+}
+
+// ClassifyWebPushRegister maps the error CreatePersonalDestination returned for a webpush type. The first matching
+// rule wins: 422 is disabled; 400 with exactly MsgOldHubWebPushType is disabled (old hub); any other 400 is
+// invalid_endpoint; 409 with exactly MsgPersonalLimit is limit; everything else, including nil, is unavailable.
+func ClassifyWebPushRegister(err error) WebPushRegisterFailure {
+	var ne *NotifsError
+	if err == nil || !errors.As(err, &ne) {
+		return WebPushRegisterUnavailable
+	}
+	switch {
+	case ne.Status == 422:
+		return WebPushRegisterDisabled
+	case ne.Status == 400 && ne.Message == MsgOldHubWebPushType:
+		return WebPushRegisterDisabled
+	case ne.Status == 400:
+		return WebPushRegisterInvalidEndpoint
+	case ne.Status == 409 && ne.Message == MsgPersonalLimit:
+		return WebPushRegisterLimit
+	default:
+		return WebPushRegisterUnavailable
+	}
+}

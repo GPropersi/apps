@@ -3,6 +3,7 @@ package platform
 import (
 	"bytes"
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"io"
@@ -145,6 +146,9 @@ func TestNotifsSendHeadersBodyAndResult(t *testing.T) {
 		to["recipient"] != testNotifsEmail || to["via"] != "both" || !reflect.DeepEqual(to["personal_destination_ids"], []any{3.0, 4.0}) ||
 		display["title"] != "T" || display["body"] != "B" {
 		t.Fatalf("body %s", got[0].Body)
+	}
+	if _, has := display["url"]; has || len(display) != 2 {
+		t.Fatalf("display without a URL must hold exactly title and body: %v", display)
 	}
 }
 
@@ -614,8 +618,10 @@ func TestNotifsLogsNeverContainSecretsEmailsOrURLs(t *testing.T) {
 		"delete":    func() error { return c.DeletePersonalDestination(ctx, testNotifsEmail, 7) },
 		"lookup":    func() error { _, err := c.LookupPersonalDestinations(ctx, testNotifsEmail, []int64{7}); return err },
 		"publisher": func() error { return c.EnsurePublisher(ctx) },
+		// The shared success body below carries "enabled":false so this call succeeds as Disabled.
+		"webpush_key": func() error { _, err := c.WebPushKey(ctx); return err },
 	}
-	srv.set(200, `{"personal_destination":{"id":7},"personal_destinations":[],"user_id":"u","message":{"message_id":"m"}}`)
+	srv.set(200, `{"enabled":false,"personal_destination":{"id":7},"personal_destinations":[],"user_id":"u","message":{"message_id":"m"}}`)
 	for name, call := range calls {
 		if err := call(); err != nil {
 			t.Fatalf("%s success path: %v", name, err)
@@ -672,5 +678,292 @@ func TestNotifsLogsNeverContainSecretsEmailsOrURLs(t *testing.T) {
 		if !errors.As(err, &ne) || ne.Status != 500 {
 			t.Errorf("%s: err = %v", name, err)
 		}
+	}
+}
+
+func badKeyBodies() map[string]string {
+	enc := base64.RawURLEncoding.EncodeToString
+	offCurve := enc(append([]byte{4}, bytes.Repeat([]byte{1}, 64)...))
+	return map[string]string{
+		"64 bytes":  `{"enabled":true,"public_key":"` + enc(bytes.Repeat([]byte{4}, 64)) + `"}`,
+		"off curve": `{"enabled":true,"public_key":"` + offCurve + `"}`,
+		"missing":   `{"enabled":true}`,
+		"not b64":   `{"enabled":true,"public_key":"!!not base64!!"}`,
+		"padded":    `{"enabled":true,"public_key":"` + base64.URLEncoding.EncodeToString(bytes.Repeat([]byte{4}, 64)) + `"}`,
+	}
+}
+
+func TestNotifsWebPushKey(t *testing.T) {
+	fx := loadWebPushContract(t)
+	ctx := context.Background()
+	srv := newNotifsServer(t)
+	c, _, _ := newTestNotifs(t, srv)
+
+	srv.set(200, fx.KeyEnabledBody)
+	got, err := c.WebPushKey(ctx)
+	if err != nil || got.State != WebPushKeyEnabled || got.PublicKey != fx.KeyEnabledPublicKey {
+		t.Fatalf("enabled: %+v, %v", got, err)
+	}
+	reqs := srv.reqs()
+	if len(reqs) != 1 || reqs[0].Method != "GET" || reqs[0].Path != "/v1/apps/apps_birthdays/personal-destinations/webpush-key" || reqs[0].Body != "" {
+		t.Fatalf("requests %+v", reqs)
+	}
+	h := reqs[0].Header
+	if h.Get("Authorization") != "Bearer "+testNotifsKey || h.Get("CF-Access-Client-Id") != testNotifsID ||
+		h.Get("CF-Access-Client-Secret") != testNotifsSecret || h.Get("Content-Type") != "" {
+		t.Fatalf("headers %v", h)
+	}
+
+	srv.set(200, fx.KeyEnabledBody+"\n")
+	if got, err := c.WebPushKey(ctx); err != nil || got.State != WebPushKeyEnabled {
+		t.Fatalf("trailing newline: %+v, %v", got, err)
+	}
+	srv.set(200, fx.KeyDisabledBody)
+	if got, err := c.WebPushKey(ctx); err != nil || got.State != WebPushKeyDisabled || got.PublicKey != "" {
+		t.Fatalf("disabled: %+v, %v", got, err)
+	}
+	if len(fx.KeyOldHubStatuses) == 0 {
+		t.Fatal("fixture has no old-hub statuses")
+	}
+	for _, st := range fx.KeyOldHubStatuses {
+		srv.set(st, `{"error":"x"}`)
+		if got, err := c.WebPushKey(ctx); err != nil || got.State != WebPushKeyDisabled {
+			t.Fatalf("old hub %d: %+v, %v", st, got, err)
+		}
+	}
+
+	srv.set(503, `{"error":"down"}`)
+	if got, err := c.WebPushKey(ctx); got.State != WebPushKeyUnavailable || !errors.Is(err, ErrNotifsRetryable) {
+		t.Fatalf("503: %+v, %v", got, err)
+	}
+	for _, st := range []int{401, 403, 409} {
+		srv.set(st, `{"error":"x"}`)
+		got, err := c.WebPushKey(ctx)
+		var ne *NotifsError
+		if got.State != WebPushKeyUnavailable || !errors.As(err, &ne) || ne.Status != st {
+			t.Fatalf("%d: %+v, %v", st, got, err)
+		}
+	}
+	redir := newNotifsServer(t)
+	redir.status = http.StatusFound
+	target := newNotifsServer(t)
+	redir.location = target.URL + "/elsewhere"
+	rc, _, _ := newTestNotifs(t, redir)
+	got, err = rc.WebPushKey(ctx)
+	var rne *NotifsError
+	if got.State != WebPushKeyUnavailable || !errors.As(err, &rne) || rne.Status != http.StatusFound {
+		t.Fatalf("302: %+v, %v", got, err)
+	}
+	if n := len(target.reqs()); n != 0 {
+		t.Fatalf("the redirect target saw %d requests", n)
+	}
+
+	malformed := badKeyBodies()
+	malformed["empty object"] = `{}`
+	malformed["not json"] = `not json`
+	for name, body := range malformed {
+		srv.set(200, body)
+		got, err := c.WebPushKey(ctx)
+		if got.State != WebPushKeyUnavailable || got.PublicKey != "" || !errors.Is(err, ErrNotifsRetryable) {
+			t.Fatalf("%s: %+v, %v", name, got, err)
+		}
+		if strings.Contains(err.Error(), body) || strings.Contains(err.Error(), "public_key") {
+			t.Fatalf("%s: the error echoes the body: %v", name, err)
+		}
+	}
+}
+
+func TestNotifsWebPushKeyBlockedServerIsUnavailable(t *testing.T) {
+	srv := newNotifsServer(t)
+	srv.block = make(chan struct{})
+	t.Cleanup(func() { close(srv.block) })
+	c, _, _ := newTestNotifs(t, srv)
+	c.hc.Timeout = 100 * time.Millisecond
+	got, err := c.WebPushKey(context.Background())
+	if got.State != WebPushKeyUnavailable || !errors.Is(err, ErrNotifsRetryable) {
+		t.Fatalf("timeout: %+v, %v", got, err)
+	}
+}
+
+func TestNotifsWebPushKeyUnconfiguredSendsNothing(t *testing.T) {
+	srv := newNotifsServer(t)
+	c, dir, _ := newTestNotifs(t, srv)
+	if err := os.Remove(filepath.Join(dir, "notifs-key")); err != nil {
+		t.Fatal(err)
+	}
+	got, err := c.WebPushKey(context.Background())
+	if got.State != WebPushKeyUnavailable || !errors.Is(err, ErrNotifsUnconfigured) || len(srv.reqs()) != 0 {
+		t.Fatalf("unconfigured: %+v, %v", got, err)
+	}
+	var zero WebPushKeyState
+	if zero != WebPushKeyUnavailable {
+		t.Fatal("zero state must be Unavailable")
+	}
+}
+
+func TestNotifsWebPushKeyNeverLogsKeyOrBody(t *testing.T) {
+	fx := loadWebPushContract(t)
+	srv := newNotifsServer(t)
+	c, _, buf := newTestNotifs(t, srv)
+	bodies := map[string]string{"enabled": fx.KeyEnabledBody}
+	for name, b := range badKeyBodies() {
+		bodies[name] = b
+	}
+	for name, body := range bodies {
+		srv.set(200, body)
+		_, err := c.WebPushKey(context.Background())
+		if name == "enabled" {
+			if err != nil {
+				t.Fatal(err)
+			}
+			continue
+		}
+		if err == nil || strings.Contains(err.Error(), fx.KeyEnabledPublicKey) || strings.Contains(err.Error(), body) {
+			t.Fatalf("%s: err %v", name, err)
+		}
+	}
+	logged := buf.String()
+	if !strings.Contains(logged, "op=webpush_key") {
+		t.Fatalf("nothing logged: %q", logged)
+	}
+	if strings.Contains(logged, fx.KeyEnabledPublicKey) || strings.Contains(logged, "public_key") {
+		t.Fatalf("the log carries the key or a body: %s", logged)
+	}
+	for _, body := range bodies {
+		if strings.Contains(logged, body) {
+			t.Fatalf("the log carries a body: %s", body)
+		}
+	}
+}
+
+func sendWithURL(t *testing.T, srv *notifsServer, c *NotifsClient, u string) string {
+	t.Helper()
+	before := len(srv.reqs())
+	srv.set(202, `{"message":{"message_id":"m"}}`)
+	if _, err := c.Send(context.Background(), Message{Channel: "all", IdempotencyKey: "k-1", Recipient: testNotifsEmail,
+		Title: "T", Body: "B", URL: u}); err != nil {
+		t.Fatal(err)
+	}
+	got := srv.reqs()
+	if len(got) != before+1 {
+		t.Fatalf("send with url %q made %d requests", u, len(got)-before)
+	}
+	return got[len(got)-1].Body
+}
+
+func displayOf(t *testing.T, body string) map[string]any {
+	t.Helper()
+	var b map[string]any
+	if err := json.Unmarshal([]byte(body), &b); err != nil {
+		t.Fatal(err)
+	}
+	return b["display"].(map[string]any)
+}
+
+func TestNotifsSendDisplayURL(t *testing.T) {
+	fx := loadWebPushContract(t)
+	srv := newNotifsServer(t)
+	c, _, buf := newTestNotifs(t, srv)
+
+	d := displayOf(t, sendWithURL(t, srv, c, fx.DisplayURLAccepted))
+	if d["url"] != fx.DisplayURLAccepted || len(d) != 3 {
+		t.Fatalf("accepted url: %v", d)
+	}
+	if strings.Contains(buf.String(), "display url dropped") {
+		t.Fatal("a valid url was logged as dropped")
+	}
+	d = displayOf(t, sendWithURL(t, srv, c, ""))
+	if _, has := d["url"]; has || len(d) != 2 || d["title"] != "T" || d["body"] != "B" {
+		t.Fatalf("empty url: %v", d)
+	}
+	if strings.Contains(buf.String(), "display url dropped") {
+		t.Fatal("an empty url was logged as dropped")
+	}
+
+	exact := "https://x.test/" + strings.Repeat("a", 2048-len("https://x.test/"))
+	if d := displayOf(t, sendWithURL(t, srv, c, exact)); d["url"] != exact {
+		t.Fatal("a 2048-byte url was dropped")
+	}
+	long := "https://x.test/" + strings.Repeat("a", 2049-len("https://x.test/"))
+	if len(long) != 2049 {
+		t.Fatalf("test url is %d bytes", len(long))
+	}
+	for _, bad := range []string{"http://x.test/", "https:///nohost", "https://u:p@x.test/", long, "/#/b/1"} {
+		buf.Reset()
+		d := displayOf(t, sendWithURL(t, srv, c, bad))
+		if _, has := d["url"]; has || len(d) != 2 {
+			t.Fatalf("invalid url %.30q kept: %v", bad, d)
+		}
+		logged := buf.String()
+		if !strings.Contains(logged, "notifs display url dropped") {
+			t.Fatalf("invalid url %.30q: no drop line: %s", bad, logged)
+		}
+		if strings.Contains(logged, "x.test") || strings.Contains(logged, "nohost") || strings.Contains(logged, "/#/b/1") {
+			t.Fatalf("the drop line carries the url: %s", logged)
+		}
+	}
+}
+
+func TestNotifsSendDroppedURLIsEquivalentToNoURL(t *testing.T) {
+	fx := loadWebPushContract(t)
+	srv := newNotifsServer(t)
+	c, _, _ := newTestNotifs(t, srv)
+
+	empty := sendWithURL(t, srv, c, "")
+	invalid := sendWithURL(t, srv, c, "http://x.test/")
+	valid := sendWithURL(t, srv, c, fx.DisplayURLAccepted)
+	if invalid != empty {
+		t.Fatalf("a dropped url changed the body:\n%s\n%s", invalid, empty)
+	}
+	var vb, eb map[string]any
+	if err := json.Unmarshal([]byte(valid), &vb); err != nil {
+		t.Fatal(err)
+	}
+	if err := json.Unmarshal([]byte(empty), &eb); err != nil {
+		t.Fatal(err)
+	}
+	delete(vb["display"].(map[string]any), "url")
+	if !reflect.DeepEqual(vb, eb) {
+		t.Fatalf("a valid url changed more than display.url:\n%v\n%v", vb, eb)
+	}
+	if again := sendWithURL(t, srv, c, "http://x.test/"); again != invalid {
+		t.Fatal("the same invalid-url message produced a different body")
+	}
+	if again := sendWithURL(t, srv, c, fx.DisplayURLAccepted); again != valid {
+		t.Fatal("the same valid-url message produced a different body")
+	}
+}
+
+func TestNotifsLookupToleratesWebPushRow(t *testing.T) {
+	fx := loadWebPushContract(t)
+	srv := newNotifsServer(t)
+	c, _, _ := newTestNotifs(t, srv)
+	ctx := context.Background()
+
+	list := func(row any) string {
+		raw, err := json.Marshal(map[string]any{"person_hash": "h", "personal_destinations": []any{row}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return string(raw)
+	}
+	var row map[string]any
+	if err := json.Unmarshal(fx.LookupRowUnwired, &row); err != nil {
+		t.Fatal(err)
+	}
+	srv.set(200, list(row))
+	got, err := c.LookupPersonalDestinations(ctx, testNotifsEmail, []int64{41})
+	if err != nil || got[41] != DestUndeliverable {
+		t.Fatalf("unwired row: %v, %v", got, err)
+	}
+	row["enabled"] = fx.LookupRowWiredEnabled
+	srv.set(200, list(row))
+	got, err = c.LookupPersonalDestinations(ctx, testNotifsEmail, []int64{41})
+	if err != nil || got[41] != DestDeliverable {
+		t.Fatalf("wired row: %v, %v", got, err)
+	}
+	got, err = c.LookupPersonalDestinations(ctx, testNotifsEmail, []int64{42})
+	if err != nil || got[42] != DestGone {
+		t.Fatalf("absent id: %v, %v", got, err)
 	}
 }

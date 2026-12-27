@@ -3,6 +3,8 @@ package platform
 import (
 	"bytes"
 	"context"
+	"crypto/ecdh"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -89,6 +91,75 @@ type Message struct {
 	PersonalDestinationIDs []int64
 	Title                  string
 	Body                   string
+	// URL is the absolute https click URL sent as display.url ("" omits the key). An invalid URL is dropped (logged
+	// without the URL) and the message still sends, because the hub would reject the whole message over it.
+	URL string
+}
+
+// maxDisplayURLLen is the hub's display.url length cap.
+const maxDisplayURLLen = 2048
+
+// validDisplayURL is the hub's display.url rule: at most 2048 bytes, https, a host and no userinfo.
+func validDisplayURL(raw string) bool {
+	if len(raw) > maxDisplayURLLen {
+		return false
+	}
+	u, err := url.Parse(raw)
+	if err != nil {
+		return false
+	}
+	return u.Scheme == "https" && u.Hostname() != "" && u.User == nil
+}
+
+// WebPushKeyState is what the hub says about browser push. The zero value is Unavailable (fail closed).
+type WebPushKeyState int
+
+const (
+	// WebPushKeyUnavailable: the hub could not be asked or its answer is unusable; the feature state is unknown.
+	WebPushKeyUnavailable WebPushKeyState = iota
+	// WebPushKeyDisabled: the hub says browser push is off (or is an old hub without it).
+	WebPushKeyDisabled
+	// WebPushKeyEnabled: browser push is on and PublicKey is a valid P-256 point.
+	WebPushKeyEnabled
+)
+
+// WebPushKey is the hub's web push state and application server key.
+type WebPushKey struct {
+	State     WebPushKeyState
+	PublicKey string // base64url unpadded 65-byte uncompressed P-256 point; "" unless Enabled
+}
+
+// WebPushKey asks the hub whether browser push is on and for its public key. Only a 200 `enabled:false` or a 404/405
+// (an old hub) is Disabled; every other failure is Unavailable with the error, so a broken hub never reads as "off".
+func (c *NotifsClient) WebPushKey(ctx context.Context) (WebPushKey, error) {
+	const op = "webpush_key"
+	data, _, err := c.do(ctx, op, http.MethodGet, c.appPath("/personal-destinations/webpush-key"), nil)
+	if err != nil {
+		var ne *NotifsError
+		if errors.As(err, &ne) && (ne.Status == http.StatusNotFound || ne.Status == http.StatusMethodNotAllowed) {
+			return WebPushKey{State: WebPushKeyDisabled}, nil
+		}
+		return WebPushKey{State: WebPushKeyUnavailable}, err
+	}
+	unreadable := fmt.Errorf("%w: notifs %s: unreadable response", ErrNotifsRetryable, op)
+	var out struct {
+		Enabled   *bool  `json:"enabled"`
+		PublicKey string `json:"public_key"`
+	}
+	if json.Unmarshal(data, &out) != nil || out.Enabled == nil {
+		return WebPushKey{State: WebPushKeyUnavailable}, unreadable
+	}
+	if !*out.Enabled {
+		return WebPushKey{State: WebPushKeyDisabled}, nil
+	}
+	raw, err := base64.RawURLEncoding.DecodeString(out.PublicKey)
+	if err != nil {
+		return WebPushKey{State: WebPushKeyUnavailable}, unreadable
+	}
+	if _, err := ecdh.P256().NewPublicKey(raw); err != nil {
+		return WebPushKey{State: WebPushKeyUnavailable}, unreadable
+	}
+	return WebPushKey{State: WebPushKeyEnabled, PublicKey: out.PublicKey}, nil
 }
 
 // Result is delivery-api's acceptance of a Message. Duplicate is true when the idempotency key was already used.
@@ -307,13 +378,21 @@ func (c *NotifsClient) Send(ctx context.Context, m Message) (Result, error) {
 	if m.PersonalDestinationIDs != nil {
 		to["personal_destination_ids"] = m.PersonalDestinationIDs
 	}
+	display := map[string]string{"title": m.Title, "body": m.Body}
+	if m.URL != "" {
+		if validDisplayURL(m.URL) {
+			display["url"] = m.URL
+		} else {
+			c.logger().Warn("notifs display url dropped", "op", "send")
+		}
+	}
 	data, status, err := c.do(ctx, "send", http.MethodPost, "/messages", map[string]any{
 		"app_id":          c.appID,
 		"channel":         m.Channel,
 		"idempotency_key": m.IdempotencyKey,
 		"to":              to,
 		"payload":         map[string]any{},
-		"display":         map[string]string{"title": m.Title, "body": m.Body},
+		"display":         display,
 	})
 	if err != nil {
 		return Result{}, err

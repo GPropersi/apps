@@ -4,6 +4,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"regexp"
 	"strings"
@@ -21,6 +22,16 @@ type webpushContract struct {
 		Endpoint string `json:"endpoint"`
 		Want     string `json:"want"`
 	} `json:"fingerprint"`
+	KeyEnabledBody        string          `json:"key_enabled_body"`
+	KeyEnabledPublicKey   string          `json:"key_enabled_public_key"`
+	KeyDisabledBody       string          `json:"key_disabled_body"`
+	KeyOldHubStatuses     []int           `json:"key_old_hub_statuses"`
+	RegisterOldHub400     string          `json:"register_old_hub_400_error"`
+	RegisterUnwired422    string          `json:"register_unwired_422_error"`
+	RegisterLimit409      string          `json:"register_limit_409_error"`
+	LookupRowUnwired      json.RawMessage `json:"lookup_row_unwired"`
+	LookupRowWiredEnabled bool            `json:"lookup_row_wired_enabled"`
+	DisplayURLAccepted    string          `json:"display_url_accepted"`
 }
 
 func loadWebPushContract(t *testing.T) webpushContract {
@@ -180,5 +191,60 @@ func TestWebPushInput(t *testing.T) {
 	}
 	if len(in.Secrets) != 3 || in.Secrets["endpoint"] != "e" || in.Secrets["p256dh"] != "p" || in.Secrets["auth"] != "a" {
 		t.Fatalf("secrets: %+v", in.Secrets)
+	}
+}
+
+func TestClassifyWebPushRegister(t *testing.T) {
+	c := loadWebPushContract(t)
+	if c.RegisterOldHub400 != MsgOldHubWebPushType || c.RegisterLimit409 != MsgPersonalLimit {
+		t.Fatalf("constants drifted from the fixture: %q %q", c.RegisterOldHub400, c.RegisterLimit409)
+	}
+	ne := func(status int, msg string) error { return &NotifsError{Status: status, Message: msg} }
+	cases := []struct {
+		name string
+		err  error
+		want WebPushRegisterFailure
+	}{
+		{"422", ne(422, c.RegisterUnwired422), WebPushRegisterDisabled},
+		{"400 old hub", ne(400, c.RegisterOldHub400), WebPushRegisterDisabled},
+		{"400 old hub plus suffix", ne(400, c.RegisterOldHub400+" x"), WebPushRegisterInvalidEndpoint},
+		{"400 invalid endpoint", ne(400, "invalid secrets.endpoint"), WebPushRegisterInvalidEndpoint},
+		{"400 empty text", ne(400, ""), WebPushRegisterInvalidEndpoint},
+		{"409 limit", ne(409, c.RegisterLimit409), WebPushRegisterLimit},
+		{"409 disabled by operator", ne(409, "personal destination disabled by the operator"), WebPushRegisterUnavailable},
+		{"401", ne(401, "unauthorized"), WebPushRegisterUnavailable},
+		{"403", ne(403, "forbidden"), WebPushRegisterUnavailable},
+		{"404", ne(404, "not found"), WebPushRegisterUnavailable},
+		{"500", ne(500, "boom"), WebPushRegisterUnavailable},
+		{"503", ne(503, "down"), WebPushRegisterUnavailable},
+		{"wrapped retryable", fmt.Errorf("%w: notifs create: network", ErrNotifsRetryable), WebPushRegisterUnavailable},
+		{"unconfigured", ErrNotifsUnconfigured, WebPushRegisterUnavailable},
+		{"non-notifs", errors.New("db"), WebPushRegisterUnavailable},
+		{"wrapped 422", fmt.Errorf("create: %w", ne(422, "x")), WebPushRegisterDisabled},
+		{"nil", nil, WebPushRegisterUnavailable},
+	}
+	for _, tc := range cases {
+		if got := ClassifyWebPushRegister(tc.err); got != tc.want {
+			t.Errorf("%s: got %s, want %s", tc.name, got, tc.want)
+		}
+	}
+}
+
+func TestWebPushRegisterFailureString(t *testing.T) {
+	for f, want := range map[WebPushRegisterFailure]string{
+		WebPushRegisterUnavailable:     "unavailable",
+		WebPushRegisterDisabled:        "disabled",
+		WebPushRegisterInvalidEndpoint: "invalid_endpoint",
+		WebPushRegisterLimit:           "limit",
+		WebPushRegisterFailure(99):     "unavailable",
+		WebPushRegisterFailure(-1):     "unavailable",
+	} {
+		if got := f.String(); got != want {
+			t.Errorf("%d: got %q, want %q", int(f), got, want)
+		}
+	}
+	var zero WebPushRegisterFailure
+	if zero != WebPushRegisterUnavailable {
+		t.Fatal("zero value must be Unavailable")
 	}
 }

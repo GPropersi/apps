@@ -88,6 +88,15 @@ freely, and call `Configured()` (no network) only where a missing key should fai
 before queueing work. Errors are `ErrNotifsUnconfigured`, `ErrNotifsRetryable` (network or 5xx) and `*NotifsError`
 (`Status`, delivery-api's message); it logs the operation, status and duration, never a key, email or URL.
 
+`Message.URL` is an absolute https click URL sent as the envelope's `display.url` (the notification opens it when
+tapped). An empty URL omits the key; an invalid one (not https, no host, userinfo, over 2048 bytes, relative) is dropped
+with a `notifs display url dropped` log line, never the URL, and the message still sends, because the hub would reject
+the whole message over a bad `display.url`. `(*NotifsClient).WebPushKey(ctx)` asks whether browser push is on:
+`WebPushKeyEnabled` (with the validated `PublicKey`), `WebPushKeyDisabled` (the hub says off, or an old hub answers
+404/405) or `WebPushKeyUnavailable` (any other failure or a malformed answer, returned with an error, so a broken hub
+never reads as "off"). `ClassifyWebPushRegister(err)` maps a failed webpush registration to `disabled`,
+`invalid_endpoint`, `limit` or `unavailable`.
+
 ### The phone-notification flow (`notifs: true`)
 
 With `notifs: true` the template also ships a ready phone and destinations flow, so a new app needs no notifs code of
@@ -107,7 +116,7 @@ section only when `notifs` is true. Every `/api` response of the template (inclu
 | `DELETE /api/notify/destinations/{id}` | remove a destination |
 
 The pure helpers live in `internal/platform/` (`notifs_flow.go`: `Notifier`, `NotifsSetupURL`, `TestLimiter`,
-`TestMessage`, `SendWithPublisher`; `notifs_destination.go`: `ValidDestination`, `DestinationHint`; `webpush.go`: `ValidPushEndpoint`, `ValidWebPushSubscription`, `CleanDeviceLabel`, `EndpointFingerprint`, `WebPushInput`; `declared_app.go`:
+`TestMessage`, `SendWithPublisher`; `notifs_destination.go`: `ValidDestination`, `DestinationHint`; `webpush.go`: `ValidPushEndpoint`, `ValidWebPushSubscription`, `CleanDeviceLabel`, `EndpointFingerprint`, `WebPushInput`, `ClassifyWebPushRegister`; `declared_app.go`:
 `DeclaredApp`; `window_limiter.go`: `WindowLimiter`, the rolling-window per-key limiter behind member search), so they
 stay byte-identical across apps. The handlers, SQL and wire shapes are the app's own
 (`internal/app/`). Per-person state lives in `notifs_users` (the person's ntfy user id, keyed by lowercase email) and
