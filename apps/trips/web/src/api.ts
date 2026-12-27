@@ -2,6 +2,8 @@
 // Access) can answer with HTML for 502-504, 5xx and expired sessions, so the Content-Type is checked before any body
 // is read, and nothing here ever rejects.
 
+import { parse as parseISO } from "./dates";
+
 // Server error codes the phone-notifications section shows by name (the code itself is never displayed).
 const NOTIFY_CODES = [
   "rate_limited",
@@ -16,17 +18,51 @@ const NOTIFY_CODES = [
 ] as const;
 export type NotifyCode = (typeof NOTIFY_CODES)[number];
 
+// Trip and settings codes the UI shows by name. role_denied and trip_not_found stay generic until role and missing-trip handling is added;
+// version_conflict and dates_strand_items carry no body yet (Steps 6 and 5 add it).
+const TRIP_CODES = [
+  "invalid_name",
+  "invalid_date",
+  "invalid_dates",
+  "invalid_zone",
+  "too_many_trips",
+  "version_conflict",
+  "dates_strand_items",
+  "invalid_setting",
+] as const;
+export type TripCode = (typeof TRIP_CODES)[number];
+
 export type Failure =
   | { kind: "unavailable" }
   | { kind: "session_expired" }
   | { kind: "unauthenticated" }
   | { kind: "invalid_text" }
   | { kind: "generic" }
-  | { kind: NotifyCode };
+  | { kind: NotifyCode }
+  | { kind: TripCode };
+
+export const COLOR_SCHEMES = ["confetti", "frosting", "candle"] as const;
+export type ColorScheme = (typeof COLOR_SCHEMES)[number];
+export type Settings = { color_scheme: ColorScheme };
+
+const TRIP_ROLES = ["owner", "editor", "viewer"] as const;
+export type TripRole = (typeof TRIP_ROLES)[number];
+export type Trip = {
+  id: number;
+  name: string;
+  start_date: string;
+  end_date: string;
+  time_zone: string;
+  status: string;
+  version: number;
+  role: TripRole;
+  updated_at: string;
+};
+export type TripInput = { name: string; start_date: string; end_date: string; time_zone: string };
 
 // Phone state counters from /api/me and every notify write route.
 export type Phone = { ntfy: boolean; destinations: number; stale_destinations: number };
-export type Me = { email: string; notifs: boolean; phone: Phone | null };
+export type Me = { email: string; notifs: boolean; phone: Phone | null; settings: Settings };
 export type Destination = { id: number; kind: "discord" | "webhook"; label: string; hint: string; stale: boolean };
 
 export type ApiResult<T> = { kind: "ok"; data: T } | Failure;
@@ -73,8 +109,78 @@ export const validateMe: Validate<Me> = (b) => {
     return null;
   }
   const notifs = b.notifs === true;
-  return { email: b.email, notifs, phone: notifs ? phoneOf(b) : null };
+  const scheme = isRecord(b.settings) ? b.settings.color_scheme : undefined;
+  return {
+    email: b.email,
+    notifs,
+    phone: notifs ? phoneOf(b) : null,
+    settings: { color_scheme: colorSchemeOf(scheme) },
+  };
 };
+
+// An unknown or missing scheme is confetti (the server fails open the same way).
+function colorSchemeOf(v: unknown): ColorScheme {
+  return COLOR_SCHEMES.find((c) => c === v) ?? "confetti";
+}
+
+// The single place a trip role is assigned: anything unrecognised is a viewer (no edit or delete control).
+function roleOf(v: unknown): TripRole {
+  return TRIP_ROLES.find((r) => r === v) ?? "viewer";
+}
+
+function toTrip(v: unknown): Trip | null {
+  if (
+    !isRecord(v) ||
+    typeof v.id !== "number" ||
+    typeof v.name !== "string" ||
+    typeof v.start_date !== "string" ||
+    typeof v.end_date !== "string" ||
+    typeof v.time_zone !== "string" ||
+    typeof v.status !== "string" ||
+    typeof v.version !== "number" ||
+    typeof v.updated_at !== "string"
+  ) {
+    return null;
+  }
+  return {
+    id: v.id,
+    name: v.name,
+    start_date: v.start_date,
+    end_date: v.end_date,
+    time_zone: v.time_zone,
+    status: v.status,
+    version: v.version,
+    role: roleOf(v.role),
+    updated_at: v.updated_at,
+  };
+}
+
+
+export const validateTripList: Validate<Trip[]> = (b) => {
+  if (!isRecord(b) || !Array.isArray(b.trips)) {
+    return null;
+  }
+  const out: Trip[] = [];
+  for (const t of b.trips) {
+    const trip = toTrip(t);
+    if (trip === null) {
+      return null;
+    }
+    out.push(trip);
+  }
+  return out;
+};
+
+export const validateTripBody: Validate<Trip> = (b) => (isRecord(b) ? toTrip(b.trip) : null);
+
+// Bare {color_scheme}, not wrapped. An unknown scheme is a failure here (the server rejects those with invalid_setting).
+export const validateSettings: Validate<Settings> = (b) => {
+  const scheme = isRecord(b) ? COLOR_SCHEMES.find((c) => c === b.color_scheme) : undefined;
+  return scheme === undefined ? null : { color_scheme: scheme };
+};
+
+// Routes that answer 204 with no body validate with this; it is the only validator a bodyless 204 satisfies.
+export const NO_BODY: Validate<true> = () => true;
 
 export type NtfyResult = { setup_url: string; password: string | null; phone: Phone | null };
 export const validateNtfy: Validate<NtfyResult> = (b) => {
@@ -142,6 +248,12 @@ async function request<T>(path: string, init: RequestInit, validate: Validate<T>
     return UNAVAILABLE;
   }
 
+  // 1b. A bodyless 204 only satisfies a validator that accepts no body (NO_BODY); any other route fails closed.
+  if (res.status === 204) {
+    const data = validate(undefined);
+    return data === null ? GENERIC : { kind: "ok", data };
+  }
+
   // 2. Non-JSON body.
   if (!isJSON(res)) {
     if (res.type === "opaqueredirect" || res.status === 401 || res.status === 403 || res.status === 200) {
@@ -177,6 +289,10 @@ async function request<T>(path: string, init: RequestInit, validate: Validate<T>
   if (notify !== undefined) {
     return { kind: notify };
   }
+  const trip = TRIP_CODES.find((c) => c === code);
+  if (trip !== undefined) {
+    return { kind: trip };
+  }
 
   // 5. Every other JSON error. The code is never shown.
   return GENERIC;
@@ -192,9 +308,9 @@ export function searchMembers(q: string): Promise<ApiResult<string[]>> {
   return request("/api/members?q=" + encodeURIComponent(q), { method: "GET" }, validateMembers);
 }
 
-// Every write route (POST and DELETE) goes through the server's stateChanging wrapper, which answers 415 unless the
-// request is JSON, so each write sends a JSON Content-Type and a body.
-function write<T>(method: "POST" | "DELETE", path: string, body: unknown, validate: Validate<T>): Promise<ApiResult<T>> {
+// Every write route (POST, PUT, PATCH and DELETE) goes through the server's stateChanging wrapper, which answers 415
+// unless the request is JSON, so each write sends a JSON Content-Type and a body.
+function write<T>(method: "POST" | "PUT" | "PATCH" | "DELETE", path: string, body: unknown, validate: Validate<T>): Promise<ApiResult<T>> {
   return request(path, { method, headers: JSON_HEADERS, body: JSON.stringify(body) }, validate);
 }
 
@@ -228,6 +344,50 @@ export function checkDestination(id: number): Promise<ApiResult<DestinationCheck
 
 export function postDestinationTest(id: number): Promise<ApiResult<{ phone: Phone | null }>> {
   return write("POST", `/api/notify/destinations/${id}/test`, {}, validatePhoneOnly);
+}
+
+export function listTrips(): Promise<ApiResult<Trip[]>> {
+  return request("/api/trips", { method: "GET" }, validateTripList);
+}
+
+export function createTrip(input: TripInput): Promise<ApiResult<Trip>> {
+  return write("POST", "/api/trips", input, validateTripBody);
+}
+
+export function updateTrip(id: number, input: TripInput, version: number): Promise<ApiResult<Trip>> {
+  return write("PUT", `/api/trips/${id}`, { ...input, version }, validateTripBody);
+}
+
+export function deleteTrip(id: number, version: number): Promise<ApiResult<true>> {
+  return write("DELETE", `/api/trips/${id}`, { version }, NO_BODY);
+}
+
+export function saveSettings(s: Settings): Promise<ApiResult<Settings>> {
+  return write("PATCH", "/api/settings", s, validateSettings);
+}
+
+export type TripField = "name" | "start" | "end" | "zone";
+
+function dateOk(v: string): boolean {
+  const p = parseISO(v);
+  return p !== null && p.y >= 1900 && p.y <= 2200;
+}
+
+// Which dialog field a trip failure belongs to, or null when it is not a field error. invalid_date lands on the
+// first date input whose submitted value is empty, malformed or out of range (start first), else on End date.
+export function tripFieldFor(kind: Failure["kind"], input: Pick<TripInput, "start_date" | "end_date">): TripField | null {
+  switch (kind) {
+    case "invalid_name":
+      return "name";
+    case "invalid_zone":
+      return "zone";
+    case "invalid_dates":
+      return "end";
+    case "invalid_date":
+      return !dateOk(input.start_date) ? "start" : "end";
+    default:
+      return null;
+  }
 }
 
 export function deleteDestination(id: number): Promise<ApiResult<{ phone: Phone | null }>> {

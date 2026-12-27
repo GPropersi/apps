@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 
 import type { Failure } from "./api";
-import { failureText, MSG_GENERIC } from "./messages";
+import { failureText, MSG_GENERIC, MSG_TRIP_REFRESHED } from "./messages";
 
 // Every notify code the server can answer; each must have its own message, not the generic fallback.
 const SPECIFIC_KINDS: Array<Failure["kind"]> = [
@@ -17,6 +17,15 @@ const SPECIFIC_KINDS: Array<Failure["kind"]> = [
   "invalid_label",
   "invalid_url",
   "url_not_public",
+  "invalid_text",
+  "invalid_name",
+  "invalid_date",
+  "invalid_dates",
+  "invalid_zone",
+  "invalid_setting",
+  "too_many_trips",
+  "version_conflict",
+  "dates_strand_items",
 ];
 
 describe("failureText", () => {
@@ -29,6 +38,11 @@ describe("failureText", () => {
   it("gives every specific kind a distinct message", () => {
     const texts = new Set(SPECIFIC_KINDS.map((k) => failureText(k)));
     expect(texts.size).toBe(SPECIFIC_KINDS.length);
+  });
+
+  it("has a distinct trip-refreshed notice", () => {
+    expect(MSG_TRIP_REFRESHED.length > 0).toBe(true);
+    expect(MSG_TRIP_REFRESHED).not.toBe(MSG_GENERIC);
   });
 
   it("maps generic and an unknown kind to the generic message", () => {
