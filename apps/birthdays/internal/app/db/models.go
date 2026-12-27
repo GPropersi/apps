@@ -9,16 +9,17 @@ import (
 )
 
 type Birthday struct {
-	ID        int64
-	OwnerID   int64
-	Name      string
-	Month     int16
-	Day       int16
-	Year      pgtype.Int2
-	CreatedAt pgtype.Timestamptz
-	UpdatedAt pgtype.Timestamptz
-	KindID    int64
-	Yearly    bool
+	ID          int64
+	OwnerID     int64
+	Name        string
+	Month       int16
+	Day         int16
+	Year        pgtype.Int2
+	CreatedAt   pgtype.Timestamptz
+	UpdatedAt   pgtype.Timestamptz
+	KindID      int64
+	Yearly      bool
+	LinkGroupID pgtype.Int8
 }
 
 type BirthdayShare struct {
@@ -108,6 +109,18 @@ type KindSetting struct {
 	Notes     pgtype.Bool
 }
 
+type LinkCut struct {
+	GroupID   int64
+	CutterID  int64
+	TargetID  int64
+	CreatedAt pgtype.Timestamptz
+}
+
+type LinkGroup struct {
+	ID        int64
+	CreatedAt pgtype.Timestamptz
+}
+
 type ReminderSetting struct {
 	BirthdayID int64
 	UserID     int64
@@ -121,6 +134,27 @@ type RemindersSent struct {
 	OffsetDays int16
 	Outcome    string
 	At         pgtype.Timestamptz
+}
+
+type SendBatch struct {
+	ID          int64
+	SenderID    int64
+	RecipientID int64
+	Link        bool
+	CreatedAt   pgtype.Timestamptz
+}
+
+type SendBatchItem struct {
+	ID               int64
+	BatchID          int64
+	SourceBirthdayID pgtype.Int8
+	LinkGroupID      pgtype.Int8
+	Name             string
+	Month            int16
+	Day              int16
+	Year             pgtype.Int2
+	Yearly           bool
+	KindName         string
 }
 
 type User struct {

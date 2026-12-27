@@ -77,6 +77,29 @@ func (q *Queries) CountOwnedBirthdays(ctx context.Context, ownerID int64) (int64
 	return column_1, err
 }
 
+const countPendingSent = `-- name: CountPendingSent :one
+SELECT (count(*) FILTER (WHERE recipient_id = $1::bigint))::bigint AS pair,
+       count(*)::bigint AS total
+FROM send_batches WHERE sender_id = $2::bigint
+`
+
+type CountPendingSentParams struct {
+	RecipientID int64
+	SenderID    int64
+}
+
+type CountPendingSentRow struct {
+	Pair  int64
+	Total int64
+}
+
+func (q *Queries) CountPendingSent(ctx context.Context, arg CountPendingSentParams) (CountPendingSentRow, error) {
+	row := q.db.QueryRow(ctx, countPendingSent, arg.RecipientID, arg.SenderID)
+	var i CountPendingSentRow
+	err := row.Scan(&i.Pair, &i.Total)
+	return i, err
+}
+
 const countViewerGifts = `-- name: CountViewerGifts :one
 SELECT count(*)::bigint FROM gift_ideas
 WHERE birthday_id = $1 AND author_id = $2
@@ -369,6 +392,24 @@ func (q *Queries) DeleteRecipientSendHour(ctx context.Context, arg DeleteRecipie
 	return err
 }
 
+const deleteSentBatch = `-- name: DeleteSentBatch :execrows
+DELETE FROM send_batches WHERE id = $1::bigint AND sender_id = $2::bigint
+`
+
+type DeleteSentBatchParams struct {
+	BatchID  int64
+	SenderID int64
+}
+
+// The DELETE takes the batch row lock; items cascade.
+func (q *Queries) DeleteSentBatch(ctx context.Context, arg DeleteSentBatchParams) (int64, error) {
+	result, err := q.db.Exec(ctx, deleteSentBatch, arg.BatchID, arg.SenderID)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
 const deleteSharedPersonGifts = `-- name: DeleteSharedPersonGifts :exec
 DELETE FROM gift_ideas g
 USING birthdays b, users u
@@ -644,6 +685,20 @@ func (q *Queries) GetReminderContext(ctx context.Context, arg GetReminderContext
 	return i, err
 }
 
+const getUserIDByEmail = `-- name: GetUserIDByEmail :one
+
+SELECT id FROM users WHERE email = $1::text
+`
+
+// ---------------------------------------------------------------- send copies
+// Read-only lookup (UpsertUser would create the row).
+func (q *Queries) GetUserIDByEmail(ctx context.Context, email string) (int64, error) {
+	row := q.db.QueryRow(ctx, getUserIDByEmail, email)
+	var id int64
+	err := row.Scan(&id)
+	return id, err
+}
+
 const getViewerBirthday = `-- name: GetViewerBirthday :one
 SELECT b.id, b.name, b.month, b.day, b.year, b.yearly,
        (b.owner_id = $1)::boolean AS is_mine,
@@ -884,6 +939,17 @@ func (q *Queries) InsertKind(ctx context.Context, arg InsertKindParams) (InsertK
 	return i, err
 }
 
+const insertLinkGroup = `-- name: InsertLinkGroup :one
+INSERT INTO link_groups DEFAULT VALUES RETURNING id
+`
+
+func (q *Queries) InsertLinkGroup(ctx context.Context) (int64, error) {
+	row := q.db.QueryRow(ctx, insertLinkGroup)
+	var id int64
+	err := row.Scan(&id)
+	return id, err
+}
+
 const insertOwnedShare = `-- name: InsertOwnedShare :execrows
 INSERT INTO birthday_shares (birthday_id, email)
 SELECT b.id, $1::text
@@ -928,6 +994,55 @@ func (q *Queries) InsertReminderSent(ctx context.Context, arg InsertReminderSent
 		arg.Occurrence,
 		arg.OffsetDays,
 		arg.Outcome,
+	)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
+const insertSendBatch = `-- name: InsertSendBatch :one
+INSERT INTO send_batches (sender_id, recipient_id, link)
+VALUES ($1::bigint, $2::bigint, $3::boolean)
+RETURNING id
+`
+
+type InsertSendBatchParams struct {
+	SenderID    int64
+	RecipientID int64
+	Link        bool
+}
+
+func (q *Queries) InsertSendBatch(ctx context.Context, arg InsertSendBatchParams) (int64, error) {
+	row := q.db.QueryRow(ctx, insertSendBatch, arg.SenderID, arg.RecipientID, arg.Link)
+	var id int64
+	err := row.Scan(&id)
+	return id, err
+}
+
+const insertSendBatchItems = `-- name: InsertSendBatchItems :execrows
+INSERT INTO send_batch_items (batch_id, source_birthday_id, link_group_id, name, month, day, year, yearly, kind_name)
+SELECT $1::bigint, b.id, CASE WHEN $2::boolean THEN b.link_group_id END,
+       b.name, b.month, b.day, b.year, b.yearly, k.name
+FROM birthdays b
+JOIN kinds k ON k.id = b.kind_id
+WHERE b.owner_id = $3::bigint AND b.id = ANY($4::bigint[])
+`
+
+type InsertSendBatchItemsParams struct {
+	BatchID int64
+	Link    bool
+	OwnerID int64
+	Ids     []int64
+}
+
+// Snapshots the owner's stored kind name (kinds have NO ACTION FKs, so the item holds text, not an id).
+func (q *Queries) InsertSendBatchItems(ctx context.Context, arg InsertSendBatchItemsParams) (int64, error) {
+	result, err := q.db.Exec(ctx, insertSendBatchItems,
+		arg.BatchID,
+		arg.Link,
+		arg.OwnerID,
+		arg.Ids,
 	)
 	if err != nil {
 		return 0, err
@@ -1382,6 +1497,80 @@ func (q *Queries) ListRemindersSentSince(ctx context.Context, since pgtype.Date)
 	return items, nil
 }
 
+const listSentBatches = `-- name: ListSentBatches :many
+SELECT sb.id, u.email AS recipient_email, sb.link, sb.created_at,
+       (SELECT count(*) FROM send_batch_items i WHERE i.batch_id = sb.id)::bigint AS item_count
+FROM send_batches sb
+JOIN users u ON u.id = sb.recipient_id
+WHERE sb.sender_id = $1::bigint
+ORDER BY sb.created_at DESC, sb.id DESC
+`
+
+type ListSentBatchesRow struct {
+	ID             int64
+	RecipientEmail string
+	Link           bool
+	CreatedAt      pgtype.Timestamptz
+	ItemCount      int64
+}
+
+func (q *Queries) ListSentBatches(ctx context.Context, senderID int64) ([]ListSentBatchesRow, error) {
+	rows, err := q.db.Query(ctx, listSentBatches, senderID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListSentBatchesRow
+	for rows.Next() {
+		var i ListSentBatchesRow
+		if err := rows.Scan(
+			&i.ID,
+			&i.RecipientEmail,
+			&i.Link,
+			&i.CreatedAt,
+			&i.ItemCount,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listUserLinkGroups = `-- name: ListUserLinkGroups :many
+SELECT DISTINCT link_group_id::bigint AS link_group_id FROM birthdays
+WHERE owner_id = $1::bigint AND link_group_id = ANY($2::bigint[])
+`
+
+type ListUserLinkGroupsParams struct {
+	UserID int64
+	Groups []int64
+}
+
+// The groups (out of the given ones) the user already has a date in.
+func (q *Queries) ListUserLinkGroups(ctx context.Context, arg ListUserLinkGroupsParams) ([]int64, error) {
+	rows, err := q.db.Query(ctx, listUserLinkGroups, arg.UserID, arg.Groups)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []int64
+	for rows.Next() {
+		var link_group_id int64
+		if err := rows.Scan(&link_group_id); err != nil {
+			return nil, err
+		}
+		items = append(items, link_group_id)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const listViewerAccessForIds = `-- name: ListViewerAccessForIds :many
 SELECT b.id, (b.owner_id = $1::bigint)::boolean AS is_mine
 FROM birthdays b
@@ -1663,6 +1852,44 @@ func (q *Queries) LockOwnedBirthday(ctx context.Context, arg LockOwnedBirthdayPa
 	return id, err
 }
 
+const lockOwnedBirthdaysForSend = `-- name: LockOwnedBirthdaysForSend :many
+SELECT id, link_group_id FROM birthdays
+WHERE owner_id = $1::bigint AND id = ANY($2::bigint[])
+ORDER BY id
+FOR UPDATE
+`
+
+type LockOwnedBirthdaysForSendParams struct {
+	OwnerID int64
+	Ids     []int64
+}
+
+type LockOwnedBirthdaysForSendRow struct {
+	ID          int64
+	LinkGroupID pgtype.Int8
+}
+
+// Ascending id order, so two sends over overlapping ids lock in the same order.
+func (q *Queries) LockOwnedBirthdaysForSend(ctx context.Context, arg LockOwnedBirthdaysForSendParams) ([]LockOwnedBirthdaysForSendRow, error) {
+	rows, err := q.db.Query(ctx, lockOwnedBirthdaysForSend, arg.OwnerID, arg.Ids)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []LockOwnedBirthdaysForSendRow
+	for rows.Next() {
+		var i LockOwnedBirthdaysForSendRow
+		if err := rows.Scan(&i.ID, &i.LinkGroupID); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const lockUser = `-- name: LockUser :one
 SELECT id FROM users WHERE id = $1 FOR UPDATE
 `
@@ -1670,6 +1897,19 @@ SELECT id FROM users WHERE id = $1 FOR UPDATE
 // Row locks that serialize a count-then-insert limit check and the unshare cleanup (READ COMMITTED has no other guard).
 func (q *Queries) LockUser(ctx context.Context, userID int64) (int64, error) {
 	row := q.db.QueryRow(ctx, lockUser, userID)
+	var id int64
+	err := row.Scan(&id)
+	return id, err
+}
+
+const lockUserNoKey = `-- name: LockUserNoKey :one
+SELECT id FROM users WHERE id = $1 FOR NO KEY UPDATE
+`
+
+// Second lock flavour: an FK insert (send_batches.recipient_id) takes a key-share on the users row, which conflicts with
+// FOR UPDATE (LockUser) but not with FOR NO KEY UPDATE. Send locks sender and recipient with this, in ascending id order.
+func (q *Queries) LockUserNoKey(ctx context.Context, userID int64) (int64, error) {
+	row := q.db.QueryRow(ctx, lockUserNoKey, userID)
 	var id int64
 	err := row.Scan(&id)
 	return id, err
@@ -1721,6 +1961,48 @@ func (q *Queries) RepointKindOverrides(ctx context.Context, arg RepointKindOverr
 	return err
 }
 
+const searchRecipientsByEmailPrefix = `-- name: SearchRecipientsByEmailPrefix :many
+SELECT u.email FROM users u
+WHERE u.email ~>=~ $1::text
+  AND u.email ~<~ $2::text
+  AND u.id <> $3::bigint
+ORDER BY u.email COLLATE "C"
+LIMIT $4
+`
+
+type SearchRecipientsByEmailPrefixParams struct {
+	Prefix   string
+	Upper    string
+	ViewerID int64
+	MaxRows  int32
+}
+
+// SearchUsersByEmailPrefix without the share clause: same range operators and COLLATE "C".
+func (q *Queries) SearchRecipientsByEmailPrefix(ctx context.Context, arg SearchRecipientsByEmailPrefixParams) ([]string, error) {
+	rows, err := q.db.Query(ctx, searchRecipientsByEmailPrefix,
+		arg.Prefix,
+		arg.Upper,
+		arg.ViewerID,
+		arg.MaxRows,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []string
+	for rows.Next() {
+		var email string
+		if err := rows.Scan(&email); err != nil {
+			return nil, err
+		}
+		items = append(items, email)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const searchUsersByEmailPrefix = `-- name: SearchUsersByEmailPrefix :many
 SELECT u.email FROM users u
 WHERE u.email ~>=~ $1::text
@@ -1765,6 +2047,26 @@ func (q *Queries) SearchUsersByEmailPrefix(ctx context.Context, arg SearchUsersB
 		return nil, err
 	}
 	return items, nil
+}
+
+const setBirthdayLinkGroup = `-- name: SetBirthdayLinkGroup :execrows
+UPDATE birthdays SET link_group_id = $1::bigint
+WHERE id = $2::bigint AND owner_id = $3::bigint AND link_group_id IS NULL
+`
+
+type SetBirthdayLinkGroupParams struct {
+	LinkGroupID int64
+	BirthdayID  int64
+	OwnerID     int64
+}
+
+// Does not touch updated_at: joining a group is not an edit.
+func (q *Queries) SetBirthdayLinkGroup(ctx context.Context, arg SetBirthdayLinkGroupParams) (int64, error) {
+	result, err := q.db.Exec(ctx, setBirthdayLinkGroup, arg.LinkGroupID, arg.BirthdayID, arg.OwnerID)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
 }
 
 const setNtfyUser = `-- name: SetNtfyUser :exec

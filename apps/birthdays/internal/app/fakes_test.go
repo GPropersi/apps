@@ -76,8 +76,12 @@ type fakeStore struct {
 	sendHours            []fSendHour // per-viewer per-date send-hour overrides (the date_send_hours table)
 	failUpsertSendHour   error       // UpsertViewerSendHour returns this when set
 	failDeleteSendHour   error       // DeleteViewerSendHour returns this when set
-	lockLog              *[]string   // "lock-user:<id>" / "lock-shared:<id>" in call order (nil = not recording)
-	onLockShared         *lockHook   // one-shot: runs in LockBirthdayShared before its existence check
+	sendBatches          []fSendBatch
+	sendItems            []fSendItem
+	linkGroups           []int64 // link_groups ids
+	linkCuts             []fLinkCut
+	lockLog              *[]string // "lock-user:<id>" / "lock-shared:<id>" in call order (nil = not recording)
+	onLockShared         *lockHook // one-shot: runs in LockBirthdayShared before its existence check
 
 	inTx                       bool  // set on the transaction copy
 	rereadGone                 bool  // GetViewerBirthday inside a transaction finds no row (the date vanished before the re-read)
@@ -144,6 +148,8 @@ func (s *fakeStore) InTx(_ context.Context, fn func(db.Querier) error) error {
 		failListKinds: s.failListKinds, failInsertKind: s.failInsertKind, failUpdateKind: s.failUpdateKind,
 		overrides: slices.Clone(s.overrides), kindSettings: slices.Clone(s.kindSettings), kindRoutes: slices.Clone(s.kindRoutes), dateRoutes: slices.Clone(s.dateRoutes),
 		sendHours: slices.Clone(s.sendHours), failUpsertSendHour: s.failUpsertSendHour, failDeleteSendHour: s.failDeleteSendHour,
+		sendBatches: slices.Clone(s.sendBatches), sendItems: slices.Clone(s.sendItems),
+		linkGroups: slices.Clone(s.linkGroups), linkCuts: slices.Clone(s.linkCuts),
 		lockLog: s.lockLog, onLockShared: s.onLockShared,
 		failUpsertOverride: s.failUpsertOverride, failDeleteOverride: s.failDeleteOverride,
 		failRepointOverrides: s.failRepointOverrides, failDeleteOverridesForKind: s.failDeleteOverridesForKind,
@@ -172,6 +178,7 @@ func (s *fakeStore) InTx(_ context.Context, fn func(db.Querier) error) error {
 	s.overrides, s.kindRoutes, s.dateRoutes = cp.overrides, cp.kindRoutes, cp.dateRoutes
 	s.kindSettings = cp.kindSettings
 	s.sendHours = cp.sendHours
+	s.sendBatches, s.sendItems, s.linkGroups, s.linkCuts = cp.sendBatches, cp.sendItems, cp.linkGroups, cp.linkCuts
 	return nil
 }
 

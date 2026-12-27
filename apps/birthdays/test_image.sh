@@ -816,7 +816,7 @@ dbq "DELETE FROM kinds WHERE id = $pf_ok" > /dev/null
 
 # Cascades. Deleting a user removes what hangs off the user FK (their settings, gifts, destinations, sent records) while
 # the birthday they were shared on survives; deleting a birthday removes its shares, settings, gifts and sent records.
-state() { dbq "SELECT (SELECT count(*) FROM birthday_shares) || ',' || (SELECT count(*) FROM reminder_settings) || ',' || (SELECT count(*) FROM gift_ideas) || ',' || (SELECT count(*) FROM reminders_sent) || ',' || (SELECT count(*) FROM destinations) || ',' || (SELECT count(*) FROM kind_overrides) || ',' || (SELECT count(*) FROM kind_routes) || ',' || (SELECT count(*) FROM date_routes) || ',' || (SELECT count(*) FROM date_notes) || ',' || (SELECT count(*) FROM kind_settings) || ',' || (SELECT count(*) FROM date_send_hours)"; }
+state() { dbq "SELECT (SELECT count(*) FROM birthday_shares) || ',' || (SELECT count(*) FROM reminder_settings) || ',' || (SELECT count(*) FROM gift_ideas) || ',' || (SELECT count(*) FROM reminders_sent) || ',' || (SELECT count(*) FROM destinations) || ',' || (SELECT count(*) FROM kind_overrides) || ',' || (SELECT count(*) FROM kind_routes) || ',' || (SELECT count(*) FROM date_routes) || ',' || (SELECT count(*) FROM date_notes) || ',' || (SELECT count(*) FROM kind_settings) || ',' || (SELECT count(*) FROM date_send_hours) || ',' || (SELECT count(*) FROM send_batches) || ',' || (SELECT count(*) FROM send_batch_items) || ',' || (SELECT count(*) FROM link_cuts)"; }
 dbq "INSERT INTO destinations (user_id, notifs_id, kind, label, hint) VALUES ($other_id, 1, 'discord', 'x', 'abc')" > /dev/null
 # Re-files and rules on the shared birthday 101 (friend and owner each) and on Birthday (kind 1): the user FKs and the birthday FKs cascade.
 dbq "INSERT INTO kind_overrides (user_id, birthday_id, kind_id) VALUES ($friend_id, 101, 2), ($owner_id, 101, 2)" > /dev/null
@@ -825,12 +825,17 @@ dbq "INSERT INTO date_routes (user_id, birthday_id, ntfy) VALUES ($friend_id, 10
 dbq "INSERT INTO date_notes (birthday_id, author_id, text, shared) VALUES (101, $friend_id, 'f', true), (101, $owner_id, 'o', false)" > /dev/null
 dbq "INSERT INTO kind_settings (user_id, kind_id, gift_ideas, notes) VALUES ($friend_id, 1, false, NULL), ($owner_id, 1, NULL, false)" > /dev/null
 dbq "INSERT INTO date_send_hours (user_id, birthday_id, send_hour) VALUES ($friend_id, 101, 9), ($owner_id, 101, 10)" > /dev/null
-expect_eq "the fixture rows exist before any delete (shares,settings,gifts,sent,destinations,overrides,kind rules,date rules,notes,kind settings,send hours)" "$(state)" "1,2,3,1,1,2,2,2,2,2,2"
+dbq "INSERT INTO link_groups (id) VALUES (9001)" > /dev/null
+dbq "INSERT INTO send_batches (id, sender_id, recipient_id, link) VALUES (9001, $owner_id, $friend_id, true)" > /dev/null
+dbq "INSERT INTO send_batch_items (batch_id, source_birthday_id, link_group_id, name, month, day, yearly, kind_name) VALUES (9001, 101, 9001, 'S', 1, 1, true, 'Birthday')" > /dev/null
+dbq "INSERT INTO link_cuts (group_id, cutter_id, target_id) VALUES (9001, $friend_id, $owner_id)" > /dev/null
+expect_eq "the fixture rows exist before any delete (shares,settings,gifts,sent,destinations,overrides,kind rules,date rules,notes,kind settings,send hours,send batches,send items,link cuts)" "$(state)" "1,2,3,1,1,2,2,2,2,2,2,1,1,1"
 dbq "DELETE FROM users WHERE id = $friend_id" > /dev/null
-expect_eq "deleting a user cascades to their settings, gifts, sent records, re-files, rules, notes and kind settings but not to the shared birthday" "$(state)" "1,1,1,0,1,1,1,1,1,1,1"
+expect_eq "deleting a user cascades to their settings, gifts, sent records, re-files, rules, notes and kind settings but not to the shared birthday" "$(state)" "1,1,1,0,1,1,1,1,1,1,1,0,0,0"
 expect_eq "the birthday the deleted user was shared on survives" "$(dbq "SELECT count(*) FROM birthdays WHERE id = 101")" 1
 dbq "DELETE FROM birthdays WHERE id = 101" > /dev/null
-expect_eq "deleting a birthday cascades to shares, settings, gifts, sent records, re-files, date rules and notes (kind rules and kind settings stay)" "$(state)" "0,0,0,0,1,0,1,0,0,1,0"
+expect_eq "deleting a birthday cascades to shares, settings, gifts, sent records, re-files, date rules and notes (kind rules and kind settings stay)" "$(state)" "0,0,0,0,1,0,1,0,0,1,0,0,0,0"
+dbq "DELETE FROM link_groups WHERE id = 9001" > /dev/null
 dbq "DELETE FROM kind_routes" > /dev/null
 dbq "DELETE FROM kind_settings" > /dev/null
 dbq "DELETE FROM users WHERE id = $other_id" > /dev/null
@@ -1149,6 +1154,46 @@ expect_eq "the 8-row cap holds" "$(search_users scp scq 0 8 | tr ',' '\n' | wc -
 expect_eq "the capped rows are the first eight in order" "$(search_users scp scq 0 8 | cut -d ',' -f 1,8)" "scp01@t.test,scp08@t.test"
 sq_plan="$(prepare_explain searchUsersByEmailPrefix 'text, text, bigint, bigint, int' "'sqa', 'sqb', 0, $sq_bid, 8")"
 if grep -q users_email_prefix_idx <<< "$sq_plan"; then _pass; else _fail "the prepared SearchUsersByEmailPrefix (generic plan) uses users_email_prefix_idx" "$sq_plan"; fi
+
+# ---- send copies schema (migration 00009): CHECKs, cascades and FK rules against the real Postgres ----
+dml "INSERT INTO users (email) VALUES ('sc_a@t.test'), ('sc_b@t.test')"
+sc_a="$(dbq "SELECT id FROM users WHERE email = 'sc_a@t.test'")"
+sc_b="$(dbq "SELECT id FROM users WHERE email = 'sc_b@t.test'")"
+[[ "$sc_a" =~ ^[0-9]+$ && "$sc_b" =~ ^[0-9]+$ ]] || { echo "FAIL: send schema fixture ids ($sc_a/$sc_b)"; exit 1; }
+sc_item() { echo "INSERT INTO send_batch_items (batch_id, name, month, day, year, yearly, kind_name) VALUES ($1, 'I', $2, $3, $4, $5, 'Birthday')"; }
+rejects "a send batch to oneself" send_batches_not_self "INSERT INTO send_batches (sender_id, recipient_id, link) VALUES ($sc_a, $sc_a, false)"
+sc_batch="$(dbq "INSERT INTO send_batches (sender_id, recipient_id, link) VALUES ($sc_a, $sc_b, false) RETURNING id" | head -n 1)"
+[[ "$sc_batch" =~ ^[0-9]+$ ]] || { echo "FAIL: send batch fixture id ($sc_batch)"; exit 1; }
+rejects "an item on Feb 30" send_batch_items_day_valid "$(sc_item "$sc_batch" 2 30 NULL true)"
+rejects "an item on Feb 29 of a non-leap year" send_batch_items_feb29_year_leap "$(sc_item "$sc_batch" 2 29 2023 true)"
+rejects "a one-off item without a year" send_batch_items_one_off_needs_year "$(sc_item "$sc_batch" 6 2 NULL false)"
+dml "INSERT INTO link_groups (id) VALUES (9101)"
+rejects "a link cut on oneself" link_cuts_not_self "INSERT INTO link_cuts (group_id, cutter_id, target_id) VALUES (9101, $sc_a, $sc_a)"
+dml "INSERT INTO link_cuts (group_id, cutter_id, target_id) VALUES (9101, $sc_a, $sc_b)"
+rejects_by "a duplicate link cut key" link_cuts_pkey "INSERT INTO link_cuts (group_id, cutter_id, target_id) VALUES (9101, $sc_a, $sc_b)"
+# An old-binary birthdays insert (no link_group_id) still works and reads NULL.
+sc_src="$(dbq "INSERT INTO birthdays (owner_id, name, month, day) VALUES ($sc_a, 'SC', 3, 4) RETURNING id" | head -n 1)"
+expect_eq "a birthdays insert without link_group_id succeeds with NULL" "$(dbq "SELECT coalesce(link_group_id::text, 'null') FROM birthdays WHERE id = $sc_src")" null
+dml "UPDATE birthdays SET link_group_id = 9101 WHERE id = $sc_src"
+dml "$(sc_item "$sc_batch" 3 4 NULL true)"
+rejects_by "deleting a link group a birthday still references" "birthdays_link_group_id_fkey" "DELETE FROM link_groups WHERE id = 9101"
+dml "UPDATE send_batch_items SET source_birthday_id = $sc_src, link_group_id = 9101 WHERE batch_id = $sc_batch"
+dml "DELETE FROM birthdays WHERE id = $sc_src"
+expect_eq "deleting a source birthday keeps the item and nulls its source" "$(dbq "SELECT count(*) || ',' || count(source_birthday_id) FROM send_batch_items WHERE batch_id = $sc_batch")" "1,0"
+rejects_by "deleting a link group an item still references" "send_batch_items_link_group_id_fkey" "DELETE FROM link_groups WHERE id = 9101"
+dml "DELETE FROM send_batches WHERE id = $sc_batch"
+expect_eq "deleting a batch cascades its items" "$(dbq "SELECT count(*) FROM send_batch_items WHERE batch_id = $sc_batch")" 0
+dml "DELETE FROM link_groups WHERE id = 9101"
+expect_eq "deleting a link group cascades its link_cuts rows" "$(dbq "SELECT count(*) FROM link_cuts WHERE group_id = 9101")" 0
+# A user delete cascades batches (as sender and as recipient) and cuts.
+dml "INSERT INTO link_groups (id) VALUES (9102)"
+dml "INSERT INTO send_batches (sender_id, recipient_id, link) VALUES ($sc_a, $sc_b, false), ($sc_b, $sc_a, false)"
+dml "INSERT INTO link_cuts (group_id, cutter_id, target_id) VALUES (9102, $sc_a, $sc_b), (9102, $sc_b, $sc_a)"
+dml "DELETE FROM users WHERE id = $sc_a"
+expect_eq "deleting a user cascades their batches (sender and recipient side) and cuts" \
+  "$(dbq "SELECT (SELECT count(*) FROM send_batches WHERE sender_id IN ($sc_a, $sc_b) OR recipient_id IN ($sc_a, $sc_b)) || ',' || (SELECT count(*) FROM link_cuts WHERE group_id = 9102)")" "0,0"
+dml "DELETE FROM link_groups WHERE id = 9102"
+dml "DELETE FROM users WHERE id = $sc_b"
 
 # ---- reminder jobs against the real database and Redis ----
 # The container's clock cannot be injected, so every seed date derives from the real Los Angeles date in SQL: a birthday
