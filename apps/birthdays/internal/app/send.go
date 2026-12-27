@@ -290,6 +290,61 @@ func (s *Server) sendHTTPStatus(res sendResult) int {
 	return status
 }
 
+// handleSendCopies sends the viewer's dates to a recipient as one pending batch. One INFO line records the outcome
+// (code or ok, counts, link) and never the email or ids.
+func (s *Server) handleSendCopies(w http.ResponseWriter, r *http.Request) {
+	v, ok := s.ensureUser(w, r)
+	if !ok {
+		return
+	}
+	raw, tooLarge := readBody(r)
+	if tooLarge {
+		writeError(w, http.StatusRequestEntityTooLarge, "too_large")
+		return
+	}
+	res, err := s.sendCopies(r.Context(), v, raw)
+	if err != nil {
+		s.Logger.Error("send copies: failed", "error_class", fmt.Sprintf("%T", err))
+		s.internal(w, r, "send copies", err)
+		return
+	}
+	code := res.code
+	if code == "" {
+		code = "ok"
+	}
+	s.Logger.Info("send copies", "code", code, "created", res.created, "skipped", res.skipped, "link", sendLinkRequested(raw))
+	s.writeSendResult(w, res)
+}
+
+// sendLinkRequested reads the body's link flag for the outcome log; an unreadable body is false.
+func sendLinkRequested(raw []byte) bool {
+	var in struct {
+		Link *bool `json:"link"`
+	}
+	if json.Unmarshal(raw, &in) != nil || in.Link == nil {
+		return false
+	}
+	return *in.Link
+}
+
+// writeSendResult writes the answer for a sendResult. An unknown code is 500 {"error":"internal"}, never the raw code.
+func (s *Server) writeSendResult(w http.ResponseWriter, res sendResult) {
+	status := s.sendHTTPStatus(res)
+	switch {
+	case res.code == sendRateLimited:
+		w.Header().Set("Retry-After", strconv.Itoa(platform.RetryAfterSeconds(res.retry)))
+		writeError(w, status, sendRateLimited)
+	case status == http.StatusInternalServerError:
+		writeError(w, status, "internal")
+	case res.code != "":
+		writeError(w, status, res.code)
+	case status == http.StatusCreated:
+		writeJSON(w, status, map[string]any{"batch_id": res.batchID, "created": res.created, "skipped": res.skipped})
+	default:
+		writeJSON(w, status, map[string]any{"created": 0, "skipped": res.skipped})
+	}
+}
+
 type sentBatchJSON struct {
 	ID        int64  `json:"id"`
 	Email     string `json:"email"`

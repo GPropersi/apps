@@ -82,18 +82,6 @@ func TestCancelSent(t *testing.T) {
 	}
 }
 
-// TestSendRouteIsNotRegistered: master Step 2 deletes this test when it registers POST /api/birthdays/send.
-func TestSendRouteIsNotRegistered(t *testing.T) {
-	hn := newHarness(t)
-	hn.viewerOf(bob)
-	d := hn.create(alice, sam)
-	rec := hn.as(alice, "POST", "/api/birthdays/send", sendBody(bob, false, d.ID))
-	if rec.Code != 404 && rec.Code != 405 {
-		t.Errorf("POST /api/birthdays/send = %d, want 404 or 405", rec.Code)
-	}
-	hn.nothingSent()
-}
-
 func TestSendHTTPStatusLogsUnknownCode(t *testing.T) {
 	hn := newHarness(t)
 	if got := hn.srv.sendHTTPStatus(sendResult{code: "brand_new_code"}); got != 500 {
