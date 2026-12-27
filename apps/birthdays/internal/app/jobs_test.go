@@ -535,6 +535,66 @@ func TestSendSent(t *testing.T) {
 	}
 }
 
+func TestSendClickURL(t *testing.T) {
+	t.Run("a configured base is carried on the message", func(t *testing.T) {
+		f := newSendFx(t)
+		f.j.ReturnURL = "https://dates.example.com/"
+		f.mustRun()
+		if got, want := f.n.sent[0].URL, "https://dates.example.com/#/b/1"; got != want {
+			t.Fatalf("URL = %q, want %q", got, want)
+		}
+	})
+	t.Run("no base carries no URL", func(t *testing.T) {
+		f := newSendFx(t)
+		f.mustRun()
+		if got := f.n.sent[0].URL; got != "" {
+			t.Fatalf("URL = %q, want empty", got)
+		}
+	})
+}
+
+// The JSON-to-state decoding of the unwired webpush row (fixture lookup_row_unwired, id 41) is proven by the platform
+// test from Step 4; this proves the job reacts: 422, lookup, stale, resend to the survivor with the click URL.
+func TestSendUnwiredWebPushChain(t *testing.T) {
+	f := newSendFx(t)
+	f.j.ReturnURL = "https://dates.example.com/"
+	f.addKindDest(41, "webpush")
+	f.store.dests[0].Fingerprint = "0123456789abcdef0123456789abcdef"
+	f.addKindDest(502, "discord")
+	f.n.sendResults = []error{errNoPersonalDst, nil}
+	f.n.state = map[int64]platform.DestinationState{41: platform.DestUndeliverable, 502: platform.DestDeliverable}
+	f.mustRun()
+	f.wantCalls("send", "lookup", "send")
+	f.wantRows("sent")
+	if !f.store.dests[0].Stale || f.store.dests[0].NotifsID != 41 || f.store.dests[1].Stale {
+		t.Fatalf("dests = %+v, want 41 staled and 502 untouched", f.store.dests)
+	}
+	if len(f.store.dests) != 2 || f.n.sent[0].URL != "https://dates.example.com/#/b/1" {
+		t.Fatalf("dests = %d, first URL = %q", len(f.store.dests), f.n.sent[0].URL)
+	}
+	m := f.n.sent[1]
+	if len(m.PersonalDestinationIDs) != 1 || m.PersonalDestinationIDs[0] != 502 || m.URL != "https://dates.example.com/#/b/1" {
+		t.Fatalf("resend = %+v, want survivor 502 only with the click URL", m)
+	}
+}
+
+func TestFallbackWarningBrowser(t *testing.T) {
+	cases := []struct {
+		removed, staled []int64
+		want            string
+	}{
+		{[]int64{41}, nil, "Browser not delivered, re-add it in Settings."},
+		{nil, []int64{41}, "Browser not delivered, check it in Settings."},
+		{[]int64{41}, []int64{42}, "Browser not delivered, check Settings."},
+	}
+	kinds := map[int64]string{41: "webpush", 42: "webpush"}
+	for _, c := range cases {
+		if got := fallbackWarning(c.removed, c.staled, kinds); got != c.want {
+			t.Fatalf("fallbackWarning(%v, %v) = %q, want %q", c.removed, c.staled, got, c.want)
+		}
+	}
+}
+
 func TestSendVia(t *testing.T) {
 	cases := []struct {
 		name     string

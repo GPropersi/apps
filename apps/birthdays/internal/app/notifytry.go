@@ -126,6 +126,11 @@ func (s *Server) handleDestinationTest(w http.ResponseWriter, r *http.Request) {
 			writeError(w, http.StatusTooManyRequests, "rate_limited")
 		default:
 			// Any other 422 and every 409 land here: a delivery-api config problem must not stale a good destination.
+			switch st := platform.NotifsStatus(err); st {
+			case http.StatusUnauthorized, http.StatusForbidden, http.StatusRequestEntityTooLarge:
+				// The hub API's own refusal (never a push service's). Id and status only: no endpoint, URL or error text.
+				s.Logger.Warn("destination test refused", "destination", d.ID, "status", st)
+			}
 			s.notifyUnavailable(w, r, "destination test", err)
 		}
 		return

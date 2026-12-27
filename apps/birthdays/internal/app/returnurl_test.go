@@ -5,6 +5,23 @@ import (
 	"testing"
 )
 
+func TestDateDetailURL(t *testing.T) {
+	cases := []struct{ name, base, want string }{
+		{"base with slash", "https://dates.example.com/", "https://dates.example.com/#/b/42"},
+		{"no path", "https://dates.example.com", "https://dates.example.com/#/b/42"},
+		{"query and fragment dropped", "https://dates.example.com/?a=1#x", "https://dates.example.com/#/b/42"},
+		{"path kept", "https://dates.example.com/app/", "https://dates.example.com/app/#/b/42"},
+		{"empty", "", ""},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			if got := dateDetailURL(c.base, 42); got != c.want {
+				t.Fatalf("dateDetailURL(%q) = %q, want %q", c.base, got, c.want)
+			}
+		})
+	}
+}
+
 func TestReturnURLFromEnv(t *testing.T) {
 	const host = "https://birthdays.example.test/"
 	cases := []struct {
