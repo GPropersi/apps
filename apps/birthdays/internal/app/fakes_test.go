@@ -32,65 +32,75 @@ const (
 // exercised against a real Postgres by test_image.sh, not here.
 type fakeStore struct {
 	db.Querier
-	mu                   sync.Mutex
-	arrived              atomic.Int32       // UpsertUser calls started (before taking mu)
-	users                map[string]db.User // by email
-	jobRuns              map[string]string
-	failJob              error // InsertJobRun returns this when set
-	failSharedGifts      error // DeleteSharedPersonGifts and DeleteOwnGifts return this when set (a mid-transaction failure)
-	failSharedNotes      error // DeleteSharedPersonNotes and DeleteOwnNotes return this when set (a mid-transaction failure)
-	nextID               int64 // shared id counter for birthdays and gifts
-	birthdays            []fBirthday
-	forceOneOffViolation bool // InsertBirthday / UpdateOwnedBirthday fail as the CHECK would after a concurrent flag flip
-	shares               []fShare
-	reminders            []fReminder
-	gifts                []fGift
-	notes                []fNote
-	dests                []fDest
-	remSent              []fSent
-	failRemSent          error     // InsertReminderSent returns this when set (a failed record after a successful send)
-	failSetNtfy          error     // SetNtfyUser returns this when set (a failed store after a successful provision)
-	failInsertDest       error     // InsertDestination returns this when set
-	failStaleDest        error     // SetOwnDestinationStale returns this when set
-	failDeleteDest       error     // DeleteOwnDestination returns this when set
-	deleteReportsZero    bool      // DeleteOwnDestination deletes the row but reports 0 rows affected (removed by someone else first)
-	failUpsertRem        error     // UpsertViewerReminder returns this when set (after the birthday insert in a create)
-	failUpdSettings      error     // UpdateSettings returns this when set (after the reminder upsert in a create)
-	failAfterUpdSettings error     // UpdateSettings applies the change, then returns this (the default write must still roll back)
-	calls                *[]string // shared call log: "tx-begin", "lock", "provision", "tx-end" (nil = not recording)
-	searchUserCalls      int       // SearchUsersByEmailPrefix calls
-	failSearchUsers      error     // SearchUsersByEmailPrefix returns this when set
-	searchRecipientCalls int       // SearchRecipientsByEmailPrefix calls
-	failSearchRecipients error     // SearchRecipientsByEmailPrefix returns this when set
-	kinds                []fKind   // ids 1-3 are the built-ins
-	nextKindID           int64     // last custom kind id handed out (starts at 3, so the first is 4)
-	failReassignKind     error     // ReassignKindDates moves the dates, then returns this (a mid-delete failure)
-	failSetKind          error     // SetOwnedBirthdaysKind moves the dates, then returns this (a mid-bulk failure)
-	failSetKindShort     bool      // SetOwnedBirthdaysKind reports one row fewer than it matched (a date deleted after the classify step)
-	failUpdateGone       bool      // UpdateOwnedBirthday returns pgx.ErrNoRows (the date vanished after the handler's read)
-	failListKinds        error     // ListKinds returns this when set
-	failInsertKind       error     // InsertKind returns this when set
-	failUpdateKind       error     // UpdateOwnedKind returns this when set
-	overrides            []fOverride
-	kindRoutes           []fKindRoute
-	kindSettings         []fKindSetting // per-person overrides of the built-ins 1 and 2 (the kind_settings table)
-	dateRoutes           []fDateRoute
-	sendHours            []fSendHour // per-viewer per-date send-hour overrides (the date_send_hours table)
-	failUpsertSendHour   error       // UpsertViewerSendHour returns this when set
-	failDeleteSendHour   error       // DeleteViewerSendHour returns this when set
-	sendBatches          []fSendBatch
-	sendItems            []fSendItem
-	linkGroups           []int64 // link_groups ids
-	linkCuts             []fLinkCut
-	lockLog              *[]string // "lock-user:<id>" / "lock-shared:<id>" in call order (nil = not recording)
-	onLockShared         *lockHook // one-shot: runs in LockBirthdayShared before its existence check
-	onLockOwned          *lockHook // one-shot: runs in LockOwnedBirthdaysForSend before it locks (id = the owner)
-	onLockUserNoKey      *userHook // one-shot: runs in LockUserNoKey for its user, before the existence check
-	failInsertSendBatch  error     // InsertSendBatch returns this when set
-	failInsertSendItems  error     // InsertSendBatchItems inserts the items, then returns this when set
-	failLinkGroupShort   bool      // SetBirthdayLinkGroup reports one row fewer than it updated
-	failSendItemsShort   bool      // InsertSendBatchItems reports one row fewer than it inserted
-	forceRecipientID     int64     // GetUserIDByEmail returns this id for any email when non-zero
+	mu                       sync.Mutex
+	arrived                  atomic.Int32       // UpsertUser calls started (before taking mu)
+	users                    map[string]db.User // by email
+	jobRuns                  map[string]string
+	failJob                  error // InsertJobRun returns this when set
+	failSharedGifts          error // DeleteSharedPersonGifts and DeleteOwnGifts return this when set (a mid-transaction failure)
+	failSharedNotes          error // DeleteSharedPersonNotes and DeleteOwnNotes return this when set (a mid-transaction failure)
+	nextID                   int64 // shared id counter for birthdays and gifts
+	birthdays                []fBirthday
+	forceOneOffViolation     bool // InsertBirthday / UpdateOwnedBirthday fail as the CHECK would after a concurrent flag flip
+	shares                   []fShare
+	reminders                []fReminder
+	gifts                    []fGift
+	notes                    []fNote
+	dests                    []fDest
+	remSent                  []fSent
+	failRemSent              error     // InsertReminderSent returns this when set (a failed record after a successful send)
+	failSetNtfy              error     // SetNtfyUser returns this when set (a failed store after a successful provision)
+	failInsertDest           error     // InsertDestination returns this when set
+	failStaleDest            error     // SetOwnDestinationStale returns this when set
+	failDeleteDest           error     // DeleteOwnDestination returns this when set
+	deleteReportsZero        bool      // DeleteOwnDestination deletes the row but reports 0 rows affected (removed by someone else first)
+	failUpsertRem            error     // UpsertViewerReminder returns this when set (after the birthday insert in a create)
+	failUpdSettings          error     // UpdateSettings returns this when set (after the reminder upsert in a create)
+	failAfterUpdSettings     error     // UpdateSettings applies the change, then returns this (the default write must still roll back)
+	calls                    *[]string // shared call log: "tx-begin", "lock", "provision", "tx-end" (nil = not recording)
+	searchUserCalls          int       // SearchUsersByEmailPrefix calls
+	failSearchUsers          error     // SearchUsersByEmailPrefix returns this when set
+	searchRecipientCalls     int       // SearchRecipientsByEmailPrefix calls
+	failSearchRecipients     error     // SearchRecipientsByEmailPrefix returns this when set
+	kinds                    []fKind   // ids 1-3 are the built-ins
+	nextKindID               int64     // last custom kind id handed out (starts at 3, so the first is 4)
+	failReassignKind         error     // ReassignKindDates moves the dates, then returns this (a mid-delete failure)
+	failSetKind              error     // SetOwnedBirthdaysKind moves the dates, then returns this (a mid-bulk failure)
+	failSetKindShort         bool      // SetOwnedBirthdaysKind reports one row fewer than it matched (a date deleted after the classify step)
+	failUpdateGone           bool      // UpdateOwnedBirthday returns pgx.ErrNoRows (the date vanished after the handler's read)
+	failListKinds            error     // ListKinds returns this when set
+	failInsertKind           error     // InsertKind returns this when set
+	failUpdateKind           error     // UpdateOwnedKind returns this when set
+	overrides                []fOverride
+	kindRoutes               []fKindRoute
+	kindSettings             []fKindSetting // per-person overrides of the built-ins 1 and 2 (the kind_settings table)
+	dateRoutes               []fDateRoute
+	sendHours                []fSendHour // per-viewer per-date send-hour overrides (the date_send_hours table)
+	failUpsertSendHour       error       // UpsertViewerSendHour returns this when set
+	failDeleteSendHour       error       // DeleteViewerSendHour returns this when set
+	sendBatches              []fSendBatch
+	sendItems                []fSendItem
+	linkGroups               []int64 // link_groups ids
+	linkCuts                 []fLinkCut
+	lockLog                  *[]string  // "lock-user:<id>", "lock-shared:<id>", "lock-batch:<id>", "lock-user-nokey:<id>", "lock-owned:<id>" in call order (nil = not recording)
+	onLockShared             *lockHook  // one-shot: runs in LockBirthdayShared before its existence check
+	onLockOwned              *lockHook  // one-shot: runs in LockOwnedBirthdaysForSend before it locks (id = the owner)
+	onLockUserNoKey          *userHook  // one-shot: runs in LockUserNoKey for its user, before the existence check
+	failInsertSendBatch      error      // InsertSendBatch returns this when set
+	failInsertSendItems      error      // InsertSendBatchItems inserts the items, then returns this when set
+	failLinkGroupShort       bool       // SetBirthdayLinkGroup reports one row fewer than it updated
+	failSendItemsShort       bool       // InsertSendBatchItems reports one row fewer than it inserted
+	forceRecipientID         int64      // GetUserIDByEmail returns this id for any email when non-zero
+	failListIncoming         error      // ListIncomingBatches and ListIncomingItems return this when set
+	failListIncomingItems    error      // ListIncomingItems (only) returns this when set, after the batches read succeeded
+	failDeleteIncoming       error      // DeleteIncomingBatch returns this when set
+	failAcceptQuery          string     // the named accept-transaction query (e.g. "LockIncomingBatch") returns errBoom when set
+	shortInsertCopies        bool       // InsertBirthdayCopies inserts every row but returns one id fewer
+	shortCopyReminders       bool       // InsertCopyReminders reports one row fewer than it inserted
+	failListSent             error      // ListSentBatches returns this when set
+	failDeleteSent           error      // DeleteSentBatch returns this when set
+	onLockBatch              *batchHook // one-shot: runs in LockIncomingBatch before the existence check
+	afterListIncomingBatches *batchHook // one-shot: runs right after ListIncomingBatches read (under s.mu), before the items read
 
 	webpushKnobs // web push hooks and one-shot knobs (fakes_webpush_test.go); copied by reference into the InTx copy
 
@@ -164,6 +174,11 @@ func (s *fakeStore) InTx(_ context.Context, fn func(db.Querier) error) error {
 		lockLog: s.lockLog, onLockShared: s.onLockShared,
 		onLockOwned: s.onLockOwned, onLockUserNoKey: s.onLockUserNoKey,
 		failInsertSendBatch: s.failInsertSendBatch, failInsertSendItems: s.failInsertSendItems,
+		failListIncoming: s.failListIncoming, failDeleteIncoming: s.failDeleteIncoming,
+		failListIncomingItems: s.failListIncomingItems, failAcceptQuery: s.failAcceptQuery,
+		failListSent: s.failListSent, failDeleteSent: s.failDeleteSent,
+		shortInsertCopies: s.shortInsertCopies, shortCopyReminders: s.shortCopyReminders,
+		onLockBatch: s.onLockBatch, afterListIncomingBatches: s.afterListIncomingBatches,
 		failLinkGroupShort: s.failLinkGroupShort, failSendItemsShort: s.failSendItemsShort, forceRecipientID: s.forceRecipientID,
 		failUpsertOverride: s.failUpsertOverride, failDeleteOverride: s.failDeleteOverride,
 		failRepointOverrides: s.failRepointOverrides, failDeleteOverridesForKind: s.failDeleteOverridesForKind,
@@ -208,6 +223,10 @@ type fakeQueue struct {
 	now       func() time.Time
 	// uniqueCtxs records the ctx each EnqueueUnique got, so a test can prove the scan's job instant reaches the queue.
 	uniqueCtxs []context.Context
+	// uniqueErrs is each of those contexts' Err() at call time (the caller cancels its derived ctx once it returns).
+	uniqueErrs []error
+	// uniqueDeadlines is each ctx's deadline at call time (zero when none).
+	uniqueDeadlines []time.Time
 }
 
 type queued struct {
@@ -230,7 +249,7 @@ func (q *fakeQueue) enqueueLocked(job string, payload any) (string, error) {
 	if q.fullAfter > 0 && len(q.calls) >= q.fullAfter {
 		return "", platform.ErrQueueFull
 	}
-	if job != "send-reminder" {
+	if job != "send-reminder" && job != "notify-batch" {
 		return "", platform.ErrUndeclaredJob
 	}
 	q.calls = append(q.calls, queued{job: job, payload: payload})
@@ -241,6 +260,9 @@ func (q *fakeQueue) EnqueueUnique(ctx context.Context, job, key string, payload 
 	q.mu.Lock()
 	defer q.mu.Unlock()
 	q.uniqueCtxs = append(q.uniqueCtxs, ctx)
+	q.uniqueErrs = append(q.uniqueErrs, ctx.Err())
+	dl, _ := ctx.Deadline()
+	q.uniqueDeadlines = append(q.uniqueDeadlines, dl)
 	if q.seenKeys == nil {
 		q.seenKeys = map[string]time.Time{}
 	}

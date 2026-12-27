@@ -92,6 +92,29 @@ func (s *fakeStore) GetReminderContext(_ context.Context, a db.GetReminderContex
 		TimeZone: u.TimeZone, SendHour: s.effectiveSendHour(u, b.ID)}, nil
 }
 
+// GetNotifyBatchContext mirrors the SQL: pgx.ErrNoRows once the batch is gone, else the recipient, sender and item count.
+func (s *fakeStore) GetNotifyBatchContext(_ context.Context, batchID int64) (db.GetNotifyBatchContextRow, error) {
+	for _, b := range s.sendBatches {
+		if b.ID != batchID {
+			continue
+		}
+		ru, rok := s.userByID(b.RecipientID)
+		su, sok := s.userByID(b.SenderID)
+		if !rok || !sok {
+			return db.GetNotifyBatchContextRow{}, pgx.ErrNoRows
+		}
+		var n int64
+		for _, it := range s.sendItems {
+			if it.BatchID == b.ID {
+				n++
+			}
+		}
+		return db.GetNotifyBatchContextRow{RecipientID: ru.ID, RecipientEmail: ru.Email, NtfyUserID: ru.NtfyUserID,
+			SenderEmail: su.Email, ItemCount: n}, nil
+	}
+	return db.GetNotifyBatchContextRow{}, pgx.ErrNoRows
+}
+
 func (s *fakeStore) InsertReminderSent(_ context.Context, a db.InsertReminderSentParams) (int64, error) {
 	if s.failRemSent != nil {
 		return 0, s.failRemSent

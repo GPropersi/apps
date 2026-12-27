@@ -17,3 +17,5 @@ jobs:
     catch_up: true
   - name: send-reminder
     timeout: 45s
+  - name: notify-batch
+    timeout: 45s

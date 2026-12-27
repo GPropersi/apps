@@ -67,6 +67,8 @@ Jobs follow [`platform/jobs/CONTRACT.md`](../../platform/jobs/CONTRACT.md).
   date is not announced twice; duplicates are ignored.
 - `send-reminder` sends one reminder through 4irl-notifs and records the outcome (`sent`, `skipped` or `failed`). It
   re-checks access and the birthday date first, so a stale reminder is skipped, not sent.
+- `notify-batch` notifies the recipient of one pending send batch. It is queued once per committed send, its payload is
+  the batch id only, it has a 45 s timeout and is deduped per batch for 24 h.
 
 ## Share suggestions
 
@@ -88,7 +90,7 @@ has not signed in; suggestions are only an aid.
 - Privacy: a suggestion reveals that an email has signed in to this app. Mitigations: authenticated only, owner-only,
   2-character minimum, 8-row cap, per-viewer rate limit, and the term is never logged.
 
-### Send-copies routes (backend only; the send route itself is not registered yet)
+### Send-copies routes (backend only)
 
 - `GET /api/members/recipients?q=<prefix>`: the recipient picker's search, not tied to one date. Same answer shape,
   `q` rules, 8-row byte-order cap, literal matching and logging as above, but it leaves out only the viewer (people
@@ -101,6 +103,15 @@ has not signed in; suggestions are only an aid.
 - `DELETE /api/birthdays/sent/{batch_id}`: cancels one of the viewer's unanswered batches (its items go with it), `204`.
   A non-numeric or `< 1` id, a missing, already answered or cancelled batch, or another sender's batch is `404
   batch_not_found`.
+- `POST /api/birthdays/send` (16 KiB body cap): body `{"ids":[int],"email":"...","link":bool}`. `201
+  {"batch_id","created","skipped"}` when a pending batch was made (one `notify-batch` job is queued after the commit);
+  `200 {"created":0,"skipped":N}` (no `batch_id`) when every date was skipped. Errors: `400` `empty`, `too_many_ids`,
+  `invalid_email`, `self_send`, `not_owned`; `404` `not_found`, `unknown_recipient`; `409` `too_many_pending_pair`,
+  `too_many_pending`; `413 too_large`; `429 rate_limited` with an integer `Retry-After` (10 sends per minute). Each send
+  logs one `send copies` line with the code, counts and link flag, never an email or id.
+- `GET /api/birthdays/incoming`: the viewer's incoming batches, newest first, each with its snapshot items.
+- `POST /api/birthdays/incoming/{batch_id}/accept` (body `{"item_ids":[int]}`): creates the viewer's own copies of the
+  chosen items and answers the batch; `POST /api/birthdays/incoming/{batch_id}/decline` answers it with `204`.
 
 ## Kinds
 

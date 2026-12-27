@@ -47,8 +47,120 @@ type userHook struct {
 	fired bool
 }
 
+// batchHook is a one-shot hook: fn runs once against the store the hooked call executes on, then it is spent. The
+// pointer is shared by the transaction copies.
+type batchHook struct {
+	fn    func(st *fakeStore)
+	fired bool
+}
+
+func (h *batchHook) fire(st *fakeStore) {
+	if h != nil && !h.fired && h.fn != nil {
+		h.fired = true
+		h.fn(st)
+	}
+}
+
+// removeBatch deletes a batch and its items (the ON DELETE CASCADE).
+func (s *fakeStore) removeBatch(id int64) {
+	s.sendBatches = slices.DeleteFunc(s.sendBatches, func(b fSendBatch) bool { return b.ID == id })
+	s.sendItems = slices.DeleteFunc(s.sendItems, func(it fSendItem) bool { return it.BatchID == id })
+}
+
+// ListIncomingBatches mirrors the SQL: the recipient's batches, newest first (created_at, then id).
+func (s *fakeStore) ListIncomingBatches(_ context.Context, recipientID int64) ([]db.ListIncomingBatchesRow, error) {
+	if !s.inTx {
+		s.mu.Lock()
+		defer s.mu.Unlock()
+	}
+	if s.failListIncoming != nil {
+		return nil, s.failListIncoming
+	}
+	var out []db.ListIncomingBatchesRow
+	for _, b := range s.sendBatches {
+		if b.RecipientID == recipientID {
+			out = append(out, db.ListIncomingBatchesRow{ID: b.ID, SenderEmail: s.emailOf(b.SenderID), Link: b.Link,
+				CreatedAt: pgtype.Timestamptz{Time: b.CreatedAt, Valid: true}})
+		}
+	}
+	slices.SortFunc(out, func(x, y db.ListIncomingBatchesRow) int {
+		if c := y.CreatedAt.Time.Compare(x.CreatedAt.Time); c != 0 {
+			return c
+		}
+		return int(y.ID - x.ID)
+	})
+	s.afterListIncomingBatches.fire(s) // under s.mu: the hook mutates the store directly
+	return out, nil
+}
+
+// ListIncomingItems mirrors the SQL: every item of the recipient's batches, by batch then id.
+func (s *fakeStore) ListIncomingItems(_ context.Context, recipientID int64) ([]db.ListIncomingItemsRow, error) {
+	if !s.inTx {
+		s.mu.Lock()
+		defer s.mu.Unlock()
+	}
+	if s.failListIncoming != nil {
+		return nil, s.failListIncoming
+	}
+	if s.failListIncomingItems != nil {
+		return nil, s.failListIncomingItems
+	}
+	var out []db.ListIncomingItemsRow
+	for _, it := range s.sendItems {
+		for _, b := range s.sendBatches {
+			if b.ID == it.BatchID && b.RecipientID == recipientID {
+				out = append(out, db.ListIncomingItemsRow{ID: it.ID, BatchID: it.BatchID, Name: it.Name, Month: it.Month,
+					Day: it.Day, Year: pgtype.Int2{Int16: it.Year, Valid: it.Year != 0}, Yearly: it.Yearly, KindName: it.KindName})
+			}
+		}
+	}
+	slices.SortFunc(out, func(x, y db.ListIncomingItemsRow) int {
+		if x.BatchID != y.BatchID {
+			return int(x.BatchID - y.BatchID)
+		}
+		return int(x.ID - y.ID)
+	})
+	return out, nil
+}
+
+// LockIncomingBatch logs the lock, fires the one-shot hook before the existence check, then finds the recipient's batch.
+func (s *fakeStore) LockIncomingBatch(_ context.Context, a db.LockIncomingBatchParams) (db.LockIncomingBatchRow, error) {
+	s.logLock("lock-batch:" + strconv.FormatInt(a.BatchID, 10))
+	if s.failAcceptQuery == "LockIncomingBatch" {
+		return db.LockIncomingBatchRow{}, errBoom
+	}
+	s.onLockBatch.fire(s)
+	for _, b := range s.sendBatches {
+		if b.ID == a.BatchID && b.RecipientID == a.RecipientID {
+			return db.LockIncomingBatchRow{ID: b.ID, SenderID: b.SenderID, Link: b.Link}, nil
+		}
+	}
+	return db.LockIncomingBatchRow{}, pgx.ErrNoRows
+}
+
+// DeleteIncomingBatch removes the recipient's batch and its items (the ON DELETE CASCADE).
+func (s *fakeStore) DeleteIncomingBatch(_ context.Context, a db.DeleteIncomingBatchParams) (int64, error) {
+	if !s.inTx {
+		s.mu.Lock()
+		defer s.mu.Unlock()
+	}
+	if s.failDeleteIncoming != nil {
+		return 0, s.failDeleteIncoming
+	}
+	for _, b := range s.sendBatches {
+		if b.ID == a.BatchID && b.RecipientID == a.RecipientID {
+			s.removeBatch(a.BatchID)
+			return 1, nil
+		}
+	}
+	return 0, nil
+}
+
 func (s *fakeStore) LockUserNoKey(_ context.Context, id int64) (int64, error) {
 	s.logLock("lock-user-nokey:" + strconv.FormatInt(id, 10))
+	if s.failAcceptQuery == "LockUserNoKey" {
+		return 0, errBoom
+	}
 	if h := s.onLockUserNoKey; h != nil && !h.fired && h.id == id && h.fn != nil {
 		h.fired = true
 		h.fn(s)
@@ -166,6 +278,9 @@ func (s *fakeStore) ListSentBatches(_ context.Context, senderID int64) ([]db.Lis
 		s.mu.Lock()
 		defer s.mu.Unlock()
 	}
+	if s.failListSent != nil {
+		return nil, s.failListSent
+	}
 	var out []db.ListSentBatchesRow
 	for _, b := range s.sendBatches {
 		if b.SenderID != senderID {
@@ -194,6 +309,9 @@ func (s *fakeStore) DeleteSentBatch(_ context.Context, a db.DeleteSentBatchParam
 	if !s.inTx {
 		s.mu.Lock()
 		defer s.mu.Unlock()
+	}
+	if s.failDeleteSent != nil {
+		return 0, s.failDeleteSent
 	}
 	for i, b := range s.sendBatches {
 		if b.ID == a.BatchID && b.SenderID == a.SenderID {

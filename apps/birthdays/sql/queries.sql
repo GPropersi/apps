@@ -680,3 +680,65 @@ ORDER BY sb.created_at DESC, sb.id DESC;
 -- name: DeleteSentBatch :execrows
 -- The DELETE takes the batch row lock; items cascade.
 DELETE FROM send_batches WHERE id = sqlc.arg(batch_id)::bigint AND sender_id = sqlc.arg(sender_id)::bigint;
+
+-- ---------------------------------------------------------------- send copies: recipient side
+
+-- name: ListIncomingBatches :many
+-- The recipient's pending batches, newest first, with the sender email.
+SELECT sb.id, su.email AS sender_email, sb.link, sb.created_at
+FROM send_batches sb
+JOIN users su ON su.id = sb.sender_id
+WHERE sb.recipient_id = sqlc.arg(recipient_id)::bigint
+ORDER BY sb.created_at DESC, sb.id DESC;
+
+-- name: ListIncomingItems :many
+-- Every item of the recipient's batches, grouped by batch in Go.
+SELECT i.id, i.batch_id, i.name, i.month, i.day, i.year, i.yearly, i.kind_name
+FROM send_batch_items i
+JOIN send_batches sb ON sb.id = i.batch_id
+WHERE sb.recipient_id = sqlc.arg(recipient_id)::bigint
+ORDER BY i.batch_id, i.id;
+
+-- name: LockIncomingBatch :one
+-- No row for a missing, answered, cancelled or another recipient's batch.
+SELECT id, sender_id, link FROM send_batches
+WHERE id = sqlc.arg(batch_id)::bigint AND recipient_id = sqlc.arg(recipient_id)::bigint
+FOR UPDATE;
+
+-- name: ListBatchItems :many
+-- A batch's item ids and snapshot groups, ascending id.
+SELECT id, link_group_id FROM send_batch_items WHERE batch_id = sqlc.arg(batch_id)::bigint ORDER BY id;
+
+-- name: InsertBirthdayCopies :many
+-- Owned copies of the selected items: kind by case-insensitive name among built-ins and the owner's customs, else Other (3);
+-- the group is kept only when it is in joinable.
+INSERT INTO birthdays (owner_id, name, month, day, year, yearly, kind_id, link_group_id)
+SELECT sqlc.arg(owner_id)::bigint, i.name, i.month, i.day, i.year, i.yearly,
+       COALESCE((SELECT k.id FROM kinds k WHERE lower(k.name) = lower(i.kind_name)
+                   AND (k.user_id IS NULL OR k.user_id = sqlc.arg(owner_id)::bigint)
+                 ORDER BY k.user_id NULLS FIRST LIMIT 1), 3),
+       CASE WHEN i.link_group_id = ANY(sqlc.arg(joinable)::bigint[]) THEN i.link_group_id END
+FROM send_batch_items i
+WHERE i.batch_id = sqlc.arg(batch_id)::bigint AND i.id = ANY(sqlc.arg(item_ids)::bigint[])
+ORDER BY i.id
+RETURNING id;
+
+-- name: InsertCopyReminders :execrows
+-- One reminder_settings row per owned copy.
+INSERT INTO reminder_settings (birthday_id, user_id, offsets)
+SELECT b.id, sqlc.arg(user_id)::bigint, sqlc.arg(offsets)::smallint[]
+FROM birthdays b
+WHERE b.owner_id = sqlc.arg(user_id)::bigint AND b.id = ANY(sqlc.arg(ids)::bigint[]);
+
+-- name: DeleteIncomingBatch :execrows
+-- Accept and decline both end here; the items cascade.
+DELETE FROM send_batches WHERE id = sqlc.arg(batch_id)::bigint AND recipient_id = sqlc.arg(recipient_id)::bigint;
+
+-- name: GetNotifyBatchContext :one
+-- What the notify-batch job needs; no row once the batch is answered or cancelled.
+SELECT sb.recipient_id, ru.email AS recipient_email, ru.ntfy_user_id, su.email AS sender_email,
+       (SELECT count(*) FROM send_batch_items i WHERE i.batch_id = sb.id)::bigint AS item_count
+FROM send_batches sb
+JOIN users ru ON ru.id = sb.recipient_id
+JOIN users su ON su.id = sb.sender_id
+WHERE sb.id = sqlc.arg(batch_id)::bigint;

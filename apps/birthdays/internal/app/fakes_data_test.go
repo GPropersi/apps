@@ -353,6 +353,9 @@ func (s *fakeStore) GetViewerBirthday(_ context.Context, a db.GetViewerBirthdayP
 }
 
 func (s *fakeStore) CountOwnedBirthdays(_ context.Context, ownerID int64) (int64, error) {
+	if s.failAcceptQuery == "CountOwnedBirthdays" {
+		return 0, errBoom
+	}
 	var n int64
 	for _, b := range s.birthdays {
 		if b.OwnerID == ownerID {
