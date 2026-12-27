@@ -336,13 +336,13 @@ func TestKindDeleteRemovesItsRuleThroughTheAPI(t *testing.T) {
 	}
 }
 
-func TestDateRuleLockOrderPerRole(t *testing.T) {
+func TestDateRuleLockOrderUserFirstPerRole(t *testing.T) {
 	hn := newHarness(t)
 	d := hn.sharedDate(alice)
 	var log []string
 	hn.store.lockLog = &log
 	hn.wantStatus(hn.as(alice, "PUT", dateRoutingPath(d.ID), ruleBodyJSON("main")), 200, "")
-	want := []string{fmt.Sprintf("lock-shared:%d", d.ID), fmt.Sprintf("lock-user:%d", hn.uid(alice))}
+	want := []string{fmt.Sprintf("lock-user:%d", hn.uid(alice)), fmt.Sprintf("lock-shared:%d", d.ID)}
 	if !slices.Equal(log, want) {
 		t.Errorf("recipient lock order = %v, want %v", log, want)
 	}
