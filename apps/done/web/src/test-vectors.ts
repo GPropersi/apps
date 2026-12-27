@@ -5,6 +5,7 @@ export type Vectors = {
   logicalDay: { instant: string; zone: string; dayEndsAt: number; want: string }[];
   weekStart: { day: string; start: "monday" | "sunday"; want: string }[];
   noteBytes: { name: string; text: string; bytes: number; valid: boolean }[];
+  tintIndex: { name: string; want: number }[];
 };
 
 const files = import.meta.glob("../../testdata/date-vectors.json", { eager: true, import: "default" });

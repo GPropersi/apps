@@ -686,6 +686,8 @@ describe("tile, disabled and inert declarations", () => {
     expect(declOf("input:disabled", "cursor")).toBe("not-allowed");
     expect(declOf(".seg input:disabled + span", "border")).toBe("1px dashed currentColor");
     expect(declOf(".seg input:disabled + span", "cursor")).toBe("not-allowed");
+    expect(declOf(".swatches input:disabled + span", "border")).toBe("1px dashed currentColor");
+    expect(declOf(".swatches input:disabled + span", "cursor")).toBe("not-allowed");
     for (const sel of ["input:disabled", "select:disabled", "textarea:disabled", ".seg input:disabled + span"]) {
       expect(declOf(sel, "color"), sel).toBe("var(--muted)");
     }
@@ -701,7 +703,7 @@ describe("tile, disabled and inert declarations", () => {
   it("keeps tile buttons unfilled and carries a transparent 1px border on every control that gets a dashed one", () => {
     expect(declOf(".tile button", "background")).toBe("transparent");
     expect(declOf(".tile button", "color")).toBe("inherit");
-    for (const sel of ["button", "button.primary", "button.link", ".toast .undo", ".seg label span"]) {
+    for (const sel of ["button", "button.primary", "button.link", ".toast .undo", ".seg label span", ".swatches label > span"]) {
       expect(declOf(sel, "border"), sel).toBe("1px solid transparent");
     }
   });
@@ -724,6 +726,32 @@ describe("tile, disabled and inert declarations", () => {
       if (r.selectors.some((s) => /aria-disabled=true|:disabled|\[inert\]/.test(s))) {
         expect(r.start, r.selectors.join(",")).toBeGreaterThanOrEqual(disabled);
       }
+    }
+  });
+});
+
+describe("dialog and tint picker styles", () => {
+  it("puts the backdrop above the tab bar and lets the dialog scroll", () => {
+    const backdrop = Number(decl(bodyOf(".backdrop"), "z-index"));
+    const tabs = Number(decl(bodyOf("nav.tabs"), "z-index"));
+    expect(backdrop > tabs).toBe(true);
+    expect(decl(bodyOf(".backdrop"), "position")).toBe("fixed");
+    expect(decl(bodyOf(".dialog"), "max-height")).toBe("calc(100dvh - 2rem)");
+    expect(decl(bodyOf(".dialog"), "overflow-y")).toBe("auto");
+  });
+
+  it("keeps swatch targets at least 2.75rem tall with a visible focus ring", () => {
+    expect(decl(bodyOf(".swatches label"), "min-height")).toBe("2.75rem");
+    expect(decl(bodyOf(".swatches label > span"), "min-height")).toBe("2.75rem");
+    expect(decl(bodyOf(".swatches input:focus-visible + span"), "outline")).toBe("3px solid var(--focus)");
+  });
+
+  it("fills the swatch from --it and draws --text on it, a pair proven on every --tN", () => {
+    expect(decl(bodyOf(".swatches .sw"), "background")).toBe("var(--it)");
+    expect(decl(bodyOf(".swatches .sw"), "border")).toBe("1px solid var(--border)");
+    expect(decl(bodyOf(".swatches .sw"), "color")).toBe("var(--text)");
+    for (const t of ["--t0", "--t1", "--t2", "--t3", "--t4", "--t5"]) {
+      expect(PAIRS.some(([fg, bg]) => fg === "--text" && bg === t), t).toBe(true);
     }
   });
 });

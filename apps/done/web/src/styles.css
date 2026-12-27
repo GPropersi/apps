@@ -217,6 +217,19 @@ nav.tabs a[aria-current=page] .ico { background: var(--accent-soft); }
   .day.part { border: 1px dashed CanvasText; }
 }
 
+/* Dialog and tint picker. The backdrop sits above nav.tabs (z-index 10). The swatch reads --it from its cN class. */
+.backdrop { position: fixed; inset: 0; z-index: 20; background: rgb(0 0 0 / 0.5); display: grid; place-items: center; padding: 1rem; }
+.dialog { width: min(100%, 28rem); max-height: calc(100dvh - 2rem); overflow-y: auto; background: var(--surface); color: var(--text); border-radius: 1rem; padding: 1.125rem; display: grid; gap: 0.75rem; box-shadow: 0 8px 32px rgb(0 0 0 / 0.3); overflow-wrap: anywhere; }
+.dialog h2, .dialog p { margin: 0; }
+.dialog .btns { display: grid; gap: 0.5rem; }
+.swatches { display: flex; flex-wrap: wrap; gap: 0.5rem; }
+.swatches label { position: relative; display: flex; min-height: 2.75rem; cursor: pointer; font-weight: 600; font-size: 0.875rem; }
+.swatches input { position: absolute; opacity: 0; width: 1px; height: 1px; }
+.swatches label > span { display: flex; align-items: center; gap: 0.375rem; min-height: 2.75rem; padding: 0 0.75rem 0 0.375rem; border: 1px solid transparent; border-radius: 999px; background: var(--surface); }
+.swatches .sw { width: 1.75rem; height: 1.75rem; min-height: 0; padding: 0; border-radius: 999px; border: 1px solid var(--border); background: var(--it); display: grid; place-items: center; font-size: 1rem; font-weight: 900; color: var(--text); flex: none; }
+.swatches label.on > span { border-color: var(--accent); box-shadow: 0 0 0 1px var(--accent); font-weight: 800; }
+.swatches input:focus-visible + span { outline: 3px solid var(--focus); outline-offset: 2px; }
+
 /* Tile buttons are unfilled and read the tile's tested colour. After the button variants, before the disabled block. */
 .tile button { background: transparent; color: inherit; }
 
@@ -224,6 +237,7 @@ nav.tabs a[aria-current=page] .ico { background: var(--accent-soft); }
 button[aria-disabled=true], button:disabled { color: var(--muted); border: 1px dashed currentColor; cursor: not-allowed; }
 input:disabled, select:disabled, textarea:disabled { color: var(--muted); border-style: dashed; cursor: not-allowed; }
 .seg input:disabled + span { color: var(--muted); border: 1px dashed currentColor; cursor: not-allowed; }
+.swatches input:disabled + span { border: 1px dashed currentColor; cursor: not-allowed; }
 .tile button[aria-disabled=true], .tile button:disabled { color: inherit; }
 .tile.done [inert] button { color: inherit; }
 button.primary[aria-disabled=true], button.primary:disabled, .pill.signin[aria-disabled=true], .pill.signin:disabled { background: var(--surface-2); color: var(--muted); }
