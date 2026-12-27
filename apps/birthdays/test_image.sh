@@ -353,7 +353,7 @@ rejects_by() {
 expect_eq "an old-binary-shaped INSERT (no kind_id) reads as Birthday" "$(dbq "$(ins 6 1 NULL) RETURNING kind_id" | head -n 1)" 1
 dbq "DELETE FROM birthdays" > /dev/null
 
-# Web push destinations (migration 00009): the kind CHECK is widened, fingerprint is a nullable column with its own CHECKs,
+# Web push destinations (migration 00010): the kind CHECK is widened, fingerprint is a nullable column with its own CHECKs,
 # and one user cannot hold two webpush rows with the same fingerprint.
 wp_fp1="$(printf 'a%.0s' {1..32})"
 wp_fp2="$(printf 'b%.0s' {1..32})"
