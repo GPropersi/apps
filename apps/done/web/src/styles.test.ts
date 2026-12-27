@@ -70,7 +70,7 @@ const BASE_PAIRS: [string, string, number][] = [
   ["--text", "--bg", 4.5],
   ["--text", "--surface", 4.5],
   ["--text", "--surface-2", 4.5],
-  ["--text", "--accent-soft", 4.5], // hero eyebrow and meta, soon chip, banner, current tab
+  ["--text", "--accent-soft", 4.5], // hero eyebrow and meta, soon chip, banner, current tab, notes
   ["--text", "--t0", 4.5], // avatar initials on every tint
   ["--text", "--t1", 4.5],
   ["--text", "--t2", 4.5],
@@ -78,14 +78,14 @@ const BASE_PAIRS: [string, string, number][] = [
   ["--text", "--t4", 4.5],
   ["--text", "--t5", 4.5],
   ["--muted", "--bg", 4.5],
-  ["--muted", "--surface", 4.5],
+  ["--muted", "--surface", 4.5], // counters
   ["--muted", "--surface-2", 4.5],
   ["--accent-text", "--accent", 4.5], // primary button, chosen month
   ["--highlight-text", "--highlight", 4.5], // Today chip, today's circle
-  ["--accent", "--surface", 4.5], // group headings, active tab label
+  ["--accent", "--surface", 4.5], // group headings, active tab label, dashed border of a "+ New" pill
   ["--accent", "--bg", 4.5],
   ["--accent", "--accent-soft", 4.5], // active tab label on its pill
-  ["--error", "--surface", 4.5],
+  ["--error", "--surface", 4.5], // needs-attention marker
   ["--error", "--bg", 4.5],
   ["--error", "--surface-2", 4.5],
   ["--ok", "--surface", 4.5],
@@ -93,24 +93,19 @@ const BASE_PAIRS: [string, string, number][] = [
   ["--focus", "--surface", 3],
   ["--accent", "--surface-2", 3], // focus ring on an input
   ["--muted", "--accent-soft", 4.5], // meta line of a selected row
-  ["--accent", "--surface", 3], // the dashed border of a "+ New" pill
-  ["--muted", "--surface", 4.5], // counters
-  ["--text", "--accent-soft", 4.5], // notes
   ["--focus", "--accent-soft", 3], // the focus ring over the offline banner
   ["--bg", "--text", 3], // inset focus ring on the toast
-  ["--error", "--surface", 4.5], // needs-attention marker
 ];
 
 const ITEM_PAIRS: [string, string, number][] = [
   ["--text", "--t{N}", 4.5], // tint-look tile text
-  ["--bg", "--s{N}", 4.5], // strong-look tile text, done-day number, celebration text
+  ["--bg", "--s{N}", 4.5], // strong-look tile text, done-day number, celebration text, inset focus ring on a strong tile
   ["--s{N}", "--surface", 3], // ring on an undone tile
   ["--s{N}", "--surface-2", 3], // heat top level
   ["--s{N}", "--t{N}", 3], // ring and check disc on a tint-look done tile, partial vs done fill
   ["--focus", "--t{N}", 3], // the base focus ring over a tint-look done tile
   ["--error", "--t{N}", 3], // needs-attention marker on a tint-look done tile
   ["--surface", "--s{N}", 3], // needs-attention marker on a strong-look tile
-  ["--bg", "--s{N}", 3], // inset focus ring on a strong tile and the celebration
 ];
 
 function expand(pairs: [string, string, number][]): [string, string, number][] {
