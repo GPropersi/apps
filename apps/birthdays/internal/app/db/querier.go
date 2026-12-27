@@ -20,6 +20,8 @@ type Querier interface {
 	CountPendingSent(ctx context.Context, arg CountPendingSentParams) (CountPendingSentRow, error)
 	CountViewerGifts(ctx context.Context, arg CountViewerGiftsParams) (int64, error)
 	DeleteDateRoute(ctx context.Context, arg DeleteDateRouteParams) error
+	// Accept and decline both end here; the items cascade.
+	DeleteIncomingBatch(ctx context.Context, arg DeleteIncomingBatchParams) (int64, error)
 	DeleteKindOverride(ctx context.Context, arg DeleteKindOverrideParams) error
 	DeleteKindOverridesForKind(ctx context.Context, arg DeleteKindOverridesForKindParams) error
 	DeleteKindRoute(ctx context.Context, arg DeleteKindRouteParams) error
@@ -50,6 +52,8 @@ type Querier interface {
 	GetDestinationCounts(ctx context.Context, userID int64) (GetDestinationCountsRow, error)
 	// The caller's own custom kinds plus every built-in (Other kinds included; the handler decides what to do with it).
 	GetKind(ctx context.Context, arg GetKindParams) (GetKindRow, error)
+	// What the notify-batch job needs; no row once the batch is answered, cancelled or expired.
+	GetNotifyBatchContext(ctx context.Context, batchID int64) (GetNotifyBatchContextRow, error)
 	GetNtfyUser(ctx context.Context, userID int64) (pgtype.Text, error)
 	GetOwnDestination(ctx context.Context, arg GetOwnDestinationParams) (GetOwnDestinationRow, error)
 	// The birthday an idea hangs off, for its author only; the handler then re-checks the author can still see that birthday.
@@ -62,6 +66,11 @@ type Querier interface {
 	GetUserIDByEmail(ctx context.Context, email string) (int64, error)
 	GetViewerBirthday(ctx context.Context, arg GetViewerBirthdayParams) (GetViewerBirthdayRow, error)
 	InsertBirthday(ctx context.Context, arg InsertBirthdayParams) (InsertBirthdayRow, error)
+	// Owned copies of the selected items: kind by case-insensitive name among built-ins and the owner's customs, else Other (3);
+	// the group is kept only when it is in joinable.
+	InsertBirthdayCopies(ctx context.Context, arg InsertBirthdayCopiesParams) ([]int64, error)
+	// One reminder_settings row per owned copy.
+	InsertCopyReminders(ctx context.Context, arg InsertCopyRemindersParams) (int64, error)
 	InsertDestination(ctx context.Context, arg InsertDestinationParams) (InsertDestinationRow, error)
 	// ---------------------------------------------------------------- jobs
 	InsertJobRun(ctx context.Context, arg InsertJobRunParams) (int64, error)
@@ -74,10 +83,17 @@ type Querier interface {
 	// Snapshots the owner's stored kind name (kinds have NO ACTION FKs, so the item holds text, not an id).
 	InsertSendBatchItems(ctx context.Context, arg InsertSendBatchItemsParams) (int64, error)
 	InsertViewerGift(ctx context.Context, arg InsertViewerGiftParams) (InsertViewerGiftRow, error)
+	// A batch's item ids and snapshot groups, ascending id.
+	ListBatchItems(ctx context.Context, batchID int64) ([]ListBatchItemsRow, error)
 	// Only dates the user can still view (owner, or a share row for their email).
 	ListDateRoutes(ctx context.Context, arg ListDateRoutesParams) ([]ListDateRoutesRow, error)
 	// ---------------------------------------------------------------- notification destinations (owner-scoped)
 	ListDestinations(ctx context.Context, userID int64) ([]ListDestinationsRow, error)
+	// ---------------------------------------------------------------- send copies: recipient side
+	// The recipient's pending batches, newest first, with the sender email.
+	ListIncomingBatches(ctx context.Context, recipientID int64) ([]ListIncomingBatchesRow, error)
+	// Every item of the recipient's batches, grouped by batch in Go.
+	ListIncomingItems(ctx context.Context, recipientID int64) ([]ListIncomingItemsRow, error)
 	ListKindRoutes(ctx context.Context, userID int64) ([]ListKindRoutesRow, error)
 	// ---------------------------------------------------------------- kinds (owner-scoped)
 	// Built-ins are user_id NULL (ids 1 Birthday, 2 Anniversary, 3 Other kinds). Other kinds (3) is never listed.
@@ -120,6 +136,8 @@ type Querier interface {
 	// A recipient's write takes this lock, so it waits for a concurrent unshare (which holds LockOwnedBirthday) and then
 	// fails its own access check instead of leaving an orphan row.
 	LockBirthdayShared(ctx context.Context, birthdayID int64) (int64, error)
+	// No row for a missing, answered, cancelled, expired or another recipient's batch.
+	LockIncomingBatch(ctx context.Context, arg LockIncomingBatchParams) (LockIncomingBatchRow, error)
 	LockOwnedBirthday(ctx context.Context, arg LockOwnedBirthdayParams) (int64, error)
 	// Ascending id order, so two sends over overlapping ids lock in the same order.
 	LockOwnedBirthdaysForSend(ctx context.Context, arg LockOwnedBirthdaysForSendParams) ([]LockOwnedBirthdaysForSendRow, error)

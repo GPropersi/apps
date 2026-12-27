@@ -1276,6 +1276,11 @@ expect_eq "SearchRecipientsByEmailPrefix: the row cap holds" "$(search_rcp sdr s
 rcp_plan="$(prepare_explain searchRecipientsByEmailPrefix 'text, text, bigint, int' "'sdr', 'sds', 0, 8")"
 if grep -q users_email_prefix_idx <<< "$rcp_plan"; then _pass; else _fail "the prepared SearchRecipientsByEmailPrefix (generic plan) uses users_email_prefix_idx" "$rcp_plan"; fi
 dml "DELETE FROM birthday_shares WHERE birthday_id = $sd_d1"
+# LockOwnedBirthdaysForSend: another owner's id in the list is ignored; the owner's rows come back in ascending id order.
+# (A no-op UPDATE of the first row moves its tuple, so a scan without ORDER BY would return the rows out of id order.)
+dml "UPDATE birthdays SET name = name WHERE id = $sd_d1"
+expect_eq "LockOwnedBirthdaysForSend: another owner's id is ignored and the rows are in ascending id order" \
+  "$(db -c "$(gen_query lockOwnedBirthdaysForSend "$sd1" "ARRAY[$sd_d3, $sd_d2, $sd_d1]")" < /dev/null | cut -d '|' -f 1 | paste -sd ',' -)" "$sd_d1,$sd_d2"
 dml "DELETE FROM send_batches WHERE sender_id IN ($sd1, $sd2, $sd3)"
 
 # -- two-session helpers --
@@ -1414,6 +1419,95 @@ dml "DELETE FROM users WHERE id IN ($sd1, $sd2, $sd3)"
 expect_eq "the send queries block left no rows behind" \
   "$(dbq "SELECT (SELECT count(*) FROM link_groups WHERE id = $sd_g) || ',' || (SELECT count(*) FROM users WHERE email LIKE 'sdr%') || ',' || (SELECT count(*) FROM kinds WHERE id = $sd_kind) || ',' || (SELECT count(*) FROM birthdays WHERE id IN ($sd_d1, $sd_d2, $sd_d3))")" "0,0,0,0"
 
+# ---- send copies recipient queries ----
+# The recipient side's shipped SQL: acr1 sends to acr2 (link batch), acr3 sends to acr2 (older, no link) and acr1 sends to acr3.
+dml "INSERT INTO users (email) VALUES ('acr1@t.test'), ('acr2@t.test'), ('acr3@t.test')"
+ac1="$(dbq "SELECT id FROM users WHERE email = 'acr1@t.test'")"
+ac2="$(dbq "SELECT id FROM users WHERE email = 'acr2@t.test'")"
+ac3="$(dbq "SELECT id FROM users WHERE email = 'acr3@t.test'")"
+[[ "$ac1" =~ ^[0-9]+$ && "$ac2" =~ ^[0-9]+$ && "$ac3" =~ ^[0-9]+$ ]] || { echo "FAIL: recipient query user ids ($ac1/$ac2/$ac3)"; exit 1; }
+dml "UPDATE users SET ntfy_user_id = 'nu-acr2' WHERE id = $ac2"
+ac_g="$(dbq "$(gen_query insertLinkGroup)" | head -n 1)"
+ac_kind2="$(dbq "INSERT INTO kinds (user_id, name) VALUES ($ac2, 'AcKind') RETURNING id" | head -n 1)"
+ac_kind3="$(dbq "INSERT INTO kinds (user_id, name) VALUES ($ac3, 'AcOther') RETURNING id" | head -n 1)"
+ac_d1="$(dbq "INSERT INTO birthdays (owner_id, name, month, day, yearly, kind_id) VALUES ($ac1, 'ACD1', 3, 4, true, 1) RETURNING id" | head -n 1)"
+ab1="$(dbq "INSERT INTO send_batches (sender_id, recipient_id, link, created_at) VALUES ($ac1, $ac2, true, '2000-01-02 00:00:00+00') RETURNING id" | head -n 1)"
+ab2="$(dbq "INSERT INTO send_batches (sender_id, recipient_id, link, created_at) VALUES ($ac3, $ac2, false, '2000-01-03 00:00:00+00') RETURNING id" | head -n 1)"
+ab3="$(dbq "INSERT INTO send_batches (sender_id, recipient_id, link, created_at) VALUES ($ac1, $ac3, false, '2000-01-04 00:00:00+00') RETURNING id" | head -n 1)"
+[[ "$ac_g" =~ ^[0-9]+$ && "$ac_kind2" =~ ^[0-9]+$ && "$ac_kind3" =~ ^[0-9]+$ && "$ac_d1" =~ ^[0-9]+$ && "$ab1" =~ ^[0-9]+$ && "$ab2" =~ ^[0-9]+$ && "$ab3" =~ ^[0-9]+$ ]] || { echo "FAIL: recipient query fixture rows ($ac_g/$ac_kind2/$ac_kind3/$ac_d1/$ab1/$ab2/$ab3)"; exit 1; }
+ac_item() { # <batch> <name> <kind name> <month> <day> <year or NULL> <yearly> <group or NULL>: prints the new item id
+  dbq "INSERT INTO send_batch_items (batch_id, name, month, day, year, yearly, kind_name, link_group_id) VALUES ($1, '$2', $4, $5, $6, $7, '$3', $8) RETURNING id" | head -n 1
+}
+ai1="$(ac_item "$ab1" Anniv anniversary 5 6 NULL true "$ac_g")"
+ai2="$(ac_item "$ab1" Cust ACKIND 7 8 NULL true NULL)"
+ai3="$(ac_item "$ab1" Unk nope 9 10 1999 false NULL)"
+ai4="$(ac_item "$ab1" Oth 'Other kinds' 11 12 NULL true NULL)"
+ai5="$(ac_item "$ab1" Foreign acother 1 2 NULL true NULL)"
+aj1="$(ac_item "$ab2" J1 Birthday 2 3 NULL true NULL)"
+ak1="$(ac_item "$ab3" K1 Birthday 4 5 NULL true NULL)"
+[[ "$ai1" =~ ^[0-9]+$ && "$ai2" =~ ^[0-9]+$ && "$ai3" =~ ^[0-9]+$ && "$ai4" =~ ^[0-9]+$ && "$ai5" =~ ^[0-9]+$ && "$aj1" =~ ^[0-9]+$ && "$ak1" =~ ^[0-9]+$ ]] || { echo "FAIL: recipient query item ids ($ai1/$ai2/$ai3/$ai4/$ai5/$aj1/$ak1)"; exit 1; }
+
+# A no-op UPDATE moves the first rows' tuples, so a scan without ORDER BY would no longer return ascending ids.
+dml "UPDATE send_batch_items SET name = name WHERE id IN ($ai1, $ai2)"
+expect_eq "ListIncomingBatches: only the recipient's batches, newest first, with the sender email" \
+  "$(db -c "$(gen_query listIncomingBatches "$ac2")" < /dev/null | cut -d '|' -f 1,2 | paste -sd ',' -)" "$ab2|acr3@t.test,$ab1|acr1@t.test"
+expect_eq "ListIncomingBatches: the sender sees no incoming batch" "$(db -c "$(gen_query listIncomingBatches "$ac1")" < /dev/null | paste -sd ',' -)" ""
+expect_eq "ListIncomingItems: the recipient's items grouped by batch, ascending id" \
+  "$(db -c "$(gen_query listIncomingItems "$ac2")" < /dev/null | cut -d '|' -f 2,3 | paste -sd ',' -)" \
+  "$ab1|Anniv,$ab1|Cust,$ab1|Unk,$ab1|Oth,$ab1|Foreign,$ab2|J1"
+expect_eq "LockIncomingBatch: the recipient gets id, sender and link" \
+  "$(db -c "$(gen_query lockIncomingBatch "$ab1" "$ac2")" < /dev/null)" "$ab1|$ac1|t"
+expect_eq "LockIncomingBatch: another recipient gets no row" "$(db -c "$(gen_query lockIncomingBatch "$ab1" "$ac3")" < /dev/null)" ""
+expect_eq "LockIncomingBatch: a missing id gets no row" "$(db -c "$(gen_query lockIncomingBatch 0 "$ac2")" < /dev/null)" ""
+expect_eq "ListBatchItems: the batch's item ids in ascending order" \
+  "$(db -c "$(gen_query listBatchItems "$ab1")" < /dev/null | cut -d '|' -f 1 | paste -sd ',' -)" "$ai1,$ai2,$ai3,$ai4,$ai5"
+expect_eq "ListBatchItems: the snapshot group of the first item" \
+  "$(db -c "$(gen_query listBatchItems "$ab1")" < /dev/null | head -n 1 | cut -d '|' -f 2)" "$ac_g"
+
+ac_copy_rows() { dbq "SELECT string_agg(name || ':' || kind_id || ':' || coalesce(link_group_id::text, '-') || ':' || coalesce(year::text, '-') || ':' || yearly, ',' ORDER BY name) FROM birthdays WHERE owner_id = $ac2"; }
+ac_copy_ids() { dbq "SELECT string_agg(id::text, ',' ORDER BY id) FROM birthdays WHERE owner_id = $ac2"; }
+# InsertBirthdayCopies: an empty joinable keeps no group.
+expect_eq "InsertBirthdayCopies: one id returned for one selected item" \
+  "$(dbq "$(gen_query insertBirthdayCopies "$ac2" "ARRAY[]::bigint[]" "$ab1" "ARRAY[$ai1]")" | grep -c '^[0-9]')" 1
+expect_eq "InsertBirthdayCopies: a group not in joinable is dropped; a built-in name maps case-insensitively to 2" "$(ac_copy_rows)" "Anniv:2:-:-:true"
+dml "DELETE FROM birthdays WHERE owner_id = $ac2"
+expect_eq "InsertBirthdayCopies: an item of another batch is not copied" \
+  "$(dbq "$(gen_query insertBirthdayCopies "$ac2" "ARRAY[]::bigint[]" "$ab1" "ARRAY[$aj1]")" | grep -c '^[0-9]')" 0
+expect_eq "InsertBirthdayCopies: all five selected items return one id each" \
+  "$(dbq "$(gen_query insertBirthdayCopies "$ac2" "ARRAY[$ac_g]" "$ab1" "ARRAY[$ai1, $ai2, $ai3, $ai4, $ai5]")" | grep -c '^[0-9]')" 5
+expect_eq "InsertBirthdayCopies: kinds (built-in 2, the recipient's custom by name in another case, unknown and Other kinds and a stranger's custom 3), the joinable group, year and yearly copied" \
+  "$(ac_copy_rows)" "Anniv:2:$ac_g:-:true,Cust:$ac_kind2:-:-:true,Foreign:3:-:-:true,Oth:3:-:-:true,Unk:3:-:1999:false"
+expect_eq "CountOwnedBirthdays: the copies count toward the cap room" "$(dbq "$(gen_query countOwnedBirthdays "$ac2")")" 5
+
+# InsertCopyReminders: one row per owned id, none for another owner's id.
+ac_ids="$(ac_copy_ids)"
+[[ "$ac_ids" =~ ^[0-9]+(,[0-9]+){4}$ ]] || { echo "FAIL: recipient query copy ids ($ac_ids)"; exit 1; }
+expect_eq "InsertCopyReminders: one row per owned copy, none for another owner's id" \
+  "$(dbq "$(gen_query insertCopyReminders "$ac2" "ARRAY[1, 7]" "ARRAY[$ac_ids, $ac_d1]")")" "INSERT 0 5"
+expect_eq "InsertCopyReminders: the offsets were stored on every copy" \
+  "$(dbq "SELECT count(*) FROM reminder_settings WHERE user_id = $ac2 AND offsets = ARRAY[1, 7]::smallint[]")" 5
+expect_eq "InsertCopyReminders: none for the other owner's date" "$(dbq "SELECT count(*) FROM reminder_settings WHERE birthday_id = $ac_d1")" 0
+
+expect_eq "GetNotifyBatchContext: recipient, emails, ntfy id and item count" \
+  "$(db -c "$(gen_query getNotifyBatchContext "$ab1")" < /dev/null)" "$ac2|acr2@t.test|nu-acr2|acr1@t.test|5"
+expect_eq "GetNotifyBatchContext: a missing batch gets no row" "$(db -c "$(gen_query getNotifyBatchContext 0)" < /dev/null)" ""
+
+# DeleteIncomingBatch: only its recipient; the items cascade.
+expect_eq "DeleteIncomingBatch: another recipient deletes nothing" "$(dbq "$(gen_query deleteIncomingBatch "$ab1" "$ac3")")" "DELETE 0"
+expect_eq "DeleteIncomingBatch: the batch's items survive that" "$(dbq "SELECT count(*) FROM send_batch_items WHERE batch_id = $ab1")" 5
+expect_eq "DeleteIncomingBatch: the sender is not the recipient" "$(dbq "$(gen_query deleteIncomingBatch "$ab1" "$ac1")")" "DELETE 0"
+expect_eq "DeleteIncomingBatch: the recipient deletes the batch" "$(dbq "$(gen_query deleteIncomingBatch "$ab1" "$ac2")")" "DELETE 1"
+expect_eq "DeleteIncomingBatch: its items cascade" "$(dbq "SELECT count(*) FROM send_batch_items WHERE batch_id = $ab1")" 0
+expect_eq "DeleteIncomingBatch: the other batches' items are untouched" "$(dbq "SELECT count(*) FROM send_batch_items WHERE batch_id IN ($ab2, $ab3)")" 2
+
+# Clean up every seeded row and assert none is left.
+dml "DELETE FROM send_batches WHERE id IN ($ab1, $ab2, $ab3)"
+dml "DELETE FROM birthdays WHERE owner_id IN ($ac1, $ac2, $ac3)"
+dml "DELETE FROM kinds WHERE id IN ($ac_kind2, $ac_kind3)"
+dml "DELETE FROM link_groups WHERE id = $ac_g"
+dml "DELETE FROM users WHERE id IN ($ac1, $ac2, $ac3)"
+expect_eq "the send copies recipient queries block left no rows behind" \
+  "$(dbq "SELECT (SELECT count(*) FROM send_batches WHERE id IN ($ab1, $ab2, $ab3)) || ',' || (SELECT count(*) FROM send_batch_items WHERE batch_id IN ($ab1, $ab2, $ab3)) || ',' || (SELECT count(*) FROM birthdays WHERE owner_id IN ($ac1, $ac2, $ac3)) || ',' || (SELECT count(*) FROM kinds WHERE id IN ($ac_kind2, $ac_kind3)) || ',' || (SELECT count(*) FROM link_groups WHERE id = $ac_g) || ',' || (SELECT count(*) FROM users WHERE email IN ('acr1@t.test', 'acr2@t.test', 'acr3@t.test')) || ',' || (SELECT count(*) FROM reminder_settings WHERE user_id IN ($ac1, $ac2, $ac3))")" "0,0,0,0,0,0,0"
 # ---- reminder jobs against the real database and Redis ----
 # The container's clock cannot be injected, so every seed date derives from the real Los Angeles date in SQL: a birthday
 # whose occurrence is tomorrow with offset 1 is due today.

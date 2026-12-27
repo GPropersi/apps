@@ -131,6 +131,24 @@ func (q *Queries) DeleteDateRoute(ctx context.Context, arg DeleteDateRouteParams
 	return err
 }
 
+const deleteIncomingBatch = `-- name: DeleteIncomingBatch :execrows
+DELETE FROM send_batches WHERE id = $1::bigint AND recipient_id = $2::bigint
+`
+
+type DeleteIncomingBatchParams struct {
+	BatchID     int64
+	RecipientID int64
+}
+
+// Accept and decline both end here; the items cascade.
+func (q *Queries) DeleteIncomingBatch(ctx context.Context, arg DeleteIncomingBatchParams) (int64, error) {
+	result, err := q.db.Exec(ctx, deleteIncomingBatch, arg.BatchID, arg.RecipientID)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
 const deleteKindOverride = `-- name: DeleteKindOverride :exec
 DELETE FROM kind_overrides WHERE user_id = $1 AND birthday_id = $2
 `
@@ -558,6 +576,37 @@ func (q *Queries) GetKind(ctx context.Context, arg GetKindParams) (GetKindRow, e
 	return i, err
 }
 
+const getNotifyBatchContext = `-- name: GetNotifyBatchContext :one
+SELECT sb.recipient_id, ru.email AS recipient_email, ru.ntfy_user_id, su.email AS sender_email,
+       (SELECT count(*) FROM send_batch_items i WHERE i.batch_id = sb.id)::bigint AS item_count
+FROM send_batches sb
+JOIN users ru ON ru.id = sb.recipient_id
+JOIN users su ON su.id = sb.sender_id
+WHERE sb.id = $1::bigint
+`
+
+type GetNotifyBatchContextRow struct {
+	RecipientID    int64
+	RecipientEmail string
+	NtfyUserID     pgtype.Text
+	SenderEmail    string
+	ItemCount      int64
+}
+
+// What the notify-batch job needs; no row once the batch is answered, cancelled or expired.
+func (q *Queries) GetNotifyBatchContext(ctx context.Context, batchID int64) (GetNotifyBatchContextRow, error) {
+	row := q.db.QueryRow(ctx, getNotifyBatchContext, batchID)
+	var i GetNotifyBatchContextRow
+	err := row.Scan(
+		&i.RecipientID,
+		&i.RecipientEmail,
+		&i.NtfyUserID,
+		&i.SenderEmail,
+		&i.ItemCount,
+	)
+	return i, err
+}
+
 const getNtfyUser = `-- name: GetNtfyUser :one
 SELECT ntfy_user_id FROM users WHERE id = $1
 `
@@ -829,6 +878,75 @@ func (q *Queries) InsertBirthday(ctx context.Context, arg InsertBirthdayParams) 
 	return i, err
 }
 
+const insertBirthdayCopies = `-- name: InsertBirthdayCopies :many
+INSERT INTO birthdays (owner_id, name, month, day, year, yearly, kind_id, link_group_id)
+SELECT $1::bigint, i.name, i.month, i.day, i.year, i.yearly,
+       COALESCE((SELECT k.id FROM kinds k WHERE lower(k.name) = lower(i.kind_name)
+                   AND (k.user_id IS NULL OR k.user_id = $1::bigint)
+                 ORDER BY k.user_id NULLS FIRST LIMIT 1), 3),
+       CASE WHEN i.link_group_id = ANY($2::bigint[]) THEN i.link_group_id END
+FROM send_batch_items i
+WHERE i.batch_id = $3::bigint AND i.id = ANY($4::bigint[])
+ORDER BY i.id
+RETURNING id
+`
+
+type InsertBirthdayCopiesParams struct {
+	OwnerID  int64
+	Joinable []int64
+	BatchID  int64
+	ItemIds  []int64
+}
+
+// Owned copies of the selected items: kind by case-insensitive name among built-ins and the owner's customs, else Other (3);
+// the group is kept only when it is in joinable.
+func (q *Queries) InsertBirthdayCopies(ctx context.Context, arg InsertBirthdayCopiesParams) ([]int64, error) {
+	rows, err := q.db.Query(ctx, insertBirthdayCopies,
+		arg.OwnerID,
+		arg.Joinable,
+		arg.BatchID,
+		arg.ItemIds,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []int64
+	for rows.Next() {
+		var id int64
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		items = append(items, id)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const insertCopyReminders = `-- name: InsertCopyReminders :execrows
+INSERT INTO reminder_settings (birthday_id, user_id, offsets)
+SELECT b.id, $1::bigint, $2::smallint[]
+FROM birthdays b
+WHERE b.owner_id = $1::bigint AND b.id = ANY($3::bigint[])
+`
+
+type InsertCopyRemindersParams struct {
+	UserID  int64
+	Offsets []int16
+	Ids     []int64
+}
+
+// One reminder_settings row per owned copy.
+func (q *Queries) InsertCopyReminders(ctx context.Context, arg InsertCopyRemindersParams) (int64, error) {
+	result, err := q.db.Exec(ctx, insertCopyReminders, arg.UserID, arg.Offsets, arg.Ids)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
 const insertDestination = `-- name: InsertDestination :one
 INSERT INTO destinations (user_id, notifs_id, kind, label, hint)
 VALUES ($1, $2, $3, $4, $5)
@@ -1087,6 +1205,36 @@ func (q *Queries) InsertViewerGift(ctx context.Context, arg InsertViewerGiftPara
 	return i, err
 }
 
+const listBatchItems = `-- name: ListBatchItems :many
+SELECT id, link_group_id FROM send_batch_items WHERE batch_id = $1::bigint ORDER BY id
+`
+
+type ListBatchItemsRow struct {
+	ID          int64
+	LinkGroupID pgtype.Int8
+}
+
+// A batch's item ids and snapshot groups, ascending id.
+func (q *Queries) ListBatchItems(ctx context.Context, batchID int64) ([]ListBatchItemsRow, error) {
+	rows, err := q.db.Query(ctx, listBatchItems, batchID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListBatchItemsRow
+	for rows.Next() {
+		var i ListBatchItemsRow
+		if err := rows.Scan(&i.ID, &i.LinkGroupID); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const listDateRoutes = `-- name: ListDateRoutes :many
 SELECT dr.birthday_id, dr.ntfy, dr.destination_ids
 FROM date_routes dr
@@ -1163,6 +1311,98 @@ func (q *Queries) ListDestinations(ctx context.Context, userID int64) ([]ListDes
 			&i.Label,
 			&i.Hint,
 			&i.Stale,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listIncomingBatches = `-- name: ListIncomingBatches :many
+
+SELECT sb.id, su.email AS sender_email, sb.link, sb.created_at
+FROM send_batches sb
+JOIN users su ON su.id = sb.sender_id
+WHERE sb.recipient_id = $1::bigint
+ORDER BY sb.created_at DESC, sb.id DESC
+`
+
+type ListIncomingBatchesRow struct {
+	ID          int64
+	SenderEmail string
+	Link        bool
+	CreatedAt   pgtype.Timestamptz
+}
+
+// ---------------------------------------------------------------- send copies: recipient side
+// The recipient's pending batches, newest first, with the sender email.
+func (q *Queries) ListIncomingBatches(ctx context.Context, recipientID int64) ([]ListIncomingBatchesRow, error) {
+	rows, err := q.db.Query(ctx, listIncomingBatches, recipientID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListIncomingBatchesRow
+	for rows.Next() {
+		var i ListIncomingBatchesRow
+		if err := rows.Scan(
+			&i.ID,
+			&i.SenderEmail,
+			&i.Link,
+			&i.CreatedAt,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listIncomingItems = `-- name: ListIncomingItems :many
+SELECT i.id, i.batch_id, i.name, i.month, i.day, i.year, i.yearly, i.kind_name
+FROM send_batch_items i
+JOIN send_batches sb ON sb.id = i.batch_id
+WHERE sb.recipient_id = $1::bigint
+ORDER BY i.batch_id, i.id
+`
+
+type ListIncomingItemsRow struct {
+	ID       int64
+	BatchID  int64
+	Name     string
+	Month    int16
+	Day      int16
+	Year     pgtype.Int2
+	Yearly   bool
+	KindName string
+}
+
+// Every item of the recipient's batches, grouped by batch in Go.
+func (q *Queries) ListIncomingItems(ctx context.Context, recipientID int64) ([]ListIncomingItemsRow, error) {
+	rows, err := q.db.Query(ctx, listIncomingItems, recipientID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListIncomingItemsRow
+	for rows.Next() {
+		var i ListIncomingItemsRow
+		if err := rows.Scan(
+			&i.ID,
+			&i.BatchID,
+			&i.Name,
+			&i.Month,
+			&i.Day,
+			&i.Year,
+			&i.Yearly,
+			&i.KindName,
 		); err != nil {
 			return nil, err
 		}
@@ -1834,6 +2074,31 @@ func (q *Queries) LockBirthdayShared(ctx context.Context, birthdayID int64) (int
 	var id int64
 	err := row.Scan(&id)
 	return id, err
+}
+
+const lockIncomingBatch = `-- name: LockIncomingBatch :one
+SELECT id, sender_id, link FROM send_batches
+WHERE id = $1::bigint AND recipient_id = $2::bigint
+FOR UPDATE
+`
+
+type LockIncomingBatchParams struct {
+	BatchID     int64
+	RecipientID int64
+}
+
+type LockIncomingBatchRow struct {
+	ID       int64
+	SenderID int64
+	Link     bool
+}
+
+// No row for a missing, answered, cancelled, expired or another recipient's batch.
+func (q *Queries) LockIncomingBatch(ctx context.Context, arg LockIncomingBatchParams) (LockIncomingBatchRow, error) {
+	row := q.db.QueryRow(ctx, lockIncomingBatch, arg.BatchID, arg.RecipientID)
+	var i LockIncomingBatchRow
+	err := row.Scan(&i.ID, &i.SenderID, &i.Link)
+	return i, err
 }
 
 const lockOwnedBirthday = `-- name: LockOwnedBirthday :one
