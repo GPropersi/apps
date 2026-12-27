@@ -20,3 +20,9 @@ templates/flask/app/notify.py webhook-url
 templates/flask/app/tests/test_notify_destinations.py webhook-url
 templates/flask/app/tests/test_notify_destinations.py ipv4
 templates/flask/app/tests/test_notify_routes.py webhook-url
+# web push contract fixture (five identical platform copies): the hub's rejected private IP literal endpoint (an RFC 1918 address) that the validator must refuse.
+apps/birthdays/internal/platform/testdata/webpush-contract.json ipv4
+apps/done/internal/platform/testdata/webpush-contract.json ipv4
+apps/trips/internal/platform/testdata/webpush-contract.json ipv4
+templates/go-htmx/internal/platform/testdata/webpush-contract.json ipv4
+templates/go-react/internal/platform/testdata/webpush-contract.json ipv4
