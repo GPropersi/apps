@@ -455,6 +455,24 @@ expect_out_has_text "$out" 'violates check constraint "items_end_date_check"' "e
 out="$(mdb -c "INSERT INTO items (trip_id, type, title, start_date, time_zone, end_time_zone) VALUES (201, 'food', 'x', '2026-04-02', 'UTC', 'Asia/Tokyo')")"
 expect_out_has_text "$out" 'violates check constraint "items_end_time_zone_check"' "end_time_zone on a non-travel item is refused"
 expect_eq "end_time_zone on a travel item is accepted" "$(mdb -c "INSERT INTO items (trip_id, type, title, start_date, time_zone, end_time_zone) VALUES (201, 'travel', 'Flight', '2026-04-02', 'UTC', 'Asia/Tokyo')")" "INSERT 0 1"
+out="$(mdb -c "INSERT INTO items (trip_id, type, title, start_date, time_zone) VALUES (201, 'food', '   ', '2026-04-02', 'UTC')")"
+expect_out_has_text "$out" 'violates check constraint "items_title_check"' "a blank item title is refused"
+out="$(mdb -c "INSERT INTO items (trip_id, type, title, start_date, time_zone) VALUES (201, 'food', repeat('a', 121), '2026-04-02', 'UTC')")"
+expect_out_has_text "$out" 'value too long for type character varying(120)' "a 121-character item title is refused (the varchar(120) bound fires before items_title_check)"
+out="$(mdb -c "INSERT INTO items (trip_id, type, title, start_date, time_zone, version) VALUES (201, 'food', 'x', '2026-04-02', 'UTC', 0)")"
+expect_out_has_text "$out" 'violates check constraint "items_version_check"' "item version 0 is refused"
+out="$(mdb -c "INSERT INTO custom_types (trip_id, name, icon, tint, version) VALUES (201, 'Zero', 'star', 0, 0)")"
+expect_out_has_text "$out" 'violates check constraint "custom_types_version_check"' "custom type version 0 is refused"
+out="$(mdb -c "INSERT INTO items (trip_id, type, title, start_date, time_zone) VALUES (201, 'food', 'x', '2026-04-02', '')")"
+expect_out_has_text "$out" 'violates check constraint "items_time_zone_check"' "an empty time zone is refused"
+out="$(mdb -c "INSERT INTO items (trip_id, type, title, start_date, time_zone) VALUES (201, 'food', 'x', '2026-04-02', repeat('z', 65))")"
+expect_out_has_text "$out" 'violates check constraint "items_time_zone_check"' "a 65-character time zone is refused"
+for probe in confirmation_number:101 address:301 link:2001 cost:51 notes:2001; do
+  out="$(mdb -c "INSERT INTO items (trip_id, type, title, start_date, time_zone, ${probe%%:*}) VALUES (201, 'food', 'x', '2026-04-02', 'UTC', repeat('a', ${probe##*:}))")"
+  expect_out_has_text "$out" "violates check constraint \"items_${probe%%:*}_check\"" "${probe%%:*} over its length limit is refused"
+done
+expect_eq "custom_types has the (id, trip_id) unique key the items FK references" \
+  "$(mdb -c "select count(*) from pg_constraint where conname = 'custom_types_id_trip_id_key' and contype = 'u'")" 1
 
 item_a="$(new_item 201 custom 'Massage' 2026-04-03 NULL NULL "$type_a")"
 if [[ "$item_a" =~ ^[0-9]+$ ]]; then _pass; else _fail "InsertItem returns the new id" "got '$item_a'"; fi
