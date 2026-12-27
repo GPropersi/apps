@@ -7,8 +7,11 @@ export function hour12(h: number): number {
   return h % 12 === 0 ? 12 : h % 12;
 }
 
-// "Discord: label" or "Webhook: label".
+// "Discord: label", "Webhook: label" or "Browser: label (hint)"; the hint keeps same-label devices apart.
 export function destLabel(d: Destination): string {
+  if (d.kind === "webpush") {
+    return `Browser: ${d.label} (${d.hint})`;
+  }
   return `${d.kind === "discord" ? "Discord" : "Webhook"}: ${d.label}`;
 }
 

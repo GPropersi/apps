@@ -48,6 +48,13 @@ const BY_KIND: Record<Failure["kind"], string> = {
   destination_not_found: "One of those places was removed. The list has been refreshed.",
   invalid_zone: "That time zone isn't recognised. Pick one from the list.",
   invalid_hour: "Pick an hour from the list.",
+  invalid_subscription: "This browser sent incomplete notification details. Turn on notifications again.",
+  invalid_endpoint: "This browser's push service is not supported.",
+  not_webpush: "That destination is not a browser device.",
+  webpush_disabled: "Web push is not turned on for this service yet.",
+  webpush_limit: "You have reached the limit of browser devices. Remove one to add another.",
+  webpush_unavailable: "Could not reach the notification service. Try again.",
+  destination_changed: "That device was just replaced. Reload the page to see the current list.",
 };
 
 // Where a failure is shown, for codes whose wording depends on it.
