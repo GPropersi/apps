@@ -23,6 +23,7 @@ type Querier interface {
 	DeleteKindOverride(ctx context.Context, arg DeleteKindOverrideParams) error
 	DeleteKindOverridesForKind(ctx context.Context, arg DeleteKindOverridesForKindParams) error
 	DeleteKindRoute(ctx context.Context, arg DeleteKindRouteParams) error
+	// Compare-and-set on notifs_id, like SetOwnDestinationStale.
 	DeleteOwnDestination(ctx context.Context, arg DeleteOwnDestinationParams) (int64, error)
 	DeleteOwnGift(ctx context.Context, arg DeleteOwnGiftParams) (int64, error)
 	DeleteOwnGifts(ctx context.Context, arg DeleteOwnGiftsParams) error
@@ -54,6 +55,7 @@ type Querier interface {
 	GetOwnDestination(ctx context.Context, arg GetOwnDestinationParams) (GetOwnDestinationRow, error)
 	// The birthday an idea hangs off, for its author only; the handler then re-checks the author can still see that birthday.
 	GetOwnGiftBirthday(ctx context.Context, arg GetOwnGiftBirthdayParams) (int64, error)
+	GetOwnWebPushByFingerprint(ctx context.Context, arg GetOwnWebPushByFingerprintParams) (GetOwnWebPushByFingerprintRow, error)
 	// The send job's re-read: the birthday, the person, whether they still have access and their current offsets.
 	// kind_id and kind_name are the viewer-effective kind (same CASE as GetViewerBirthday), not the owner's stored kind.
 	GetReminderContext(ctx context.Context, arg GetReminderContextParams) (GetReminderContextRow, error)
@@ -141,10 +143,13 @@ type Querier interface {
 	// Does not touch updated_at: joining a group is not an edit.
 	SetBirthdayLinkGroup(ctx context.Context, arg SetBirthdayLinkGroupParams) (int64, error)
 	SetNtfyUser(ctx context.Context, arg SetNtfyUserParams) error
+	// Compare-and-set on notifs_id: a replace that committed since the caller read the row changes nothing.
 	SetOwnDestinationStale(ctx context.Context, arg SetOwnDestinationStaleParams) (int64, error)
 	// Counts every matched row, including one already at the target kind.
 	SetOwnedBirthdaysKind(ctx context.Context, arg SetOwnedBirthdaysKindParams) (int64, error)
 	UpdateOwnGiftShared(ctx context.Context, arg UpdateOwnGiftSharedParams) (UpdateOwnGiftSharedRow, error)
+	// Replace a device in place: only the caller's own webpush row (another user's id or a non-webpush row matches nothing).
+	UpdateOwnWebPushDestination(ctx context.Context, arg UpdateOwnWebPushDestinationParams) (UpdateOwnWebPushDestinationRow, error)
 	UpdateOwnedBirthday(ctx context.Context, arg UpdateOwnedBirthdayParams) (UpdateOwnedBirthdayRow, error)
 	// A null name or tint is left unchanged. Returns no row for a name clash (never the row itself, so a case-only
 	// self-rename succeeds) or when the kind is not the caller's own custom.

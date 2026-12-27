@@ -1,8 +1,9 @@
 import { describe, expect, it } from "vitest";
-import type { Birthday } from "./api";
+import type { Birthday, Destination } from "./api";
 import {
   chipClass,
   countLabel,
+  destLabel,
   fromText,
   heroTitle,
   isPassed,
@@ -33,6 +34,15 @@ function birthday(over: Partial<Birthday> = {}): Birthday {
     ...over,
   };
 }
+
+describe("destLabel", () => {
+  const base: Destination = { id: 1, kind: "discord", label: "Family", hint: "abcd", stale: false };
+  it("names each kind", () => {
+    expect(destLabel(base)).toBe("Discord: Family");
+    expect(destLabel({ ...base, kind: "webhook" })).toBe("Webhook: Family");
+    expect(destLabel({ ...base, kind: "webpush" })).toBe("Browser: Family (abcd)");
+  });
+});
 
 describe("kindMatch", () => {
   const custom = { id: 9, name: "Wedding", built_in: false, tint: 0, gift_ideas: true, notes: true };

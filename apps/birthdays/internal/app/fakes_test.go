@@ -92,6 +92,8 @@ type fakeStore struct {
 	failSendItemsShort   bool      // InsertSendBatchItems reports one row fewer than it inserted
 	forceRecipientID     int64     // GetUserIDByEmail returns this id for any email when non-zero
 
+	webpushKnobs // web push hooks and one-shot knobs (fakes_webpush_test.go); copied by reference into the InTx copy
+
 	inTx                       bool  // set on the transaction copy
 	rereadGone                 bool  // GetViewerBirthday inside a transaction finds no row (the date vanished before the re-read)
 	failUpsertOverride         error // UpsertKindOverride returns this when set
@@ -170,7 +172,7 @@ func (s *fakeStore) InTx(_ context.Context, fn func(db.Querier) error) error {
 		failListKindRoutes:  s.failListKindRoutes, failUpsertDateRoute: s.failUpsertDateRoute,
 		failDeleteDateRoute: s.failDeleteDateRoute, failListDateRoutes: s.failListDateRoutes,
 		failCountDests: s.failCountDests, failListOwnTopics: s.failListOwnTopics,
-		failListReminderRules: s.failListReminderRules, inTx: true, rereadGone: s.rereadGone}
+		failListReminderRules: s.failListReminderRules, inTx: true, rereadGone: s.rereadGone, webpushKnobs: s.webpushKnobs}
 	s.logCall("tx-begin")
 	defer s.logCall("tx-end")
 	for k, v := range s.users {

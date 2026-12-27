@@ -54,6 +54,8 @@ type Jobs struct {
 	Notifs ReminderNotifier
 	Logger *slog.Logger
 	Clock  platform.Clock // the clock behind every "today"; platform.JobClock when nil
+	// ReturnURL is the base link back to this app; each reminder's click URL is dateDetailURL(ReturnURL, id). "" sends none.
+	ReturnURL string
 }
 
 // Funcs maps each job name to its handler; platform.VerifyJobs checks the keys against app.yaml `jobs[]`.
@@ -337,7 +339,8 @@ func (j *Jobs) SendReminder(ctx context.Context, req platform.JobRequest) error 
 	days := DaysUntil(today, occ)
 	title, body := reminderWording(rc.Name, rc.KindID, rc.KindName, reminderCount(yearPtr(rc.Year), rc.Yearly, occ), occ, days)
 	send := func(e envelope) error {
-		m := platform.Message{Channel: e.Channel, IdempotencyKey: key, Recipient: rc.Email, Title: title, Body: body, Via: e.Via}
+		m := platform.Message{Channel: e.Channel, IdempotencyKey: key, Recipient: rc.Email, Title: title, Body: body, Via: e.Via,
+			URL: dateDetailURL(j.ReturnURL, p.BirthdayID)}
 		if len(e.IDs) > 0 {
 			m.PersonalDestinationIDs = e.IDs
 		}
@@ -511,13 +514,14 @@ func (j *Jobs) staleUndeliverable(ctx context.Context, email string, userID int6
 	}
 	err = j.Tx.InTx(ctx, func(q db.Querier) error {
 		for _, id := range removed {
-			// 0 rows affected (the user removed the row first) is not an error: the destination is gone either way.
-			if _, err := q.DeleteOwnDestination(ctx, db.DeleteOwnDestinationParams{DestinationID: local[id], UserID: userID}); err != nil {
+			// Compare-and-set on the notifs id the loop read: 0 rows affected (the user removed the row first, or a
+			// replace swapped its notifs id) is not an error, and the job leaves the row as it is.
+			if _, err := q.DeleteOwnDestination(ctx, db.DeleteOwnDestinationParams{DestinationID: local[id], UserID: userID, NotifsID: id}); err != nil {
 				return err
 			}
 		}
 		for _, id := range staled {
-			if _, err := q.SetOwnDestinationStale(ctx, db.SetOwnDestinationStaleParams{DestinationID: local[id], UserID: userID, Stale: true}); err != nil {
+			if _, err := q.SetOwnDestinationStale(ctx, db.SetOwnDestinationStaleParams{DestinationID: local[id], UserID: userID, NotifsID: id, Stale: true}); err != nil {
 				return err
 			}
 		}
@@ -558,6 +562,8 @@ func fallbackWarning(removed, staled []int64, kindByNotifs map[int64]string) str
 		name = "Discord"
 	case "webhook":
 		name = "Webhook"
+	case "webpush":
+		name = "Browser"
 	}
 	switch {
 	case len(staled) == 0:

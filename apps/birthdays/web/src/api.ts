@@ -71,7 +71,16 @@ export type Birthday = {
 };
 
 export type Gift = { id: number; text: string; shared: boolean; author_email: string; mine: boolean };
-export type Destination = { id: number; kind: "discord" | "webhook"; label: string; hint: string; stale: boolean };
+export type Destination = {
+  id: number;
+  kind: "discord" | "webhook" | "webpush";
+  label: string;
+  hint: string;
+  stale: boolean;
+  // Only on a webpush row: the 32-hex endpoint fingerprint and whether the device expired (equals `stale`).
+  fingerprint?: string;
+  expired?: boolean;
+};
 export type Note = { text: string; shared: boolean; author_email: string; mine: boolean; updated_at: string };
 // `notes` is undefined when the Notes section is off for the date's kind (the server omits the key), [] when on but empty.
 export type BirthdayDetail = { birthday: Birthday; shares: string[] | null; gifts: Gift[]; notes?: Note[] };
@@ -111,6 +120,13 @@ const SERVER_CODES = [
   "destination_not_found",
   "invalid_zone",
   "invalid_hour",
+  "invalid_subscription",
+  "invalid_endpoint",
+  "not_webpush",
+  "webpush_disabled",
+  "webpush_limit",
+  "webpush_unavailable",
+  "destination_changed",
 ] as const;
 export type ServerCode = (typeof SERVER_CODES)[number];
 
@@ -268,7 +284,12 @@ function isDestination(v: unknown): v is Destination {
   return (
     isRecord(v) &&
     typeof v.id === "number" &&
-    (v.kind === "discord" || v.kind === "webhook") &&
+    (v.kind === "discord" ||
+      v.kind === "webhook" ||
+      (v.kind === "webpush" &&
+        typeof v.fingerprint === "string" &&
+        v.fingerprint.length === 32 &&
+        typeof v.expired === "boolean")) &&
     typeof v.label === "string" &&
     typeof v.hint === "string" &&
     typeof v.stale === "boolean"

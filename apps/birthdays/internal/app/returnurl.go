@@ -2,8 +2,28 @@ package app
 
 import (
 	"net/url"
+	"strconv"
 	"strings"
 )
+
+// dateDetailURL is the click URL of a reminder: the base with its query and fragment dropped, an empty path set to "/",
+// and the SPA detail route "#/b/<id>" appended. An empty or unparseable base gives "" (no click URL).
+func dateDetailURL(base string, birthdayID int64) string {
+	if base == "" {
+		return ""
+	}
+	u, err := url.Parse(base)
+	if err != nil {
+		return ""
+	}
+	u.RawQuery = ""
+	u.Fragment = ""
+	u.RawFragment = ""
+	if u.Path == "" {
+		u.Path = "/"
+	}
+	return u.String() + "#/b/" + strconv.FormatInt(birthdayID, 10)
+}
 
 // maxReturnURLLen mirrors RETURN_URL_MAX_LENGTH in the 4irl-notifs setup page (validatedReturnUrl).
 const maxReturnURLLen = 400
