@@ -250,7 +250,7 @@ describe("base rules", () => {
     const used = [".app", ".bar", ".who", ".signout", ".alert", ".hint", ".combobox", ".combobox-list", ".combobox-option", "button.primary", "section", "h1", "h2"];
     for (const sel of used) {
       const before = sel.startsWith(".") ? "" : "(^|[^\\w-])";
-      const re = new RegExp(`${before}${sel.replace(/[.[\]]/g, "\\$&")}($|[^\\w-])`);
+      const re = new RegExp(`${before}${sel.replace(/[\\.[\]]/g, "\\$&")}($|[^\\w-])`);
       expect(
         all.some((s) => re.test(s)),
         sel,
