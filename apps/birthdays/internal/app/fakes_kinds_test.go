@@ -249,6 +249,10 @@ func (s *fakeStore) ReassignKindDates(_ context.Context, a db.ReassignKindDatesP
 }
 
 func (s *fakeStore) ListViewerAccessForIds(_ context.Context, a db.ListViewerAccessForIdsParams) ([]db.ListViewerAccessForIdsRow, error) {
+	if !s.inTx { // a plain read races with another request's InTx state swap otherwise (the concurrent send tests)
+		s.mu.Lock()
+		defer s.mu.Unlock()
+	}
 	var out []db.ListViewerAccessForIdsRow
 	for _, b := range s.birthdays {
 		if slices.Contains(a.Ids, b.ID) && s.canSee(b, a.ViewerID, a.ViewerEmail) {

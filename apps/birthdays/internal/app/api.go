@@ -901,15 +901,15 @@ func (s *Server) handleDeleteBirthday(w http.ResponseWriter, r *http.Request) {
 			return err
 		}
 		// A recipient removes only their own share, reminders, gift ideas, re-file and date rule, in one transaction.
-		// Lock order birthday -> user (the recipient order), so a concurrent recipient write cannot re-create an
+		// Lock order user -> date (the global order), so a concurrent recipient write cannot re-create an
 		// override after the cleanup.
+		if _, err := q.LockUser(ctx, v.user.ID); err != nil {
+			return err
+		}
 		if _, err := q.LockBirthdayShared(ctx, id); err != nil {
 			if errors.Is(err, pgx.ErrNoRows) {
 				return nil // deleted meanwhile: nothing left to remove
 			}
-			return err
-		}
-		if _, err := q.LockUser(ctx, v.user.ID); err != nil {
 			return err
 		}
 		if _, err := q.DeleteOwnShare(ctx, db.DeleteOwnShareParams{BirthdayID: id, ViewerEmail: v.email}); err != nil {
@@ -1145,19 +1145,20 @@ func (s *Server) dateWriteTarget(w http.ResponseWriter, r *http.Request) (viewer
 	return v, id, true
 }
 
-// inDateLock runs fn in a transaction holding the lock pair for a per-date write, in the fixed order birthday -> user.
-// The birthday lock waits for a concurrent unshare (gone is true when the date no longer exists); the user lock
-// serializes the viewer's own caps and upserts. An error from fn rolls the transaction back.
+// inDateLock runs fn in a transaction holding the lock pair for a per-date write, in the global order user -> date
+// (user rows first, then date rows, on every path). The user lock serializes the viewer's own caps and upserts; the
+// birthday lock waits for a concurrent unshare (gone is true when the date no longer exists). An error from fn rolls
+// the transaction back.
 func (s *Server) inDateLock(ctx context.Context, v viewer, id int64, fn func(q db.Querier) error) (gone bool, err error) {
 	err = s.Tx.InTx(ctx, func(q db.Querier) error {
+		if _, err := q.LockUser(ctx, v.user.ID); err != nil {
+			return err
+		}
 		if _, err := q.LockBirthdayShared(ctx, id); err != nil {
 			if errors.Is(err, pgx.ErrNoRows) {
 				gone = true
 				return nil
 			}
-			return err
-		}
-		if _, err := q.LockUser(ctx, v.user.ID); err != nil {
 			return err
 		}
 		return fn(q)

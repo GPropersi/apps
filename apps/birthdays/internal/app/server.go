@@ -64,6 +64,9 @@ type Server struct {
 
 	memberLimiterOnce sync.Once
 	memberLimiter     *platform.WindowLimiter // member search budget per viewer, see memberLimit()
+
+	sendLimiterOnce sync.Once
+	sendLimiter     *platform.WindowLimiter // send budget per viewer, see sendLimit()
 }
 
 // Handler builds the router. Security headers and request logging wrap every response, including 401, 404, 405 and 413.
@@ -91,6 +94,9 @@ func (s *Server) Handler() http.Handler {
 		write.Post("/birthdays", s.handleCreateBirthday)
 		api.With(s.stateChangingBulk).Post("/birthdays/kind", s.handleBulkSetKind)
 		api.Get("/members", s.handleSearchMembers)
+		api.Get("/members/recipients", s.handleSearchRecipients)
+		api.Get("/birthdays/sent", s.handleListSent)
+		write.Delete("/birthdays/sent/{batch_id}", s.handleCancelSent)
 		api.Get("/birthdays/{id}", s.handleGetBirthday)
 		write.Put("/birthdays/{id}", s.handlePutBirthday)
 		write.Delete("/birthdays/{id}", s.handleDeleteBirthday)

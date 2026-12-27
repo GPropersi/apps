@@ -23,6 +23,7 @@ type fBirthday struct {
 	Year        pgtype.Int2
 	KindID      int64 // 0 reads as Birthday
 	OneOff      bool  // the zero value reads as yearly
+	LinkGroupID int64 // 0 = NULL
 }
 
 // oneOffViolation is the error the real DB returns when a row would have yearly = false and no year.
@@ -376,6 +377,11 @@ func (s *fakeStore) DeleteOwnedBirthday(_ context.Context, a db.DeleteOwnedBirth
 	s.overrides = slices.DeleteFunc(s.overrides, func(x fOverride) bool { return x.BirthdayID == b.ID })
 	s.dateRoutes = slices.DeleteFunc(s.dateRoutes, func(x fDateRoute) bool { return x.BirthdayID == b.ID })
 	s.sendHours = slices.DeleteFunc(s.sendHours, func(x fSendHour) bool { return x.BirthdayID == b.ID })
+	for i := range s.sendItems { // ON DELETE SET NULL: a pending item keeps its snapshot
+		if s.sendItems[i].SourceBirthdayID == b.ID {
+			s.sendItems[i].SourceBirthdayID = 0
+		}
+	}
 	return 1, nil
 }
 
