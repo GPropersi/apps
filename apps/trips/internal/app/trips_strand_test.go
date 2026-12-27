@@ -104,7 +104,7 @@ func TestTripUpdateCheckOrder(t *testing.T) {
 }
 
 func TestTripPutStrandHandler(t *testing.T) {
-	hn := newHarness(t)
+	hn := newHarnessLogged(t, nil)
 	id := seedLong(hn.store)
 	early, late, stay := seedStrandItems(hn.store, id)
 	tripsBefore, itemsBefore := hn.store.tripRows(), hn.store.itemRows()
@@ -124,6 +124,9 @@ func TestTripPutStrandHandler(t *testing.T) {
 		!strings.Contains(rec.Body.String(), `"start_date":"2027-03-02"`) {
 		t.Fatalf("PUT = %d %s", rec.Code, rec.Body.String())
 	}
+	if logs := hn.logs.String(); !strings.Contains(logs, "trip dates strand items") || !strings.Contains(logs, "count=3") {
+		t.Errorf("strand not logged with its count: %q", logs)
+	}
 	wantCode(t, "stale+strand", put("2027-03-03", "2027-03-07", "Long", "9"), 409, "version_conflict")
 	wantCode(t, "invalid+strand", put("2027-03-03", "2027-03-07", "", "1"), 400, "invalid_name")
 	wantCode(t, "invalid+stale+strand", put("2027-03-03", "2027-03-07", "", "9"), 400, "invalid_name")
@@ -135,6 +138,23 @@ func TestTripPutStrandHandler(t *testing.T) {
 	}
 	if rows := hn.store.tripRows(); rows[0].Name != "Renamed" || rows[0].Version != 2 {
 		t.Fatalf("stored = %+v", rows[0])
+	}
+}
+
+func TestTripDeleteCascadesToTypesAndItems(t *testing.T) {
+	hn := newHarness(t)
+	id := seedLong(hn.store)
+	typeID := seedType(hn.store, id, "Spa", 1)
+	seedTypeItem(hn.store, id, typeID, "Massage", "2027-03-02", nil, 1)
+	rec := hn.as(pOwner, req{method: "DELETE", path: tripURL(id), body: `{"version":1}`})
+	if rec.Code != http.StatusNoContent {
+		t.Fatalf("delete = %d %q", rec.Code, rec.Body.String())
+	}
+	if n := len(hn.store.itemRows()); n != 0 {
+		t.Errorf("%d item rows remain after the trip delete", n)
+	}
+	if n := len(hn.store.customTypeRows()); n != 0 {
+		t.Errorf("%d custom type rows remain after the trip delete", n)
 	}
 }
 

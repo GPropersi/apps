@@ -360,6 +360,38 @@ func TestItemValidationPrecedence(t *testing.T) {
 	}
 }
 
+func TestItemDeleteValidation(t *testing.T) {
+	hn := newHarness(t)
+	id := seedLong(hn.store)
+	tid := seedFood(hn.store, id, "Existing", "2027-03-02", 1)
+	before := snapshot(hn.store)
+	for _, v := range []string{`null`, `0`, `-1`, `"1"`, `1.5`} {
+		wantCode(t, "delete version "+v, hn.as(pOwner, req{method: "DELETE", path: itemURL(id, tid), body: `{"version":` + v + `}`}), 400, "invalid_version")
+	}
+	wantCode(t, "delete without version", hn.as(pOwner, req{method: "DELETE", path: itemURL(id, tid), body: `{}`}), 400, "invalid_version")
+	for _, b := range []string{`[]`, `"x"`, `{`} {
+		wantCode(t, "delete body "+b, hn.as(pOwner, req{method: "DELETE", path: itemURL(id, tid), body: b}), 400, "invalid_body")
+	}
+	if snapshot(hn.store) != before {
+		t.Error("a refused delete changed rows")
+	}
+}
+
+func TestItemTravelEqualInstantIsInvalidRange(t *testing.T) {
+	hn := newHarness(t)
+	id := seedLong(hn.store)
+	b := body(travel(), "end_date", "2027-03-02", "end_time", "22:00", "end_time_zone", "America/New_York")
+	wantCode(t, "arrival equals departure", hn.as(pOwner, req{method: "POST", path: itemsURL(id), body: b}), 400, "invalid_range")
+}
+
+func TestItemInvalidBodyBeatsGone(t *testing.T) {
+	hn := newHarness(t)
+	id := seedLong(hn.store)
+	wantCode(t, "invalid title on a missing item", hn.as(pOwner, req{method: "PUT", path: itemURL(id, 9999), body: body(food(), "title", "", "version", 1)}), 400, "invalid_title")
+	wantCode(t, "unknown type on a missing item", hn.as(pOwner, req{method: "PUT", path: itemURL(id, 9999),
+		body: body(food(), "type", "custom", "custom_type_id", 999, "version", 1)}), 400, "invalid_type")
+}
+
 func TestItemShapes(t *testing.T) {
 	hn := newHarness(t)
 	id := seedLong(hn.store)
@@ -664,7 +696,7 @@ func TestItemGoneIs410(t *testing.T) {
 }
 
 func TestItemCapIs500(t *testing.T) {
-	hn := newHarness(t)
+	hn := newHarnessLogged(t, nil)
 	id := seedLong(hn.store)
 	first := seedFood(hn.store, id, "n", "2027-03-02", 1)
 	for i := 1; i < maxItemsPerTrip; i++ {
@@ -676,6 +708,9 @@ func TestItemCapIs500(t *testing.T) {
 	wantCode(t, "501st", hn.as(pOwner, req{method: "POST", path: itemsURL(id), body: body(food())}), 409, "too_many_items")
 	if snapshot(hn.store) != before {
 		t.Error("the refused create changed rows")
+	}
+	if logs := hn.logs.String(); !strings.Contains(logs, "item cap reached") || !strings.Contains(logs, fmt.Sprintf("count=%d", maxItemsPerTrip)) {
+		t.Errorf("item cap not logged with its count: %q", logs)
 	}
 	// An update at the cap is not a create.
 	if rec := hn.as(pOwner, req{method: "PUT", path: itemURL(id, first), body: body(food(), "version", 1)}); rec.Code != 200 {

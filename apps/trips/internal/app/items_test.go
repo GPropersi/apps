@@ -413,7 +413,7 @@ func TestTypeDuplicateSeenOnlyByTheUniqueIndex(t *testing.T) {
 }
 
 func TestTypeCapIs50(t *testing.T) {
-	hn := newHarness(t)
+	hn := newHarnessLogged(t, nil)
 	id := seedFull(hn.store, "active", 1)
 	for i := 0; i < maxTypesPerTrip-1; i++ {
 		seedType(hn.store, id, fmt.Sprintf("type %d", i), 1)
@@ -425,6 +425,9 @@ func TestTypeCapIs50(t *testing.T) {
 	wantCode(t, "51st", hn.as(pOwner, req{method: "POST", path: typesURL(id), body: `{"name":"The fifty-first","icon":"star","tint":1}`}), 409, "too_many_types")
 	if snapshot(hn.store) != before {
 		t.Error("the refused 51st changed rows")
+	}
+	if logs := hn.logs.String(); !strings.Contains(logs, "type cap reached") || !strings.Contains(logs, fmt.Sprintf("count=%d", maxTypesPerTrip)) {
+		t.Errorf("type cap not logged with its count: %q", logs)
 	}
 	// Another trip is unaffected, and an update at the cap still works.
 	other := seedFull(hn.store, "active", 1)
