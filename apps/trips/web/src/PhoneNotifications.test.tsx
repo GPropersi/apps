@@ -46,6 +46,8 @@ let bodies: Record<string, string[]> = {};
 function mount(routes: Routes = {}, phone: Phone | null = P_OFF, notifs: boolean | "missing" = true) {
   calls = [];
   bodies = {};
+  // The phone section lives under the Settings route.
+  window.location.hash = "#/settings";
   const table: Routes = {
     "GET /api/me": () => json(meBody(phone, notifs)),
     "GET /api/notify/destinations": LIST([]),
@@ -240,7 +242,9 @@ describe("phone setup and secrets", () => {
     const after = new Event("beforeunload", { cancelable: true });
     window.dispatchEvent(after);
     expect(after.defaultPrevented).toBe(false);
-    expect(local).not.toHaveBeenCalled();
+    // The only storage write is the colour-scheme cache; nothing else (and no secret) is ever stored.
+    expect(local.mock.calls.filter((c) => c[0] !== "trips:palette")).toHaveLength(0);
+    expect(local.mock.calls.filter((c) => c[1] === PW)).toHaveLength(0);
   });
 });
 
@@ -323,7 +327,8 @@ describe("tests and busy state", () => {
     await user.click(btn("Send test to Team"));
     await waitFor(() => expect(btn("Check again: Team")).toHaveFocus());
     expect(testStatus()).toHaveTextContent("marked stale");
-    expect(count("GET /api/me")).toBe(2);
+    // Boot read, the section's first refresh, then the stale-result refresh.
+    expect(count("GET /api/me")).toBe(3);
     expect(count("GET /api/notify/destinations")).toBe(2);
     // The guard is released: a second test works.
     stale = false;
@@ -710,10 +715,11 @@ describe("stale responses", () => {
       {
         "GET /api/me": () => {
           meCalls += 1;
-          if (meCalls === 2) {
+          // Call 1 is the boot read, call 2 the section's first refresh (it reads /api/me under Settings).
+          if (meCalls === 3) {
             return slowMe.promise;
           }
-          return json(meBody(meCalls === 1 ? P_OFF : P_ON));
+          return json(meBody(meCalls <= 2 ? P_OFF : P_ON));
         },
         "GET /api/notify/destinations": () => {
           listCalls += 1;
@@ -729,10 +735,10 @@ describe("stale responses", () => {
     await screen.findByText(PW);
     // The overtaken refresh answers with the older phone state: it must not win.
     slowMe.resolve(json(meBody(P_OFF)));
-    await waitFor(() => expect(count("GET /api/me")).toBe(3));
+    await waitFor(() => expect(count("GET /api/me")).toBe(4));
     await waitFor(() => expect(btn("Show setup again")).toBeInTheDocument());
     expect(screen.queryByRole("button", { name: "Set up phone" })).not.toBeInTheDocument();
-    expect(count("GET /api/me")).toBe(3);
+    expect(count("GET /api/me")).toBe(4);
   });
 
   it("a mutation response that was overtaken still stores its secret and announces it", async () => {
