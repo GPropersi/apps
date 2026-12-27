@@ -142,7 +142,7 @@ func TestSearchMembersRateLimit(t *testing.T) {
 	if n, err := strconv.Atoi(rec.Header().Get("Retry-After")); err != nil || n < 1 {
 		t.Errorf("Retry-After = %q", rec.Header().Get("Retry-After"))
 	}
-	if rec := searchAs(hn, "ab", "other@example.test"); rec.Code != 200 {
+	if rec := searchAs(hn, "ab", otherEmail); rec.Code != 200 {
 		t.Errorf("another viewer = %d", rec.Code)
 	}
 	now = now.Add(memberSearchWindow + time.Second)

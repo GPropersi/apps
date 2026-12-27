@@ -13,24 +13,45 @@ type Querier interface {
 	CountItemMembers(ctx context.Context, itemID int64) (int64, error)
 	// Memberships of one viewer, archived included.
 	CountViewerItems(ctx context.Context, viewerEmail string) (int64, error)
+	// Creates the person's row with every column at its default; an existing row is left alone.
+	EnsureUserSettings(ctx context.Context, email string) error
 	// ===== Done base queries (items, settings, locks) =====
 	// Visibility rule: an item is visible to a viewer exactly when an item_members row exists for (item, viewer email).
 	// The viewer email is already lowercased in Go, so these queries never lowercase it. Every viewer query applies the
 	// rule; a non-member reads nothing. Lock order for writers: LockItem first, then any membership read.
 	GetUserSettings(ctx context.Context, email string) (UserSetting, error)
 	GetViewerItem(ctx context.Context, arg GetViewerItemParams) (GetViewerItemRow, error)
+	// sharing_mode, created_at and updated_at take their column defaults.
+	InsertItem(ctx context.Context, arg InsertItemParams) (int64, error)
+	// Adds the person at the end of their own order (0 for their first item).
+	InsertItemMember(ctx context.Context, arg InsertItemMemberParams) error
 	IsItemMember(ctx context.Context, arg IsItemMemberParams) (bool, error)
+	// True when any logs row exists for the item, note-only rows included (the mode lock).
+	ItemHasLogs(ctx context.Context, itemID int64) (bool, error)
 	// Members of an item with their join time and whether they are still pending (no members row). A viewer who is not
 	// a member of the item gets no rows.
 	ListItemMembers(ctx context.Context, arg ListItemMembersParams) ([]ListItemMembersRow, error)
 	ListViewerItems(ctx context.Context, viewerEmail string) ([]ListViewerItemsRow, error)
+	// The person's item ids in their order, archived included. Read after LockViewerPositions.
+	ListViewerPositions(ctx context.Context, email string) ([]int64, error)
 	// Row lock that serialises concurrent writers of one item; take it before reading membership.
 	LockItem(ctx context.Context, id int64) (int64, error)
+	// Locks every membership row of one person in a fixed item_id order; nothing is read from the result. Take it before
+	// ListViewerPositions so the order read afterwards includes any concurrent move that committed.
+	LockViewerPositions(ctx context.Context, email string) error
 	// Records everyone who has signed in (one row per lowercase email); a repeat sign-in is a no-op.
 	RecordMember(ctx context.Context, email string) error
 	// Prefix search as a range (the ~>=~ / ~<~ operators use the text_pattern_ops index under any collation; there is no
 	// LIKE, so no escaping). COLLATE "C" keeps that index in the plan and gives byte order.
 	SearchMembers(ctx context.Context, arg SearchMembersParams) ([]string, error)
+	// Archives or restores the item for one member only. Re-archiving keeps the first archived_at; position is untouched.
+	SetItemArchived(ctx context.Context, arg SetItemArchivedParams) (int64, error)
+	// Rewrites the person's positions to 0..n-1 following the given id order.
+	SetViewerPositions(ctx context.Context, arg SetViewerPositionsParams) error
+	// Whole-item edit; sharing_mode is untouched. Call it under the item lock (LockItem first).
+	UpdateItem(ctx context.Context, arg UpdateItemParams) (int64, error)
+	// A null narg keeps the column. time_zone_confirmed turns true only when this write supplied time_zone.
+	UpdateUserSettings(ctx context.Context, arg UpdateUserSettingsParams) (UserSetting, error)
 }
 
 var _ Querier = (*Queries)(nil)

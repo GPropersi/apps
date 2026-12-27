@@ -14,6 +14,10 @@ const (
 	maxDailyCount = 999
 	// maxWeeklyTotal mirrors the total-target bound of items_target_check (BETWEEN 1 AND 10000).
 	maxWeeklyTotal = 10000
+	// maxDaysTarget mirrors the days-target bound of items_target_check (BETWEEN 1 AND 7).
+	maxDaysTarget = 7
+	// maxEmojiBytes is UTF-8 bytes; mirrors items_emoji_check (octet_length(emoji) BETWEEN 1 AND 32).
+	maxEmojiBytes = 32
 	// maxNoteBytes is UTF-8 bytes; mirrors logs_note_check (octet_length(note) <= 1000).
 	maxNoteBytes = 1000
 	// maxOpEnvelopeBytes is an assumed budget for Step 5's encoded op minus its note, not a measured one.

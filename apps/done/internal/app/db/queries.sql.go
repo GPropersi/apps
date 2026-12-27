@@ -35,9 +35,20 @@ func (q *Queries) CountViewerItems(ctx context.Context, viewerEmail string) (int
 	return column_1, err
 }
 
+const ensureUserSettings = `-- name: EnsureUserSettings :exec
+INSERT INTO user_settings (email) VALUES ($1)
+ON CONFLICT (email) DO NOTHING
+`
+
+// Creates the person's row with every column at its default; an existing row is left alone.
+func (q *Queries) EnsureUserSettings(ctx context.Context, email string) error {
+	_, err := q.db.Exec(ctx, ensureUserSettings, email)
+	return err
+}
+
 const getUserSettings = `-- name: GetUserSettings :one
 
-SELECT email, time_zone, day_ends_at, week_start, tap_mode, celebration, haptics, tile_look, scheme, updated_at FROM user_settings WHERE email = $1
+SELECT email, time_zone, day_ends_at, week_start, tap_mode, celebration, haptics, tile_look, scheme, updated_at, time_zone_confirmed FROM user_settings WHERE email = $1
 `
 
 // ===== Done base queries (items, settings, locks) =====
@@ -58,13 +69,15 @@ func (q *Queries) GetUserSettings(ctx context.Context, email string) (UserSettin
 		&i.TileLook,
 		&i.Scheme,
 		&i.UpdatedAt,
+		&i.TimeZoneConfirmed,
 	)
 	return i, err
 }
 
 const getViewerItem = `-- name: GetViewerItem :one
 SELECT i.id, i.name, i.emoji, i.color, i.mode, i.target_kind, i.target_value, i.daily_goal, i.sharing_mode,
-       i.created_at, i.updated_at, im.position, im.archived_at
+       i.created_at, i.updated_at, im.position, im.archived_at,
+       EXISTS (SELECT 1 FROM logs l WHERE l.item_id = i.id)::boolean AS has_logs
 FROM items i
 JOIN item_members im ON im.item_id = i.id
 WHERE i.id = $1 AND im.email = $2
@@ -89,6 +102,7 @@ type GetViewerItemRow struct {
 	UpdatedAt   pgtype.Timestamptz
 	Position    int64
 	ArchivedAt  pgtype.Timestamptz
+	HasLogs     bool
 }
 
 func (q *Queries) GetViewerItem(ctx context.Context, arg GetViewerItemParams) (GetViewerItemRow, error) {
@@ -108,8 +122,59 @@ func (q *Queries) GetViewerItem(ctx context.Context, arg GetViewerItemParams) (G
 		&i.UpdatedAt,
 		&i.Position,
 		&i.ArchivedAt,
+		&i.HasLogs,
 	)
 	return i, err
+}
+
+const insertItem = `-- name: InsertItem :one
+INSERT INTO items (name, emoji, color, mode, target_kind, target_value, daily_goal)
+VALUES ($1, $2, $3, $4, $5,
+        $6, $7)
+RETURNING id
+`
+
+type InsertItemParams struct {
+	Name        string
+	Emoji       string
+	Color       int16
+	Mode        string
+	TargetKind  string
+	TargetValue pgtype.Int4
+	DailyGoal   pgtype.Int4
+}
+
+// sharing_mode, created_at and updated_at take their column defaults.
+func (q *Queries) InsertItem(ctx context.Context, arg InsertItemParams) (int64, error) {
+	row := q.db.QueryRow(ctx, insertItem,
+		arg.Name,
+		arg.Emoji,
+		arg.Color,
+		arg.Mode,
+		arg.TargetKind,
+		arg.TargetValue,
+		arg.DailyGoal,
+	)
+	var id int64
+	err := row.Scan(&id)
+	return id, err
+}
+
+const insertItemMember = `-- name: InsertItemMember :exec
+INSERT INTO item_members (item_id, email, position)
+VALUES ($1, $2,
+        (SELECT COALESCE(MAX(position) + 1, 0) FROM item_members WHERE email = $2))
+`
+
+type InsertItemMemberParams struct {
+	ItemID int64
+	Email  string
+}
+
+// Adds the person at the end of their own order (0 for their first item).
+func (q *Queries) InsertItemMember(ctx context.Context, arg InsertItemMemberParams) error {
+	_, err := q.db.Exec(ctx, insertItemMember, arg.ItemID, arg.Email)
+	return err
 }
 
 const isItemMember = `-- name: IsItemMember :one
@@ -128,6 +193,18 @@ func (q *Queries) IsItemMember(ctx context.Context, arg IsItemMemberParams) (boo
 	var is_member bool
 	err := row.Scan(&is_member)
 	return is_member, err
+}
+
+const itemHasLogs = `-- name: ItemHasLogs :one
+SELECT EXISTS (SELECT 1 FROM logs WHERE item_id = $1)::boolean AS has_logs
+`
+
+// True when any logs row exists for the item, note-only rows included (the mode lock).
+func (q *Queries) ItemHasLogs(ctx context.Context, itemID int64) (bool, error) {
+	row := q.db.QueryRow(ctx, itemHasLogs, itemID)
+	var has_logs bool
+	err := row.Scan(&has_logs)
+	return has_logs, err
 }
 
 const listItemMembers = `-- name: ListItemMembers :many
@@ -174,7 +251,8 @@ func (q *Queries) ListItemMembers(ctx context.Context, arg ListItemMembersParams
 
 const listViewerItems = `-- name: ListViewerItems :many
 SELECT i.id, i.name, i.emoji, i.color, i.mode, i.target_kind, i.target_value, i.daily_goal, i.sharing_mode,
-       i.created_at, i.updated_at, im.position, im.archived_at
+       i.created_at, i.updated_at, im.position, im.archived_at,
+       EXISTS (SELECT 1 FROM logs l WHERE l.item_id = i.id)::boolean AS has_logs
 FROM items i
 JOIN item_members im ON im.item_id = i.id
 WHERE im.email = $1
@@ -195,6 +273,7 @@ type ListViewerItemsRow struct {
 	UpdatedAt   pgtype.Timestamptz
 	Position    int64
 	ArchivedAt  pgtype.Timestamptz
+	HasLogs     bool
 }
 
 func (q *Queries) ListViewerItems(ctx context.Context, viewerEmail string) ([]ListViewerItemsRow, error) {
@@ -220,10 +299,36 @@ func (q *Queries) ListViewerItems(ctx context.Context, viewerEmail string) ([]Li
 			&i.UpdatedAt,
 			&i.Position,
 			&i.ArchivedAt,
+			&i.HasLogs,
 		); err != nil {
 			return nil, err
 		}
 		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listViewerPositions = `-- name: ListViewerPositions :many
+SELECT item_id FROM item_members WHERE email = $1 ORDER BY position, item_id
+`
+
+// The person's item ids in their order, archived included. Read after LockViewerPositions.
+func (q *Queries) ListViewerPositions(ctx context.Context, email string) ([]int64, error) {
+	rows, err := q.db.Query(ctx, listViewerPositions, email)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []int64
+	for rows.Next() {
+		var item_id int64
+		if err := rows.Scan(&item_id); err != nil {
+			return nil, err
+		}
+		items = append(items, item_id)
 	}
 	if err := rows.Err(); err != nil {
 		return nil, err
@@ -240,6 +345,17 @@ func (q *Queries) LockItem(ctx context.Context, id int64) (int64, error) {
 	row := q.db.QueryRow(ctx, lockItem, id)
 	err := row.Scan(&id)
 	return id, err
+}
+
+const lockViewerPositions = `-- name: LockViewerPositions :exec
+SELECT item_id FROM item_members WHERE email = $1 ORDER BY item_id FOR UPDATE
+`
+
+// Locks every membership row of one person in a fixed item_id order; nothing is read from the result. Take it before
+// ListViewerPositions so the order read afterwards includes any concurrent move that committed.
+func (q *Queries) LockViewerPositions(ctx context.Context, email string) error {
+	_, err := q.db.Exec(ctx, lockViewerPositions, email)
+	return err
 }
 
 const recordMember = `-- name: RecordMember :exec
@@ -294,4 +410,142 @@ func (q *Queries) SearchMembers(ctx context.Context, arg SearchMembersParams) ([
 		return nil, err
 	}
 	return items, nil
+}
+
+const setItemArchived = `-- name: SetItemArchived :execrows
+UPDATE item_members
+SET archived_at = CASE WHEN $1::boolean THEN COALESCE(archived_at, now()) ELSE NULL END
+WHERE item_id = $2 AND email = $3
+`
+
+type SetItemArchivedParams struct {
+	Archived bool
+	ItemID   int64
+	Email    string
+}
+
+// Archives or restores the item for one member only. Re-archiving keeps the first archived_at; position is untouched.
+func (q *Queries) SetItemArchived(ctx context.Context, arg SetItemArchivedParams) (int64, error) {
+	result, err := q.db.Exec(ctx, setItemArchived, arg.Archived, arg.ItemID, arg.Email)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
+const setViewerPositions = `-- name: SetViewerPositions :exec
+UPDATE item_members im SET position = o.ord - 1
+FROM unnest($2::bigint[]) WITH ORDINALITY AS o(item_id, ord)
+WHERE im.email = $1 AND im.item_id = o.item_id
+`
+
+type SetViewerPositionsParams struct {
+	Email   string
+	ItemIds []int64
+}
+
+// Rewrites the person's positions to 0..n-1 following the given id order.
+func (q *Queries) SetViewerPositions(ctx context.Context, arg SetViewerPositionsParams) error {
+	_, err := q.db.Exec(ctx, setViewerPositions, arg.Email, arg.ItemIds)
+	return err
+}
+
+const updateItem = `-- name: UpdateItem :execrows
+UPDATE items SET
+  name = $1,
+  emoji = $2,
+  color = $3,
+  mode = $4,
+  target_kind = $5,
+  target_value = $6,
+  daily_goal = $7,
+  updated_at = now()
+WHERE id = $8
+`
+
+type UpdateItemParams struct {
+	Name        string
+	Emoji       string
+	Color       int16
+	Mode        string
+	TargetKind  string
+	TargetValue pgtype.Int4
+	DailyGoal   pgtype.Int4
+	ID          int64
+}
+
+// Whole-item edit; sharing_mode is untouched. Call it under the item lock (LockItem first).
+func (q *Queries) UpdateItem(ctx context.Context, arg UpdateItemParams) (int64, error) {
+	result, err := q.db.Exec(ctx, updateItem,
+		arg.Name,
+		arg.Emoji,
+		arg.Color,
+		arg.Mode,
+		arg.TargetKind,
+		arg.TargetValue,
+		arg.DailyGoal,
+		arg.ID,
+	)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
+const updateUserSettings = `-- name: UpdateUserSettings :one
+UPDATE user_settings SET
+  time_zone = COALESCE($1, time_zone),
+  day_ends_at = COALESCE($2, day_ends_at),
+  week_start = COALESCE($3, week_start),
+  tap_mode = COALESCE($4, tap_mode),
+  celebration = COALESCE($5, celebration),
+  haptics = COALESCE($6, haptics),
+  tile_look = COALESCE($7, tile_look),
+  scheme = COALESCE($8, scheme),
+  time_zone_confirmed = (time_zone_confirmed OR $1 IS NOT NULL),
+  updated_at = now()
+WHERE email = $9
+RETURNING email, time_zone, day_ends_at, week_start, tap_mode, celebration, haptics, tile_look, scheme, updated_at, time_zone_confirmed
+`
+
+type UpdateUserSettingsParams struct {
+	TimeZone    pgtype.Text
+	DayEndsAt   pgtype.Int2
+	WeekStart   pgtype.Text
+	TapMode     pgtype.Text
+	Celebration pgtype.Text
+	Haptics     pgtype.Bool
+	TileLook    pgtype.Text
+	Scheme      pgtype.Text
+	Email       string
+}
+
+// A null narg keeps the column. time_zone_confirmed turns true only when this write supplied time_zone.
+func (q *Queries) UpdateUserSettings(ctx context.Context, arg UpdateUserSettingsParams) (UserSetting, error) {
+	row := q.db.QueryRow(ctx, updateUserSettings,
+		arg.TimeZone,
+		arg.DayEndsAt,
+		arg.WeekStart,
+		arg.TapMode,
+		arg.Celebration,
+		arg.Haptics,
+		arg.TileLook,
+		arg.Scheme,
+		arg.Email,
+	)
+	var i UserSetting
+	err := row.Scan(
+		&i.Email,
+		&i.TimeZone,
+		&i.DayEndsAt,
+		&i.WeekStart,
+		&i.TapMode,
+		&i.Celebration,
+		&i.Haptics,
+		&i.TileLook,
+		&i.Scheme,
+		&i.UpdatedAt,
+		&i.TimeZoneConfirmed,
+	)
+	return i, err
 }

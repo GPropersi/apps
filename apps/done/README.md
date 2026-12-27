@@ -64,6 +64,31 @@ record for submitted ops). Constraints are checked in the database and mirrored 
 `test_pg.sh` runs the Postgres integration tests against a real database; it needs docker, and it skips without it
 unless `REQUIRE_DOCKER=1`, which turns the skip into a failure.
 
+## Settings and items API
+
+All routes are under `/api` (sign-in required, `no-store`). Writes also pass the state-changing guard: `403 cross_site`,
+then `415 unsupported_media_type`, then `413 too_large`. Errors are `{"error":"<code>"}`.
+
+| Method | Path | Body | Success | Errors |
+|---|---|---|---|---|
+| GET | `/api/settings` | none | `200` settings | |
+| PATCH | `/api/settings` | partial settings (no `is_default`) | `200` merged settings | `400 invalid` |
+| GET | `/api/items` | none | `200 {"items": [...]}` (viewer's order, archived included) | |
+| POST | `/api/items` | item input | `201` item | `400 invalid`, `409 too_many_items` |
+| GET | `/api/items/{id}` | none | `200` item | `404 not_found` |
+| PUT | `/api/items/{id}` | whole item input (last write wins) | `200` stored item | `400 invalid`, `404 not_found`, `409 mode_locked` |
+| PUT | `/api/items/{id}/archive` | `{"archived": bool}` | `200` item | `400 invalid`, `404 not_found` |
+| PUT | `/api/items/{id}/position` | `{"before_id": int or null}` | `200 {"items": [...]}` | `400 invalid`, `404 not_found`, `409 order_stale` |
+
+- Bodies are strict: one JSON object, unknown keys and `null` (except `target_value`, `daily_goal`, `before_id`) are
+  `400 invalid`. An invalid response may add `"field"` naming the first failing key. Item input requires `name`,
+  `emoji`, `color`, `mode`, `target_kind`; `sharing_mode` is not accepted yet.
+- `mode_locked`: the item's mode cannot change once it has logs. `too_many_items`: the per-person cap, archived items
+  included. `order_stale`: `before_id` is not in the viewer's list; refetch `GET /api/items`. `before_id` is the item to
+  move before (`null` = last), indexed over the full list, archived included. A non-member gets `404`, never `403`.
+- Settings `is_default` is true until a PATCH that includes `time_zone` has been stored (no row, or the zone was never
+  confirmed); a PATCH of other fields leaves it true.
+
 ## Member search
 
 `GET /api/members?q=<prefix>` suggests people who have signed in to this app, by the first letters of their email.

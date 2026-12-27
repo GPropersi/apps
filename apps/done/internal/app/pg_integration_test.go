@@ -120,6 +120,27 @@ func newAdminPool(t *testing.T, dbName string) *pgxpool.Pool {
 	return pool
 }
 
+// waitForLockWaiter polls pg_stat_activity until some backend other than excludePID waits on a lock in this database,
+// bounded at 10 s. Steps 1, 4 and 5 use it to know a goroutine's statement is blocked before releasing the holder.
+func waitForLockWaiter(t *testing.T, pool *pgxpool.Pool, excludePID int32) {
+	t.Helper()
+	ctx := context.Background()
+	deadline := time.Now().Add(10 * time.Second)
+	for time.Now().Before(deadline) {
+		var n int
+		err := pool.QueryRow(ctx, `SELECT count(*) FROM pg_stat_activity
+			WHERE datname = current_database() AND wait_event_type = 'Lock' AND pid <> $1`, excludePID).Scan(&n)
+		if err != nil {
+			t.Fatalf("waitForLockWaiter: poll pg_stat_activity: %v", err)
+		}
+		if n > 0 {
+			return
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	t.Fatalf("waitForLockWaiter: no backend waited on a lock within 10s (the statement under test never blocked)")
+}
+
 // embeddedMigrationCount is the number of embedded .sql migrations, so no test hard-codes a count.
 func embeddedMigrationCount(t *testing.T) int {
 	t.Helper()

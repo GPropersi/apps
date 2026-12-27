@@ -17,20 +17,26 @@ func TestLoadSettingsSeededRowReturned(t *testing.T) {
 	want.DayEndsAt = 5
 	want.Haptics = false
 	s.seedUserSettings(want)
-	got, err := loadSettings(context.Background(), s, "a@x.y")
+	got, isDefault, err := loadSettings(context.Background(), s, "a@x.y")
 	if err != nil {
 		t.Fatal(err)
 	}
 	if got != want {
 		t.Fatalf("loadSettings = %+v, want %+v", got, want)
 	}
+	if !isDefault {
+		t.Fatal("an unconfirmed row must be is_default")
+	}
 }
 
 func TestLoadSettingsAbsentEmailGivesDefaults(t *testing.T) {
 	s := newFakeStore()
-	got, err := loadSettings(context.Background(), s, "none@x.y")
+	got, isDefault, err := loadSettings(context.Background(), s, "none@x.y")
 	if err != nil {
 		t.Fatal(err)
+	}
+	if !isDefault {
+		t.Fatal("no row must be is_default")
 	}
 	if got != defaultSettings("none@x.y") {
 		t.Fatalf("loadSettings = %+v, want defaults", got)
@@ -43,7 +49,7 @@ func TestLoadSettingsAbsentEmailGivesDefaults(t *testing.T) {
 func TestLoadSettingsInjectedErrorReturned(t *testing.T) {
 	s := newFakeStore()
 	s.failGetUserSettings = errBoom
-	_, err := loadSettings(context.Background(), s, "a@x.y")
+	_, _, err := loadSettings(context.Background(), s, "a@x.y")
 	if !errors.Is(err, errBoom) {
 		t.Fatalf("loadSettings error = %v, want errBoom", err)
 	}
@@ -128,14 +134,9 @@ func TestLockItemForMemberMembershipErrorPassesThrough(t *testing.T) {
 func TestFakeUnimplementedQueriesFailLoudly(t *testing.T) {
 	s := newFakeStore()
 	ctx := context.Background()
-	_, e1 := s.LockItem(ctx, 1)
-	_, e2 := s.IsItemMember(ctx, db.IsItemMemberParams{})
-	_, e3 := s.GetViewerItem(ctx, db.GetViewerItemParams{})
-	_, e4 := s.ListViewerItems(ctx, "")
-	_, e5 := s.ListItemMembers(ctx, db.ListItemMembersParams{})
-	_, e6 := s.CountViewerItems(ctx, "")
-	_, e7 := s.CountItemMembers(ctx, 1)
-	for i, err := range []error{e1, e2, e3, e4, e5, e6, e7} {
+	_, e1 := s.ListItemMembers(ctx, db.ListItemMembersParams{})
+	_, e2 := s.CountItemMembers(ctx, 1)
+	for i, err := range []error{e1, e2} {
 		if !errors.Is(err, errFakeUnimplemented) {
 			t.Fatalf("unimplemented query #%d err = %v", i, err)
 		}

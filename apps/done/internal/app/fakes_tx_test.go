@@ -56,6 +56,68 @@ func (t *txStore) record(u undo) {
 	}
 }
 
+// EnsureUserSettings inside a transaction records its inverse.
+func (t *txStore) EnsureUserSettings(_ context.Context, email string) error {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	t.record(t.ensureUserSettingsLocked(email))
+	return nil
+}
+
+// UpdateUserSettings inside a transaction records its inverse.
+func (t *txStore) UpdateUserSettings(_ context.Context, arg db.UpdateUserSettingsParams) (db.UserSetting, error) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	row, u, err := t.updateUserSettingsLocked(arg)
+	t.record(u)
+	return row, err
+}
+
+// UpdateItem inside a transaction records its inverse.
+func (t *txStore) UpdateItem(_ context.Context, arg db.UpdateItemParams) (int64, error) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	n, u, err := t.updateItemLocked(arg)
+	t.record(u)
+	return n, err
+}
+
+// InsertItem inside a transaction records its inverse.
+func (t *txStore) InsertItem(_ context.Context, arg db.InsertItemParams) (int64, error) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	id, u, err := t.insertItemLocked(arg)
+	t.record(u)
+	return id, err
+}
+
+// InsertItemMember inside a transaction records its inverse.
+func (t *txStore) InsertItemMember(_ context.Context, arg db.InsertItemMemberParams) error {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	u, err := t.insertItemMemberLocked(arg)
+	t.record(u)
+	return err
+}
+
+// SetItemArchived inside a transaction records its inverse.
+func (t *txStore) SetItemArchived(_ context.Context, arg db.SetItemArchivedParams) (int64, error) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	n, u, err := t.setItemArchivedLocked(arg)
+	t.record(u)
+	return n, err
+}
+
+// SetViewerPositions inside a transaction records its inverse.
+func (t *txStore) SetViewerPositions(_ context.Context, arg db.SetViewerPositionsParams) error {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	u, err := t.setViewerPositionsLocked(arg)
+	t.record(u)
+	return err
+}
+
 // RecordMember is the one write that survives in the product; inside a transaction it records its inverse.
 func (t *txStore) RecordMember(_ context.Context, email string) error {
 	t.mu.Lock()

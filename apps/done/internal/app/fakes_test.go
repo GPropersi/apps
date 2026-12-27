@@ -38,10 +38,35 @@ type fakeStore struct {
 
 	userSettings        map[string]db.UserSetting // seeded user_settings rows by email (fakes_items_test.go)
 	failGetUserSettings error                     // GetUserSettings returns this when set
+
+	failUpdateUserSettings error // UpdateUserSettings returns this when set (after EnsureUserSettings ran)
+
+	items               map[int64]db.Item // seeded items rows by id (fakes_items_test.go)
+	itemMembers         []db.ItemMember   // seeded item_members rows
+	logs                []db.Log          // seeded logs rows
+	failGetViewerItem   error             // GetViewerItem returns this when set
+	failListViewerItems error             // ListViewerItems returns this when set
+
+	lastItemID           int64 // id of the newest InsertItem row; seeded items keep their own ids
+	failCountViewerItems error // CountViewerItems returns this when set
+	failInsertItem       error // InsertItem returns this when set
+	failInsertItemMember error // InsertItemMember returns this when set
+
+	failUpdateItem  error // UpdateItem returns this when set
+	failAfterUpdate error // after a successful UpdateItem, GetViewerItem returns this (the re-read fails)
+	lockItemCalls   int   // LockItem calls, so a test can assert none ran
+	storeCalls      int   // calls to every item query (items, item_members, logs); RecordMember and settings are not counted
+
+	failSetItemArchived     error // SetItemArchived returns this when set
+	failLockViewerPositions error // LockViewerPositions returns this when set
+	failListViewerPositions error // ListViewerPositions returns this when set
+	failSetViewerPositions  error // SetViewerPositions returns this when set
+	lockPositionsCalls      int   // LockViewerPositions calls
+	listPositionsCalls      int   // ListViewerPositions calls
 }
 
 func newFakeStore() *fakeStore {
-	return &fakeStore{members: map[string]bool{}, userSettings: map[string]db.UserSetting{}}
+	return &fakeStore{members: map[string]bool{}, userSettings: map[string]db.UserSetting{}, items: map[int64]db.Item{}}
 }
 
 // count is the number of stored members rows: the only state a request through the router can create now.

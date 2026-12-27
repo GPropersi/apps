@@ -67,6 +67,8 @@ func TestCapsMatchTS(t *testing.T) {
 		"maxItemNameChars":    maxItemNameChars,
 		"maxDailyCount":       maxDailyCount,
 		"maxWeeklyTotal":      maxWeeklyTotal,
+		"maxDaysTarget":       maxDaysTarget,
+		"maxEmojiBytes":       maxEmojiBytes,
 		"maxNoteBytes":        maxNoteBytes,
 		"maxOpEnvelopeBytes":  maxOpEnvelopeBytes,
 		"exportLimit":         exportLimit,
