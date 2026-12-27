@@ -1,0 +1,27 @@
+{
+  "key_enabled_body": "{\"enabled\":true,\"public_key\":\"BFFcPW6545a5BNP-yn9U_c0MwemXvzddylFa0KbDtANfRTa-OlDzGPv5pUdZAqIhUCvvDVfgjFOyzApW8X2fk1Q\"}",
+  "key_enabled_public_key": "BFFcPW6545a5BNP-yn9U_c0MwemXvzddylFa0KbDtANfRTa-OlDzGPv5pUdZAqIhUCvvDVfgjFOyzApW8X2fk1Q",
+  "key_disabled_body": "{\"enabled\":false}",
+  "key_old_hub_statuses": [404, 405],
+  "register_old_hub_400_error": "type must be discord or webhook",
+  "register_unwired_422_error": "personal destination type not available",
+  "register_limit_409_error": "personal destination limit reached",
+  "endpoints": [
+    {"endpoint": "https://fcm.googleapis.com/fcm/send/fixture-token-0001", "accepted": true},
+    {"endpoint": "https://updates.push.services.mozilla.com/wpush/v2/fixture-token", "accepted": true},
+    {"endpoint": "https://web.push.apple.com/3/device/fixture-token", "accepted": true},
+    {"endpoint": "https://wns2-by3p.notify.windows.com/w/?token=fixture-token", "accepted": true},
+    {"endpoint": "https://push.apple.com/3/device/x", "accepted": false},
+    {"endpoint": "https://fcm.googleapis.com.evil.test/fcm/send/x", "accepted": false},
+    {"endpoint": "http://fcm.googleapis.com/fcm/send/x", "accepted": false},
+    {"endpoint": "https://10.0.0.5/fcm/send/x", "accepted": false},
+    {"endpoint": "https://fcm.googleapis.com:8443/fcm/send/x", "accepted": false},
+    {"endpoint": "https://fcm.googleapis.com", "accepted": false}
+  ],
+  "good_p256dh": "BFFcPW6545a5BNP-yn9U_c0MwemXvzddylFa0KbDtANfRTa-OlDzGPv5pUdZAqIhUCvvDVfgjFOyzApW8X2fk1Q",
+  "good_auth": "AAECAwQFBgcICQoLDA0ODw",
+  "fingerprint": {"endpoint": "https://fcm.googleapis.com/fcm/send/fixture-token-0001", "want": "3d2f8d29d0444eebbae1ab6eabf476fa"},
+  "lookup_row_unwired": {"id":41,"person_hash":"76gzqgp4byjl6dje","label":"iPhone","type":"webpush","config":{"device":"iPhone"},"secrets":{"auth":"****","endpoint":"https://web.push.apple.com/****","p256dh":"****"},"enabled":false,"disabled_by":null,"disabled_reason":null,"registered_by_app_id":"dates","managed_by_caller":true,"opted_in":true,"created_at":"2026-12-24T16:00:00Z","updated_at":"2026-12-24T16:00:00Z"},
+  "lookup_row_wired_enabled": true,
+  "display_url_accepted": "https://dates.example.com/#/b/42"
+}
