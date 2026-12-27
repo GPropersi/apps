@@ -684,7 +684,7 @@ WHERE sb.recipient_id = sqlc.arg(recipient_id)::bigint
 ORDER BY i.batch_id, i.id;
 
 -- name: LockIncomingBatch :one
--- No row for a missing, answered, cancelled, expired or another recipient's batch.
+-- No row for a missing, answered, cancelled or another recipient's batch.
 SELECT id, sender_id, link FROM send_batches
 WHERE id = sqlc.arg(batch_id)::bigint AND recipient_id = sqlc.arg(recipient_id)::bigint
 FOR UPDATE;
@@ -719,7 +719,7 @@ WHERE b.owner_id = sqlc.arg(user_id)::bigint AND b.id = ANY(sqlc.arg(ids)::bigin
 DELETE FROM send_batches WHERE id = sqlc.arg(batch_id)::bigint AND recipient_id = sqlc.arg(recipient_id)::bigint;
 
 -- name: GetNotifyBatchContext :one
--- What the notify-batch job needs; no row once the batch is answered, cancelled or expired.
+-- What the notify-batch job needs; no row once the batch is answered or cancelled.
 SELECT sb.recipient_id, ru.email AS recipient_email, ru.ntfy_user_id, su.email AS sender_email,
        (SELECT count(*) FROM send_batch_items i WHERE i.batch_id = sb.id)::bigint AS item_count
 FROM send_batches sb

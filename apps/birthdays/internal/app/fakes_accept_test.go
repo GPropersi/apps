@@ -10,7 +10,7 @@ import (
 	"github.com/gpropersi/apps/apps/birthdays/internal/app/db"
 )
 
-// Fakes for the accept queries (master Step 2/3): the batch's items and the copies made from them.
+// Fakes for the accept queries: the batch's items and the copies made from them.
 
 // ListBatchItems mirrors the SQL: a batch's item ids and snapshot groups, ascending id.
 func (s *fakeStore) ListBatchItems(_ context.Context, batchID int64) ([]db.ListBatchItemsRow, error) {

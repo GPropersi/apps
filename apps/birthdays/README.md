@@ -46,6 +46,8 @@ Jobs follow [`platform/jobs/CONTRACT.md`](../../platform/jobs/CONTRACT.md).
   date is not announced twice; duplicates are ignored.
 - `send-reminder` sends one reminder through 4irl-notifs and records the outcome (`sent`, `skipped` or `failed`). It
   re-checks access and the birthday date first, so a stale reminder is skipped, not sent.
+- `notify-batch` notifies the recipient of one pending send batch. It is queued once per committed send, its payload is
+  the batch id only, it has a 45 s timeout and is deduped per batch for 24 h.
 
 ## Share suggestions
 

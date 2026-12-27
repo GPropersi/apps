@@ -593,7 +593,7 @@ type GetNotifyBatchContextRow struct {
 	ItemCount      int64
 }
 
-// What the notify-batch job needs; no row once the batch is answered, cancelled or expired.
+// What the notify-batch job needs; no row once the batch is answered or cancelled.
 func (q *Queries) GetNotifyBatchContext(ctx context.Context, batchID int64) (GetNotifyBatchContextRow, error) {
 	row := q.db.QueryRow(ctx, getNotifyBatchContext, batchID)
 	var i GetNotifyBatchContextRow
@@ -2093,7 +2093,7 @@ type LockIncomingBatchRow struct {
 	Link     bool
 }
 
-// No row for a missing, answered, cancelled, expired or another recipient's batch.
+// No row for a missing, answered, cancelled or another recipient's batch.
 func (q *Queries) LockIncomingBatch(ctx context.Context, arg LockIncomingBatchParams) (LockIncomingBatchRow, error) {
 	row := q.db.QueryRow(ctx, lockIncomingBatch, arg.BatchID, arg.RecipientID)
 	var i LockIncomingBatchRow

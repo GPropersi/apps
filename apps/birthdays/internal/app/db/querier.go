@@ -52,7 +52,7 @@ type Querier interface {
 	GetDestinationCounts(ctx context.Context, userID int64) (GetDestinationCountsRow, error)
 	// The caller's own custom kinds plus every built-in (Other kinds included; the handler decides what to do with it).
 	GetKind(ctx context.Context, arg GetKindParams) (GetKindRow, error)
-	// What the notify-batch job needs; no row once the batch is answered, cancelled or expired.
+	// What the notify-batch job needs; no row once the batch is answered or cancelled.
 	GetNotifyBatchContext(ctx context.Context, batchID int64) (GetNotifyBatchContextRow, error)
 	GetNtfyUser(ctx context.Context, userID int64) (pgtype.Text, error)
 	GetOwnDestination(ctx context.Context, arg GetOwnDestinationParams) (GetOwnDestinationRow, error)
@@ -136,7 +136,7 @@ type Querier interface {
 	// A recipient's write takes this lock, so it waits for a concurrent unshare (which holds LockOwnedBirthday) and then
 	// fails its own access check instead of leaving an orphan row.
 	LockBirthdayShared(ctx context.Context, birthdayID int64) (int64, error)
-	// No row for a missing, answered, cancelled, expired or another recipient's batch.
+	// No row for a missing, answered, cancelled or another recipient's batch.
 	LockIncomingBatch(ctx context.Context, arg LockIncomingBatchParams) (LockIncomingBatchRow, error)
 	LockOwnedBirthday(ctx context.Context, arg LockOwnedBirthdayParams) (int64, error)
 	// Ascending id order, so two sends over overlapping ids lock in the same order.

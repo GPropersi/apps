@@ -46,6 +46,7 @@ type sendResult struct {
 	batchID int64
 	created int
 	skipped int
+	link    bool // the body's link flag, for the outcome log; false when the body was not readable
 }
 
 // sendStatus maps a result to its HTTP status. An unknown code is 500 (fail closed, never a 2xx).
@@ -83,12 +84,14 @@ func (s *Server) sendLimit() *platform.WindowLimiter {
 // first failure; checks 1-5 spend no budget): body shape, id count, email, self-send, visibility and ownership, the
 // send limiter, the recipient lookup, then one transaction that locks both users (ascending id) before any date, and
 // re-checks, applies the link skip, the pending caps and the writes. Any refusal leaves nothing behind.
-func (s *Server) sendCopies(ctx context.Context, v viewer, raw []byte) (sendResult, error) {
+func (s *Server) sendCopies(ctx context.Context, v viewer, raw []byte) (out sendResult, _ error) {
 	var in struct {
 		IDs   json.RawMessage `json:"ids"`
 		Email *string         `json:"email"`
 		Link  *bool           `json:"link"`
 	}
+	// The parsed link flag rides on every result, for the outcome log; an unreadable body leaves it false.
+	defer func() { out.link = in.Link != nil && *in.Link }()
 	if err := json.Unmarshal(raw, &in); err != nil || in.Email == nil || in.Link == nil {
 		return sendResult{code: sendEmpty}, nil
 	}
@@ -312,19 +315,8 @@ func (s *Server) handleSendCopies(w http.ResponseWriter, r *http.Request) {
 	if code == "" {
 		code = "ok"
 	}
-	s.Logger.Info("send copies", "code", code, "created", res.created, "skipped", res.skipped, "link", sendLinkRequested(raw))
+	s.Logger.Info("send copies", "code", code, "created", res.created, "skipped", res.skipped, "link", res.link)
 	s.writeSendResult(w, res)
-}
-
-// sendLinkRequested reads the body's link flag for the outcome log; an unreadable body is false.
-func sendLinkRequested(raw []byte) bool {
-	var in struct {
-		Link *bool `json:"link"`
-	}
-	if json.Unmarshal(raw, &in) != nil || in.Link == nil {
-		return false
-	}
-	return *in.Link
 }
 
 // writeSendResult writes the answer for a sendResult. An unknown code is 500 {"error":"internal"}, never the raw code.

@@ -2,6 +2,7 @@ package app
 
 import (
 	"fmt"
+	"net/http"
 	"net/http/httptest"
 	"slices"
 	"strings"
@@ -96,7 +97,7 @@ func (hn *harness) state() string {
 		len(hn.store.birthdays), len(hn.store.reminders))
 }
 
-func twoUsers(t *testing.T) *harness {
+func threeUsers(t *testing.T) *harness {
 	hn := newHarness(t)
 	hn.stepClock()
 	hn.viewerOf(alice)
@@ -106,7 +107,7 @@ func twoUsers(t *testing.T) *harness {
 }
 
 func TestAcceptExactBodyAndClosesBatch(t *testing.T) {
-	hn := twoUsers(t)
+	hn := threeUsers(t)
 	items := hn.pending(alice, bob, false, 3)
 	hn.wantAccepted(hn.accept(bob, "1", itemsBody(items[0], items[2])), 2, 0)
 	got := hn.ownedBy(bob)
@@ -122,7 +123,7 @@ func TestAcceptExactBodyAndClosesBatch(t *testing.T) {
 }
 
 func TestAcceptBodyShapeIs400BeforeAnyRead(t *testing.T) {
-	hn := twoUsers(t)
+	hn := threeUsers(t)
 	hn.pending(alice, bob, false, 1)
 	var log []string
 	hn.store.lockLog = &log
@@ -141,7 +142,7 @@ func TestAcceptBodyShapeIs400BeforeAnyRead(t *testing.T) {
 }
 
 func TestAcceptNotThisViewersPendingBatchIs404AndKeepsIt(t *testing.T) {
-	hn := twoUsers(t)
+	hn := threeUsers(t)
 	b1 := hn.pending(alice, bob, false, 1)   // batch 1: bob's
 	b2 := hn.pending(alice, carol, false, 1) // batch 2: carol's
 	b3 := hn.pending(alice, bob, false, 1)   // batch 3: bob's, cancelled below
@@ -171,7 +172,7 @@ func TestAcceptNotThisViewersPendingBatchIs404AndKeepsIt(t *testing.T) {
 }
 
 func TestAccept501DistinctIDsIs404WithNoStoreCall(t *testing.T) {
-	hn := twoUsers(t)
+	hn := threeUsers(t)
 	hn.pending(alice, bob, false, 1)
 	var log []string
 	hn.store.lockLog = &log
@@ -186,7 +187,7 @@ func TestAccept501DistinctIDsIs404WithNoStoreCall(t *testing.T) {
 }
 
 func TestAcceptBodyCapIs16KiBNot4(t *testing.T) {
-	hn := twoUsers(t)
+	hn := threeUsers(t)
 	hn.pending(alice, bob, false, 1)
 	ids := make([]int64, maxBulkIDs)
 	for i := range ids {
@@ -201,7 +202,7 @@ func TestAcceptBodyCapIs16KiBNot4(t *testing.T) {
 }
 
 func TestAcceptRepeatedIDYieldsOneCopy(t *testing.T) {
-	hn := twoUsers(t)
+	hn := threeUsers(t)
 	items := hn.pending(alice, bob, false, 2)
 	hn.wantAccepted(hn.accept(bob, "1", itemsBody(items[0], items[0], items[0])), 1, 0)
 	if len(hn.ownedBy(bob)) != 1 {
@@ -210,7 +211,7 @@ func TestAcceptRepeatedIDYieldsOneCopy(t *testing.T) {
 }
 
 func TestAcceptCapAndCountUseTheDeduplicatedIDs(t *testing.T) {
-	hn := twoUsers(t)
+	hn := threeUsers(t)
 	items := hn.pending(alice, bob, false, 2)
 	hn.seedOwned(bob, 499)
 	hn.wantAccepted(hn.accept(bob, "1", itemsBody(items[0], items[0], items[0])), 1, 0) // raw length 3 would be 409
@@ -218,7 +219,7 @@ func TestAcceptCapAndCountUseTheDeduplicatedIDs(t *testing.T) {
 		t.Fatalf("owned = %d", len(hn.ownedBy(bob)))
 	}
 
-	hn2 := twoUsers(t)
+	hn2 := threeUsers(t)
 	hn2.pending(alice, bob, false, 1)
 	var dup []int64
 	for i := range 251 { // 502 ids, 251 distinct: not the id-count refusal, the item lookup says 404
@@ -240,7 +241,7 @@ func TestAcceptCap(t *testing.T) {
 	}{{499, 2, 1}, {500, 1, 0}, {500, 2, 0}}
 	for _, tc := range cases {
 		t.Run(fmt.Sprintf("owned%d_take%d", tc.owned, tc.ticked), func(t *testing.T) {
-			hn := twoUsers(t)
+			hn := threeUsers(t)
 			items := hn.pending(alice, bob, false, 2)
 			hn.seedOwned(bob, tc.owned)
 			before := hn.state()
@@ -255,7 +256,7 @@ func TestAcceptCap(t *testing.T) {
 		})
 	}
 	t.Run("exactly500", func(t *testing.T) {
-		hn := twoUsers(t)
+		hn := threeUsers(t)
 		items := hn.pending(alice, bob, false, 2)
 		hn.seedOwned(bob, 498)
 		hn.wantAccepted(hn.accept(bob, "1", itemsBody(items...)), 2, 0)
@@ -266,7 +267,7 @@ func TestAcceptCap(t *testing.T) {
 }
 
 func TestAcceptDuplicatesAreAddedAnyway(t *testing.T) {
-	hn := twoUsers(t)
+	hn := threeUsers(t)
 	hn.create(bob, `{"name":"P0","month":3,"day":9,"year":1990}`)
 	items := hn.pending(alice, bob, false, 1)
 	hn.wantAccepted(hn.accept(bob, "1", itemsBody(items...)), 1, 0)
@@ -276,7 +277,7 @@ func TestAcceptDuplicatesAreAddedAnyway(t *testing.T) {
 }
 
 func TestAcceptRemindersFollowAutoRemind(t *testing.T) {
-	hn := twoUsers(t)
+	hn := threeUsers(t)
 	hn.setUser(bob, func(u *db.User) { u.AutoRemind = true; u.DefaultOffsets = []int16{3, 1} })
 	items := hn.pending(alice, bob, false, 2)
 	hn.wantAccepted(hn.accept(bob, "1", itemsBody(items...)), 2, 0)
@@ -298,7 +299,7 @@ func TestAcceptRemindersFollowAutoRemind(t *testing.T) {
 }
 
 func TestAcceptKindMapping(t *testing.T) {
-	hn := twoUsers(t)
+	hn := threeUsers(t)
 	hn.store.kinds = append(hn.store.kinds,
 		fKind{ID: 4, UserID: hn.uid(bob), Name: "Pets"}, fKind{ID: 5, UserID: hn.uid(alice), Name: "Secret"})
 	items := hn.pending(alice, bob, false, 4)
@@ -315,7 +316,7 @@ func TestAcceptKindMapping(t *testing.T) {
 	}
 }
 
-// link sets up alice's dates ids (all in one fresh group) and returns the group id.
+// groupTogether puts the given dates in one fresh link group and returns its id.
 func (hn *harness) groupTogether(ids ...int64) int64 {
 	g := int64(len(hn.store.linkGroups) + 1)
 	hn.store.linkGroups = append(hn.store.linkGroups, g)
@@ -337,7 +338,7 @@ func (hn *harness) deleteDates(ids ...int64) {
 }
 
 func TestAcceptLinkedSenderStillInGroupJoinsIt(t *testing.T) {
-	hn := twoUsers(t)
+	hn := threeUsers(t)
 	dates := hn.mkDates(alice, 2)
 	g := hn.groupTogether(dates...)
 	hn.wantSend(hn.viewerOf(alice), sendBody(bob, true, dates...), "")
@@ -351,7 +352,7 @@ func TestAcceptLinkedSenderStillInGroupJoinsIt(t *testing.T) {
 
 func TestAcceptLinkedDeletedOriginal(t *testing.T) {
 	t.Run("sender holds another copy in the group", func(t *testing.T) {
-		hn := twoUsers(t)
+		hn := threeUsers(t)
 		dates := hn.mkDates(alice, 2)
 		g := hn.groupTogether(dates...)
 		hn.wantSend(hn.viewerOf(alice), sendBody(bob, true, dates[0]), "")
@@ -363,7 +364,7 @@ func TestAcceptLinkedDeletedOriginal(t *testing.T) {
 		}
 	})
 	t.Run("sender holds none", func(t *testing.T) {
-		hn := twoUsers(t)
+		hn := threeUsers(t)
 		dates := hn.mkDates(alice, 1)
 		hn.groupTogether(dates...)
 		hn.wantSend(hn.viewerOf(alice), sendBody(bob, true, dates...), "")
@@ -377,7 +378,7 @@ func TestAcceptLinkedDeletedOriginal(t *testing.T) {
 }
 
 func TestAcceptLinkedSenderLeftAndMixed(t *testing.T) {
-	hn := twoUsers(t)
+	hn := threeUsers(t)
 	dates := hn.mkDates(alice, 3)
 	g1 := hn.groupTogether(dates[0], dates[1])
 	hn.groupTogether(dates[2])
@@ -389,7 +390,7 @@ func TestAcceptLinkedSenderLeftAndMixed(t *testing.T) {
 		t.Fatalf("groups = %d %d %d", got[0].LinkGroupID, got[1].LinkGroupID, got[2].LinkGroupID)
 	}
 	// every sender date gone: all copies unlinked and counted
-	hn2 := twoUsers(t)
+	hn2 := threeUsers(t)
 	d2 := hn2.mkDates(alice, 2)
 	hn2.groupTogether(d2...)
 	hn2.wantSend(hn2.viewerOf(alice), sendBody(bob, true, d2...), "")
@@ -398,7 +399,7 @@ func TestAcceptLinkedSenderLeftAndMixed(t *testing.T) {
 }
 
 func TestAcceptLinkedConcurrentLeaveLandsUnlinked(t *testing.T) {
-	hn := twoUsers(t)
+	hn := threeUsers(t)
 	dates := hn.mkDates(alice, 2)
 	hn.groupTogether(dates...)
 	hn.wantSend(hn.viewerOf(alice), sendBody(bob, true, dates...), "")
@@ -417,7 +418,7 @@ func TestAcceptLinkedConcurrentLeaveLandsUnlinked(t *testing.T) {
 }
 
 func TestAcceptUnlinkedBatchNeverTakesTheSenderLock(t *testing.T) {
-	hn := twoUsers(t)
+	hn := threeUsers(t)
 	hn.pending(alice, bob, false, 1)
 	var log []string
 	hn.store.lockLog = &log
@@ -430,7 +431,7 @@ func TestAcceptUnlinkedBatchNeverTakesTheSenderLock(t *testing.T) {
 
 func TestAcceptLockOrder(t *testing.T) {
 	for _, tc := range []struct{ from, to string }{{alice, bob}, {bob, alice}} { // sender id lower, then higher
-		hn := twoUsers(t)
+		hn := threeUsers(t)
 		dates := hn.mkDates(tc.from, 1)
 		hn.wantSend(hn.viewerOf(tc.from), sendBody(tc.to, true, dates...), "")
 		var log []string
@@ -446,7 +447,7 @@ func TestAcceptLockOrder(t *testing.T) {
 
 func TestAcceptRollbacks(t *testing.T) {
 	setup := func(t *testing.T) (*harness, string) {
-		hn := twoUsers(t)
+		hn := threeUsers(t)
 		hn.setUser(bob, func(u *db.User) { u.AutoRemind = true })
 		dates := hn.mkDates(alice, 2)
 		hn.groupTogether(dates...)
@@ -497,37 +498,45 @@ func TestAcceptRollbacks(t *testing.T) {
 }
 
 func TestAcceptRacesCancelAndItself(t *testing.T) {
-	race := func(t *testing.T, a, b func(hn *harness) *httptest.ResponseRecorder) (*harness, [2]int) {
-		hn := twoUsers(t)
+	race := func(t *testing.T, first, second func(hn *harness) *httptest.ResponseRecorder) (*harness, [2]int) {
+		hn := threeUsers(t)
 		hn.pending(alice, bob, false, 1)
 		var out [2]*httptest.ResponseRecorder
 		var wg sync.WaitGroup
 		wg.Add(2)
-		go func() { defer wg.Done(); out[0] = a(hn) }()
-		go func() { defer wg.Done(); out[1] = b(hn) }()
+		go func() { defer wg.Done(); out[0] = first(hn) }()
+		go func() { defer wg.Done(); out[1] = second(hn) }()
 		wg.Wait()
 		return hn, [2]int{out[0].Code, out[1].Code}
 	}
-	acc := func(hn *harness) *httptest.ResponseRecorder { return hn.accept(bob, "1", itemsBody(1)) }
-	cancel := func(hn *harness) *httptest.ResponseRecorder {
+	acceptCall := func(hn *harness) *httptest.ResponseRecorder { return hn.accept(bob, "1", itemsBody(1)) }
+	cancelCall := func(hn *harness) *httptest.ResponseRecorder {
 		return hn.as(alice, "DELETE", "/api/birthdays/sent/1", "")
 	}
 
-	hn, codes := race(t, acc, cancel)
+	hn, codes := race(t, acceptCall, cancelCall)
 	switch codes {
-	case [2]int{200, 404}: // accept won; cancel finds nothing
+	case [2]int{200, 404}: // accept won; cancelCall finds nothing
 		if len(hn.ownedBy(bob)) != 1 {
 			t.Fatalf("accept won but copies = %d", len(hn.ownedBy(bob)))
 		}
-	case [2]int{404, 204}: // cancel won
+	case [2]int{404, 204}: // cancelCall won
 		if len(hn.ownedBy(bob)) != 0 {
-			t.Fatalf("cancel won but copies = %d", len(hn.ownedBy(bob)))
+			t.Fatalf("cancelCall won but copies = %d", len(hn.ownedBy(bob)))
 		}
 	default:
-		t.Fatalf("accept vs cancel = %v", codes)
+		t.Fatalf("accept vs cancelCall = %v", codes)
 	}
-	hn, codes = race(t, acc, acc)
+	hn, codes = race(t, acceptCall, acceptCall)
 	if !(codes == [2]int{200, 404} || codes == [2]int{404, 200}) || len(hn.ownedBy(bob)) != 1 {
 		t.Fatalf("accept twice = %v, copies %d", codes, len(hn.ownedBy(bob)))
+	}
+}
+
+// An unlisted code fails closed: 404 batch_not_found, never a 2xx.
+func TestAcceptStatusUnknownCodeIsNotFound(t *testing.T) {
+	status, code := acceptStatus("no_such_code")
+	if status != http.StatusNotFound || code != acceptNotFound {
+		t.Fatalf("acceptStatus(unknown) = %d %q, want 404 %q", status, code, acceptNotFound)
 	}
 }
