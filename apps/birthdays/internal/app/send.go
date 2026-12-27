@@ -293,16 +293,24 @@ func (s *Server) handleListSent(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string][]sentBatchJSON{"batches": out})
 }
 
+// batchPathID parses the {batch_id} path value: digits only (no "+5"), at least 1, and no overflow.
+func batchPathID(r *http.Request) (int64, bool) {
+	raw := chi.URLParam(r, "batch_id")
+	id, err := strconv.ParseInt(raw, 10, 64)
+	if err != nil || id < 1 || strconv.FormatInt(id, 10) != raw {
+		return 0, false
+	}
+	return id, true
+}
+
 // handleCancelSent deletes one of the viewer's unanswered batches (its items cascade). Anything else is 404.
 func (s *Server) handleCancelSent(w http.ResponseWriter, r *http.Request) {
 	v, ok := s.ensureUser(w, r)
 	if !ok {
 		return
 	}
-	raw := chi.URLParam(r, "batch_id")
-	id, err := strconv.ParseInt(raw, 10, 64)
-	if err != nil || id < 1 || strconv.FormatInt(id, 10) != raw { // digits only: no "+5"
-
+	id, ok := batchPathID(r)
+	if !ok {
 		writeError(w, http.StatusNotFound, "batch_not_found")
 		return
 	}

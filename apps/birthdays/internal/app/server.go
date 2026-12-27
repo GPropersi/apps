@@ -97,6 +97,8 @@ func (s *Server) Handler() http.Handler {
 		api.Get("/members/recipients", s.handleSearchRecipients)
 		api.Get("/birthdays/sent", s.handleListSent)
 		write.Delete("/birthdays/sent/{batch_id}", s.handleCancelSent)
+		api.Get("/birthdays/incoming", s.handleListIncoming)
+		write.Post("/birthdays/incoming/{batch_id}/decline", s.handleDeclineIncoming)
 		api.Get("/birthdays/{id}", s.handleGetBirthday)
 		write.Put("/birthdays/{id}", s.handlePutBirthday)
 		write.Delete("/birthdays/{id}", s.handleDeleteBirthday)
