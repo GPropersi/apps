@@ -17,6 +17,7 @@ type Querier interface {
 	// How many of the (distinct) ids are the caller's own destinations rows.
 	CountOwnDestinationsByIds(ctx context.Context, arg CountOwnDestinationsByIdsParams) (int64, error)
 	CountOwnedBirthdays(ctx context.Context, ownerID int64) (int64, error)
+	CountPendingSent(ctx context.Context, arg CountPendingSentParams) (CountPendingSentRow, error)
 	CountViewerGifts(ctx context.Context, arg CountViewerGiftsParams) (int64, error)
 	DeleteDateRoute(ctx context.Context, arg DeleteDateRouteParams) error
 	DeleteKindOverride(ctx context.Context, arg DeleteKindOverrideParams) error
@@ -40,6 +41,8 @@ type Querier interface {
 	DeleteRecipientKindOverride(ctx context.Context, arg DeleteRecipientKindOverrideParams) error
 	// The per-date send-hour override of the recipient with this email on one date.
 	DeleteRecipientSendHour(ctx context.Context, arg DeleteRecipientSendHourParams) error
+	// The DELETE takes the batch row lock; items cascade.
+	DeleteSentBatch(ctx context.Context, arg DeleteSentBatchParams) (int64, error)
 	DeleteSharedPersonGifts(ctx context.Context, arg DeleteSharedPersonGiftsParams) error
 	DeleteSharedPersonNotes(ctx context.Context, arg DeleteSharedPersonNotesParams) error
 	DeleteSharedPersonReminders(ctx context.Context, arg DeleteSharedPersonRemindersParams) error
@@ -56,6 +59,9 @@ type Querier interface {
 	// The send job's re-read: the birthday, the person, whether they still have access and their current offsets.
 	// kind_id and kind_name are the viewer-effective kind (same CASE as GetViewerBirthday), not the owner's stored kind.
 	GetReminderContext(ctx context.Context, arg GetReminderContextParams) (GetReminderContextRow, error)
+	// ---------------------------------------------------------------- send copies
+	// Read-only lookup (UpsertUser would create the row).
+	GetUserIDByEmail(ctx context.Context, email string) (int64, error)
 	GetViewerBirthday(ctx context.Context, arg GetViewerBirthdayParams) (GetViewerBirthdayRow, error)
 	InsertBirthday(ctx context.Context, arg InsertBirthdayParams) (InsertBirthdayRow, error)
 	InsertDestination(ctx context.Context, arg InsertDestinationParams) (InsertDestinationRow, error)
@@ -63,8 +69,12 @@ type Querier interface {
 	InsertJobRun(ctx context.Context, arg InsertJobRunParams) (int64, error)
 	// Returns no row when the name clashes (the unique indexes stay as a backstop only).
 	InsertKind(ctx context.Context, arg InsertKindParams) (InsertKindRow, error)
+	InsertLinkGroup(ctx context.Context) (int64, error)
 	InsertOwnedShare(ctx context.Context, arg InsertOwnedShareParams) (int64, error)
 	InsertReminderSent(ctx context.Context, arg InsertReminderSentParams) (int64, error)
+	InsertSendBatch(ctx context.Context, arg InsertSendBatchParams) (int64, error)
+	// Snapshots the owner's stored kind name (kinds have NO ACTION FKs, so the item holds text, not an id).
+	InsertSendBatchItems(ctx context.Context, arg InsertSendBatchItemsParams) (int64, error)
 	InsertViewerGift(ctx context.Context, arg InsertViewerGiftParams) (InsertViewerGiftRow, error)
 	// Only dates the user can still view (owner, or a share row for their email).
 	ListDateRoutes(ctx context.Context, arg ListDateRoutesParams) ([]ListDateRoutesRow, error)
@@ -90,6 +100,9 @@ type Querier interface {
 	// viewer-effective kind (at most one of each).
 	ListReminderRules(ctx context.Context, arg ListReminderRulesParams) ([]ListReminderRulesRow, error)
 	ListRemindersSentSince(ctx context.Context, since pgtype.Date) ([]ListRemindersSentSinceRow, error)
+	ListSentBatches(ctx context.Context, senderID int64) ([]ListSentBatchesRow, error)
+	// The groups (out of the given ones) the user already has a date in.
+	ListUserLinkGroups(ctx context.Context, arg ListUserLinkGroupsParams) ([]int64, error)
 	// Which of the ids the viewer can see (owner, or shared with their email) and whether each is theirs. An id with no
 	// access and an id that does not exist both return no row.
 	ListViewerAccessForIds(ctx context.Context, arg ListViewerAccessForIdsParams) ([]ListViewerAccessForIdsRow, error)
@@ -110,16 +123,25 @@ type Querier interface {
 	// fails its own access check instead of leaving an orphan row.
 	LockBirthdayShared(ctx context.Context, birthdayID int64) (int64, error)
 	LockOwnedBirthday(ctx context.Context, arg LockOwnedBirthdayParams) (int64, error)
+	// Ascending id order, so two sends over overlapping ids lock in the same order.
+	LockOwnedBirthdaysForSend(ctx context.Context, arg LockOwnedBirthdaysForSendParams) ([]LockOwnedBirthdaysForSendRow, error)
 	// Row locks that serialize a count-then-insert limit check and the unshare cleanup (READ COMMITTED has no other guard).
 	LockUser(ctx context.Context, userID int64) (int64, error)
+	// Second lock flavour: an FK insert (send_batches.recipient_id) takes a key-share on the users row, which conflicts with
+	// FOR UPDATE (LockUser) but not with FOR NO KEY UPDATE. Send locks sender and recipient with this, in ascending id order.
+	LockUserNoKey(ctx context.Context, userID int64) (int64, error)
 	// Per-user transaction-scoped advisory lock taken first in the ntfy provisioning transaction, so two concurrent first
 	// calls provision once (the second waits, then sees the stored id).
 	LockUserNtfy(ctx context.Context, userID int64) error
 	ReassignKindDates(ctx context.Context, arg ReassignKindDatesParams) (int64, error)
 	RepointKindOverrides(ctx context.Context, arg RepointKindOverridesParams) error
+	// SearchUsersByEmailPrefix without the share clause: same range operators and COLLATE "C".
+	SearchRecipientsByEmailPrefix(ctx context.Context, arg SearchRecipientsByEmailPrefixParams) ([]string, error)
 	// Prefix search as a range (the ~>=~ / ~<~ operators use the text_pattern_ops index users_email_prefix_idx under any
 	// collation; there is no LIKE, so no escaping). COLLATE "C" keeps that index in the plan and gives byte order.
 	SearchUsersByEmailPrefix(ctx context.Context, arg SearchUsersByEmailPrefixParams) ([]string, error)
+	// Does not touch updated_at: joining a group is not an edit.
+	SetBirthdayLinkGroup(ctx context.Context, arg SetBirthdayLinkGroupParams) (int64, error)
 	SetNtfyUser(ctx context.Context, arg SetNtfyUserParams) error
 	// Compare-and-set on notifs_id: a replace that committed since the caller read the row changes nothing.
 	SetOwnDestinationStale(ctx context.Context, arg SetOwnDestinationStaleParams) (int64, error)

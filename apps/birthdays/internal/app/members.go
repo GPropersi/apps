@@ -51,6 +51,45 @@ func prefixUpper(prefix string) string {
 	return string(b)
 }
 
+// handleSearchRecipients suggests signed-in users by email prefix for the recipient picker (not tied to one date; only
+// the viewer is excluded). Order: auth, owns-at-least-one-date (404, unthrottled), limiter (shared with the member
+// search, not with send), then q validation (an invalid q answers [] with no query but still spent a unit).
+func (s *Server) handleSearchRecipients(w http.ResponseWriter, r *http.Request) {
+	v, ok := s.ensureUser(w, r)
+	if !ok {
+		return
+	}
+	owned, err := s.Store.CountOwnedBirthdays(r.Context(), v.user.ID)
+	if err != nil {
+		s.internal(w, r, "count owned", err)
+		return
+	}
+	if owned == 0 {
+		writeError(w, http.StatusNotFound, "not_found")
+		return
+	}
+	if retry, allowed := s.memberLimit().Allow(v.email); !allowed {
+		w.Header().Set("Retry-After", strconv.Itoa(platform.RetryAfterSeconds(retry)))
+		writeError(w, http.StatusTooManyRequests, "rate_limited")
+		return
+	}
+	members := []string{}
+	if prefix, valid := normalizeMemberPrefix(r.URL.Query().Get("q")); valid {
+		rows, err := s.Store.SearchRecipientsByEmailPrefix(r.Context(), db.SearchRecipientsByEmailPrefixParams{
+			Prefix: prefix, Upper: prefixUpper(prefix), ViewerID: v.user.ID, MaxRows: maxMemberSuggestions,
+		})
+		if err != nil {
+			s.Logger.Error("search recipients failed", "class", fmt.Sprintf("%T", err))
+			writeError(w, http.StatusInternalServerError, "internal")
+			return
+		}
+		if rows != nil {
+			members = rows
+		}
+	}
+	writeJSON(w, http.StatusOK, map[string][]string{"members": members})
+}
+
 // handleSearchMembers suggests signed-in users by email prefix for the owner composing a share. Order: auth,
 // ownership (the lookup is unthrottled), limiter, then q validation.
 func (s *Server) handleSearchMembers(w http.ResponseWriter, r *http.Request) {

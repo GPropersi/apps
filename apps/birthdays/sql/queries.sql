@@ -147,6 +147,11 @@ ORDER BY s.created_at, s.email;
 -- name: LockUser :one
 SELECT id FROM users WHERE id = sqlc.arg(user_id) FOR UPDATE;
 
+-- name: LockUserNoKey :one
+-- Second lock flavour: an FK insert (send_batches.recipient_id) takes a key-share on the users row, which conflicts with
+-- FOR UPDATE (LockUser) but not with FOR NO KEY UPDATE. Send locks sender and recipient with this, in ascending id order.
+SELECT id FROM users WHERE id = sqlc.arg(user_id) FOR NO KEY UPDATE;
+
 -- name: LockOwnedBirthday :one
 SELECT id FROM birthdays WHERE id = sqlc.arg(birthday_id) AND owner_id = sqlc.arg(owner_id) FOR UPDATE;
 
@@ -609,3 +614,69 @@ INSERT INTO reminders_sent (birthday_id, user_id, occurrence, offset_days, outco
 VALUES (sqlc.arg(birthday_id), sqlc.arg(user_id), sqlc.arg(occurrence), sqlc.arg(offset_days), sqlc.arg(outcome)::text,
         CASE WHEN sqlc.arg(outcome)::text = 'sent' THEN now() END)
 ON CONFLICT DO NOTHING;
+
+-- ---------------------------------------------------------------- send copies
+
+-- name: GetUserIDByEmail :one
+-- Read-only lookup (UpsertUser would create the row).
+SELECT id FROM users WHERE email = sqlc.arg(email)::text;
+
+-- name: SearchRecipientsByEmailPrefix :many
+-- SearchUsersByEmailPrefix without the share clause: same range operators and COLLATE "C".
+SELECT u.email FROM users u
+WHERE u.email ~>=~ sqlc.arg(prefix)::text
+  AND u.email ~<~ sqlc.arg(upper)::text
+  AND u.id <> sqlc.arg(viewer_id)::bigint
+ORDER BY u.email COLLATE "C"
+LIMIT sqlc.arg(max_rows);
+
+-- name: LockOwnedBirthdaysForSend :many
+-- Ascending id order, so two sends over overlapping ids lock in the same order.
+SELECT id, link_group_id FROM birthdays
+WHERE owner_id = sqlc.arg(owner_id)::bigint AND id = ANY(sqlc.arg(ids)::bigint[])
+ORDER BY id
+FOR UPDATE;
+
+-- name: ListUserLinkGroups :many
+-- The groups (out of the given ones) the user already has a date in.
+SELECT DISTINCT link_group_id::bigint AS link_group_id FROM birthdays
+WHERE owner_id = sqlc.arg(user_id)::bigint AND link_group_id = ANY(sqlc.arg(groups)::bigint[]);
+
+-- name: InsertLinkGroup :one
+INSERT INTO link_groups DEFAULT VALUES RETURNING id;
+
+-- name: SetBirthdayLinkGroup :execrows
+-- Does not touch updated_at: joining a group is not an edit.
+UPDATE birthdays SET link_group_id = sqlc.arg(link_group_id)::bigint
+WHERE id = sqlc.arg(birthday_id)::bigint AND owner_id = sqlc.arg(owner_id)::bigint AND link_group_id IS NULL;
+
+-- name: CountPendingSent :one
+SELECT (count(*) FILTER (WHERE recipient_id = sqlc.arg(recipient_id)::bigint))::bigint AS pair,
+       count(*)::bigint AS total
+FROM send_batches WHERE sender_id = sqlc.arg(sender_id)::bigint;
+
+-- name: InsertSendBatch :one
+INSERT INTO send_batches (sender_id, recipient_id, link)
+VALUES (sqlc.arg(sender_id)::bigint, sqlc.arg(recipient_id)::bigint, sqlc.arg(link)::boolean)
+RETURNING id;
+
+-- name: InsertSendBatchItems :execrows
+-- Snapshots the owner's stored kind name (kinds have NO ACTION FKs, so the item holds text, not an id).
+INSERT INTO send_batch_items (batch_id, source_birthday_id, link_group_id, name, month, day, year, yearly, kind_name)
+SELECT sqlc.arg(batch_id)::bigint, b.id, CASE WHEN sqlc.arg(link)::boolean THEN b.link_group_id END,
+       b.name, b.month, b.day, b.year, b.yearly, k.name
+FROM birthdays b
+JOIN kinds k ON k.id = b.kind_id
+WHERE b.owner_id = sqlc.arg(owner_id)::bigint AND b.id = ANY(sqlc.arg(ids)::bigint[]);
+
+-- name: ListSentBatches :many
+SELECT sb.id, u.email AS recipient_email, sb.link, sb.created_at,
+       (SELECT count(*) FROM send_batch_items i WHERE i.batch_id = sb.id)::bigint AS item_count
+FROM send_batches sb
+JOIN users u ON u.id = sb.recipient_id
+WHERE sb.sender_id = sqlc.arg(sender_id)::bigint
+ORDER BY sb.created_at DESC, sb.id DESC;
+
+-- name: DeleteSentBatch :execrows
+-- The DELETE takes the batch row lock; items cascade.
+DELETE FROM send_batches WHERE id = sqlc.arg(batch_id)::bigint AND sender_id = sqlc.arg(sender_id)::bigint;

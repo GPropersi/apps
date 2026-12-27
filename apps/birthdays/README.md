@@ -88,6 +88,20 @@ has not signed in; suggestions are only an aid.
 - Privacy: a suggestion reveals that an email has signed in to this app. Mitigations: authenticated only, owner-only,
   2-character minimum, 8-row cap, per-viewer rate limit, and the term is never logged.
 
+### Send-copies routes (backend only; the send route itself is not registered yet)
+
+- `GET /api/members/recipients?q=<prefix>`: the recipient picker's search, not tied to one date. Same answer shape,
+  `q` rules, 8-row byte-order cap, literal matching and logging as above, but it leaves out only the viewer (people
+  already shared or linked are suggested). `404 not_found` when the viewer owns no date (checked first, spends no
+  budget). It shares the 60 per 60 s member-search budget (`429 rate_limited` + `Retry-After`); an invalid or short `q`
+  answers `[]` without a query and still spends one unit. It never touches the send budget (10 per minute), and
+  sending never touches this one.
+- `GET /api/birthdays/sent`: `200 {"batches":[{"id","email","link","created_at","count"}]}`, the viewer's unanswered
+  sends newest first (`created_at` RFC 3339 UTC, `count` = dates in the batch), `[]` when none.
+- `DELETE /api/birthdays/sent/{batch_id}`: cancels one of the viewer's unanswered batches (its items go with it), `204`.
+  A non-numeric or `< 1` id, a missing, already answered or cancelled batch, or another sender's batch is `404
+  batch_not_found`.
+
 ## Kinds
 
 Every date has a kind (Birthday, Anniversary or a custom one). Naming: the routes, table and handlers for dates keep the

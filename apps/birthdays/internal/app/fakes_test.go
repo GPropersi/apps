@@ -60,6 +60,8 @@ type fakeStore struct {
 	calls                *[]string // shared call log: "tx-begin", "lock", "provision", "tx-end" (nil = not recording)
 	searchUserCalls      int       // SearchUsersByEmailPrefix calls
 	failSearchUsers      error     // SearchUsersByEmailPrefix returns this when set
+	searchRecipientCalls int       // SearchRecipientsByEmailPrefix calls
+	failSearchRecipients error     // SearchRecipientsByEmailPrefix returns this when set
 	kinds                []fKind   // ids 1-3 are the built-ins
 	nextKindID           int64     // last custom kind id handed out (starts at 3, so the first is 4)
 	failReassignKind     error     // ReassignKindDates moves the dates, then returns this (a mid-delete failure)
@@ -76,8 +78,19 @@ type fakeStore struct {
 	sendHours            []fSendHour // per-viewer per-date send-hour overrides (the date_send_hours table)
 	failUpsertSendHour   error       // UpsertViewerSendHour returns this when set
 	failDeleteSendHour   error       // DeleteViewerSendHour returns this when set
-	lockLog              *[]string   // "lock-user:<id>" / "lock-shared:<id>" in call order (nil = not recording)
-	onLockShared         *lockHook   // one-shot: runs in LockBirthdayShared before its existence check
+	sendBatches          []fSendBatch
+	sendItems            []fSendItem
+	linkGroups           []int64 // link_groups ids
+	linkCuts             []fLinkCut
+	lockLog              *[]string // "lock-user:<id>" / "lock-shared:<id>" in call order (nil = not recording)
+	onLockShared         *lockHook // one-shot: runs in LockBirthdayShared before its existence check
+	onLockOwned          *lockHook // one-shot: runs in LockOwnedBirthdaysForSend before it locks (id = the owner)
+	onLockUserNoKey      *userHook // one-shot: runs in LockUserNoKey for its user, before the existence check
+	failInsertSendBatch  error     // InsertSendBatch returns this when set
+	failInsertSendItems  error     // InsertSendBatchItems inserts the items, then returns this when set
+	failLinkGroupShort   bool      // SetBirthdayLinkGroup reports one row fewer than it updated
+	failSendItemsShort   bool      // InsertSendBatchItems reports one row fewer than it inserted
+	forceRecipientID     int64     // GetUserIDByEmail returns this id for any email when non-zero
 
 	webpushKnobs // web push hooks and one-shot knobs (fakes_webpush_test.go); copied by reference into the InTx copy
 
@@ -146,7 +159,12 @@ func (s *fakeStore) InTx(_ context.Context, fn func(db.Querier) error) error {
 		failListKinds: s.failListKinds, failInsertKind: s.failInsertKind, failUpdateKind: s.failUpdateKind,
 		overrides: slices.Clone(s.overrides), kindSettings: slices.Clone(s.kindSettings), kindRoutes: slices.Clone(s.kindRoutes), dateRoutes: slices.Clone(s.dateRoutes),
 		sendHours: slices.Clone(s.sendHours), failUpsertSendHour: s.failUpsertSendHour, failDeleteSendHour: s.failDeleteSendHour,
+		sendBatches: slices.Clone(s.sendBatches), sendItems: slices.Clone(s.sendItems),
+		linkGroups: slices.Clone(s.linkGroups), linkCuts: slices.Clone(s.linkCuts),
 		lockLog: s.lockLog, onLockShared: s.onLockShared,
+		onLockOwned: s.onLockOwned, onLockUserNoKey: s.onLockUserNoKey,
+		failInsertSendBatch: s.failInsertSendBatch, failInsertSendItems: s.failInsertSendItems,
+		failLinkGroupShort: s.failLinkGroupShort, failSendItemsShort: s.failSendItemsShort, forceRecipientID: s.forceRecipientID,
 		failUpsertOverride: s.failUpsertOverride, failDeleteOverride: s.failDeleteOverride,
 		failRepointOverrides: s.failRepointOverrides, failDeleteOverridesForKind: s.failDeleteOverridesForKind,
 		failDeleteRecipientRouting: s.failDeleteRecipientRouting, failUpsertKindRoute: s.failUpsertKindRoute,
@@ -174,6 +192,7 @@ func (s *fakeStore) InTx(_ context.Context, fn func(db.Querier) error) error {
 	s.overrides, s.kindRoutes, s.dateRoutes = cp.overrides, cp.kindRoutes, cp.dateRoutes
 	s.kindSettings = cp.kindSettings
 	s.sendHours = cp.sendHours
+	s.sendBatches, s.sendItems, s.linkGroups, s.linkCuts = cp.sendBatches, cp.sendItems, cp.linkGroups, cp.linkCuts
 	return nil
 }
 

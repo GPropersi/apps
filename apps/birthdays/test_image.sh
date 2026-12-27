@@ -836,7 +836,7 @@ dbq "DELETE FROM kinds WHERE id = $pf_ok" > /dev/null
 
 # Cascades. Deleting a user removes what hangs off the user FK (their settings, gifts, destinations, sent records) while
 # the birthday they were shared on survives; deleting a birthday removes its shares, settings, gifts and sent records.
-state() { dbq "SELECT (SELECT count(*) FROM birthday_shares) || ',' || (SELECT count(*) FROM reminder_settings) || ',' || (SELECT count(*) FROM gift_ideas) || ',' || (SELECT count(*) FROM reminders_sent) || ',' || (SELECT count(*) FROM destinations) || ',' || (SELECT count(*) FROM kind_overrides) || ',' || (SELECT count(*) FROM kind_routes) || ',' || (SELECT count(*) FROM date_routes) || ',' || (SELECT count(*) FROM date_notes) || ',' || (SELECT count(*) FROM kind_settings) || ',' || (SELECT count(*) FROM date_send_hours)"; }
+state() { dbq "SELECT (SELECT count(*) FROM birthday_shares) || ',' || (SELECT count(*) FROM reminder_settings) || ',' || (SELECT count(*) FROM gift_ideas) || ',' || (SELECT count(*) FROM reminders_sent) || ',' || (SELECT count(*) FROM destinations) || ',' || (SELECT count(*) FROM kind_overrides) || ',' || (SELECT count(*) FROM kind_routes) || ',' || (SELECT count(*) FROM date_routes) || ',' || (SELECT count(*) FROM date_notes) || ',' || (SELECT count(*) FROM kind_settings) || ',' || (SELECT count(*) FROM date_send_hours) || ',' || (SELECT count(*) FROM send_batches) || ',' || (SELECT count(*) FROM send_batch_items) || ',' || (SELECT count(*) FROM link_cuts)"; }
 dbq "INSERT INTO destinations (user_id, notifs_id, kind, label, hint) VALUES ($other_id, 1, 'discord', 'x', 'abc')" > /dev/null
 # Re-files and rules on the shared birthday 101 (friend and owner each) and on Birthday (kind 1): the user FKs and the birthday FKs cascade.
 dbq "INSERT INTO kind_overrides (user_id, birthday_id, kind_id) VALUES ($friend_id, 101, 2), ($owner_id, 101, 2)" > /dev/null
@@ -845,12 +845,17 @@ dbq "INSERT INTO date_routes (user_id, birthday_id, ntfy) VALUES ($friend_id, 10
 dbq "INSERT INTO date_notes (birthday_id, author_id, text, shared) VALUES (101, $friend_id, 'f', true), (101, $owner_id, 'o', false)" > /dev/null
 dbq "INSERT INTO kind_settings (user_id, kind_id, gift_ideas, notes) VALUES ($friend_id, 1, false, NULL), ($owner_id, 1, NULL, false)" > /dev/null
 dbq "INSERT INTO date_send_hours (user_id, birthday_id, send_hour) VALUES ($friend_id, 101, 9), ($owner_id, 101, 10)" > /dev/null
-expect_eq "the fixture rows exist before any delete (shares,settings,gifts,sent,destinations,overrides,kind rules,date rules,notes,kind settings,send hours)" "$(state)" "1,2,3,1,1,2,2,2,2,2,2"
+dbq "INSERT INTO link_groups (id) VALUES (9001)" > /dev/null
+dbq "INSERT INTO send_batches (id, sender_id, recipient_id, link) VALUES (9001, $owner_id, $friend_id, true)" > /dev/null
+dbq "INSERT INTO send_batch_items (batch_id, source_birthday_id, link_group_id, name, month, day, yearly, kind_name) VALUES (9001, 101, 9001, 'S', 1, 1, true, 'Birthday')" > /dev/null
+dbq "INSERT INTO link_cuts (group_id, cutter_id, target_id) VALUES (9001, $friend_id, $owner_id)" > /dev/null
+expect_eq "the fixture rows exist before any delete (shares,settings,gifts,sent,destinations,overrides,kind rules,date rules,notes,kind settings,send hours,send batches,send items,link cuts)" "$(state)" "1,2,3,1,1,2,2,2,2,2,2,1,1,1"
 dbq "DELETE FROM users WHERE id = $friend_id" > /dev/null
-expect_eq "deleting a user cascades to their settings, gifts, sent records, re-files, rules, notes and kind settings but not to the shared birthday" "$(state)" "1,1,1,0,1,1,1,1,1,1,1"
+expect_eq "deleting a user cascades to their settings, gifts, sent records, re-files, rules, notes and kind settings but not to the shared birthday" "$(state)" "1,1,1,0,1,1,1,1,1,1,1,0,0,0"
 expect_eq "the birthday the deleted user was shared on survives" "$(dbq "SELECT count(*) FROM birthdays WHERE id = 101")" 1
 dbq "DELETE FROM birthdays WHERE id = 101" > /dev/null
-expect_eq "deleting a birthday cascades to shares, settings, gifts, sent records, re-files, date rules and notes (kind rules and kind settings stay)" "$(state)" "0,0,0,0,1,0,1,0,0,1,0"
+expect_eq "deleting a birthday cascades to shares, settings, gifts, sent records, re-files, date rules and notes (kind rules and kind settings stay)" "$(state)" "0,0,0,0,1,0,1,0,0,1,0,0,0,0"
+dbq "DELETE FROM link_groups WHERE id = 9001" > /dev/null
 dbq "DELETE FROM kind_routes" > /dev/null
 dbq "DELETE FROM kind_settings" > /dev/null
 dbq "DELETE FROM users WHERE id = $other_id" > /dev/null
@@ -1186,6 +1191,265 @@ expect_eq "the 8-row cap holds" "$(search_users scp scq 0 8 | tr ',' '\n' | wc -
 expect_eq "the capped rows are the first eight in order" "$(search_users scp scq 0 8 | cut -d ',' -f 1,8)" "scp01@t.test,scp08@t.test"
 sq_plan="$(prepare_explain searchUsersByEmailPrefix 'text, text, bigint, bigint, int' "'sqa', 'sqb', 0, $sq_bid, 8")"
 if grep -q users_email_prefix_idx <<< "$sq_plan"; then _pass; else _fail "the prepared SearchUsersByEmailPrefix (generic plan) uses users_email_prefix_idx" "$sq_plan"; fi
+
+# ---- send copies schema (migration 00009): CHECKs, cascades and FK rules against the real Postgres ----
+dml "INSERT INTO users (email) VALUES ('sc_a@t.test'), ('sc_b@t.test')"
+sc_a="$(dbq "SELECT id FROM users WHERE email = 'sc_a@t.test'")"
+sc_b="$(dbq "SELECT id FROM users WHERE email = 'sc_b@t.test'")"
+[[ "$sc_a" =~ ^[0-9]+$ && "$sc_b" =~ ^[0-9]+$ ]] || { echo "FAIL: send schema fixture ids ($sc_a/$sc_b)"; exit 1; }
+sc_item() { echo "INSERT INTO send_batch_items (batch_id, name, month, day, year, yearly, kind_name) VALUES ($1, 'I', $2, $3, $4, $5, 'Birthday')"; }
+rejects "a send batch to oneself" send_batches_not_self "INSERT INTO send_batches (sender_id, recipient_id, link) VALUES ($sc_a, $sc_a, false)"
+sc_batch="$(dbq "INSERT INTO send_batches (sender_id, recipient_id, link) VALUES ($sc_a, $sc_b, false) RETURNING id" | head -n 1)"
+[[ "$sc_batch" =~ ^[0-9]+$ ]] || { echo "FAIL: send batch fixture id ($sc_batch)"; exit 1; }
+rejects "an item on Feb 30" send_batch_items_day_valid "$(sc_item "$sc_batch" 2 30 NULL true)"
+rejects "an item on Feb 29 of a non-leap year" send_batch_items_feb29_year_leap "$(sc_item "$sc_batch" 2 29 2023 true)"
+rejects "a one-off item without a year" send_batch_items_one_off_needs_year "$(sc_item "$sc_batch" 6 2 NULL false)"
+dml "INSERT INTO link_groups (id) VALUES (9101)"
+rejects "a link cut on oneself" link_cuts_not_self "INSERT INTO link_cuts (group_id, cutter_id, target_id) VALUES (9101, $sc_a, $sc_a)"
+dml "INSERT INTO link_cuts (group_id, cutter_id, target_id) VALUES (9101, $sc_a, $sc_b)"
+rejects_by "a duplicate link cut key" link_cuts_pkey "INSERT INTO link_cuts (group_id, cutter_id, target_id) VALUES (9101, $sc_a, $sc_b)"
+# An old-binary birthdays insert (no link_group_id) still works and reads NULL.
+sc_src="$(dbq "INSERT INTO birthdays (owner_id, name, month, day) VALUES ($sc_a, 'SC', 3, 4) RETURNING id" | head -n 1)"
+expect_eq "a birthdays insert without link_group_id succeeds with NULL" "$(dbq "SELECT coalesce(link_group_id::text, 'null') FROM birthdays WHERE id = $sc_src")" null
+dml "UPDATE birthdays SET link_group_id = 9101 WHERE id = $sc_src"
+dml "$(sc_item "$sc_batch" 3 4 NULL true)"
+rejects_by "deleting a link group a birthday still references" "birthdays_link_group_id_fkey" "DELETE FROM link_groups WHERE id = 9101"
+dml "UPDATE send_batch_items SET source_birthday_id = $sc_src, link_group_id = 9101 WHERE batch_id = $sc_batch"
+dml "DELETE FROM birthdays WHERE id = $sc_src"
+expect_eq "deleting a source birthday keeps the item and nulls its source" "$(dbq "SELECT count(*) || ',' || count(source_birthday_id) FROM send_batch_items WHERE batch_id = $sc_batch")" "1,0"
+rejects_by "deleting a link group an item still references" "send_batch_items_link_group_id_fkey" "DELETE FROM link_groups WHERE id = 9101"
+dml "DELETE FROM send_batches WHERE id = $sc_batch"
+expect_eq "deleting a batch cascades its items" "$(dbq "SELECT count(*) FROM send_batch_items WHERE batch_id = $sc_batch")" 0
+dml "DELETE FROM link_groups WHERE id = 9101"
+expect_eq "deleting a link group cascades its link_cuts rows" "$(dbq "SELECT count(*) FROM link_cuts WHERE group_id = 9101")" 0
+# A user delete cascades batches (as sender and as recipient) and cuts.
+dml "INSERT INTO link_groups (id) VALUES (9102)"
+dml "INSERT INTO send_batches (sender_id, recipient_id, link) VALUES ($sc_a, $sc_b, false), ($sc_b, $sc_a, false)"
+dml "INSERT INTO link_cuts (group_id, cutter_id, target_id) VALUES (9102, $sc_a, $sc_b), (9102, $sc_b, $sc_a)"
+dml "DELETE FROM users WHERE id = $sc_a"
+expect_eq "deleting a user cascades their batches (sender and recipient side) and cuts" \
+  "$(dbq "SELECT (SELECT count(*) FROM send_batches WHERE sender_id IN ($sc_a, $sc_b) OR recipient_id IN ($sc_a, $sc_b)) || ',' || (SELECT count(*) FROM link_cuts WHERE group_id = 9102)")" "0,0"
+dml "DELETE FROM link_groups WHERE id = 9102"
+dml "DELETE FROM users WHERE id = $sc_b"
+
+# ---- send copies queries: the shipped SQL against the real Postgres, then the two-session lock cases ----
+# The Go lock order itself is pinned by the Step 2/3 lock-log tests. The other four reordered paths (the delete, kind PUT
+# and date-route PUT recipient branches, and bulk set-kind) are proven by those fake lock-order assertions only, not by a
+# two-session case here; their behaviour does not change.
+# Observation: pg_locks cannot show a held row lock, so every two-session case sets a distinct application_name per session
+# and polls pg_stat_activity keyed by it (A is ready on wait_event PgSleep, B waits on wait_event_type Lock). That B holds
+# no date lock is proven by a third session's FOR UPDATE NOWAIT probe on the date row (it conflicts with every row-lock
+# mode, so it fails if B holds the date in any mode). Every session sets a lock_timeout so a missed wait fails fast.
+sdq() { printf '%s;\n' "$(gen_query "$@")"; }
+dml "INSERT INTO users (email) VALUES ('sdr1@t.test'), ('sdr2@t.test'), ('sdr3@t.test')"
+sd1="$(dbq "SELECT id FROM users WHERE email = 'sdr1@t.test'")"
+sd2="$(dbq "SELECT id FROM users WHERE email = 'sdr2@t.test'")"
+sd3="$(dbq "SELECT id FROM users WHERE email = 'sdr3@t.test'")"
+[[ "$sd1" =~ ^[0-9]+$ && "$sd2" =~ ^[0-9]+$ && "$sd3" =~ ^[0-9]+$ && "$sd1" -lt "$sd2" ]] || { echo "FAIL: send query fixture ids ($sd1/$sd2/$sd3)"; exit 1; }
+sd_kind="$(dbq "$(gen_query insertKind "$sd1" "'sdkind'" 0 NULL NULL)" | head -n 1 | cut -d '|' -f 1)"
+sd_d1="$(dbq "INSERT INTO birthdays (owner_id, name, month, day, yearly, kind_id) VALUES ($sd1, 'D1', 3, 4, true, 1) RETURNING id" | head -n 1)"
+sd_d2="$(dbq "INSERT INTO birthdays (owner_id, name, month, day, year, yearly, kind_id) VALUES ($sd1, 'D2', 6, 7, 1990, false, $sd_kind) RETURNING id" | head -n 1)"
+sd_d3="$(dbq "INSERT INTO birthdays (owner_id, name, month, day, yearly, kind_id) VALUES ($sd2, 'D3', 1, 2, true, 1) RETURNING id" | head -n 1)"
+sd_g="$(dbq "$(gen_query insertLinkGroup)" | head -n 1)"
+[[ "$sd_kind" =~ ^[0-9]+$ && "$sd_d1" =~ ^[0-9]+$ && "$sd_d2" =~ ^[0-9]+$ && "$sd_d3" =~ ^[0-9]+$ && "$sd_g" =~ ^[0-9]+$ ]] || { echo "FAIL: send query fixture rows ($sd_kind/$sd_d1/$sd_d2/$sd_d3/$sd_g)"; exit 1; }
+
+expect_eq "GetUserIDByEmail: a known email returns its id" "$(dbq "$(gen_query getUserIDByEmail "'sdr2@t.test'")" | head -n 1)" "$sd2"
+expect_eq "GetUserIDByEmail: an unknown email returns no row and creates none" \
+  "$(dbq "$(gen_query getUserIDByEmail "'sdr-nobody@t.test'")" | head -n 1)|$(dbq "SELECT count(*) FROM users WHERE email = 'sdr-nobody@t.test'")" "|0"
+
+# SetBirthdayLinkGroup: owner-scoped, only an ungrouped row, and joining a group is not an edit (updated_at unchanged).
+sd_upd="$(dbq "SELECT updated_at FROM birthdays WHERE id = $sd_d1")"
+expect_eq "SetBirthdayLinkGroup: another owner's id changes nothing" "$(dbq "$(gen_query setBirthdayLinkGroup "$sd_g" "$sd_d1" "$sd2")")" "UPDATE 0"
+expect_eq "SetBirthdayLinkGroup: the owner's ungrouped date joins the group" "$(dbq "$(gen_query setBirthdayLinkGroup "$sd_g" "$sd_d1" "$sd1")")" "UPDATE 1"
+expect_eq "SetBirthdayLinkGroup: an already grouped date is left alone" "$(dbq "$(gen_query setBirthdayLinkGroup "$sd_g" "$sd_d1" "$sd1")")" "UPDATE 0"
+expect_eq "SetBirthdayLinkGroup leaves updated_at unchanged" "$(dbq "SELECT updated_at FROM birthdays WHERE id = $sd_d1")" "$sd_upd"
+expect_eq "SetBirthdayLinkGroup set the group" "$(dbq "SELECT link_group_id FROM birthdays WHERE id = $sd_d1")" "$sd_g"
+dml "UPDATE birthdays SET link_group_id = $sd_g WHERE id = $sd_d3"
+
+# ListUserLinkGroups: the groups among the candidates that the user owns a date in.
+expect_eq "ListUserLinkGroups: the recipient in the group gets it back once" \
+  "$(db -c "$(gen_query listUserLinkGroups "$sd2" "ARRAY[$sd_g, $((sd_g + 1))]")" < /dev/null | paste -sd ',' -)" "$sd_g"
+expect_eq "ListUserLinkGroups: a user in no group gets nothing" \
+  "$(db -c "$(gen_query listUserLinkGroups "$sd3" "ARRAY[$sd_g]")" < /dev/null | paste -sd ',' -)" ""
+
+# InsertSendBatchItems: snapshots the owner's kind name; link_group_id only when link is true; another owner's id is ignored.
+sd_ids="ARRAY[$sd_d1, $sd_d2, $sd_d3]"
+sd_x1="$(dbq "$(gen_query insertSendBatch "$sd1" "$sd2" true)" | head -n 1)"
+expect_eq "InsertSendBatchItems (link true): the owner's two dates, not the foreign one" "$(dbq "$(gen_query insertSendBatchItems "$sd_x1" true "$sd1" "$sd_ids")")" "INSERT 0 2"
+sd_items() { dbq "SELECT string_agg(name || ':' || kind_name || ':' || coalesce(link_group_id::text, '-') || ':' || coalesce(source_birthday_id::text, '-'), ',' ORDER BY name) FROM send_batch_items WHERE batch_id = $1"; }
+expect_eq "InsertSendBatchItems (link true) snapshots kind names and the group" "$(sd_items "$sd_x1")" "D1:Birthday:$sd_g:$sd_d1,D2:sdkind:-:$sd_d2"
+sd_x2="$(dbq "$(gen_query insertSendBatch "$sd1" "$sd2" false)" | head -n 1)"
+dml "$(gen_query insertSendBatchItems "$sd_x2" false "$sd1" "$sd_ids")"
+expect_eq "InsertSendBatchItems (link false) keeps no group" "$(sd_items "$sd_x2")" "D1:Birthday:-:$sd_d1,D2:sdkind:-:$sd_d2"
+
+# ListSentBatches / CountPendingSent: newest first with ties by id DESC, item counts, and the pair/total split.
+sd_y="$(dbq "$(gen_query insertSendBatch "$sd1" "$sd3" false)" | head -n 1)"
+sd_t1="$(dbq "INSERT INTO send_batches (sender_id, recipient_id, link, created_at) VALUES ($sd1, $sd2, false, '2000-01-01 00:00:00+00') RETURNING id" | head -n 1)"
+sd_t2="$(dbq "INSERT INTO send_batches (sender_id, recipient_id, link, created_at) VALUES ($sd1, $sd2, false, '2000-01-01 00:00:00+00') RETURNING id" | head -n 1)"
+expect_eq "ListSentBatches: newest first, ties by id descending" \
+  "$(db -c "$(gen_query listSentBatches "$sd1")" < /dev/null | cut -d '|' -f 1 | paste -sd ',' -)" "$sd_y,$sd_x2,$sd_x1,$sd_t2,$sd_t1"
+expect_eq "ListSentBatches: each row's recipient email and item count" \
+  "$(db -c "$(gen_query listSentBatches "$sd1")" < /dev/null | cut -d '|' -f 2,5 | paste -sd ',' -)" \
+  "sdr3@t.test|0,sdr2@t.test|2,sdr2@t.test|2,sdr2@t.test|0,sdr2@t.test|0"
+expect_eq "ListSentBatches: another sender sees none of them" "$(db -c "$(gen_query listSentBatches "$sd3")" < /dev/null | paste -sd ',' -)" ""
+expect_eq "CountPendingSent: pair and total for one recipient" "$(dbq "$(gen_query countPendingSent "$sd2" "$sd1")")" "4|5"
+expect_eq "CountPendingSent: another recipient's pair" "$(dbq "$(gen_query countPendingSent "$sd3" "$sd1")")" "1|5"
+expect_eq "CountPendingSent: a sender with nothing pending" "$(dbq "$(gen_query countPendingSent "$sd1" "$sd2")")" "0|0"
+
+# DeleteSentBatch: only its own sender; the items cascade.
+expect_eq "DeleteSentBatch: another sender deletes nothing" "$(dbq "$(gen_query deleteSentBatch "$sd_x1" "$sd2")")" "DELETE 0"
+expect_eq "DeleteSentBatch: the batch and its items survive that" "$(dbq "SELECT count(*) FROM send_batch_items WHERE batch_id = $sd_x1")" 2
+expect_eq "DeleteSentBatch: the sender deletes their batch" "$(dbq "$(gen_query deleteSentBatch "$sd_x1" "$sd1")")" "DELETE 1"
+expect_eq "DeleteSentBatch: its items cascade" "$(dbq "SELECT count(*) FROM send_batch_items WHERE batch_id = $sd_x1")" 0
+
+# SearchRecipientsByEmailPrefix: the viewer is excluded, a share-holder is NOT (unlike the share search), byte order, index.
+dml "INSERT INTO birthday_shares (birthday_id, email) VALUES ($sd_d1, 'sdr2@t.test')"
+search_rcp() { # <prefix> <upper> <viewer id> <max rows>
+  db -c "$(gen_query searchRecipientsByEmailPrefix "'$1'" "'$2'" "$3" "$4")" < /dev/null | paste -sd ',' -
+}
+expect_eq "SearchRecipientsByEmailPrefix: the viewer excluded, a share-holder included" "$(search_rcp sdr sds "$sd1" 8)" "sdr2@t.test,sdr3@t.test"
+expect_eq "SearchRecipientsByEmailPrefix: no viewer excluded, byte order" "$(search_rcp sdr sds 0 8)" "sdr1@t.test,sdr2@t.test,sdr3@t.test"
+expect_eq "SearchRecipientsByEmailPrefix: the row cap holds" "$(search_rcp sdr sds 0 2)" "sdr1@t.test,sdr2@t.test"
+rcp_plan="$(prepare_explain searchRecipientsByEmailPrefix 'text, text, bigint, int' "'sdr', 'sds', 0, 8")"
+if grep -q users_email_prefix_idx <<< "$rcp_plan"; then _pass; else _fail "the prepared SearchRecipientsByEmailPrefix (generic plan) uses users_email_prefix_idx" "$rcp_plan"; fi
+dml "DELETE FROM birthday_shares WHERE birthday_id = $sd_d1"
+dml "DELETE FROM send_batches WHERE sender_id IN ($sd1, $sd2, $sd3)"
+
+# -- two-session helpers --
+# sd_wait <application_name> <pg_stat_activity column> <value>: polls up to 6 s and echoes the last value seen.
+sd_wait() {
+  local i got=""
+  for i in $(seq 1 60); do
+    got="$(dbq "SELECT coalesce(max($2), '') FROM pg_stat_activity WHERE application_name = '$1' AND state <> 'idle'")"
+    [ "$got" = "$3" ] && break
+    sleep 0.1
+  done
+  echo "$got"
+}
+sd_open() { printf "SET application_name = '%s';\nSET lock_timeout = '30s';\nBEGIN;\n" "$1"; }
+sd_close() { printf 'COMMIT;\n'; }
+sd_sleep() { printf 'SELECT pg_sleep(8);\n'; }
+sd_lockuser() { sdq lockUserNoKey "$1"; }
+sd_lock_asc() { # the send's order: both users, ascending id
+  if [ "$1" -lt "$2" ]; then sd_lockuser "$1"; sd_lockuser "$2"; else sd_lockuser "$2"; sd_lockuser "$1"; fi
+}
+sd_send_rest() { # <sender> <recipient> <date id>: the send's date lock, batch insert and snapshot
+  sdq lockOwnedBirthdaysForSend "$1" "ARRAY[$3]"
+  printf '%s\n\\gset sdb_\n' "$(gen_query insertSendBatch "$1" "$2" false)"
+  sdq insertSendBatchItems ":sdb_id" false "$1" "ARRAY[$3]"
+}
+sd_run() { # <label> <date id to probe, or ->: runs sd-a.sql (session sdA) then sd-b.sql (session sdB) and waits for both
+  local lbl="$1" probe="$2" pa pb
+  db < "$T_TMP/sd-a.sql" > "$T_TMP/sd-a.out" &
+  pa=$!
+  expect_eq "$lbl: session A holds its first lock and sleeps" "$(sd_wait sdA wait_event PgSleep)" PgSleep
+  db < "$T_TMP/sd-b.sql" > "$T_TMP/sd-b.out" &
+  pb=$!
+  expect_eq "$lbl: session B is waiting on a lock" "$(sd_wait sdB wait_event_type Lock)" Lock
+  if [ "$probe" = - ]; then
+    :
+  elif [[ "$probe" == held:* ]]; then # positive control: in the old order B holds the date, so the probe must fail
+    expect_eq "$lbl: the probe sees B's date lock (FOR UPDATE NOWAIT fails)" \
+      "$(dbq "DO \$\$ BEGIN PERFORM id FROM birthdays WHERE id = ${probe#held:} FOR UPDATE NOWAIT; END \$\$" | grep -c 'could not obtain lock')" 1
+  else
+    expect_eq "$lbl: B holds no lock on the date (FOR UPDATE NOWAIT succeeds)" \
+      "$(dbq "DO \$\$ BEGIN PERFORM id FROM birthdays WHERE id = $probe FOR UPDATE NOWAIT; END \$\$")" DO
+  fi
+  wait "$pa" "$pb"
+}
+sd_out() { cat "$T_TMP/sd-a.out" "$T_TMP/sd-b.out"; }
+sd_dead() { sd_out | grep -c 'deadlock detected'; }
+sd_expect_clean() {
+  expect_eq "$1: no deadlock detected" "$(sd_dead)" 0
+  expect_eq "$1: neither session errored" "$(sd_out | grep -c 'ERROR:')" 0
+  expect_eq "$1: both sessions committed" "$(sd_out | grep -c -x COMMIT)" 2
+  dml "DELETE FROM send_batches WHERE sender_id IN ($sd1, $sd2, $sd3)"
+}
+sd_expect_deadlock() {
+  local n
+  n="$(sd_dead)"
+  expect_eq "$1: the old order reports deadlock detected" "$([ "$n" -ge 1 ] && echo yes || echo "no ($n)")" yes
+  dml "DELETE FROM send_batches WHERE sender_id IN ($sd1, $sd2, $sd3)"
+}
+
+# Case 1, sender's own date (inDateLock vs send): A is inDateLock's order (user, sleep, then the date), B is the send.
+{ sd_open sdA; sdq lockUser "$sd1"; sd_sleep; sdq lockBirthdayShared "$sd_d1"; sd_close; } > "$T_TMP/sd-a.sql"
+{ sd_open sdB; sd_lock_asc "$sd1" "$sd2"; sd_send_rest "$sd1" "$sd2" "$sd_d1"; sd_close; } > "$T_TMP/sd-b.sql"
+sd_run "inDateLock vs send" "$sd_d1"
+sd_expect_clean "inDateLock vs send"
+{ sd_open sdB; sdq lockOwnedBirthdaysForSend "$sd1" "ARRAY[$sd_d1]"; sdq lockUserNoKey "$sd1"; sd_close; } > "$T_TMP/sd-b.sql"
+sd_run "inDateLock vs send, old date-then-user order" -
+sd_expect_deadlock "inDateLock vs send"
+
+# Case 2, recipient write (the deadlock this plan fixes): A is the recipient's reordered path (user, sleep, then the
+# sender's date), B is the send through InsertSendBatch. Once with the sender's id lower, once higher.
+sd_recipient_case() { # <sender> <recipient> <sender's date> <label>
+  { sd_open sdA; sdq lockUser "$2"; sd_sleep; sdq lockBirthdayShared "$3"; sd_close; } > "$T_TMP/sd-a.sql"
+  { sd_open sdB; sd_lock_asc "$1" "$2"; sd_send_rest "$1" "$2" "$3"; sd_close; } > "$T_TMP/sd-b.sql"
+  sd_run "$4" "$3"
+  sd_expect_clean "$4"
+  { sd_open sdB; sdq lockOwnedBirthdaysForSend "$1" "ARRAY[$3]"; sd_lock_asc "$1" "$2"; sd_close; } > "$T_TMP/sd-b.sql"
+  sd_run "$4, old date-first order" "held:$3"
+  sd_expect_deadlock "$4"
+}
+sd_recipient_case "$sd1" "$sd2" "$sd_d1" "recipient write, sender id lower"
+sd_recipient_case "$sd2" "$sd1" "$sd_d3" "recipient write, sender id higher"
+
+# Case 3, opposite directions: U1->U2 (A) and U2->U1 (B) with U1 created first, so U1 has the lower id.
+{ sd_open sdA; sd_lockuser "$sd1"; sd_sleep; sd_lockuser "$sd2"; sd_send_rest "$sd1" "$sd2" "$sd_d1"; sd_close; } > "$T_TMP/sd-a.sql"
+{ sd_open sdB; sd_lock_asc "$sd2" "$sd1"; sd_send_rest "$sd2" "$sd1" "$sd_d3"; sd_close; } > "$T_TMP/sd-b.sql"
+sd_run "opposite sends" -
+sd_expect_clean "opposite sends"
+{ sd_open sdB; sd_lockuser "$sd2"; sd_lockuser "$sd1"; sd_send_rest "$sd2" "$sd1" "$sd_d3"; sd_close; } > "$T_TMP/sd-b.sql"
+sd_run "opposite sends, sender-first order" -
+sd_expect_deadlock "opposite sends"
+
+# Case 4, the cap race. The pair cap is 5 (maxPendingPerPair), so four batches are seeded and each session counts then
+# inserts only while under the cap, exactly as the send does (5 mirrors maxPendingPerPair in internal/app/send.go). Locked: B waits at LockUserNoKey and counts after A commits.
+sd_cap_script() { # <session name> <lock sender: yes|no> <sleep: yes|no>
+  local n="${1#sd}"
+  sd_open "$1"
+  if [ "$2" = yes ]; then sd_lockuser "$sd1"; fi
+  printf '%s\n\\gset\n' "$(gen_query countPendingSent "$sd2" "$sd1")"
+  printf 'SELECT (:pair < 5) AS under \\gset\n\\echo %s_COUNT :pair\n\\echo %s_UNDER :under\n\\if :under\n' "$n" "$n"
+  sdq insertSendBatch "$sd1" "$sd2" false
+  printf '\\endif\n'
+  if [ "$3" = yes ]; then sd_sleep; fi
+  sd_close
+}
+sd_seed_cap() { dml "INSERT INTO send_batches (sender_id, recipient_id, link) SELECT $sd1, $sd2, false FROM generate_series(1, 4)"; }
+sd_pair_total() { dbq "SELECT count(*) FROM send_batches WHERE sender_id = $sd1 AND recipient_id = $sd2"; }
+sd_seed_cap
+sd_cap_script sdA yes yes > "$T_TMP/sd-a.sql"
+sd_cap_script sdB yes no > "$T_TMP/sd-b.sql"
+sd_run "cap race" -
+expect_eq "cap race: A counted cap minus one" "$(grep -c -x 'A_COUNT 4' "$T_TMP/sd-a.out")" 1
+expect_eq "cap race: B counted the cap after A committed" "$(grep -c -x 'B_COUNT 5' "$T_TMP/sd-b.out")" 1
+expect_eq "cap race: B did not insert" "$(grep -c -x 'B_UNDER f' "$T_TMP/sd-b.out")" 1
+expect_eq "cap race: exactly the cap's worth of batches exist" "$(sd_pair_total)" 5
+dml "DELETE FROM send_batches WHERE sender_id IN ($sd1, $sd2, $sd3)"
+# Negative control: B skips its LockUserNoKey, so it counts cap minus one while A's insert is uncommitted and the cap is exceeded.
+sd_seed_cap
+sd_cap_script sdA yes yes > "$T_TMP/sd-a.sql"
+sd_cap_script sdB no no > "$T_TMP/sd-b.sql"
+db < "$T_TMP/sd-a.sql" > "$T_TMP/sd-a.out" &
+sd_pa=$!
+expect_eq "cap race control: session A holds the lock and sleeps" "$(sd_wait sdA wait_event PgSleep)" PgSleep
+db < "$T_TMP/sd-b.sql" > "$T_TMP/sd-b.out"
+expect_eq "cap race control: A is still asleep while B's count and insert complete" "$(sd_wait sdA wait_event PgSleep)" PgSleep
+wait "$sd_pa"
+expect_eq "cap race control: B counted cap minus one" "$(grep -c -x 'B_COUNT 4' "$T_TMP/sd-b.out")" 1
+expect_eq "cap race control: B inserted" "$(grep -c -x 'B_UNDER t' "$T_TMP/sd-b.out")" 1
+expect_eq "cap race control: without the lock the cap is exceeded" "$(sd_pair_total)" 6
+
+# Clean up every seeded row so later blocks' counts hold.
+dml "DELETE FROM send_batches WHERE sender_id IN ($sd1, $sd2, $sd3)"
+dml "DELETE FROM birthdays WHERE id IN ($sd_d1, $sd_d2, $sd_d3)"
+dml "DELETE FROM link_groups WHERE id = $sd_g"
+dml "DELETE FROM kinds WHERE id = $sd_kind"
+dml "DELETE FROM users WHERE id IN ($sd1, $sd2, $sd3)"
+expect_eq "the send queries block left no rows behind" \
+  "$(dbq "SELECT (SELECT count(*) FROM link_groups WHERE id = $sd_g) || ',' || (SELECT count(*) FROM users WHERE email LIKE 'sdr%') || ',' || (SELECT count(*) FROM kinds WHERE id = $sd_kind) || ',' || (SELECT count(*) FROM birthdays WHERE id IN ($sd_d1, $sd_d2, $sd_d3))")" "0,0,0,0"
 
 # ---- reminder jobs against the real database and Redis ----
 # The container's clock cannot be injected, so every seed date derives from the real Los Angeles date in SQL: a birthday

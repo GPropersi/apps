@@ -501,7 +501,7 @@ func classifyBulkIDs(ctx context.Context, q db.Querier, v viewer, ids []int64) (
 // handleBulkSetKind moves many dates to one kind, all or nothing: an owned date's stored kind, a shared date's
 // per-viewer re-file. The check order is fixed: body shape (empty), count (too_many_ids), target shape and validity
 // (invalid_kind_target), invisible ids (not_found), all decided before any lock; then, in one transaction, the shared
-// locks in ascending id order, LockUser, and the same checks again under the locks.
+// LockUser, then the shared locks in ascending id order, and the same checks again under the locks.
 func (s *Server) handleBulkSetKind(w http.ResponseWriter, r *http.Request) {
 	v, ok := s.ensureUser(w, r)
 	if !ok {
@@ -558,7 +558,10 @@ func (s *Server) handleBulkSetKind(w http.ResponseWriter, r *http.Request) {
 
 	res := bulkOK
 	err = s.Tx.InTx(ctx, func(q db.Querier) error {
-		// (2) each shared date's lock in ascending id order (ids is sorted), then (3) LockUser: the recipient order.
+		// (2) LockUser, then (3) each shared date's lock in ascending id order (ids is sorted): the global order.
+		if _, err := q.LockUser(ctx, v.user.ID); err != nil {
+			return err
+		}
 		for _, id := range shared {
 			if _, err := q.LockBirthdayShared(ctx, id); err != nil {
 				if errors.Is(err, pgx.ErrNoRows) {
@@ -567,9 +570,6 @@ func (s *Server) handleBulkSetKind(w http.ResponseWriter, r *http.Request) {
 				}
 				return err
 			}
-		}
-		if _, err := q.LockUser(ctx, v.user.ID); err != nil {
-			return err
 		}
 		// (4) re-check the target and re-classify under the locks.
 		if _, valid, err := validKindTarget(ctx, q, v.user.ID, *target); err != nil {
@@ -662,15 +662,15 @@ func (s *Server) handlePutBirthdayKind(w http.ResponseWriter, r *http.Request) {
 				return err
 			}
 		} else {
-			// Recipient order birthday -> user, then the visibility re-check: an unshare racing this write wins.
+			// Global order user -> date, then the visibility re-check: an unshare racing this write wins.
+			if _, err := q.LockUser(ctx, v.user.ID); err != nil {
+				return err
+			}
 			if _, err := q.LockBirthdayShared(ctx, id); err != nil {
 				if errors.Is(err, pgx.ErrNoRows) {
 					gone = true
 					return nil
 				}
-				return err
-			}
-			if _, err := q.LockUser(ctx, v.user.ID); err != nil {
 				return err
 			}
 			if _, err := q.GetViewerBirthday(ctx, db.GetViewerBirthdayParams{ViewerID: v.user.ID, BirthdayID: id, ViewerEmail: v.email}); err != nil {

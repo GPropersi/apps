@@ -238,8 +238,8 @@ func (s *Server) handleDeleteKindRouting(w http.ResponseWriter, r *http.Request)
 }
 
 // handlePutBirthdayRouting stores the caller's rule for one date. Check order: path id (404 not_found), body (400
-// invalid_rule), visibility (404 not_found), then in one transaction the per-role locks (recipient: LockBirthdayShared,
-// LockUser; owner: LockUser, LockBirthdayShared), the visibility re-check and the destinations before the upsert. A date
+// invalid_rule), visibility (404 not_found), then in one transaction the locks (LockUser, then
+// LockBirthdayShared, for owner and recipient alike), the visibility re-check and the destinations before the upsert. A date
 // that vanished or was unshared at any step answers 404 not_found and stores nothing.
 func (s *Server) handlePutBirthdayRouting(w http.ResponseWriter, r *http.Request) {
 	v, ok := s.ensureUser(w, r)
@@ -255,7 +255,7 @@ func (s *Server) handlePutBirthdayRouting(w http.ResponseWriter, r *http.Request
 	if !ok {
 		return
 	}
-	cur, ok := s.viewerBirthday(w, r, v, id)
+	_, ok = s.viewerBirthday(w, r, v, id)
 	if !ok {
 		return
 	}
@@ -271,22 +271,12 @@ func (s *Server) handlePutBirthdayRouting(w http.ResponseWriter, r *http.Request
 		return true, nil
 	}
 	err := s.Tx.InTx(ctx, func(q db.Querier) error {
-		if cur.IsMine {
-			if _, err := q.LockUser(ctx, v.user.ID); err != nil {
-				return err
-			}
-			if found, err := lockShared(q); err != nil || !found {
-				gone = err == nil
-				return err
-			}
-		} else {
-			if found, err := lockShared(q); err != nil || !found {
-				gone = err == nil
-				return err
-			}
-			if _, err := q.LockUser(ctx, v.user.ID); err != nil {
-				return err
-			}
+		if _, err := q.LockUser(ctx, v.user.ID); err != nil {
+			return err
+		}
+		if found, err := lockShared(q); err != nil || !found {
+			gone = err == nil
+			return err
 		}
 		if _, err := q.GetViewerBirthday(ctx, db.GetViewerBirthdayParams{ViewerID: v.user.ID, BirthdayID: id, ViewerEmail: v.email}); err != nil {
 			if errors.Is(err, pgx.ErrNoRows) {

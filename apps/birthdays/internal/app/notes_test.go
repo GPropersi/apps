@@ -287,7 +287,7 @@ func TestNoteWriteLockOrderAndRaceWithUnshare(t *testing.T) {
 	var log []string
 	hn.store.lockLog = &log
 	hn.putNote(alice, d.ID, `{"text":"n"}`)
-	want := []string{fmt.Sprintf("lock-shared:%d", d.ID), fmt.Sprintf("lock-user:%d", hn.uid(alice))}
+	want := []string{fmt.Sprintf("lock-user:%d", hn.uid(alice)), fmt.Sprintf("lock-shared:%d", d.ID)}
 	if !slices.Equal(log, want) {
 		t.Errorf("lock order = %v, want %v", log, want)
 	}

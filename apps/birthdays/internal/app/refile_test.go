@@ -195,13 +195,13 @@ func TestRefileTwoRecipientsAreIndependentAndOwnerDeleteKeepsWinner(t *testing.T
 	hn.wantView(bob, d.ID, kindBirthdayID, "owner")
 }
 
-func TestRefileRecipientLocksBirthdayThenUser(t *testing.T) {
+func TestRefileRecipientLocksUserThenBirthday(t *testing.T) {
 	hn := newHarness(t)
 	d := hn.sharedDate(alice)
 	var log []string
 	hn.store.lockLog = &log
 	hn.wantStatus(hn.refile(alice, d.ID, kindAnniversaryID), 200, "")
-	want := []string{fmt.Sprintf("lock-shared:%d", d.ID), fmt.Sprintf("lock-user:%d", hn.uid(alice))}
+	want := []string{fmt.Sprintf("lock-user:%d", hn.uid(alice)), fmt.Sprintf("lock-shared:%d", d.ID)}
 	if !slices.Equal(log, want) {
 		t.Errorf("recipient lock order = %v, want %v", log, want)
 	}
@@ -281,14 +281,14 @@ func TestBulkSharedIDsWriteOverrides(t *testing.T) {
 	hn.wantView(alice, s1.ID, kindAnniversaryID, "refiled")
 }
 
-func TestBulkLockOrderSharedAscendingThenUser(t *testing.T) {
+func TestBulkLockOrderUserThenSharedAscending(t *testing.T) {
 	hn := newHarness(t)
 	s1, s2 := hn.sharedDate(alice), hn.sharedDate(alice)
 	mine := hn.create(alice, sam)
 	var log []string
 	hn.store.lockLog = &log
 	hn.wantStatus(hn.as(alice, "POST", bulkPath, bulkBody(kindAnniversaryID, s2.ID, mine.ID, s1.ID)), 204, "")
-	want := []string{fmt.Sprintf("lock-shared:%d", s1.ID), fmt.Sprintf("lock-shared:%d", s2.ID), fmt.Sprintf("lock-user:%d", hn.uid(alice))}
+	want := []string{fmt.Sprintf("lock-user:%d", hn.uid(alice)), fmt.Sprintf("lock-shared:%d", s1.ID), fmt.Sprintf("lock-shared:%d", s2.ID)}
 	if !slices.Equal(log, want) {
 		t.Errorf("bulk lock order = %v, want %v", log, want)
 	}
@@ -438,7 +438,7 @@ func TestUnshareDropsRecipientRouting(t *testing.T) {
 	}
 }
 
-func TestRecipientSelfRemoveDropsRoutingInRecipientLockOrder(t *testing.T) {
+func TestRecipientSelfRemoveDropsRoutingInUserThenDateLockOrder(t *testing.T) {
 	hn := newHarness(t)
 	d := hn.sharedDate(alice)
 	hn.wantStatus(hn.refile(alice, d.ID, kindAnniversaryID), 200, "")
@@ -454,7 +454,7 @@ func TestRecipientSelfRemoveDropsRoutingInRecipientLockOrder(t *testing.T) {
 	var log []string
 	hn.store.lockLog = &log
 	hn.wantStatus(hn.as(alice, "DELETE", fmt.Sprintf("/api/birthdays/%d", d.ID), ""), 204, "")
-	want := []string{fmt.Sprintf("lock-shared:%d", d.ID), fmt.Sprintf("lock-user:%d", hn.uid(alice))}
+	want := []string{fmt.Sprintf("lock-user:%d", hn.uid(alice)), fmt.Sprintf("lock-shared:%d", d.ID)}
 	if !slices.Equal(log, want) {
 		t.Errorf("self-remove lock order = %v, want %v", log, want)
 	}
@@ -473,8 +473,8 @@ func TestRecipientSelfRemoveDateVanishesAtLock(t *testing.T) {
 		tx.birthdays = slices.DeleteFunc(tx.birthdays, func(b fBirthday) bool { return b.ID == id })
 	}}
 	hn.wantStatus(hn.as(alice, "DELETE", fmt.Sprintf("/api/birthdays/%d", d.ID), ""), 204, "")
-	if want := []string{fmt.Sprintf("lock-shared:%d", d.ID)}; !slices.Equal(log, want) {
-		t.Errorf("locks = %v, want only %v", log, want)
+	if want := []string{fmt.Sprintf("lock-user:%d", hn.uid(alice)), fmt.Sprintf("lock-shared:%d", d.ID)}; !slices.Equal(log, want) {
+		t.Errorf("locks = %v, want %v", log, want)
 	}
 	hn.wantRouting(0, 0)
 }
