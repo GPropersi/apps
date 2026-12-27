@@ -59,76 +59,19 @@ func (j *Jobs) NotifyBatch(ctx context.Context, req platform.JobRequest) error {
 	if bc.ItemCount == 1 {
 		title = bc.SenderEmail + " sent you 1 date"
 	}
-	body := "Open Dates to review them."
-	send := func(e envelope) error {
-		m := platform.Message{Channel: e.Channel, IdempotencyKey: key, Recipient: bc.RecipientEmail, Title: title, Body: body, Via: e.Via}
-		if len(e.IDs) > 0 {
-			m.PersonalDestinationIDs = e.IDs
-		}
-		_, err := j.Notifs.Send(ctx, m)
+	d := delivery{Route: rt, HasNtfy: hasNtfy, Email: bc.RecipientEmail, UserID: bc.RecipientID, Key: key, Title: title,
+		Body: "Open Dates to review them.", LocalByNotifs: localByNotifs, KindByNotifs: kindByNotifs, Logf: logf}
+	out, err := j.deliver(ctx, d, env)
+	if err != nil {
 		return err
 	}
-	// failed is a rejection a retry cannot fix: logged, never retried.
-	failed := func(err error) error {
-		logf("failed", "status", platform.NotifsStatus(err))
-		return nil
-	}
-
-	err = send(env)
-	if err == nil {
+	switch out.Kind {
+	case deliverSent:
 		logf("sent")
-		return nil
+	case deliverSkipped:
+		logf("skipped", "reason", out.Skip, "removed", out.Removed, "staled", out.Staled)
+	default:
+		logf("failed", "status", platform.NotifsStatus(out.Err))
 	}
-	switch {
-	case platform.IsNotifsMsg(err, platform.MsgNoPublisher):
-		if perr := j.Notifs.EnsurePublisher(ctx); perr != nil {
-			logf("error", "step", "ensure_publisher", "status", platform.NotifsStatus(perr))
-			return perr
-		}
-		err = send(env)
-		if err == nil {
-			logf("sent")
-			return nil
-		}
-		if platform.IsNotifsMsg(err, platform.MsgNoPersonalDst) {
-			// No retry after a mint. Settle the staling, then error for the runner's retry.
-			if len(env.IDs) > 0 {
-				if _, lerr := j.staleUndeliverable(ctx, bc.RecipientEmail, bc.RecipientID, env.IDs, localByNotifs); lerr != nil {
-					return lerr
-				}
-			}
-			logf("error", "step", "resend_after_mint", "status", platform.NotifsStatus(err))
-			return err
-		}
-		return j.classify(err, failed, logf)
-	case platform.IsNotifsMsg(err, platform.MsgNoPersonalDst):
-		if len(env.IDs) == 0 {
-			return failed(err) // nothing of ours to stale, the 422 is unexplained
-		}
-		res, lerr := j.staleUndeliverable(ctx, bc.RecipientEmail, bc.RecipientID, env.IDs, localByNotifs)
-		if lerr != nil {
-			return lerr
-		}
-		if len(res.Removed)+len(res.Staled) == 0 {
-			return failed(err) // unexplained
-		}
-		env, skip = planEnvelope(rt, 0, res.Survivors, hasNtfy)
-		if skip != "" {
-			logf("skipped", "reason", skip, "removed", len(res.Removed), "staled", len(res.Staled))
-			return nil
-		}
-		if len(res.Survivors) == 0 && env.Via == "ntfy" {
-			body += "\n" + fallbackWarning(res.Removed, res.Staled, kindByNotifs)
-		}
-		err = send(env)
-		switch {
-		case err == nil:
-			logf("sent")
-			return nil
-		case platform.IsNotifsMsg(err, platform.MsgNoPersonalDst):
-			return failed(err)
-		}
-		return j.classify(err, failed, logf)
-	}
-	return j.classify(err, failed, logf)
+	return nil
 }

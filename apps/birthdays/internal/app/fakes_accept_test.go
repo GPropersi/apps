@@ -14,6 +14,9 @@ import (
 
 // ListBatchItems mirrors the SQL: a batch's item ids and snapshot groups, ascending id.
 func (s *fakeStore) ListBatchItems(_ context.Context, batchID int64) ([]db.ListBatchItemsRow, error) {
+	if s.failAcceptQuery == "ListBatchItems" {
+		return nil, errBoom
+	}
 	var out []db.ListBatchItemsRow
 	for _, it := range s.sendItems {
 		if it.BatchID == batchID {
@@ -27,6 +30,9 @@ func (s *fakeStore) ListBatchItems(_ context.Context, batchID int64) ([]db.ListB
 // InsertBirthdayCopies mirrors the SQL: kind by case-insensitive name among built-ins and the owner's customs (built-ins
 // first) else Other; the group only when in joinable; ids from nextID, returned in item id order.
 func (s *fakeStore) InsertBirthdayCopies(_ context.Context, a db.InsertBirthdayCopiesParams) ([]int64, error) {
+	if s.failAcceptQuery == "InsertBirthdayCopies" {
+		return nil, errBoom
+	}
 	var picked []fSendItem
 	for _, it := range s.sendItems {
 		if it.BatchID == a.BatchID && slices.Contains(a.ItemIds, it.ID) {
@@ -69,6 +75,9 @@ func (s *fakeStore) InsertBirthdayCopies(_ context.Context, a db.InsertBirthdayC
 
 // InsertCopyReminders mirrors the SQL: one reminder row per owned id.
 func (s *fakeStore) InsertCopyReminders(_ context.Context, a db.InsertCopyRemindersParams) (int64, error) {
+	if s.failAcceptQuery == "InsertCopyReminders" {
+		return 0, errBoom
+	}
 	var n int64
 	for _, b := range s.birthdays {
 		if b.OwnerID == a.UserID && slices.Contains(a.Ids, b.ID) {

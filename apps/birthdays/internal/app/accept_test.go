@@ -495,6 +495,16 @@ func TestAcceptRollbacks(t *testing.T) {
 			t.Fatalf("failure left state: %s", hn.state())
 		}
 	})
+	for _, q := range []string{"LockIncomingBatch", "LockUserNoKey", "ListBatchItems", "CountOwnedBirthdays", "InsertBirthdayCopies", "InsertCopyReminders"} {
+		t.Run("store failure in "+q+" is 500", func(t *testing.T) {
+			hn, before := setup(t)
+			hn.store.failAcceptQuery = q
+			hn.wantStatus(hn.accept(bob, "1", itemsBody(1, 2)), 500, "internal")
+			if hn.state() != before || len(hn.ownedBy(bob)) != 0 || len(hn.store.sendBatches) != 1 {
+				t.Fatalf("failure left state: %s", hn.state())
+			}
+		})
+	}
 }
 
 func TestAcceptRacesCancelAndItself(t *testing.T) {

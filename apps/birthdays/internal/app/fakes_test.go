@@ -92,7 +92,9 @@ type fakeStore struct {
 	failSendItemsShort       bool       // InsertSendBatchItems reports one row fewer than it inserted
 	forceRecipientID         int64      // GetUserIDByEmail returns this id for any email when non-zero
 	failListIncoming         error      // ListIncomingBatches and ListIncomingItems return this when set
+	failListIncomingItems    error      // ListIncomingItems (only) returns this when set, after the batches read succeeded
 	failDeleteIncoming       error      // DeleteIncomingBatch returns this when set
+	failAcceptQuery          string     // the named accept-transaction query (e.g. "LockIncomingBatch") returns errBoom when set
 	shortInsertCopies        bool       // InsertBirthdayCopies inserts every row but returns one id fewer
 	shortCopyReminders       bool       // InsertCopyReminders reports one row fewer than it inserted
 	failListSent             error      // ListSentBatches returns this when set
@@ -171,6 +173,7 @@ func (s *fakeStore) InTx(_ context.Context, fn func(db.Querier) error) error {
 		onLockOwned: s.onLockOwned, onLockUserNoKey: s.onLockUserNoKey,
 		failInsertSendBatch: s.failInsertSendBatch, failInsertSendItems: s.failInsertSendItems,
 		failListIncoming: s.failListIncoming, failDeleteIncoming: s.failDeleteIncoming,
+		failListIncomingItems: s.failListIncomingItems, failAcceptQuery: s.failAcceptQuery,
 		failListSent: s.failListSent, failDeleteSent: s.failDeleteSent,
 		shortInsertCopies: s.shortInsertCopies, shortCopyReminders: s.shortCopyReminders,
 		onLockBatch: s.onLockBatch, afterListIncomingBatches: s.afterListIncomingBatches,

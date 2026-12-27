@@ -307,7 +307,6 @@ func (s *Server) handleSendCopies(w http.ResponseWriter, r *http.Request) {
 	}
 	res, err := s.sendCopies(r.Context(), v, raw)
 	if err != nil {
-		s.Logger.Error("send copies: failed", "error_class", fmt.Sprintf("%T", err))
 		s.internal(w, r, "send copies", err)
 		return
 	}

@@ -102,6 +102,9 @@ func (s *fakeStore) ListIncomingItems(_ context.Context, recipientID int64) ([]d
 	if s.failListIncoming != nil {
 		return nil, s.failListIncoming
 	}
+	if s.failListIncomingItems != nil {
+		return nil, s.failListIncomingItems
+	}
 	var out []db.ListIncomingItemsRow
 	for _, it := range s.sendItems {
 		for _, b := range s.sendBatches {
@@ -123,6 +126,9 @@ func (s *fakeStore) ListIncomingItems(_ context.Context, recipientID int64) ([]d
 // LockIncomingBatch logs the lock, fires the one-shot hook before the existence check, then finds the recipient's batch.
 func (s *fakeStore) LockIncomingBatch(_ context.Context, a db.LockIncomingBatchParams) (db.LockIncomingBatchRow, error) {
 	s.logLock("lock-batch:" + strconv.FormatInt(a.BatchID, 10))
+	if s.failAcceptQuery == "LockIncomingBatch" {
+		return db.LockIncomingBatchRow{}, errBoom
+	}
 	s.onLockBatch.fire(s)
 	for _, b := range s.sendBatches {
 		if b.ID == a.BatchID && b.RecipientID == a.RecipientID {
@@ -152,6 +158,9 @@ func (s *fakeStore) DeleteIncomingBatch(_ context.Context, a db.DeleteIncomingBa
 
 func (s *fakeStore) LockUserNoKey(_ context.Context, id int64) (int64, error) {
 	s.logLock("lock-user-nokey:" + strconv.FormatInt(id, 10))
+	if s.failAcceptQuery == "LockUserNoKey" {
+		return 0, errBoom
+	}
 	if h := s.onLockUserNoKey; h != nil && !h.fired && h.id == id && h.fn != nil {
 		h.fired = true
 		h.fn(s)

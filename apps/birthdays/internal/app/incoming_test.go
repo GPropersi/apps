@@ -63,6 +63,16 @@ func TestIncomingListStoreFailureIs500(t *testing.T) {
 	}
 }
 
+func TestIncomingListItemsReadFailureIs500(t *testing.T) {
+	hn := newHarness(t)
+	hn.viewerOf(alice)
+	hn.store.failListIncomingItems = errBoom
+	hn.wantStatus(hn.as(alice, "GET", "/api/birthdays/incoming", ""), 500, "internal")
+	if !strings.Contains(hn.logs.String(), "level=ERROR") || !strings.Contains(hn.logs.String(), "list incoming items") {
+		t.Errorf("failure not logged: %s", hn.logs.String())
+	}
+}
+
 func TestIncomingListOmitsBatchAnsweredBetweenTheReads(t *testing.T) {
 	hn := newHarness(t)
 	hn.stepClock()

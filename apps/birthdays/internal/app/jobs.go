@@ -6,10 +6,8 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
-	"net/http"
 	"slices"
 	"strconv"
-	"strings"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -349,92 +347,23 @@ func (j *Jobs) SendReminder(ctx context.Context, req platform.JobRequest) error 
 
 	days := DaysUntil(today, occ)
 	title, body := reminderWording(rc.Name, rc.KindID, rc.KindName, reminderCount(yearPtr(rc.Year), rc.Yearly, occ), occ, days)
-	send := func(e envelope) error {
-		m := platform.Message{Channel: e.Channel, IdempotencyKey: key, Recipient: rc.Email, Title: title, Body: body, Via: e.Via}
-		if len(e.IDs) > 0 {
-			m.PersonalDestinationIDs = e.IDs
-		}
-		_, err := j.Notifs.Send(ctx, m)
+	d := delivery{Route: rt, KindID: rc.KindID, HasNtfy: hasNtfy, Email: rc.Email, UserID: p.UserID, Key: key, Title: title, Body: body,
+		LocalByNotifs: localByNotifs, KindByNotifs: kindByNotifs, Logf: logf}
+	out, err := j.deliver(ctx, d, env)
+	if err != nil {
 		return err
 	}
-	// failed records a rejection a retry cannot fix.
-	failed := func(err error) error {
-		return j.record(ctx, req, p, occ, "failed", "status_"+strconv.Itoa(platform.NotifsStatus(err)), logf)
-	}
-
-	err = send(env)
-	if err == nil {
+	switch out.Kind {
+	case deliverSent:
 		return j.record(ctx, req, p, occ, "sent", "", logf)
-	}
-	switch {
-	case platform.IsNotifsMsg(err, platform.MsgNoPublisher):
-		if perr := j.Notifs.EnsurePublisher(ctx); perr != nil {
-			logf("error", "step", "ensure_publisher", "status", platform.NotifsStatus(perr))
-			return perr
-		}
-		err = send(env)
-		if err == nil {
-			return j.record(ctx, req, p, occ, "sent", "", logf)
-		}
-		if platform.IsNotifsMsg(err, platform.MsgNoPersonalDst) {
-			// Call four is the lookup; no retry after a mint. Settle the staling, then error for the runner's retry.
-			if len(env.IDs) > 0 {
-				if _, lerr := j.staleUndeliverable(ctx, rc.Email, p.UserID, env.IDs, localByNotifs); lerr != nil {
-					return lerr
-				}
-			}
-			logf("error", "step", "resend_after_mint", "status", platform.NotifsStatus(err))
-			return err
-		}
-		return j.classify(err, failed, logf)
-	case platform.IsNotifsMsg(err, platform.MsgNoPersonalDst):
-		if len(env.IDs) == 0 {
-			return failed(err) // nothing of ours to stale, the 422 is unexplained
-		}
-		res, lerr := j.staleUndeliverable(ctx, rc.Email, p.UserID, env.IDs, localByNotifs)
-		if lerr != nil {
-			return lerr
-		}
-		if len(res.Removed)+len(res.Staled) == 0 {
-			return failed(err) // the 422 is unexplained
-		}
-		// Re-plan from the same rule with the survivors.
-		env, skip = planEnvelope(rt, rc.KindID, res.Survivors, hasNtfy)
-		if skip == "nowhere_to_send" {
-			logf("nowhere_to_send", "removed", len(res.Removed), "staled", len(res.Staled))
+	case deliverSkipped:
+		if out.Skip == "nowhere_to_send" {
+			logf("nowhere_to_send", "removed", out.Removed, "staled", out.Staled)
 			return nil
 		}
-		if skip != "" {
-			return j.record(ctx, req, p, occ, "skipped", skip, logf)
-		}
-		if len(res.Survivors) == 0 && env.Via == "ntfy" {
-			body += "\n" + fallbackWarning(res.Removed, res.Staled, kindByNotifs)
-		}
-		err = send(env)
-		switch {
-		case err == nil:
-			return j.record(ctx, req, p, occ, "sent", "", logf)
-		case platform.IsNotifsMsg(err, platform.MsgNoPersonalDst):
-			return failed(err)
-		}
-		return j.classify(err, failed, logf)
+		return j.record(ctx, req, p, occ, "skipped", out.Skip, logf)
 	}
-	return j.classify(err, failed, logf)
-}
-
-// classify maps a send error that needs no special handling: a rejection a retry cannot fix is recorded failed (nil),
-// everything else (network, 5xx, 408, 425, 429, 401, 403, unconfigured, a publisher 422 with no mint left) is an error so the
-// runner retries and nothing is recorded.
-func (j *Jobs) classify(err error, failed func(error) error, logf func(string, ...any)) error {
-	var ne *platform.NotifsError
-	if errors.As(err, &ne) && ne.Status >= 400 && ne.Status < 500 &&
-		ne.Status != http.StatusUnauthorized && ne.Status != http.StatusForbidden && ne.Status != http.StatusTooManyRequests &&
-		ne.Status != http.StatusRequestTimeout && ne.Status != http.StatusTooEarly &&
-		!strings.Contains(ne.Message, platform.MsgNoPublisher) {
-		return failed(err)
-	}
-	logf("error", "status", platform.NotifsStatus(err))
-	return err
+	return j.record(ctx, req, p, occ, "failed", "status_"+strconv.Itoa(platform.NotifsStatus(out.Err)), logf)
 }
 
 // ordinal is the English ordinal of n (1st, 2nd, 3rd, 4th, 11th-13th, 21st, 101st, 111th).

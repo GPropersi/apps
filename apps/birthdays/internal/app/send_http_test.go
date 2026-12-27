@@ -85,6 +85,7 @@ func TestSendHTTPErrors(t *testing.T) {
 		code       string
 	}{
 		{"empty", `{"ids":[],"email":"` + bob + `"}`, 400, "empty"},
+		{"non-boolean link", `{"ids":[` + strconv.FormatInt(ids[0], 10) + `],"email":"` + bob + `","link":"yes"}`, 400, "empty"},
 		{"too many ids", sendBody(bob, false, over...), 400, "too_many_ids"},
 		{"invalid email", sendBody("nope", false, ids[0]), 400, "invalid_email"},
 		{"self send", sendBody(alice, false, ids[0]), 400, "self_send"},
@@ -104,6 +105,22 @@ func TestSendHTTPErrors(t *testing.T) {
 	hn.nothingSent()
 	if len(hn.queue.calls) != 0 {
 		t.Fatalf("a refused send queued %+v", hn.queue.calls)
+	}
+}
+
+func TestSendHTTPStoreFailureIs500AndLogsOnce(t *testing.T) {
+	hn, ids := sendHTTPSetup(t)
+	hn.store.failInsertSendBatch = errBoom
+	hn.wantSendError(hn.postSend(sendBody(bob, false, ids[0])), 500, "internal")
+	if n := strings.Count(hn.logs.String(), "level=ERROR"); n != 1 {
+		t.Fatalf("%d error lines, want 1: %s", n, hn.logs.String())
+	}
+	if !strings.Contains(hn.logs.String(), "send copies") {
+		t.Errorf("failure not logged with its step: %s", hn.logs.String())
+	}
+	hn.nothingSent()
+	if len(hn.queue.calls) != 0 {
+		t.Fatalf("a failed send queued %+v", hn.queue.calls)
 	}
 }
 

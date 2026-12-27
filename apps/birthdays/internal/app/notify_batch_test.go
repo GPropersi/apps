@@ -228,6 +228,14 @@ func TestNotifyBatchErrors(t *testing.T) {
 		}
 		f.wantCalls()
 	})
+	t.Run("list destinations error is returned", func(t *testing.T) {
+		f := newNotifyFx(t, 2)
+		f.j.Store = failingDestinationsStore{f.store}
+		if err := f.run(); err == nil {
+			t.Fatal("want an error")
+		}
+		f.wantCalls()
+	})
 }
 
 func TestNotifyBatchFirstSend422(t *testing.T) {
@@ -339,6 +347,13 @@ func TestNotifyBatchAfterMint422(t *testing.T) {
 		}
 		f.wantCalls("send", "mint", "send")
 	})
+}
+
+// failingDestinationsStore makes ListDestinations fail with a database error.
+type failingDestinationsStore struct{ *fakeStore }
+
+func (failingDestinationsStore) ListDestinations(context.Context, int64) ([]db.ListDestinationsRow, error) {
+	return nil, errors.New("db down")
 }
 
 // failingBatchStore makes GetNotifyBatchContext fail with a database error.
