@@ -398,7 +398,7 @@ describe("combobox styles", () => {
   });
 });
 
-// ---------- Step 2: derived colours (mixes, inherit) read from the shipped declarations ----------
+// ---------- derived colours (mixes, inherit) read from the shipped declarations ----------
 // Quotes stripped, whitespace collapsed to one space (kept: ".a .b" is not ".a.b"), none around + > ~, [disabled] as :disabled.
 const nrm = (s: string): string =>
   s
