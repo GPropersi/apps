@@ -1,4 +1,4 @@
-import { render, screen } from "@testing-library/react";
+import { fireEvent, render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { useRef, useState } from "react";
 import { describe, expect, it, vi } from "vitest";
@@ -95,6 +95,65 @@ describe("Dialog", () => {
     expect(document.activeElement === screen.getByRole("dialog")).toBe(true);
     await user.tab({ shift: true });
     expect(document.activeElement === screen.getByRole("button", { name: "Three" })).toBe(true);
+  });
+
+  it("wraps Tab back in when focus is outside the dialog", async () => {
+    render(<Harness />);
+    fireEvent.click(screen.getByRole("button", { name: "Opener" }));
+    const stray = document.createElement("button");
+    document.body.appendChild(stray);
+    stray.focus();
+    expect(document.activeElement === stray).toBe(true);
+    const notPrevented = fireEvent.keyDown(screen.getByRole("dialog"), { key: "Tab" });
+    stray.remove();
+    expect(notPrevented).toBe(false);
+    expect(document.activeElement === screen.getByRole("button", { name: "One" })).toBe(true);
+  });
+
+  it("prevents Tab in a dialog with no focusable content", () => {
+    function Empty() {
+      const none = useRef<HTMLButtonElement>(null);
+      return (
+        <Dialog labelledBy="t" initialFocus={none} onClose={() => undefined}>
+          <h2 id="t">Title</h2>
+        </Dialog>
+      );
+    }
+    render(<Empty />);
+    expect(fireEvent.keyDown(screen.getByRole("dialog"), { key: "Tab" })).toBe(false);
+    expect(fireEvent.keyDown(screen.getByRole("dialog"), { key: "Tab", shiftKey: true })).toBe(false);
+  });
+
+  it("does not close on Escape while an IME composition is active", () => {
+    const onClose = vi.fn();
+    function Composing() {
+      const first = useRef<HTMLButtonElement>(null);
+      return (
+        <Dialog labelledBy="t" initialFocus={first} onClose={onClose}>
+          <h2 id="t">Title</h2>
+          <button ref={first}>One</button>
+        </Dialog>
+      );
+    }
+    render(<Composing />);
+    fireEvent.keyDown(screen.getByRole("dialog"), { key: "Escape", isComposing: true });
+    expect(onClose.mock.calls.length).toBe(0);
+    fireEvent.keyDown(screen.getByRole("dialog"), { key: "Escape" });
+    expect(onClose.mock.calls.length).toBe(1);
+  });
+
+  it("omits aria-describedby when describedBy is not given", () => {
+    function NoDesc() {
+      const first = useRef<HTMLButtonElement>(null);
+      return (
+        <Dialog labelledBy="t" initialFocus={first} onClose={() => undefined}>
+          <h2 id="t">Title</h2>
+          <button ref={first}>One</button>
+        </Dialog>
+      );
+    }
+    render(<NoDesc />);
+    expect(screen.getByRole("dialog").hasAttribute("aria-describedby")).toBe(false);
   });
 
   it("marks the app root inert while open and clears it after close and after unmount", async () => {
