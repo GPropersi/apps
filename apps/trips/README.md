@@ -28,7 +28,7 @@ A `trip` is `{id, name, start_date, end_date, time_zone, status, version, role, 
 | `GET /api/trips` | anyone | none | 200 `{"trips":[...]}` (active trips the caller belongs to, `[]` when none) | none |
 | `POST /api/trips` | anyone | `name`, `start_date`, `end_date`, `time_zone` | 201 `{"trip":...}` (owner, active, version 1) | 400 validation codes, `status_not_allowed`; 409 `too_many_trips` (200 owned) |
 | `GET /api/trips/{tripID}` | any member (a draft: owner only) | none | 200 `{"trip":...}` | 404 `trip_not_found` |
-| `PUT /api/trips/{tripID}` | owner, editor | the four fields plus `version` | 200 `{"trip":...}` (version + 1) | 404; 403 `role_denied`; 400; 409 `version_conflict` |
+| `PUT /api/trips/{tripID}` | owner, editor | the four fields plus `version` | 200 `{"trip":...}` (version + 1) | 404; 403 `role_denied`; 400; 409 `version_conflict`, `dates_strand_items` |
 | `DELETE /api/trips/{tripID}` | owner | `{"version":n}` | 204, no body | 404; 403 `role_denied`; 400 `invalid_body`, `invalid_version`; 409 `version_conflict` |
 | `PATCH /api/settings` | anyone | `{"color_scheme"?}` (`confetti`, `frosting`, `candle`) | 200 `{"color_scheme":...}` (the full settings object) | 400 `empty`, `invalid_setting`, `invalid_body`; 413 `too_large` |
 
@@ -51,6 +51,12 @@ Validation codes (400, first failure in this order): `invalid_body`, `status_not
 
 Version rule: PUT and DELETE carry the `version` they read. A stale one is 409 `{"error":"version_conflict","current":trip}`
 with the stored record, and nothing changes.
+
+Date changes: a trip PUT whose new dates would leave items outside them is 409
+`{"error":"dates_strand_items","items":[{id,title,start_date,end_date}…]}` naming every stranded item (item-list order);
+nothing changes. Check order on the PUT: role/membership, body validation (400), version compare (409 `version_conflict`),
+strand check (409 `dates_strand_items`), update. So an invalid body beats a stale one, and a stale one beats a strand. A
+name-only or zone-only change never strands items.
 
 ### Custom types
 
