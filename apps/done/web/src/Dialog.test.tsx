@@ -87,6 +87,16 @@ describe("Dialog", () => {
     expect(document.activeElement === screen.getByRole("radio", { name: "Mint" })).toBe(true);
   });
 
+  it("wraps Shift+Tab from the dialog container itself to the last focusable", async () => {
+    const user = userEvent.setup();
+    render(<Harness />);
+    await user.click(screen.getByRole("button", { name: "Opener" }));
+    screen.getByRole("dialog").focus();
+    expect(document.activeElement === screen.getByRole("dialog")).toBe(true);
+    await user.tab({ shift: true });
+    expect(document.activeElement === screen.getByRole("button", { name: "Three" })).toBe(true);
+  });
+
   it("marks the app root inert while open and clears it after close and after unmount", async () => {
     const user = userEvent.setup();
     const { unmount } = render(<Harness />);

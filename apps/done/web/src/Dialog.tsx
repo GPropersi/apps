@@ -83,10 +83,11 @@ export function Dialog({ labelledBy, describedBy, initialFocus, onClose, childre
       return;
     }
     const active = document.activeElement;
-    if (e.shiftKey && (active === first || !dialogRef.current?.contains(active))) {
+    const outside = !dialogRef.current?.contains(active) || active === dialogRef.current;
+    if (e.shiftKey && (active === first || outside)) {
       e.preventDefault();
       last.focus();
-    } else if (!e.shiftKey && (active === last || !dialogRef.current?.contains(active))) {
+    } else if (!e.shiftKey && (active === last || outside)) {
       e.preventDefault();
       first.focus();
     }
