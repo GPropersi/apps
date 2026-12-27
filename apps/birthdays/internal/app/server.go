@@ -64,6 +64,9 @@ type Server struct {
 
 	memberLimiterOnce sync.Once
 	memberLimiter     *platform.WindowLimiter // member search budget per viewer, see memberLimit()
+
+	sendLimiterOnce sync.Once
+	sendLimiter     *platform.WindowLimiter // send budget per viewer, see sendLimit()
 }
 
 // Handler builds the router. Security headers and request logging wrap every response, including 401, 404, 405 and 413.
