@@ -80,9 +80,55 @@ or absent `name`, `icon`, `tint` or `version` is that field's own code, so a typ
 - Check order on every type write: write guard (403, 415, 413), identity (401), trip id (404), body is an object (400),
   **record id (410, before authorize, so a viewer with a malformed id gets 410 and not 403)**, role (404, 403), field
   validation (400), load the record (410), version (409), rule checks (409), write.
-- Body limits: 4 KiB for every write today; the item create and update routes (next step) will allow 64 KiB.
+- Body limits: 4 KiB for every write except the item create and update routes, which allow 64 KiB.
 - Duplicate detection is case-insensitive using Unicode lower-casing; it may be stricter than the database's unique index
   for non-ASCII names, and the index still backstops a race.
+
+### Items
+
+What sits on a trip's timeline. An `item` is `{id, type, custom_type_id, title, start_date, start_time, slot, time_zone,
+end_date, end_time, end_time_zone, confirmation_number, address, link, cost, notes, version, updated_at}`. `type` is
+`travel`, `stay`, `food`, `activity`, `rest`, `explore` or `custom`; `custom_type_id` is set exactly when `type` is
+`custom`. Optional fields are `null` when absent, the booking fields are `""`. Lists are never `null`, ordered by
+`start_date`, then `start_time` (untimed last), then `id`.
+
+| Method and path | Who | Body | Success | Failures |
+|---|---|---|---|---|
+| `GET /api/trips/{tripID}/items` | any member (a draft: owner only) | none | 200 `{"items":[...]}` (`[]` when none) | 404 `trip_not_found` |
+| `POST /api/trips/{tripID}/items` | owner, editor | the item fields | 201 `{"item":...}` (version 1) | 404; 403 `role_denied`; 400; 409 `too_many_items` (500 per trip) |
+| `PUT /api/trips/{tripID}/items/{itemID}` | owner, editor | the item fields and `version` | 200 `{"item":...}` (version + 1) | 404; 403; 400; 410 `item_gone`; 409 `version_conflict` |
+| `DELETE /api/trips/{tripID}/items/{itemID}` | owner, editor | `{"version":n}` | 204, no body | 404; 403; 400; 410 `item_gone`; 409 `version_conflict` |
+
+PUT is a full replacement: an absent optional field is cleared, except `time_zone`, which keeps the stored zone. A body
+`id` is ignored. **`null` on an optional item field means absent** (unlike trips, where `null` is `invalid_body`), so a GET
+body round-trips as a PUT; a `null` `time_zone` keeps the stored zone and a `null` `end_time_zone` defaults to `time_zone`.
+A `null` on `type`, `title` or `start_date` is that field's own code, never `invalid_body`.
+
+Validation codes (400, first failure in this order): `invalid_type` (not a known type; `custom` needs a `custom_type_id`, a
+built-in must not have one), `invalid_title` (trimmed, 1-120 characters, no NUL), `invalid_date`, `invalid_time` (strict
+24-hour `HH:MM`; an `end_time` needs a `start_time` unless the item is a stay or carries a `slot`), `invalid_slot`
+(`morning`, `afternoon` or `evening`; never with a time, `end_time` alone included, never on a stay or travel), `invalid_zone` (`time_zone`, or
+`end_time_zone`, which only travel may carry), `invalid_range`, `invalid_link` (a link must be empty or an absolute
+`http`/`https` URL with a host, at most 2000 bytes), `invalid_detail` (`confirmation_number` 100, `address` 300, `cost` 50, `notes` 2000
+characters, no NUL), `invalid_version` (PUT and DELETE). Then a `custom` item whose type is not this trip's is
+`invalid_type`. `outside_trip_dates` (400) comes last, after the 410 and 409 checks, so a stale or deleted item answers
+those first.
+
+- Shapes: every type needs `start_date`, and has either a `start_time`, a `slot`, or neither; `end_date` is not before
+  `start_date`. A food, activity, rest or explore item has one zone, and when both times fall on one date the end must be
+  later. A **stay** is one record: `end_date` (check-out) is required and after `start_date`; `start_time` (check-in) and
+  `end_time` (check-out) are optional and independent. **Travel** may end in another `end_time_zone` (default: `time_zone`,
+  also on update); its arrival instant must be strictly after its departure instant. A local time inside a DST transition is
+  resolved by Go's `time.Date`, which may be off by the one-hour shift.
+- Zones: an absent `time_zone` is the trip's zone on create (stored explicitly, so a later trip zone change does not move
+  items) and the item's stored zone on update.
+- Inside the trip: `start_date` is not before the trip's start and the last date (`end_date`, else `start_date`) is not after
+  the trip's end. Overlapping items are always accepted.
+- `item_gone` (410) is also the answer for an item that is deleted, never existed, belongs to another trip or has a
+  non-canonical id; `version_conflict` (409) carries `"current":item`.
+- Check order on every item write is the custom types' (guard, identity, trip id, body, record id, role, validation,
+  custom-type existence, load, version, rule checks, write). Every write takes the trip-row lock.
+- Body limits: 64 KiB for item POST and PUT, 4 KiB for item DELETE.
 
 ## Development
 

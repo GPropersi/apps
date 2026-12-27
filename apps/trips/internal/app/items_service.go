@@ -5,12 +5,15 @@ import (
 	"encoding/json"
 	"errors"
 	"log/slog"
+	"net/url"
 	"strconv"
 	"strings"
+	"time"
 	"unicode/utf8"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
+	"github.com/jackc/pgx/v5/pgtype"
 
 	"github.com/gpropersi/apps/apps/trips/internal/app/db"
 )
@@ -268,6 +271,462 @@ func (s *itemService) DeleteType(ctx context.Context, actor string, tripID, type
 			return &recordsInUseError{code: "type_in_use", items: refs}
 		}
 		n, err := q.DeleteCustomType(ctx, db.DeleteCustomTypeParams{ID: typeID, TripID: tripID})
+		if err != nil {
+			return err
+		}
+		if n == 0 { // unreachable under the trip lock
+			return errItemGone
+		}
+		return nil
+	})
+}
+
+// ---- item request parsing ------------------------------------------------------------------------------------------------
+
+const (
+	maxItemTitleRunes  = 120
+	maxItemsPerTrip    = 500
+	maxLinkBytes       = 2000
+	maxConfirmRunes    = 100
+	maxAddressRunes    = 300
+	maxCostRunes       = 50
+	maxNotesRunes      = 2000
+	timeLayout         = "15:04"
+	microsPerMinute    = int64(60 * 1000 * 1000)
+	itemTypeCustom     = "custom"
+	itemTypeTravel     = "travel"
+	itemTypeStay       = "stay"
+	errOutsideTripCode = "outside_trip_dates"
+)
+
+var itemSlots = []string{"morning", "afternoon", "evening"}
+
+// itemRequest is the raw decoded body of an item write; a nil field means the key was absent. A JSON null on an optional
+// field is read like an absent key (so a GET body round-trips as a PUT).
+type itemRequest struct {
+	Type               json.RawMessage `json:"type"`
+	CustomTypeID       json.RawMessage `json:"custom_type_id"`
+	Title              json.RawMessage `json:"title"`
+	StartDate          json.RawMessage `json:"start_date"`
+	StartTime          json.RawMessage `json:"start_time"`
+	Slot               json.RawMessage `json:"slot"`
+	TimeZone           json.RawMessage `json:"time_zone"`
+	EndDate            json.RawMessage `json:"end_date"`
+	EndTime            json.RawMessage `json:"end_time"`
+	EndTimeZone        json.RawMessage `json:"end_time_zone"`
+	ConfirmationNumber json.RawMessage `json:"confirmation_number"`
+	Address            json.RawMessage `json:"address"`
+	Link               json.RawMessage `json:"link"`
+	Cost               json.RawMessage `json:"cost"`
+	Notes              json.RawMessage `json:"notes"`
+	Version            json.RawMessage `json:"version"`
+}
+
+// itemInput is a validated item, ready to store.
+type itemInput struct {
+	Type               string
+	CustomTypeID       pgtype.Int8
+	Title              string
+	StartDate          pgtype.Date
+	StartTime          pgtype.Time
+	Slot               pgtype.Text
+	TimeZone           string
+	EndDate            pgtype.Date
+	EndTime            pgtype.Time
+	EndTimeZone        pgtype.Text
+	ConfirmationNumber string
+	Address            string
+	Link               string
+	Cost               string
+	Notes              string
+}
+
+// optField reads an optional string field: absent and null are "not present" (ok), a string is present, anything else is
+// not ok (the caller answers the field's own code).
+func optField(raw json.RawMessage) (s string, present, ok bool) {
+	if raw == nil || strings.TrimSpace(string(raw)) == "null" {
+		return "", false, true
+	}
+	v, isString := rawString(raw)
+	if !isString {
+		return "", false, false
+	}
+	return v, true, true
+}
+
+// parseClock reads a strict 24-hour HH:MM (length 5, so 9:30 and 09:30:00 are refused).
+func parseClock(s string) (pgtype.Time, bool) {
+	if len(s) != len(timeLayout) {
+		return pgtype.Time{}, false
+	}
+	t, err := time.Parse(timeLayout, s)
+	if err != nil {
+		return pgtype.Time{}, false
+	}
+	return pgtype.Time{Microseconds: int64(t.Hour()*60+t.Minute()) * microsPerMinute, Valid: true}, true
+}
+
+func clockParts(t pgtype.Time) (hour, minute int) {
+	mins := int(t.Microseconds / microsPerMinute)
+	return mins / 60, mins % 60
+}
+
+// instantOf is the wall time (date and clock) in the named zone. A zone that fails to load is never reached with a
+// validated input; the UTC fallback only keeps the function total.
+func instantOf(d pgtype.Date, c pgtype.Time, zone string) time.Time {
+	loc, err := time.LoadLocation(zone)
+	if err != nil {
+		loc = time.UTC
+	}
+	h, m := clockParts(c)
+	return time.Date(d.Time.Year(), d.Time.Month(), d.Time.Day(), h, m, 0, 0, loc)
+}
+
+// validText reports whether s is within maxRunes runes and holds no NUL.
+func validText(s string, maxRunes int) bool {
+	return utf8.RuneCountInString(s) <= maxRunes && !strings.ContainsRune(s, 0)
+}
+
+// validLink accepts an empty link or an absolute http(s) URL with a host, at most maxLinkBytes bytes.
+func validLink(s string) bool {
+	if s == "" {
+		return true
+	}
+	if len(s) > maxLinkBytes {
+		return false
+	}
+	u, err := url.Parse(s)
+	if err != nil {
+		return false
+	}
+	return (u.Scheme == "http" || u.Scheme == "https") && u.Host != ""
+}
+
+func invalid(code string) error { return &validationError{code: code} }
+
+// parseItem validates in the contract's fixed precedence (the pure checks only; the custom type's existence is the
+// service's). defaultZone is used when time_zone is absent or null. The version is returned (and checked) only when needVersion.
+func parseItem(req itemRequest, defaultZone string, needVersion bool) (itemInput, int64, error) {
+	var in itemInput
+
+	// invalid_type: shape only.
+	typ, ok := rawString(req.Type)
+	if !ok || !containsString(itemTypes, typ) {
+		return in, 0, invalid("invalid_type")
+	}
+	in.Type = typ
+	rawCustom := strings.TrimSpace(string(req.CustomTypeID))
+	customPresent := req.CustomTypeID != nil && rawCustom != "null"
+	if typ == itemTypeCustom {
+		id, err := strconv.ParseInt(rawCustom, 10, 64)
+		if !customPresent || !integerRE.MatchString(rawCustom) || err != nil || id < 1 {
+			return in, 0, invalid("invalid_type")
+		}
+		in.CustomTypeID = pgInt8(id)
+	} else if customPresent {
+		return in, 0, invalid("invalid_type")
+	}
+
+	// invalid_title
+	title, ok := rawString(req.Title)
+	title = strings.TrimSpace(title)
+	if !ok || utf8.RuneCountInString(title) < 1 || !validText(title, maxItemTitleRunes) {
+		return in, 0, invalid("invalid_title")
+	}
+	in.Title = title
+
+	// invalid_date
+	startS, ok := rawString(req.StartDate)
+	start, okStart := parseDate(startS)
+	if !ok || !okStart {
+		return in, 0, invalid("invalid_date")
+	}
+	in.StartDate = pgDate(start)
+	endS, endPresent, okEnd := optField(req.EndDate)
+	if !okEnd {
+		return in, 0, invalid("invalid_date")
+	}
+	var end time.Time
+	if endPresent {
+		if end, ok = parseDate(endS); !ok {
+			return in, 0, invalid("invalid_date")
+		}
+		in.EndDate = pgDate(end)
+	}
+
+	// invalid_time
+	startTS, startTPresent, okST := optField(req.StartTime)
+	endTS, endTPresent, okET := optField(req.EndTime)
+	slotS, slotPresent, okSlot := optField(req.Slot)
+	if !okST || !okET {
+		return in, 0, invalid("invalid_time")
+	}
+	if startTPresent {
+		if in.StartTime, ok = parseClock(startTS); !ok {
+			return in, 0, invalid("invalid_time")
+		}
+	}
+	if endTPresent {
+		if in.EndTime, ok = parseClock(endTS); !ok {
+			return in, 0, invalid("invalid_time")
+		}
+	}
+	if endTPresent && !startTPresent && typ != itemTypeStay && !(slotPresent || !okSlot) {
+		return in, 0, invalid("invalid_time")
+	}
+
+	// invalid_slot
+	if !okSlot {
+		return in, 0, invalid("invalid_slot")
+	}
+	if slotPresent {
+		if !containsString(itemSlots, slotS) || startTPresent || endTPresent || typ == itemTypeStay || typ == itemTypeTravel {
+			return in, 0, invalid("invalid_slot")
+		}
+		in.Slot = pgtype.Text{String: slotS, Valid: true}
+	}
+
+	// invalid_zone
+	zoneS, zonePresent, okZone := optField(req.TimeZone)
+	if !okZone {
+		return in, 0, invalid("invalid_zone")
+	}
+	in.TimeZone = defaultZone
+	if zonePresent {
+		if in.TimeZone, ok = validZone(zoneS); !ok {
+			return in, 0, invalid("invalid_zone")
+		}
+	}
+	endZoneS, endZonePresent, okEndZone := optField(req.EndTimeZone)
+	if !okEndZone || (endZonePresent && typ != itemTypeTravel) {
+		return in, 0, invalid("invalid_zone")
+	}
+	if typ == itemTypeTravel {
+		endZone := in.TimeZone
+		if endZonePresent {
+			if endZone, ok = validZone(endZoneS); !ok {
+				return in, 0, invalid("invalid_zone")
+			}
+		}
+		in.EndTimeZone = pgtype.Text{String: endZone, Valid: true}
+	}
+
+	// invalid_range
+	if endPresent && end.Before(start) {
+		return in, 0, invalid("invalid_range")
+	}
+	switch typ {
+	case itemTypeStay:
+		if !endPresent || !end.After(start) {
+			return in, 0, invalid("invalid_range")
+		}
+	case itemTypeTravel:
+		if startTPresent && endTPresent {
+			arrivalDate := in.StartDate
+			if endPresent {
+				arrivalDate = in.EndDate
+			}
+			if !instantOf(arrivalDate, in.EndTime, in.EndTimeZone.String).After(instantOf(in.StartDate, in.StartTime, in.TimeZone)) {
+				return in, 0, invalid("invalid_range")
+			}
+		}
+	default:
+		sameDay := !endPresent || end.Equal(start)
+		if startTPresent && endTPresent && sameDay && in.EndTime.Microseconds <= in.StartTime.Microseconds {
+			return in, 0, invalid("invalid_range")
+		}
+	}
+
+	// invalid_link, invalid_detail
+	var link string
+	if link, _, ok = optField(req.Link); !ok || !validLink(link) {
+		return in, 0, invalid("invalid_link")
+	}
+	in.Link = link
+	for _, f := range []struct {
+		raw      json.RawMessage
+		maxRunes int
+		dst      *string
+	}{{req.ConfirmationNumber, maxConfirmRunes, &in.ConfirmationNumber}, {req.Address, maxAddressRunes, &in.Address},
+		{req.Cost, maxCostRunes, &in.Cost}, {req.Notes, maxNotesRunes, &in.Notes}} {
+		v, _, okF := optField(f.raw)
+		if !okF || !validText(v, f.maxRunes) {
+			return in, 0, invalid("invalid_detail")
+		}
+		*f.dst = v
+	}
+
+	var version int64
+	if needVersion {
+		v, err := parseVersion(req.Version)
+		if err != nil {
+			return in, 0, err
+		}
+		version = v
+	}
+	return in, version, nil
+}
+
+// itemWithinTrip is the one inside-the-trip rule: the item's local dates against the trip's dates.
+func itemWithinTrip(in itemInput, trip db.Trip) bool {
+	last := in.StartDate
+	if in.EndDate.Valid {
+		last = in.EndDate
+	}
+	return !in.StartDate.Time.Before(trip.StartDate.Time) && !last.Time.After(trip.EndDate.Time)
+}
+
+// ---- item service ----------------------------------------------------------------------------------------------------------
+
+// ListItems returns the trip's items in the contract order; any member can read.
+func (s *itemService) ListItems(ctx context.Context, actor string, tripID int64) ([]db.Item, error) {
+	if _, err := authorize(ctx, s.store, actor, tripID, actRead, false); err != nil {
+		return nil, err
+	}
+	return s.store.ListItems(ctx, tripID)
+}
+
+// requireCustomType is the existence check for an item of type custom: the type must belong to this trip.
+func requireCustomType(ctx context.Context, q db.Querier, tripID int64, in itemInput) error {
+	if in.Type != itemTypeCustom {
+		return nil
+	}
+	_, err := q.GetCustomType(ctx, db.GetCustomTypeParams{TripID: tripID, ID: in.CustomTypeID.Int64})
+	if errors.Is(err, pgx.ErrNoRows) {
+		return invalid("invalid_type")
+	}
+	return err
+}
+
+func (s *itemService) CreateItem(ctx context.Context, actor string, tripID int64, req itemRequest) (db.Item, error) {
+	var out db.Item
+	err := s.tx.InTx(ctx, func(q db.Querier) error {
+		acc, err := authorize(ctx, q, actor, tripID, actEditPlan, true)
+		if err != nil {
+			return err
+		}
+		in, _, err := parseItem(req, acc.trip.TimeZone, false)
+		if err != nil {
+			return err
+		}
+		if err := requireCustomType(ctx, q, tripID, in); err != nil {
+			return err
+		}
+		if !itemWithinTrip(in, acc.trip) {
+			return invalid(errOutsideTripCode)
+		}
+		n, err := q.CountItems(ctx, tripID)
+		if err != nil {
+			return err
+		}
+		if n >= maxItemsPerTrip {
+			s.logger().Info("item cap reached", "trip_id", tripID, "count", maxItemsPerTrip)
+			return errTooManyItems
+		}
+		it, err := q.InsertItem(ctx, db.InsertItemParams{TripID: tripID, Type: in.Type, CustomTypeID: in.CustomTypeID, Title: in.Title,
+			StartDate: in.StartDate, StartTime: in.StartTime, Slot: in.Slot, TimeZone: in.TimeZone, EndDate: in.EndDate,
+			EndTime: in.EndTime, EndTimeZone: in.EndTimeZone, ConfirmationNumber: in.ConfirmationNumber, Address: in.Address,
+			Link: in.Link, Cost: in.Cost, Notes: in.Notes})
+		if err != nil {
+			return err
+		}
+		out = it
+		return nil
+	})
+	if err != nil {
+		return db.Item{}, err
+	}
+	return out, nil
+}
+
+// itemConflict is the 409 for an item whose stored version differs from the one the caller sent.
+func itemConflict(it db.Item, expected int64) *recordConflictError {
+	return &recordConflictError{current: itemJSON(it), kind: "item", tripID: it.TripID, recordID: it.ID, expected: expected,
+		currentVersion: it.Version}
+}
+
+// peekItem reads the trip's item by id; the bool is false when it does not exist (callers answer errItemGone when the
+// contract's order reaches the load).
+func peekItem(ctx context.Context, q db.Querier, tripID, itemID int64) (db.Item, bool, error) {
+	it, err := q.GetItem(ctx, db.GetItemParams{TripID: tripID, ID: itemID})
+	if errors.Is(err, pgx.ErrNoRows) {
+		return db.Item{}, false, nil
+	}
+	return it, err == nil, err
+}
+
+func (s *itemService) UpdateItem(ctx context.Context, actor string, tripID, itemID int64, req itemRequest) (db.Item, error) {
+	var out db.Item
+	err := s.tx.InTx(ctx, func(q db.Querier) error {
+		acc, err := authorize(ctx, q, actor, tripID, actEditPlan, true)
+		if err != nil {
+			return err
+		}
+		// One read serves both the default zone and the later load: the trip lock held since authorize means the row
+		// cannot change between the two.
+		cur, found, err := peekItem(ctx, q, tripID, itemID)
+		if err != nil {
+			return err
+		}
+		zone := acc.trip.TimeZone
+		if found {
+			zone = cur.TimeZone
+		}
+		in, expected, err := parseItem(req, zone, true)
+		if err != nil {
+			return err
+		}
+		if err := requireCustomType(ctx, q, tripID, in); err != nil {
+			return err
+		}
+		if !found {
+			return errItemGone
+		}
+		if cur.Version != expected {
+			return itemConflict(cur, expected)
+		}
+		if !itemWithinTrip(in, acc.trip) {
+			return invalid(errOutsideTripCode)
+		}
+		it, err := q.UpdateItemVersioned(ctx, db.UpdateItemVersionedParams{Type: in.Type, CustomTypeID: in.CustomTypeID,
+			Title: in.Title, StartDate: in.StartDate, StartTime: in.StartTime, Slot: in.Slot, TimeZone: in.TimeZone,
+			EndDate: in.EndDate, EndTime: in.EndTime, EndTimeZone: in.EndTimeZone, ConfirmationNumber: in.ConfirmationNumber,
+			Address: in.Address, Link: in.Link, Cost: in.Cost, Notes: in.Notes, ID: itemID, TripID: tripID, ExpectedVersion: expected})
+		if errors.Is(err, pgx.ErrNoRows) { // unreachable under the trip lock: the row was just read at this version
+			return errItemGone
+		}
+		if err != nil {
+			return err
+		}
+		out = it
+		return nil
+	})
+	if err != nil {
+		return db.Item{}, err
+	}
+	return out, nil
+}
+
+func (s *itemService) DeleteItem(ctx context.Context, actor string, tripID, itemID int64, req itemRequest) error {
+	return s.tx.InTx(ctx, func(q db.Querier) error {
+		if _, err := authorize(ctx, q, actor, tripID, actEditPlan, true); err != nil {
+			return err
+		}
+		expected, err := parseVersion(req.Version)
+		if err != nil {
+			return err
+		}
+		cur, found, err := peekItem(ctx, q, tripID, itemID)
+		if err != nil {
+			return err
+		}
+		if !found {
+			return errItemGone
+		}
+		if cur.Version != expected {
+			return itemConflict(cur, expected)
+		}
+		n, err := q.DeleteItem(ctx, db.DeleteItemParams{ID: itemID, TripID: tripID})
 		if err != nil {
 			return err
 		}

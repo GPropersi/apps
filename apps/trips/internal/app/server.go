@@ -108,6 +108,10 @@ func (s *Server) Handler() http.Handler {
 		api.With(s.stateChanging).Post("/trips/{tripID}/types", s.handleTypeCreate)
 		api.With(s.stateChanging).Put("/trips/{tripID}/types/{typeID}", s.handleTypeUpdate)
 		api.With(s.stateChanging).Delete("/trips/{tripID}/types/{typeID}", s.handleTypeDelete)
+		api.Get("/trips/{tripID}/items", s.handleItemList)
+		api.With(s.stateChangingItems).Post("/trips/{tripID}/items", s.handleItemCreate)
+		api.With(s.stateChangingItems).Put("/trips/{tripID}/items/{itemID}", s.handleItemUpdate)
+		api.With(s.stateChanging).Delete("/trips/{tripID}/items/{itemID}", s.handleItemDelete)
 	})
 
 	r.Handle("/*", spaHandler{files: s.Static})

@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"strconv"
 	"time"
@@ -65,6 +66,66 @@ func itemRefJSON(r itemRef) itemRefOut {
 		out.EndDate = &end
 	}
 	return out
+}
+
+// itemOut is the one rendering of an item; optional fields are null when absent, booking fields are "" when empty.
+type itemOut struct {
+	ID                 int64   `json:"id"`
+	Type               string  `json:"type"`
+	CustomTypeID       *int64  `json:"custom_type_id"`
+	Title              string  `json:"title"`
+	StartDate          string  `json:"start_date"`
+	StartTime          *string `json:"start_time"`
+	Slot               *string `json:"slot"`
+	TimeZone           string  `json:"time_zone"`
+	EndDate            *string `json:"end_date"`
+	EndTime            *string `json:"end_time"`
+	EndTimeZone        *string `json:"end_time_zone"`
+	ConfirmationNumber string  `json:"confirmation_number"`
+	Address            string  `json:"address"`
+	Link               string  `json:"link"`
+	Cost               string  `json:"cost"`
+	Notes              string  `json:"notes"`
+	Version            int64   `json:"version"`
+	UpdatedAt          string  `json:"updated_at"`
+}
+
+func clockString(t pgtype.Time) *string {
+	if !t.Valid {
+		return nil
+	}
+	h, m := clockParts(t)
+	s := fmt.Sprintf("%02d:%02d", h, m)
+	return &s
+}
+
+func dateString(d pgtype.Date) *string {
+	if !d.Valid {
+		return nil
+	}
+	s := d.Time.Format(dateLayout)
+	return &s
+}
+
+func textString(t pgtype.Text) *string {
+	if !t.Valid {
+		return nil
+	}
+	s := t.String
+	return &s
+}
+
+func itemJSON(it db.Item) itemOut {
+	var custom *int64
+	if it.CustomTypeID.Valid {
+		id := it.CustomTypeID.Int64
+		custom = &id
+	}
+	return itemOut{ID: it.ID, Type: it.Type, CustomTypeID: custom, Title: it.Title, StartDate: it.StartDate.Time.Format(dateLayout),
+		StartTime: clockString(it.StartTime), Slot: textString(it.Slot), TimeZone: it.TimeZone, EndDate: dateString(it.EndDate),
+		EndTime: clockString(it.EndTime), EndTimeZone: textString(it.EndTimeZone), ConfirmationNumber: it.ConfirmationNumber,
+		Address: it.Address, Link: it.Link, Cost: it.Cost, Notes: it.Notes, Version: it.Version,
+		UpdatedAt: it.UpdatedAt.Time.UTC().Format(time.RFC3339)}
 }
 
 // ---- request plumbing ------------------------------------------------------------------------------------------------------
@@ -185,6 +246,99 @@ func (s *Server) handleTypeDelete(w http.ResponseWriter, r *http.Request) {
 	}
 	if err := s.Items.DeleteType(r.Context(), email, tripID, typeID, req); err != nil {
 		s.writeItemError(w, r, "delete type", err)
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
+}
+
+// ---- item handlers ---------------------------------------------------------------------------------------------------------
+
+func (s *Server) handleItemList(w http.ResponseWriter, r *http.Request) {
+	email, ok := s.email(w, r)
+	if !ok {
+		return
+	}
+	tripID, ok := parseTripID(w, r)
+	if !ok {
+		return
+	}
+	items, err := s.Items.ListItems(r.Context(), email, tripID)
+	if err != nil {
+		s.writeItemError(w, r, "list items", err)
+		return
+	}
+	out := make([]itemOut, 0, len(items))
+	for _, it := range items {
+		out = append(out, itemJSON(it))
+	}
+	writeJSON(w, http.StatusOK, map[string][]itemOut{"items": out})
+}
+
+func (s *Server) handleItemCreate(w http.ResponseWriter, r *http.Request) {
+	email, ok := s.email(w, r)
+	if !ok {
+		return
+	}
+	tripID, ok := parseTripID(w, r)
+	if !ok {
+		return
+	}
+	var req itemRequest
+	if !decodeObject(w, r, &req) {
+		return
+	}
+	it, err := s.Items.CreateItem(r.Context(), email, tripID, req)
+	if err != nil {
+		s.writeItemError(w, r, "create item", err)
+		return
+	}
+	writeJSON(w, http.StatusCreated, map[string]itemOut{"item": itemJSON(it)})
+}
+
+func (s *Server) handleItemUpdate(w http.ResponseWriter, r *http.Request) {
+	email, ok := s.email(w, r)
+	if !ok {
+		return
+	}
+	tripID, ok := parseTripID(w, r)
+	if !ok {
+		return
+	}
+	var req itemRequest
+	if !decodeObject(w, r, &req) {
+		return
+	}
+	itemID, ok := parseRecordID(w, r, "itemID")
+	if !ok {
+		return
+	}
+	it, err := s.Items.UpdateItem(r.Context(), email, tripID, itemID, req)
+	if err != nil {
+		s.writeItemError(w, r, "update item", err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]itemOut{"item": itemJSON(it)})
+}
+
+func (s *Server) handleItemDelete(w http.ResponseWriter, r *http.Request) {
+	email, ok := s.email(w, r)
+	if !ok {
+		return
+	}
+	tripID, ok := parseTripID(w, r)
+	if !ok {
+		return
+	}
+	var req itemRequest
+	if !decodeObject(w, r, &req) {
+		return
+	}
+	itemID, ok := parseRecordID(w, r, "itemID")
+	if !ok {
+		return
+	}
+	if err := s.Items.DeleteItem(r.Context(), email, tripID, itemID, req); err != nil {
+		s.writeItemError(w, r, "delete item", err)
 		return
 	}
 	w.WriteHeader(http.StatusNoContent)
