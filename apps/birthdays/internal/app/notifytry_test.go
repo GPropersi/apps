@@ -256,7 +256,7 @@ func TestDestinationTestSendErrorMapping(t *testing.T) {
 				t.Fatalf("refused log present=%v, want %v; logs: %s", logged, refused, hn.logs.String())
 			}
 			if refused {
-				if !strings.Contains(hn.logs.String(), fmt.Sprintf("destination=%d", d.Destination.ID)) ||
+				if !strings.Contains(hn.logs.String(), fmt.Sprintf("destination_id=%d", d.Destination.ID)) ||
 					!strings.Contains(hn.logs.String(), fmt.Sprintf("status=%d", platform.NotifsStatus(c.err))) || strings.Contains(hn.logs.String(), "secret-endpoint") {
 					t.Fatalf("refused log lacks the id or leaks the text: %s", hn.logs.String())
 				}

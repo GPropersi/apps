@@ -129,7 +129,7 @@ func (s *Server) handleDestinationTest(w http.ResponseWriter, r *http.Request) {
 			switch st := platform.NotifsStatus(err); st {
 			case http.StatusUnauthorized, http.StatusForbidden, http.StatusRequestEntityTooLarge:
 				// The hub API's own refusal (never a push service's). Id and status only: no endpoint, URL or error text.
-				s.Logger.Warn("destination test refused", "destination", d.ID, "status", st)
+				s.Logger.Warn("destination test refused", "destination_id", d.ID, "status", st)
 			}
 			s.notifyUnavailable(w, r, "destination test", err)
 		}

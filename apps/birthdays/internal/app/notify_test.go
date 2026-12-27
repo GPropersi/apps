@@ -877,7 +877,7 @@ func TestNoSecretsInLogsOrStoredState(t *testing.T) {
 	hn.notifs.createErr = &platform.NotifsError{Status: 503, Message: pushEcho}
 	register(424)
 	hn.notifs.createErr = nil
-	register(201) // 201
+	register(201)
 	hn.notifs.deleteErr = &platform.NotifsError{Status: 503, Message: pushEcho}
 	register(200) // the same device already has a row: an update, whose old-destination delete fails (warn)
 	hn.store.dests = nil

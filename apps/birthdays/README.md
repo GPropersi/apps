@@ -54,7 +54,7 @@ reloads the list.
 
 Every reminder carries a click URL, the return link base plus `#/b/<date id>` (query and fragment of the base dropped),
 so tapping it opens that date. With no base the reminder carries no URL. A hub API refusal (401, 403 or 413) on Send test
-is logged as `destination test refused` with the destination id and status only.
+is logged as `destination test refused` with the `destination_id` and status only.
 
 ## Jobs
 

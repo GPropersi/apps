@@ -240,19 +240,19 @@ func (s *Server) handleRegisterWebPush(w http.ResponseWriter, r *http.Request) {
 		inserted = true
 		return nil
 	})
+	if err != nil || full {
+		s.cleanupHubDestination(ctx, v.email, notifsID, "delete orphan destination")
+	}
 	switch {
 	case err == nil && !full:
 		// committed
 	case err == nil && full:
-		s.cleanupHubDestination(ctx, v.email, notifsID, "delete orphan destination")
 		writeError(w, http.StatusConflict, "too_many_destinations")
 		return
 	case errors.Is(err, errWebPushRowGone):
-		s.cleanupHubDestination(ctx, v.email, notifsID, "delete orphan destination")
 		writeError(w, http.StatusNotFound, "not_found")
 		return
 	default:
-		s.cleanupHubDestination(ctx, v.email, notifsID, "delete orphan destination")
 		var pgErr *pgconn.PgError
 		if !errors.As(err, &pgErr) || pgErr.Code != pgUniqueViolation {
 			s.internal(w, r, "store webpush destination", err)
