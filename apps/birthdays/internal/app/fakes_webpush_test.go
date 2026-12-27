@@ -77,6 +77,10 @@ func (s *fakeStore) GetOwnWebPushByFingerprint(_ context.Context, a db.GetOwnWeb
 	if s.inTx && s.fpMiss.take() {
 		return db.GetOwnWebPushByFingerprintRow{}, pgx.ErrNoRows
 	}
+	if !s.inTx { // the pre-hub lookup of one request races another request's InTx commit swapping dests
+		s.mu.Lock()
+		defer s.mu.Unlock()
+	}
 	for _, d := range s.dests {
 		if d.UserID == a.UserID && d.Kind == "webpush" && d.Fingerprint == a.Fingerprint {
 			return db.GetOwnWebPushByFingerprintRow{ID: d.ID, NotifsID: d.NotifsID, Kind: d.Kind, Label: d.Label, Hint: d.Hint,

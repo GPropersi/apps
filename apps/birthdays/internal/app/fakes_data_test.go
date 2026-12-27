@@ -235,6 +235,10 @@ func (s *fakeStore) SetNtfyUser(_ context.Context, a db.SetNtfyUserParams) error
 }
 
 func (s *fakeStore) ListDestinations(_ context.Context, userID int64) ([]db.ListDestinationsRow, error) {
+	if !s.inTx { // a request's post-commit read races another request's InTx commit swapping dests
+		s.mu.Lock()
+		defer s.mu.Unlock()
+	}
 	var out []db.ListDestinationsRow
 	for _, d := range s.dests {
 		if d.UserID == userID {
@@ -245,6 +249,10 @@ func (s *fakeStore) ListDestinations(_ context.Context, userID int64) ([]db.List
 }
 
 func (s *fakeStore) CountDestinations(_ context.Context, userID int64) (int64, error) {
+	if !s.inTx { // a request's pre-hub count races another request's InTx commit swapping dests
+		s.mu.Lock()
+		defer s.mu.Unlock()
+	}
 	var n int64
 	for _, d := range s.dests {
 		if d.UserID == userID {
@@ -276,6 +284,10 @@ func (s *fakeStore) InsertDestination(_ context.Context, a db.InsertDestinationP
 func (s *fakeStore) GetOwnDestination(_ context.Context, a db.GetOwnDestinationParams) (db.GetOwnDestinationRow, error) {
 	if s.sameIDZero != nil && s.sameIDZero.seen.Load() && s.getDestErr.take() {
 		return db.GetOwnDestinationRow{}, errDestReread // the re-read after the CAS reported zero rows fails
+	}
+	if !s.inTx { // a request's pre-hub read races another request's InTx commit swapping dests
+		s.mu.Lock()
+		defer s.mu.Unlock()
 	}
 	for _, d := range s.dests {
 		if d.ID == a.DestinationID && d.UserID == a.UserID {

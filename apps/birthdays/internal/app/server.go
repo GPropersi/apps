@@ -123,6 +123,7 @@ func (s *Server) Handler() http.Handler {
 		api.Get("/notify/webpush-key", s.handleWebPushKey)
 		api.Get("/notify/destinations", s.handleListDestinations)
 		write.Post("/notify/destinations", s.handlePostDestination)
+		write.Post("/notify/webpush", s.handleRegisterWebPush)
 		write.Post("/notify/destinations/{id}/check", s.handleCheckDestination)
 		write.Post("/notify/destinations/{id}/test", s.handleDestinationTest)
 		write.Delete("/notify/destinations/{id}", s.handleDeleteDestination)
