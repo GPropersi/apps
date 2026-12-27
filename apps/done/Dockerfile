@@ -16,7 +16,7 @@ COPY web/ ./
 RUN npm run build
 
 FROM web AS web-test
-# days.test.ts and notes.test.ts read the shared Go/TypeScript fixture from ../../testdata (WORKDIR is /src/web); add colors.test.ts here when it exists.
+# days.test.ts, notes.test.ts and colors.test.ts read the shared Go/TypeScript fixture from ../../testdata (WORKDIR is /src/web).
 COPY testdata/date-vectors.json /src/testdata/date-vectors.json
 RUN npm test
 

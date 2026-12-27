@@ -2,6 +2,10 @@
 // Access) can answer with HTML for 502-504, 5xx and expired sessions, so the Content-Type is checked before any body
 // is read, and nothing here ever rejects.
 
+// Mirrors `colourSchemes` in internal/app/settings.go.
+export const COLOR_SCHEMES = ["confetti", "frosting", "candle"] as const;
+export type ColorScheme = (typeof COLOR_SCHEMES)[number];
+
 export type Failure =
   | { kind: "unavailable" }
   | { kind: "session_expired" }

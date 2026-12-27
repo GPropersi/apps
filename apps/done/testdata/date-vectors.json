@@ -1,5 +1,5 @@
 {
-  "note": "Shared by internal/app/days_test.go and (master Step 7) web/src/days.test.ts. logicalDay: instant is RFC3339 UTC, zone an IANA name, dayEndsAt the hour (0-6) the day ends at, want the YYYY-MM-DD day the instant counts toward (local wall-clock hour < dayEndsAt means the previous local date). weekStart: day and want are YYYY-MM-DD civil dates, start is monday or sunday. noteBytes: text is the note, bytes its UTF-8 length, valid what validNote returns (the database also rejects the empty note via logs_note_check; Step 5 stores NULL instead); invalid UTF-8 and lone surrogates are not representable here (Go JSON decoding turns both into U+FFFD, TS keeps a lone surrogate), so per-language tests cover them. Master Step 7 restores tintIndex when it copies colors.",
+  "note": "Shared by internal/app/days_test.go and web/src/days.test.ts (tintIndex: web/src/colors.test.ts). logicalDay: instant is RFC3339 UTC, zone an IANA name, dayEndsAt the hour (0-6) the day ends at, want the YYYY-MM-DD day the instant counts toward (local wall-clock hour < dayEndsAt means the previous local date). weekStart: day and want are YYYY-MM-DD civil dates, start is monday or sunday. noteBytes: text is the note, bytes its UTF-8 length, valid what validNote returns (the database also rejects the empty note via logs_note_check; Step 5 stores NULL instead); invalid UTF-8 and lone surrogates are not representable here (Go JSON decoding turns both into U+FFFD, TS keeps a lone surrogate), so per-language tests cover them. tintIndex: h = h*31 + UTF-16 code unit, unsigned 32-bit, index = h % 6; consumed by web/src/colors.test.ts and the Go reference in internal/app/days_test.go.",
   "logicalDay": [
     {"instant": "2027-03-14T06:59:00Z", "zone": "America/New_York", "dayEndsAt": 3, "want": "2027-03-13"},
     {"instant": "2027-03-14T07:00:00Z", "zone": "America/New_York", "dayEndsAt": 3, "want": "2027-03-14"},
@@ -49,5 +49,15 @@
     {"name": "C1 control U+0080", "text": "a\u0080b", "bytes": 4, "valid": true},
     {"name": "space only", "text": "   ", "bytes": 3, "valid": true},
     {"name": "empty", "text": "", "bytes": 0, "valid": true}
+  ],
+  "tintIndex": [
+    {"name": "Sam Rivera", "want": 4},
+    {"name": "Ada", "want": 4},
+    {"name": "A", "want": 5},
+    {"name": "Zoë", "want": 4},
+    {"name": "José Núñez", "want": 5},
+    {"name": "Mary Jane Watson", "want": 1},
+    {"name": "😀 Party", "want": 3},
+    {"name": "日本語", "want": 5}
   ]
 }

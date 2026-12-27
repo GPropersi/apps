@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 	_ "time/tzdata"
+	"unicode/utf16"
 )
 
 type logicalDayVector struct {
@@ -28,6 +29,10 @@ type dayVectors struct {
 	LogicalDay []logicalDayVector `json:"logicalDay"`
 	WeekStart  []weekStartVector  `json:"weekStart"`
 	NoteBytes  []noteBytesVector  `json:"noteBytes"`
+	TintIndex  []struct {
+		Name string `json:"name"`
+		Want int    `json:"want"`
+	} `json:"tintIndex"`
 }
 
 type noteBytesVector struct {
@@ -49,7 +54,7 @@ func loadVectors(t *testing.T) dayVectors {
 	if err := dec.Decode(&v); err != nil {
 		t.Fatalf("date-vectors.json: %v", err)
 	}
-	if len(v.LogicalDay) == 0 || len(v.WeekStart) == 0 || len(v.NoteBytes) == 0 {
+	if len(v.LogicalDay) == 0 || len(v.WeekStart) == 0 || len(v.NoteBytes) == 0 || len(v.TintIndex) == 0 {
 		t.Fatal("date-vectors.json has an empty section")
 	}
 	return v
@@ -193,5 +198,24 @@ func TestLogicalDayOutOfRangeFollowsTheRuleLiterally(t *testing.T) {
 	}
 	if got := LogicalDay(at(0, 30), loc, -1).String(); got != "2026-12-24" {
 		t.Errorf("-1 at 00:30 = %s, want 2026-12-24", got)
+	}
+}
+
+// tintIndexRef is the reference for the avatar tint (web/src/colors.ts must agree): h = h*31 + code over the
+// UTF-16 units of the name, unsigned 32-bit, index h % 6. The fixture rows are checked against it here, so a row
+// computed by another rule fails this test rather than the web test. Test code only: Done has no production tintIndex.
+func tintIndexRef(name string) int {
+	var h uint32
+	for _, u := range utf16.Encode([]rune(name)) {
+		h = h*31 + uint32(u)
+	}
+	return int(h % 6)
+}
+
+func TestTintIndexVectorsMatchTheStatedHash(t *testing.T) {
+	for _, c := range loadVectors(t).TintIndex {
+		if got := tintIndexRef(c.Name); got != c.Want {
+			t.Errorf("tintIndex(%q) = %d, fixture says %d", c.Name, got, c.Want)
+		}
 	}
 }
