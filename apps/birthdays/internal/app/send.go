@@ -6,8 +6,10 @@ import (
 	"errors"
 	"net/http"
 	"slices"
+	"strconv"
 	"time"
 
+	"github.com/go-chi/chi/v5"
 	"github.com/jackc/pgx/v5"
 
 	"github.com/gpropersi/apps/apps/birthdays/internal/app/db"
@@ -252,4 +254,66 @@ func (s *Server) sendCopies(ctx context.Context, v viewer, raw []byte) (sendResu
 		return sendResult{}, err
 	}
 	return res, nil
+}
+
+// sendHTTPStatus is sendStatus plus the log line for an unknown result code (never a 2xx; the code is a fixed enum
+// string, no user data).
+func (s *Server) sendHTTPStatus(res sendResult) int {
+	status := sendStatus(res)
+	if status == http.StatusInternalServerError {
+		s.Logger.Error("send copies: unknown result code", "code", res.code)
+	}
+	return status
+}
+
+type sentBatchJSON struct {
+	ID        int64  `json:"id"`
+	Email     string `json:"email"`
+	Link      bool   `json:"link"`
+	CreatedAt string `json:"created_at"`
+	Count     int64  `json:"count"`
+}
+
+// handleListSent lists the viewer's unanswered sends, newest first.
+func (s *Server) handleListSent(w http.ResponseWriter, r *http.Request) {
+	v, ok := s.ensureUser(w, r)
+	if !ok {
+		return
+	}
+	rows, err := s.Store.ListSentBatches(r.Context(), v.user.ID)
+	if err != nil {
+		s.internal(w, r, "list sent", err)
+		return
+	}
+	out := make([]sentBatchJSON, 0, len(rows))
+	for _, b := range rows {
+		out = append(out, sentBatchJSON{ID: b.ID, Email: b.RecipientEmail, Link: b.Link,
+			CreatedAt: b.CreatedAt.Time.UTC().Format(time.RFC3339), Count: b.ItemCount})
+	}
+	writeJSON(w, http.StatusOK, map[string][]sentBatchJSON{"batches": out})
+}
+
+// handleCancelSent deletes one of the viewer's unanswered batches (its items cascade). Anything else is 404.
+func (s *Server) handleCancelSent(w http.ResponseWriter, r *http.Request) {
+	v, ok := s.ensureUser(w, r)
+	if !ok {
+		return
+	}
+	raw := chi.URLParam(r, "batch_id")
+	id, err := strconv.ParseInt(raw, 10, 64)
+	if err != nil || id < 1 || strconv.FormatInt(id, 10) != raw { // digits only: no "+5"
+
+		writeError(w, http.StatusNotFound, "batch_not_found")
+		return
+	}
+	n, err := s.Store.DeleteSentBatch(r.Context(), db.DeleteSentBatchParams{BatchID: id, SenderID: v.user.ID})
+	if err != nil {
+		s.internal(w, r, "cancel sent", err)
+		return
+	}
+	if n != 1 {
+		writeError(w, http.StatusNotFound, "batch_not_found")
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
 }

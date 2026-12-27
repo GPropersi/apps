@@ -4,6 +4,7 @@ import (
 	"context"
 	"slices"
 	"strconv"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgtype"
@@ -17,7 +18,11 @@ import (
 type fSendBatch struct {
 	ID, SenderID, RecipientID int64
 	Link                      bool
+	CreatedAt                 time.Time // deterministic: sentBase plus one minute per id
 }
+
+// sentBase is the fake batches' epoch; batch n is created n minutes after it.
+var sentBase = time.Date(2026, 3, 4, 5, 0, 0, 0, time.UTC)
 
 // fSendItem is one send_batch_items row; SourceBirthdayID 0 = NULL (the source date was deleted).
 type fSendItem struct {
@@ -141,8 +146,93 @@ func (s *fakeStore) InsertSendBatch(_ context.Context, a db.InsertSendBatchParam
 	for _, b := range s.sendBatches {
 		id = max(id, b.ID+1)
 	}
-	s.sendBatches = append(s.sendBatches, fSendBatch{ID: id, SenderID: a.SenderID, RecipientID: a.RecipientID, Link: a.Link})
+	s.sendBatches = append(s.sendBatches, fSendBatch{ID: id, SenderID: a.SenderID, RecipientID: a.RecipientID, Link: a.Link,
+		CreatedAt: sentBase.Add(time.Duration(id) * time.Minute)})
 	return id, nil
+}
+
+func (s *fakeStore) emailOf(id int64) string {
+	for e, u := range s.users {
+		if u.ID == id {
+			return e
+		}
+	}
+	return ""
+}
+
+// ListSentBatches mirrors the SQL: the sender's batches, newest first (created_at, then id), with the item count.
+func (s *fakeStore) ListSentBatches(_ context.Context, senderID int64) ([]db.ListSentBatchesRow, error) {
+	if !s.inTx {
+		s.mu.Lock()
+		defer s.mu.Unlock()
+	}
+	var out []db.ListSentBatchesRow
+	for _, b := range s.sendBatches {
+		if b.SenderID != senderID {
+			continue
+		}
+		var n int64
+		for _, it := range s.sendItems {
+			if it.BatchID == b.ID {
+				n++
+			}
+		}
+		out = append(out, db.ListSentBatchesRow{ID: b.ID, RecipientEmail: s.emailOf(b.RecipientID), Link: b.Link,
+			CreatedAt: pgtype.Timestamptz{Time: b.CreatedAt, Valid: true}, ItemCount: n})
+	}
+	slices.SortFunc(out, func(x, y db.ListSentBatchesRow) int {
+		if c := y.CreatedAt.Time.Compare(x.CreatedAt.Time); c != 0 {
+			return c
+		}
+		return int(y.ID - x.ID)
+	})
+	return out, nil
+}
+
+// DeleteSentBatch removes the sender's batch and its items (the ON DELETE CASCADE).
+func (s *fakeStore) DeleteSentBatch(_ context.Context, a db.DeleteSentBatchParams) (int64, error) {
+	if !s.inTx {
+		s.mu.Lock()
+		defer s.mu.Unlock()
+	}
+	for i, b := range s.sendBatches {
+		if b.ID == a.BatchID && b.SenderID == a.SenderID {
+			s.sendBatches = slices.Delete(s.sendBatches, i, i+1)
+			s.sendItems = slices.DeleteFunc(s.sendItems, func(it fSendItem) bool { return it.BatchID == a.BatchID })
+			return 1, nil
+		}
+	}
+	return 0, nil
+}
+
+// SearchRecipientsByEmailPrefix mirrors the SQL: a byte-order prefix range over the users, only the viewer excluded.
+func (s *fakeStore) SearchRecipientsByEmailPrefix(_ context.Context, a db.SearchRecipientsByEmailPrefixParams) ([]string, error) {
+	if !s.inTx {
+		s.mu.Lock()
+		defer s.mu.Unlock()
+	}
+	s.searchRecipientCalls++
+	if s.failSearchRecipients != nil {
+		return nil, s.failSearchRecipients
+	}
+	var out []string
+	for email, u := range s.users {
+		if email >= a.Prefix && email < a.Upper && u.ID != a.ViewerID {
+			out = append(out, email)
+		}
+	}
+	slices.Sort(out)
+	if int32(len(out)) > a.MaxRows {
+		out = out[:a.MaxRows]
+	}
+	return out, nil
+}
+
+// recipientSearchCalls is the number of SearchRecipientsByEmailPrefix calls so far.
+func (s *fakeStore) recipientSearchCalls() int {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.searchRecipientCalls
 }
 
 // InsertSendBatchItems snapshots the owner's dates (kind name through the fake kinds; kind 0 reads as Birthday).

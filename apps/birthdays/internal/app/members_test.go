@@ -230,3 +230,155 @@ func TestSearchMembersRequestLogOmitsQuery(t *testing.T) {
 		t.Errorf("log contains the query: %s", logs)
 	}
 }
+
+func recipientsAs(hn *harness, as, q string) *httptest.ResponseRecorder {
+	hn.t.Helper()
+	return hn.as(as, "GET", "/api/members/recipients?q="+q, "")
+}
+
+func TestSearchRecipientsExcludesOnlyViewerAndIsLiteral(t *testing.T) {
+	hn := newHarness(t)
+	b := hn.create(alice, sam)
+	hn.store.seedUsers("ab@x.test", "abc@x.test", "a_b@x.test", "a%b@x.test", `a\b@x.test`, "aa-shared@x.test", "zz@x.test")
+	hn.share(alice, b.ID, "aa-shared@x.test") // already shared: still suggested
+	if got := decodeMembers(t, recipientsAs(hn, alice, "AB")); !reflect.DeepEqual(got, []string{"ab@x.test", "abc@x.test"}) {
+		t.Errorf("ab = %v", got)
+	}
+	if cc := recipientsAs(hn, alice, "ab").Header().Get("Cache-Control"); cc != "no-store" {
+		t.Errorf("Cache-Control = %q", cc)
+	}
+	for q, want := range map[string]string{"a_": "a_b@x.test", "a%25": "a%b@x.test", "a%5C": `a\b@x.test`} {
+		if got := decodeMembers(t, recipientsAs(hn, alice, q)); !reflect.DeepEqual(got, []string{want}) {
+			t.Errorf("q=%s = %v, want [%s]", q, got, want)
+		}
+	}
+	if got := decodeMembers(t, recipientsAs(hn, alice, "aa")); !reflect.DeepEqual(got, []string{"aa-shared@x.test"}) {
+		t.Errorf("a person already shared with was excluded: %v", got)
+	}
+	if got := decodeMembers(t, recipientsAs(hn, alice, "al")); len(got) != 0 {
+		t.Errorf("the viewer was suggested: %v", got)
+	}
+}
+
+func TestSearchRecipientsLinkedPersonNotExcluded(t *testing.T) {
+	hn := newHarness(t)
+	a := hn.viewerOf(alice)
+	hn.viewerOf(bob)
+	d := hn.create(alice, sam)
+	hn.send(a, sendBody(bob, true, d.ID))
+	if got := decodeMembers(t, recipientsAs(hn, alice, "bo")); !reflect.DeepEqual(got, []string{bob}) {
+		t.Errorf("a linked or sent-to person was excluded: %v", got)
+	}
+}
+
+func TestSearchRecipientsByteOrderAndCap(t *testing.T) {
+	hn := newHarness(t)
+	hn.create(alice, sam)
+	hn.store.seedUsers("mma@x.test", "mm_@x.test", `mm\@x.test`, "mm%@x.test",
+		"mm1@x.test", "mm2@x.test", "mm3@x.test", "mm4@x.test", "mm5@x.test", "mm6@x.test", "mm7@x.test", "mm8@x.test", "mm9@x.test", "mm0@x.test")
+	got := decodeMembers(t, recipientsAs(hn, alice, "mm"))
+	want := []string{"mm%@x.test", "mm0@x.test", "mm1@x.test", "mm2@x.test", "mm3@x.test", "mm4@x.test", "mm5@x.test", "mm6@x.test"}
+	if !reflect.DeepEqual(got, want) {
+		t.Errorf("got %v, want %v", got, want)
+	}
+}
+
+func TestSearchRecipientsEmptyIsArrayNotNull(t *testing.T) {
+	hn := newHarness(t)
+	hn.create(alice, sam)
+	if body := strings.TrimSpace(recipientsAs(hn, alice, "nomatch").Body.String()); body != `{"members":[]}` {
+		t.Errorf("body = %s", body)
+	}
+}
+
+func TestSearchRecipientsInvalidQIssuesNoQueryButSpendsBudget(t *testing.T) {
+	now := time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC)
+	hn := newHarness(t)
+	hn.srv.Now = func() time.Time { return now }
+	hn.create(alice, sam)
+	hn.store.seedUsers("ab@x.test")
+	invalid := []string{"", "a", "a%20b", "%C3%A9%C3%A9", strings.Repeat("a", 65), "%20%20a"}
+	for i := 0; i < memberSearchLimit; i++ {
+		rec := recipientsAs(hn, alice, invalid[i%len(invalid)])
+		if body := strings.TrimSpace(rec.Body.String()); rec.Code != 200 || body != `{"members":[]}` {
+			t.Fatalf("call %d: %d %s", i+1, rec.Code, body)
+		}
+	}
+	if n := hn.store.recipientSearchCalls(); n != 0 {
+		t.Errorf("store searched %d times for invalid q", n)
+	}
+	if rec := recipientsAs(hn, alice, "ab"); rec.Code != 429 {
+		t.Errorf("61st call = %d, want 429 (invalid q must spend budget)", rec.Code)
+	}
+}
+
+func TestSearchRecipientsOwnsNoDateIs404WithoutBudget(t *testing.T) {
+	now := time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC)
+	hn := newHarness(t)
+	hn.srv.Now = func() time.Time { return now }
+	hn.store.seedUsers("ab@x.test")
+	for i := 0; i < memberSearchLimit+1; i++ {
+		hn.wantStatus(recipientsAs(hn, alice, "ab"), 404, "not_found")
+	}
+	if n := hn.store.recipientSearchCalls(); n != 0 {
+		t.Errorf("a refused request searched %d times", n)
+	}
+	hn.create(alice, sam)
+	if got := decodeMembers(t, recipientsAs(hn, alice, "ab")); !reflect.DeepEqual(got, []string{"ab@x.test"}) {
+		t.Errorf("after creating a date = %v", got)
+	}
+}
+
+func TestSearchRecipientsRateLimit(t *testing.T) {
+	now := time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC)
+	hn := newHarness(t)
+	hn.srv.Now = func() time.Time { return now }
+	hn.create(alice, sam)
+	hn.create(bob, sam)
+	for i := 0; i < memberSearchLimit; i++ {
+		if rec := recipientsAs(hn, alice, "ab"); rec.Code != 200 {
+			t.Fatalf("request %d = %d", i+1, rec.Code)
+		}
+	}
+	rec := recipientsAs(hn, alice, "ab")
+	if rec.Code != 429 || !strings.Contains(rec.Body.String(), "rate_limited") {
+		t.Fatalf("61st = %d %s", rec.Code, rec.Body.String())
+	}
+	if n, err := strconv.Atoi(rec.Header().Get("Retry-After")); err != nil || n < 1 {
+		t.Errorf("Retry-After = %q", rec.Header().Get("Retry-After"))
+	}
+	if rec := recipientsAs(hn, bob, "ab"); rec.Code != 200 {
+		t.Errorf("another viewer = %d", rec.Code)
+	}
+	now = now.Add(memberSearchWindow + time.Second)
+	if rec := recipientsAs(hn, alice, "ab"); rec.Code != 200 {
+		t.Errorf("after the window = %d", rec.Code)
+	}
+}
+
+func TestSearchRecipientsStoreFailureAndRequestLog(t *testing.T) {
+	hn := newHarness(t)
+	hn.create(alice, sam)
+	hn.store.failSearchRecipients = errors.New("raw-search-error")
+	rec := recipientsAs(hn, alice, distinctQ)
+	if rec.Code != 500 || !strings.Contains(rec.Body.String(), "internal") {
+		t.Fatalf("= %d %s", rec.Code, rec.Body.String())
+	}
+	logs := hn.logs.String()
+	for _, bad := range []string{distinctQ, alice, "raw-search-error"} {
+		if strings.Contains(logs, bad) {
+			t.Errorf("log contains %q: %s", bad, logs)
+		}
+	}
+	if !strings.Contains(logs, "level=ERROR") || !strings.Contains(logs, "search recipients failed") {
+		t.Errorf("no error logged: %s", logs)
+	}
+	hn.store.failSearchRecipients = nil
+	hn.store.seedUsers(distinctQ + "@x.test")
+	if got := decodeMembers(t, recipientsAs(hn, alice, distinctQ)); len(got) != 1 {
+		t.Fatalf("got %v", got)
+	}
+	if strings.Contains(hn.logs.String(), distinctQ) {
+		t.Errorf("request log contains the query: %s", hn.logs.String())
+	}
+}

@@ -60,6 +60,8 @@ type fakeStore struct {
 	calls                *[]string // shared call log: "tx-begin", "lock", "provision", "tx-end" (nil = not recording)
 	searchUserCalls      int       // SearchUsersByEmailPrefix calls
 	failSearchUsers      error     // SearchUsersByEmailPrefix returns this when set
+	searchRecipientCalls int       // SearchRecipientsByEmailPrefix calls
+	failSearchRecipients error     // SearchRecipientsByEmailPrefix returns this when set
 	kinds                []fKind   // ids 1-3 are the built-ins
 	nextKindID           int64     // last custom kind id handed out (starts at 3, so the first is 4)
 	failReassignKind     error     // ReassignKindDates moves the dates, then returns this (a mid-delete failure)
