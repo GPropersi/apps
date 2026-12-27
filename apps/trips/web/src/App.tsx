@@ -1,8 +1,15 @@
-import { useCallback, useEffect, useRef, useState } from "react";
-import { getMe } from "./api";
-import type { Failure, Phone } from "./api";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { getMe, saveSettings } from "./api";
+import type { ApiResult, ColorScheme, Failure, Phone } from "./api";
+import { ApiContext } from "./apiContext";
+import type { Api } from "./apiContext";
 import { APP_NAME } from "./appName";
-import { PhoneNotifications } from "./PhoneNotifications";
+import { announce, failureText, isSessionFailure } from "./messages";
+import { applyPalette, cachePalette, readCachedPalette } from "./palette";
+import { currentTab, hrefFor, readRoute, routeKey } from "./route";
+import type { Route } from "./route";
+import { Settings } from "./Settings";
+import { TripsList } from "./TripsList";
 
 type Page = "normal" | "expired" | "noidentity";
 type Me =
@@ -11,11 +18,33 @@ type Me =
   | { s: "unavailable" }
   | { s: "none" };
 
+// The on-screen keyboard counts as open when the visual viewport is this much shorter than the window.
+const KEYBOARD_GAP_PX = 150;
+
+const EXPIRED: Failure = { kind: "session_expired" };
+const UNCONFIRMED: Failure = { kind: "unauthenticated" };
+
 export function App() {
   const [page, setPage] = useState<Page>("normal");
   const [me, setMe] = useState<Me>({ s: "loading" });
+  const [route, setRoute] = useState<Route>(readRoute);
+  const [keyboardOpen, setKeyboardOpen] = useState(false);
+  const [dialogOpen, setDialogOpen] = useState(false);
+  const [notice, setNotice] = useState("");
+
+  // The colour scheme and its save bookkeeping live here, not in Settings, so a route change (Settings remounts) never
+  // re-seeds them and a save that outlives Settings still updates the palette, the cache and the rollback.
+  const [scheme, setScheme] = useState<ColorScheme>(() => readCachedPalette() ?? "confetti");
+  const [schemeStatus, setSchemeStatus] = useState("");
+  const confirmedRef = useRef<ColorScheme>(scheme);
+  const seqRef = useRef(0);
+  const inFlightRef = useRef(0);
+  const rollbackPending = useRef(false);
 
   const reloadRef = useRef<HTMLButtonElement>(null);
+  const mainRef = useRef<HTMLElement>(null);
+  // Set by a route change; consumed by the effect that focuses the new screen's heading once it has rendered.
+  const focusScreen = useRef(false);
   // Filled by PhoneNotifications: clears its guards, sequence counter and open confirm after a page-level failure.
   const phoneResetRef = useRef<(() => void) | null>(null);
 
@@ -31,6 +60,22 @@ export function App() {
     return true;
   }, []);
 
+  const run = useCallback(
+    async <T,>(call: () => Promise<ApiResult<T>>): Promise<ApiResult<T>> => {
+      const res = await call();
+      if (res.kind !== "ok" && isSessionFailure(res)) {
+        sessionFailure(res);
+      }
+      return res;
+    },
+    [sessionFailure],
+  );
+
+  // Applied before paint: the cached value first, then the server's, then every pick and rollback.
+  useLayoutEffect(() => {
+    applyPalette(scheme);
+  }, [scheme]);
+
   useEffect(() => {
     let live = true;
     void (async () => {
@@ -39,6 +84,11 @@ export function App() {
         return;
       }
       if (res.kind === "ok") {
+        // The server's value wins over the cached one.
+        const server = res.data.settings.color_scheme;
+        confirmedRef.current = server;
+        cachePalette(server);
+        setScheme(server);
         setMe({ s: "ok", email: res.data.email, notifs: res.data.notifs, phone: res.data.phone });
       } else if (!sessionFailure(res)) {
         setMe({ s: "unavailable" });
@@ -49,14 +99,106 @@ export function App() {
     };
   }, [sessionFailure]);
 
+  const pageDown = page !== "normal";
+
+  // A page failure moves focus to Reload, but never out of an open dialog; closing the dialog then moves it.
   useEffect(() => {
-    if (page !== "normal") {
+    if (page !== "normal" && !dialogOpen) {
       reloadRef.current?.focus();
     }
-  }, [page]);
+  }, [page, dialogOpen]);
+
+  // The tab bar hides (under 40rem, in CSS) only while the on-screen keyboard is actually open.
+  useEffect(() => {
+    const vv = typeof window.visualViewport === "undefined" ? null : window.visualViewport;
+    if (!vv) {
+      return;
+    }
+    // A pinch-zoom also shrinks the visual viewport, so only an unzoomed viewport counts as a keyboard.
+    const onResize = () => setKeyboardOpen(Math.abs(vv.scale - 1) < 0.01 && window.innerHeight - vv.height > KEYBOARD_GAP_PX);
+    onResize();
+    vv.addEventListener("resize", onResize);
+    return () => vv.removeEventListener("resize", onResize);
+  }, []);
+
+  // Route changes: re-read the location (an unknown hash is replaced with #/trips).
+  const keyRef = useRef(routeKey(route));
+  keyRef.current = routeKey(route);
+  useEffect(() => {
+    const sync = () => {
+      const next = readRoute();
+      if (routeKey(next) !== keyRef.current) {
+        focusScreen.current = true;
+      }
+      setRoute(next);
+    };
+    window.addEventListener("hashchange", sync);
+    window.addEventListener("popstate", sync);
+    return () => {
+      window.removeEventListener("hashchange", sync);
+      window.removeEventListener("popstate", sync);
+    };
+  }, []);
+
+  // The routed screen mounts as soon as /api/me is no longer loading (also when it failed or the page is down).
+  const screenMounted = me.s !== "loading";
+  const key = routeKey(route);
+  useEffect(() => {
+    if (focusScreen.current && screenMounted) {
+      focusScreen.current = false;
+      mainRef.current?.querySelector<HTMLElement>("h2[data-screen-h]")?.focus();
+    }
+  }, [key, screenMounted]);
+
+  // Overlapping saves can reach the server out of order; requests are not serialised (see the PR note), the next
+  // /api/me shows what the server kept. Only the latest pick updates visible state, and a rollback waits until no
+  // older save is still in flight.
+  function settleRollback() {
+    if (rollbackPending.current && inFlightRef.current === 0) {
+      rollbackPending.current = false;
+      setScheme(confirmedRef.current);
+      cachePalette(confirmedRef.current);
+    }
+  }
+
+  async function onPick(next: ColorScheme) {
+    if (pageDown) {
+      return;
+    }
+    seqRef.current += 1;
+    const mine = seqRef.current;
+    inFlightRef.current += 1;
+    rollbackPending.current = false;
+    setScheme(next);
+    const res = await run(() => saveSettings({ color_scheme: next }));
+    inFlightRef.current -= 1;
+    if (res.kind === "ok") {
+      // Any success advances the confirmed scheme, even an older one.
+      confirmedRef.current = res.data.color_scheme;
+    }
+    if (mine === seqRef.current) {
+      if (res.kind === "ok") {
+        setScheme(res.data.color_scheme);
+        cachePalette(res.data.color_scheme);
+        announce(setSchemeStatus, "Saved.");
+      } else {
+        rollbackPending.current = true;
+        // The banner announces a session failure, so the status stays empty (no double announcement).
+        if (isSessionFailure(res)) {
+          setSchemeStatus("");
+        } else {
+          announce(setSchemeStatus, failureText(res.kind));
+        }
+      }
+    }
+    settleRollback();
+  }
+
+  const pageFailure = page === "expired" ? EXPIRED : page === "noidentity" ? UNCONFIRMED : null;
+  const api = useMemo<Api>(() => ({ run, pageDown, pageFailure, setNotice }), [run, pageDown, pageFailure]);
 
   const loading = me.s === "loading" && page === "normal";
-  const pageDown = page !== "normal";
+  const current = currentTab(route);
 
   function renderHeaderWho() {
     if (loading) {
@@ -91,52 +233,117 @@ export function App() {
     );
   }
 
+  function renderScreen() {
+    if (!screenMounted) {
+      return null;
+    }
+    if (route.name === "settings") {
+      return (
+        <Settings
+          available={me.s === "ok"}
+          scheme={scheme}
+          status={schemeStatus}
+          onPick={(next) => void onPick(next)}
+          phone={
+            me.s === "ok" && me.notifs
+              ? { initialPhone: me.phone, onSessionFailure: sessionFailure, resetRef: phoneResetRef }
+              : null
+          }
+        />
+      );
+    }
+    // #/trips/<id> renders the list until the trip timeline route is added.
+    return <TripsList onDialogOpenChange={setDialogOpen} />;
+  }
+
   return (
-    <div className="app">
-      <header>
-        <div className="bar">
-          <h1>{APP_NAME}</h1>
-          <div className="who" role="status">
-            {renderHeaderWho()}
+    <ApiContext.Provider value={api}>
+      <div className="app">
+        <header>
+          <div className="bar">
+            <h1>
+              <svg
+                viewBox="0 0 32 32"
+                aria-hidden="true"
+                fill="none"
+                stroke="currentColor"
+                strokeWidth="2.4"
+                strokeLinecap="round"
+                strokeLinejoin="round"
+              >
+                <rect x="4" y="10" width="24" height="17" rx="4" />
+                <path d="M12 10V7a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v3M4 17h24M11 17v3M21 17v3" />
+              </svg>
+              {APP_NAME}
+            </h1>
+            <nav className="tabs" aria-label="Main" data-kbd={keyboardOpen ? "open" : undefined}>
+              <a href={hrefFor({ name: "trips" })} aria-current={current === "trips" ? "page" : undefined}>
+                <span className="ico">
+                  <svg
+                    viewBox="0 0 24 24"
+                    aria-hidden="true"
+                    fill="none"
+                    stroke="currentColor"
+                    strokeWidth="2.2"
+                    strokeLinecap="round"
+                    strokeLinejoin="round"
+                  >
+                    <rect x="3" y="7" width="18" height="13" rx="3" />
+                    <path d="M9 7V5a1 1 0 0 1 1-1h4a1 1 0 0 1 1 1v2M3 13h18" />
+                  </svg>
+                </span>
+                Trips
+              </a>
+              <a href={hrefFor({ name: "settings" })} aria-current={current === "settings" ? "page" : undefined}>
+                <span className="ico">
+                  <svg
+                    viewBox="0 0 24 24"
+                    aria-hidden="true"
+                    fill="none"
+                    stroke="currentColor"
+                    strokeWidth="2.2"
+                    strokeLinecap="round"
+                    strokeLinejoin="round"
+                  >
+                    <path d="M4 7h10M18 7h2M4 17h4M12 17h8" />
+                    <circle cx="16" cy="7" r="2" />
+                    <circle cx="10" cy="17" r="2" />
+                  </svg>
+                </span>
+                Settings
+              </a>
+            </nav>
+            <div className="who" role="status">
+              {renderHeaderWho()}
+            </div>
           </div>
-        </div>
-      </header>
-      <main>
-        {pageDown && (
-          <div className="alert" role="alert">
-            <p>
-              {page === "expired" ? (
-                <>
-                  <strong>Your sign-in has expired.</strong> Reload the page to sign in again.
-                </>
-              ) : (
-                <>
-                  <strong>We couldn't confirm your sign-in.</strong> Reload the page to try again.
-                </>
-              )}
-            </p>
-            <button className="primary" type="button" ref={reloadRef} onClick={() => window.location.reload()}>
-              Reload
-            </button>
-          </div>
-        )}
+        </header>
+        <main ref={mainRef}>
+          <p className="sr-only" role="status" aria-live="polite" data-testid="app-notice">
+            {notice}
+          </p>
+          {pageDown && (
+            <div className="alert" role="alert">
+              <p>
+                {page === "expired" ? (
+                  <>
+                    <strong>Your sign-in has expired.</strong> Reload the page to sign in again.
+                  </>
+                ) : (
+                  <>
+                    <strong>We couldn't confirm your sign-in.</strong> Reload the page to try again.
+                  </>
+                )}
+              </p>
+              <button className="primary" type="button" ref={reloadRef} onClick={() => window.location.reload()}>
+                Reload
+              </button>
+            </div>
+          )}
 
-        {!pageDown && (
-          <section aria-labelledby="empty-h">
-            <h2 id="empty-h">Nothing here yet</h2>
-            <p className="desc">Trips is being built. Your trips will show up here.</p>
-          </section>
-        )}
-
-        {me.s === "ok" && me.notifs && (
-          <PhoneNotifications
-            initialPhone={me.phone}
-            pageDown={pageDown}
-            onSessionFailure={sessionFailure}
-            resetRef={phoneResetRef}
-          />
-        )}
-      </main>
-    </div>
+          {renderScreen()}
+        </main>
+      </div>
+    </ApiContext.Provider>
   );
 }
