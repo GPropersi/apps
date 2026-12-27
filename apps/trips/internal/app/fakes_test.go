@@ -62,6 +62,7 @@ type fakeStore struct {
 	nextItemID          int64
 	failCustomTypeStore error // every custom-type query returns this when set
 	failItemStore       error // every item query returns this when set
+	typeNameViolation   bool  // InsertCustomType and UpdateCustomTypeVersioned fail with the unique-name violation
 
 	lockMu sync.Mutex
 	locks  map[string]chan struct{} // per-email transaction locks (LockNotifsEmail)
@@ -194,7 +195,7 @@ func buildHarness(t *testing.T, captureLogs bool, tweak func(*Server)) *harness 
 	})
 	srv := &Server{Store: store, Queue: queue, Jobs: jobs, Static: testStatic, Logger: logger,
 		Auth: fakeAuth.Middleware, EmailOf: fakeAuth.EmailOf, Tx: store,
-		Trips: newTripService(store, store, logger)}
+		Trips: newTripService(store, store, logger), Items: newItemService(store, store, logger)}
 	if tweak != nil {
 		tweak(srv)
 	}

@@ -20,7 +20,7 @@ is never logged).
 ## API
 
 All routes need a signed-in person; every answer is `Cache-Control: no-store`. Writes (POST, PUT, PATCH, DELETE) are JSON
-only, 4 KiB at most, and refuse cross-site requests (403 `cross_site`, 415 `unsupported_media_type`, 413 `too_large`).
+only, 4 KiB at most (the guard also exists in a 64 KiB form for the item create and update routes, which arrive in the next step), and refuse cross-site requests (403 `cross_site`, 415 `unsupported_media_type`, 413 `too_large`).
 A `trip` is `{id, name, start_date, end_date, time_zone, status, version, role, updated_at}`; `role` is the caller's own.
 
 | Method and path | Who | Body | Success | Failures |
@@ -51,6 +51,38 @@ Validation codes (400, first failure in this order): `invalid_body`, `status_not
 
 Version rule: PUT and DELETE carry the `version` they read. A stale one is 409 `{"error":"version_conflict","current":trip}`
 with the stored record, and nothing changes.
+
+### Custom types
+
+A trip's own types. A `type` is `{id, name, icon, tint, version, updated_at}`. Lists are never `null` and are ordered by
+`lower(name)` bytewise, then `id`.
+
+| Method and path | Who | Body | Success | Failures |
+|---|---|---|---|---|
+| `GET /api/trips/{tripID}/types` | any member (a draft: owner only) | none | 200 `{"types":[...]}` (`[]` when none) | 404 `trip_not_found` |
+| `POST /api/trips/{tripID}/types` | owner, editor | `name`, `icon`, `tint` | 201 `{"type":...}` (version 1) | 404; 403 `role_denied`; 400; 409 `duplicate_type`, `too_many_types` (50 per trip) |
+| `PUT /api/trips/{tripID}/types/{typeID}` | owner, editor | `name`, `icon`, `tint`, `version` | 200 `{"type":...}` (version + 1; items that use it are untouched) | 404; 403; 400; 410 `item_gone`; 409 `version_conflict`, `duplicate_type` |
+| `DELETE /api/trips/{tripID}/types/{typeID}` | owner, editor | `{"version":n}` | 204, no body | 404; 403; 400; 410 `item_gone`; 409 `version_conflict`, `type_in_use` |
+
+Editing types needs the plan-editing right (owner and editor); a viewer reads only. Validation codes (400, first failure in
+this order): `invalid_name` (trimmed, 1-40 characters, no NUL), `invalid_icon` (not in the allow-list), `invalid_tint`
+(not an integer 0-5), `invalid_version` (PUT and DELETE only: not an integer of at least 1); a body that is not a JSON
+object is `invalid_body`. **`null` means absent** on a type field (unlike trips, where `null` is `invalid_body`): a `null`
+or absent `name`, `icon`, `tint` or `version` is that field's own code, so a type fetched with GET round-trips as a PUT body.
+
+- `item_gone` (410) answers a PUT or DELETE of a type that does not exist in this trip: deleted, never existed, another
+  trip's, or an id that is not canonical decimal (`01`, `+1`). It is the one gone code for every record kind.
+- `version_conflict` (409) carries `"current":type`, the stored record. A stale save or delete changes nothing.
+- `type_in_use` (409) refuses deleting a type any item uses: `{"error":"type_in_use","items":[{id,title,start_date,end_date}]}`,
+  ordered like the item list, and nothing is deleted.
+- `duplicate_type` (409): the trimmed name equals another type of the trip or a built-in label (Travel, Stay, Food,
+  Activity, Rest, Explore), ignoring case. A type may keep its own name or change only its case.
+- Check order on every type write: write guard (403, 415, 413), identity (401), trip id (404), body is an object (400),
+  **record id (410, before authorize, so a viewer with a malformed id gets 410 and not 403)**, role (404, 403), field
+  validation (400), load the record (410), version (409), rule checks (409), write.
+- Body limits: 4 KiB for every write today; the item create and update routes (next step) will allow 64 KiB.
+- Duplicate detection is case-insensitive using Unicode lower-casing; it may be stricter than the database's unique index
+  for non-ASCII names, and the index still backstops a race.
 
 ## Development
 

@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgtype"
 
 	"github.com/gpropersi/apps/apps/trips/internal/app/db"
@@ -22,6 +23,11 @@ import (
 // appends, so readers must sort (all do).
 
 var errTypeReferenced = errors.New("fake: custom type is still referenced by an item")
+
+// errTypeNameViolation is what the real unique index on (trip_id, lower(name)) returns when a concurrent write took the
+// name between the service's check and its write. The fake returns it from InsertCustomType and UpdateCustomTypeVersioned
+// while typeNameViolation is set, so the service's race mapping is exercised.
+var errTypeNameViolation = &pgconn.PgError{Code: "23505", ConstraintName: "custom_types_trip_name_idx"}
 
 func now() pgtype.Timestamptz { return pgtype.Timestamptz{Time: time.Now().UTC(), Valid: true} }
 
@@ -90,6 +96,9 @@ func (s *fakeStore) insertCustomTypeLocked(arg db.InsertCustomTypeParams) (db.Cu
 	if s.failCustomTypeStore != nil {
 		return db.CustomType{}, nil, s.failCustomTypeStore
 	}
+	if s.typeNameViolation {
+		return db.CustomType{}, nil, errTypeNameViolation
+	}
 	s.nextTypeID++
 	t := db.CustomType{ID: s.nextTypeID, TripID: arg.TripID, Name: arg.Name, Icon: arg.Icon, Tint: arg.Tint, Version: 1,
 		CreatedAt: now(), UpdatedAt: now()}
@@ -117,6 +126,9 @@ func (s *fakeStore) UpdateCustomTypeVersioned(_ context.Context, arg db.UpdateCu
 func (s *fakeStore) updateCustomTypeLocked(arg db.UpdateCustomTypeVersionedParams) (db.CustomType, undo, error) {
 	if s.failCustomTypeStore != nil {
 		return db.CustomType{}, nil, s.failCustomTypeStore
+	}
+	if s.typeNameViolation {
+		return db.CustomType{}, nil, errTypeNameViolation
 	}
 	for i, t := range s.customTypes {
 		if t.ID != arg.ID || t.TripID != arg.TripID || t.Version != arg.ExpectedVersion {
@@ -167,7 +179,7 @@ func (s *fakeStore) deleteCustomTypeLocked(arg db.DeleteCustomTypeParams) (int64
 
 // ---- items ----
 
-func itemRef(i db.Item) db.ListItemsUsingTypeRow {
+func itemRefRow(i db.Item) db.ListItemsUsingTypeRow {
 	return db.ListItemsUsingTypeRow{ID: i.ID, Title: i.Title, StartDate: i.StartDate, EndDate: i.EndDate}
 }
 
@@ -241,7 +253,7 @@ func (s *fakeStore) ListItemsUsingType(_ context.Context, arg db.ListItemsUsingT
 	for _, it := range s.tripItemsLocked(arg.TripID, func(it db.Item) bool {
 		return arg.CustomTypeID.Valid && it.CustomTypeID.Valid && it.CustomTypeID.Int64 == arg.CustomTypeID.Int64
 	}) {
-		out = append(out, itemRef(it))
+		out = append(out, itemRefRow(it))
 	}
 	return out, nil
 }
@@ -261,7 +273,7 @@ func (s *fakeStore) ListItemsOutsideDates(_ context.Context, arg db.ListItemsOut
 		}
 		return it.StartDate.Time.Before(arg.StartDate.Time) || last.Time.After(arg.EndDate.Time)
 	}) {
-		r := itemRef(it)
+		r := itemRefRow(it)
 		out = append(out, db.ListItemsOutsideDatesRow{ID: r.ID, Title: r.Title, StartDate: r.StartDate, EndDate: r.EndDate})
 	}
 	return out, nil

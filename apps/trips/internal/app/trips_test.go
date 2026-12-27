@@ -425,6 +425,9 @@ func TestEveryTripRouteIsNoStore(t *testing.T) {
 		{"GET", "/api/trips", ""}, {"POST", "/api/trips", tripGoodBody}, {"GET", tripURL(id), ""},
 		{"PUT", tripURL(id), tripGoodBody}, {"DELETE", tripURL(id), `{"version":1}`},
 		{"GET", "/api/trips/abc", ""}, {"PATCH", tripURL(id), `{}`},
+		{"GET", tripURL(id) + "/types", ""}, {"POST", tripURL(id) + "/types", typeGoodBody},
+		{"PUT", tripURL(id) + "/types/1", typeGoodBody}, {"DELETE", tripURL(id) + "/types/1", `{"version":1}`},
+		{"PUT", tripURL(id) + "/types/01", typeGoodBody},
 	} {
 		rec := hn.as(pOwner, req{method: c.method, path: c.path, body: c.body})
 		if got := rec.Header().Get("Cache-Control"); got != "no-store" {
@@ -436,7 +439,7 @@ func TestEveryTripRouteIsNoStore(t *testing.T) {
 // realWrites are the shipped state-changing trip routes; each must carry the write guard.
 func TestEveryTripWriteRouteHasTheWriteGuard(t *testing.T) {
 	realWrites := []struct{ method, path string }{{"POST", "/api/trips"}, {"PUT", "/api/trips/1"}, {"DELETE", "/api/trips/1"},
-		{"PATCH", "/api/settings"}}
+		{"PATCH", "/api/settings"}, {"POST", "/api/trips/1/types"}, {"PUT", "/api/trips/1/types/1"}, {"DELETE", "/api/trips/1/types/1"}}
 	for _, w := range realWrites {
 		hn := newHarness(t)
 		seedFull(hn.store, "active", 1)

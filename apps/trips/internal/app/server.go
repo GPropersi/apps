@@ -23,8 +23,11 @@ import (
 )
 
 const (
-	maxBody  = 4 << 10
-	cspValue = "default-src 'self'; base-uri 'none'; object-src 'none'; frame-ancestors 'none'"
+	maxBody = 4 << 10
+	// maxItemBody is sized so any valid item fits under any JSON escaping: about 2570 runes of text at up to 12 bytes
+	// each (escaped surrogate pairs) plus a 2000-byte link at up to 6 bytes per byte is under 64 KiB.
+	maxItemBody = 64 << 10
+	cspValue    = "default-src 'self'; base-uri 'none'; object-src 'none'; frame-ancestors 'none'"
 )
 
 // Enqueuer queues a background job (platform.Enqueuer satisfies it).
@@ -58,6 +61,7 @@ type Server struct {
 	Now           func() time.Time // nil means time.Now; read only through now()
 
 	Trips *tripService // the only path to trip reads and writes
+	Items *itemService // the only path to custom type and item reads and writes
 
 	limiterOnce sync.Once
 	limiter     *platform.TestLimiter
@@ -100,6 +104,10 @@ func (s *Server) Handler() http.Handler {
 		api.Get("/trips/{tripID}", s.handleTripGet)
 		api.With(s.stateChanging).Put("/trips/{tripID}", s.handleTripUpdate)
 		api.With(s.stateChanging).Delete("/trips/{tripID}", s.handleTripDelete)
+		api.Get("/trips/{tripID}/types", s.handleTypeList)
+		api.With(s.stateChanging).Post("/trips/{tripID}/types", s.handleTypeCreate)
+		api.With(s.stateChanging).Put("/trips/{tripID}/types/{typeID}", s.handleTypeUpdate)
+		api.With(s.stateChanging).Delete("/trips/{tripID}/types/{typeID}", s.handleTypeDelete)
 	})
 
 	r.Handle("/*", spaHandler{files: s.Static})
@@ -143,10 +151,17 @@ func (s *Server) requestLog(next http.Handler) http.Handler {
 	})
 }
 
-// stateChanging guards the POST, PUT, PATCH and DELETE routes: a foreign Origin or a cross-site fetch is 403, a body that
-// is not JSON is 415 and a body over 4 KiB is 413 (checked up front by Content-Length, and by the capped reader when the
-// length is unknown).
-func (s *Server) stateChanging(next http.Handler) http.Handler {
+// stateChanging guards the POST, PUT, PATCH and DELETE routes with the 4 KiB body cap (see writeGuard).
+func (s *Server) stateChanging(next http.Handler) http.Handler { return writeGuard(maxBody, next) }
+
+// stateChangingItems is stateChanging with the 64 KiB cap; only the item create and update routes use it.
+func (s *Server) stateChangingItems(next http.Handler) http.Handler {
+	return writeGuard(maxItemBody, next)
+}
+
+// writeGuard is the shared write guard: a foreign Origin or a cross-site fetch is 403, a body that is not JSON is 415 and
+// a body over limit bytes is 413 (checked up front by Content-Length, and by the capped reader when the length is unknown).
+func writeGuard(limit int64, next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if crossSite(r) {
 			writeError(w, http.StatusForbidden, "cross_site")
@@ -156,11 +171,11 @@ func (s *Server) stateChanging(next http.Handler) http.Handler {
 			writeError(w, http.StatusUnsupportedMediaType, "unsupported_media_type")
 			return
 		}
-		if r.ContentLength > maxBody {
+		if r.ContentLength > limit {
 			writeError(w, http.StatusRequestEntityTooLarge, "too_large")
 			return
 		}
-		r.Body = http.MaxBytesReader(w, r.Body, maxBody)
+		r.Body = http.MaxBytesReader(w, r.Body, limit)
 		next.ServeHTTP(w, r)
 	})
 }

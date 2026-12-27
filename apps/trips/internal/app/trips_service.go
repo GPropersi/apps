@@ -46,6 +46,7 @@ const (
 	actRead tripAction = iota + 1 // trip fields, visible to every member
 	actEdit                       // trip fields, owner and editor
 	actDelete
+	actEditPlan // custom types and items, owner and editor
 )
 
 // allows is the one role table. Fail closed: only the pairs listed here are true; an unknown role or action is false.
@@ -53,12 +54,12 @@ func (r role) allows(a tripAction) bool {
 	switch r {
 	case roleOwner:
 		switch a {
-		case actRead, actEdit, actDelete:
+		case actRead, actEdit, actDelete, actEditPlan:
 			return true
 		}
 	case roleEditor:
 		switch a {
-		case actRead, actEdit:
+		case actRead, actEdit, actEditPlan:
 			return true
 		}
 	case roleViewer:
@@ -170,8 +171,8 @@ func rawString(raw json.RawMessage) (string, bool) {
 }
 
 // parseVersion reads the expected version: a JSON integer of at least 1, nothing else.
-func parseVersion(req tripRequest) (int64, error) {
-	raw := strings.TrimSpace(string(req.Version))
+func parseVersion(rawVersion json.RawMessage) (int64, error) {
+	raw := strings.TrimSpace(string(rawVersion))
 	if !integerRE.MatchString(raw) {
 		return 0, &validationError{code: "invalid_version"}
 	}
@@ -236,7 +237,7 @@ func parse(req tripRequest, needVersion bool) (tripInput, int64, error) {
 	}
 	var version int64
 	if needVersion {
-		v, err := parseVersion(req)
+		v, err := parseVersion(req.Version)
 		if err != nil {
 			return tripInput{}, 0, err
 		}
@@ -388,7 +389,7 @@ func (s *tripService) Delete(ctx context.Context, actor string, tripID int64, re
 		if err != nil {
 			return err
 		}
-		expected, err := parseVersion(req)
+		expected, err := parseVersion(req.Version)
 		if err != nil {
 			return err
 		}
