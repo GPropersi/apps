@@ -1508,6 +1508,120 @@ dml "DELETE FROM link_groups WHERE id = $ac_g"
 dml "DELETE FROM users WHERE id IN ($ac1, $ac2, $ac3)"
 expect_eq "the send copies recipient queries block left no rows behind" \
   "$(dbq "SELECT (SELECT count(*) FROM send_batches WHERE id IN ($ab1, $ab2, $ab3)) || ',' || (SELECT count(*) FROM send_batch_items WHERE batch_id IN ($ab1, $ab2, $ab3)) || ',' || (SELECT count(*) FROM birthdays WHERE owner_id IN ($ac1, $ac2, $ac3)) || ',' || (SELECT count(*) FROM kinds WHERE id IN ($ac_kind2, $ac_kind3)) || ',' || (SELECT count(*) FROM link_groups WHERE id = $ac_g) || ',' || (SELECT count(*) FROM users WHERE email IN ('acr1@t.test', 'acr2@t.test', 'acr3@t.test')) || ',' || (SELECT count(*) FROM reminder_settings WHERE user_id IN ($ac1, $ac2, $ac3))")" "0,0,0,0,0,0,0"
+
+# ---- send copies accept locks: the accept script built from the shipped query text, run against cancel, a sender delete and a send ----
+# Reuses the sd_* helpers above (distinct application_name per session, pg_sleep 8 s, lock_timeout 30s, a "B is waiting"
+# assertion in every sd_run). ax1 < ax2 by id. A batch always goes from <sender> to <recipient>; the accept script is the
+# shipped sequence: LockIncomingBatch, the user locks (ascending id, sender only for a linked batch), ListBatchItems,
+# CountOwnedBirthdays, InsertBirthdayCopies with joinable = the sender's still-held groups, DeleteIncomingBatch.
+dml "INSERT INTO users (email) VALUES ('axr1@t.test'), ('axr2@t.test')"
+ax1="$(dbq "SELECT id FROM users WHERE email = 'axr1@t.test'")"
+ax2="$(dbq "SELECT id FROM users WHERE email = 'axr2@t.test'")"
+[[ "$ax1" =~ ^[0-9]+$ && "$ax2" =~ ^[0-9]+$ && "$ax1" -lt "$ax2" ]] || { echo "FAIL: accept lock fixture user ids ($ax1/$ax2)"; exit 1; }
+ax_seed() { # <sender> <recipient>: a group, the sender's only copy in it, the recipient's own date, a linked batch with one item
+  ax_g="$(dbq "$(gen_query insertLinkGroup)" | head -n 1)"
+  ax_ds="$(dbq "INSERT INTO birthdays (owner_id, name, month, day, yearly, kind_id, link_group_id) VALUES ($1, 'AXS', 3, 4, true, 1, $ax_g) RETURNING id" | head -n 1)"
+  ax_dr="$(dbq "INSERT INTO birthdays (owner_id, name, month, day, yearly, kind_id) VALUES ($2, 'AXR', 5, 6, true, 1) RETURNING id" | head -n 1)"
+  ax_b="$(dbq "INSERT INTO send_batches (sender_id, recipient_id, link) VALUES ($1, $2, true) RETURNING id" | head -n 1)"
+  ax_i="$(ac_item "$ax_b" AXI Birthday 1 2 NULL true "$ax_g")"
+  [[ "$ax_g" =~ ^[0-9]+$ && "$ax_ds" =~ ^[0-9]+$ && "$ax_dr" =~ ^[0-9]+$ && "$ax_b" =~ ^[0-9]+$ && "$ax_i" =~ ^[0-9]+$ ]] || { echo "FAIL: accept lock fixture rows ($ax_g/$ax_ds/$ax_dr/$ax_b/$ax_i)"; exit 1; }
+}
+ax_reset() {
+  dml "DELETE FROM send_batches WHERE sender_id IN ($ax1, $ax2) OR recipient_id IN ($ax1, $ax2)"
+  dml "DELETE FROM birthdays WHERE owner_id IN ($ax1, $ax2)"
+  dml "DELETE FROM link_groups WHERE id = $ax_g"
+}
+ax_accept() { # <session> <batch> <recipient> <sender or -: unlinked> <group> <asc|viewer> <batch|between|none: where it sleeps>
+  local s="$1" b="$2" r="$3" snd="$4" g="$5" order="$6" slp="$7" first second joinable="ARRAY[]::bigint[]"
+  sd_open "$s"
+  sdq lockIncomingBatch "$b" "$r"
+  if [ "$slp" = batch ]; then sd_sleep; fi
+  if [ "$snd" = - ]; then
+    sd_lockuser "$r"
+  else
+    if [ "$order" = viewer ]; then first="$r" second="$snd"
+    elif [ "$r" -lt "$snd" ]; then first="$r" second="$snd"
+    else first="$snd" second="$r"; fi
+    sd_lockuser "$first"
+    if [ "$slp" = between ]; then sd_sleep; fi
+    sd_lockuser "$second"
+    joinable="ARRAY($(gen_query listUserLinkGroups "$snd" "ARRAY[$g]"))::bigint[]"
+  fi
+  sdq listBatchItems "$b"
+  sdq countOwnedBirthdays "$r"
+  sdq insertBirthdayCopies "$r" "$joinable" "$b" "ARRAY[$ax_i]"
+  sdq deleteIncomingBatch "$b" "$r"
+  sd_close
+}
+ax_expect_clean() {
+  expect_eq "$1: no deadlock detected" "$(sd_dead)" 0
+  expect_eq "$1: neither session errored" "$(sd_out | grep -c 'ERROR:')" 0
+  expect_eq "$1: both sessions committed" "$(sd_out | grep -c -x COMMIT)" 2
+}
+ax_copies() { dbq "SELECT count(*) FROM birthdays WHERE owner_id = $1 AND name = 'AXI'"; }
+
+# Case 1: accept vs cancel. A (accept) holds the batch row; B (cancel) waits, then deletes 0 rows.
+ax_seed "$ax1" "$ax2"
+ax_accept sdA "$ax_b" "$ax2" "$ax1" "$ax_g" asc batch >"$T_TMP/sd-a.sql"
+{ sd_open sdB; sdq deleteSentBatch "$ax_b" "$ax1"; sd_close; } > "$T_TMP/sd-b.sql"
+sd_run "accept vs cancel, accept first" -
+ax_expect_clean "accept vs cancel, accept first"
+expect_eq "accept vs cancel, accept first: the cancel deleted 0 rows" "$(grep -c -x 'DELETE 0' "$T_TMP/sd-b.out")" 1
+expect_eq "accept vs cancel, accept first: the accept took effect (one copy, batch gone)" "$(ax_copies "$ax2")|$(dbq "SELECT count(*) FROM send_batches WHERE id = $ax_b")" "1|0"
+expect_eq "accept vs cancel, accept first: the linked copy joined the sender's group, and the lock row format matched (positive control for the next case's regex)" \
+  "$(dbq "SELECT max(link_group_id::text) FROM birthdays WHERE owner_id = $ax2 AND name = 'AXI'")|$(grep -c -E '^[0-9]+\|[0-9]+\|t$' "$T_TMP/sd-a.out")" "$ax_g|1"
+ax_reset
+# Reverse: the cancel holds the row, so the accept's lock returns no row and the accept would stop there.
+ax_seed "$ax1" "$ax2"
+{ sd_open sdA; sdq deleteSentBatch "$ax_b" "$ax1"; sd_sleep; sd_close; } > "$T_TMP/sd-a.sql"
+{ sd_open sdB; sdq lockIncomingBatch "$ax_b" "$ax2"; sd_close; } > "$T_TMP/sd-b.sql"
+sd_run "accept vs cancel, cancel first" -
+ax_expect_clean "accept vs cancel, cancel first"
+expect_eq "accept vs cancel, cancel first: the cancel deleted 1 row" "$(grep -c -x 'DELETE 1' "$T_TMP/sd-a.out")" 1
+expect_eq "accept vs cancel, cancel first: the accept's lock returned no row" "$(grep -c -E '^[0-9]+\|[0-9]+\|t$' "$T_TMP/sd-b.out")" 0
+expect_eq "accept vs cancel, cancel first: no copy was made" "$(ax_copies "$ax2")" 0
+ax_reset
+
+# Case 2: the sender deletes their only copy in the group (the Step 4 order: user lock, then the delete) while a linked
+# accept runs. B waits at LockUserNoKey(sender); after A commits the group is no longer joinable and the copy lands unlinked.
+ax_sender_case() { # <sender> <recipient> <label>
+  ax_seed "$1" "$2"
+  { sd_open sdA; sdq lockUser "$1"; sd_sleep; printf 'DELETE FROM birthdays WHERE id = %s;\n' "$ax_ds"; sd_close; } > "$T_TMP/sd-a.sql"
+  ax_accept sdB "$ax_b" "$2" "$1" "$ax_g" asc none > "$T_TMP/sd-b.sql"
+  sd_run "$3" -
+  ax_expect_clean "$3"
+  expect_eq "$3: the copy exists and has no link group" \
+    "$(dbq "SELECT count(*) || ',' || coalesce(max(link_group_id::text), '-') FROM birthdays WHERE owner_id = $2 AND name = 'AXI'")" "1,-"
+  expect_eq "$3: the sender's copy is gone and the batch was answered" \
+    "$(dbq "SELECT (SELECT count(*) FROM birthdays WHERE id = $ax_ds) || ',' || (SELECT count(*) FROM send_batches WHERE id = $ax_b)")" "0,0"
+  ax_reset
+}
+ax_sender_case "$ax1" "$ax2" "accept vs sender delete, sender id lower"
+ax_sender_case "$ax2" "$ax1" "accept vs sender delete, sender id higher"
+
+# Case 3: an accept of an older linked batch x1 -> x2 (by x2) against x2's send to x1. A holds its first user lock and sleeps
+# before the second; B starts during the sleep. Both ascending: no deadlock. Control: the accept locks viewer-first
+# (x2 then x1, descending), which crosses B's ascending order.
+ax_send_vs_accept() { # <accept order asc|viewer> <label>
+  ax_seed "$ax1" "$ax2"
+  ax_accept sdA "$ax_b" "$ax2" "$ax1" "$ax_g" "$1" between > "$T_TMP/sd-a.sql"
+  { sd_open sdB; sd_lock_asc "$ax2" "$ax1"; sd_send_rest "$ax2" "$ax1" "$ax_dr"; sd_close; } > "$T_TMP/sd-b.sql"
+  sd_run "$2" -
+}
+ax_send_vs_accept asc "send vs accept"
+ax_expect_clean "send vs accept"
+expect_eq "send vs accept: the accept made its copy and the send made its batch" \
+  "$(ax_copies "$ax2")|$(dbq "SELECT count(*) FROM send_batches WHERE sender_id = $ax2 AND recipient_id = $ax1")" "1|1"
+ax_reset
+ax_send_vs_accept viewer "send vs accept, viewer-first accept"
+n="$(sd_dead)"
+expect_eq "send vs accept: the viewer-first accept order reports deadlock detected" "$([ "$n" -ge 1 ] && echo yes || echo "no ($n)")" yes
+ax_reset
+
+# Clean up the users and assert nothing is left.
+dml "DELETE FROM users WHERE id IN ($ax1, $ax2)"
+expect_eq "the accept locks block left no rows behind" \
+  "$(dbq "SELECT (SELECT count(*) FROM users WHERE email LIKE 'axr%') || ',' || (SELECT count(*) FROM send_batches WHERE sender_id IN ($ax1, $ax2) OR recipient_id IN ($ax1, $ax2)) || ',' || (SELECT count(*) FROM birthdays WHERE owner_id IN ($ax1, $ax2)) || ',' || (SELECT count(*) FROM link_groups WHERE id = $ax_g)")" "0,0,0,0"
 # ---- reminder jobs against the real database and Redis ----
 # The container's clock cannot be injected, so every seed date derives from the real Los Angeles date in SQL: a birthday
 # whose occurrence is tomorrow with offset 1 is due today.
