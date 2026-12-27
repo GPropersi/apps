@@ -20,6 +20,7 @@ type delivery struct {
 	Key           string
 	Title         string
 	Body          string
+	URL           string // the click link; "" sends none
 	LocalByNotifs map[int64]int64
 	KindByNotifs  map[int64]string
 	Logf          func(outcome string, attrs ...any) // logs the retryable "error" lines
@@ -45,7 +46,8 @@ type deliveryOutcome struct {
 // and the caller records nothing; a nil error carries the outcome.
 func (j *Jobs) deliver(ctx context.Context, d delivery, env envelope) (deliveryOutcome, error) {
 	send := func(e envelope) error {
-		m := platform.Message{Channel: e.Channel, IdempotencyKey: d.Key, Recipient: d.Email, Title: d.Title, Body: d.Body, Via: e.Via}
+		m := platform.Message{Channel: e.Channel, IdempotencyKey: d.Key, Recipient: d.Email, Title: d.Title, Body: d.Body, Via: e.Via,
+			URL: d.URL}
 		if len(e.IDs) > 0 {
 			m.PersonalDestinationIDs = e.IDs
 		}

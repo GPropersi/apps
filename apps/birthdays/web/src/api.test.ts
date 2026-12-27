@@ -86,6 +86,47 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
+describe("webpush destinations and codes", () => {
+  const FP = "0123456789abcdef0123456789abcdef";
+  const WEBPUSH = { id: 9, kind: "webpush", label: "iPhone", hint: "0123", stale: false, fingerprint: FP, expired: false };
+
+  it("validates a list holding a webpush row", async () => {
+    respond(JSON.stringify({ destinations: [DEST, WEBPUSH] }), 200, JSON_CT);
+    const r = await getDestinations();
+    expect(r.kind).toBe("ok");
+    expect(r.kind === "ok" ? r.data.length : -1).toBe(2);
+  });
+
+  it("ignores fingerprint and expired on a discord row", async () => {
+    respond(JSON.stringify({ destinations: [{ ...DEST, fingerprint: 5 }] }), 200, JSON_CT);
+    expect((await getDestinations()).kind).toBe("ok");
+  });
+
+  it.each([
+    ["missing fingerprint", { ...WEBPUSH, fingerprint: undefined }],
+    ["short fingerprint", { ...WEBPUSH, fingerprint: "abc" }],
+    ["non-string fingerprint", { ...WEBPUSH, fingerprint: 12 }],
+    ["missing expired", { ...WEBPUSH, expired: undefined }],
+    ["non-boolean expired", { ...WEBPUSH, expired: "no" }],
+  ])("rejects a webpush row with %s", async (_n, row) => {
+    respond(JSON.stringify({ destinations: [row] }), 200, JSON_CT);
+    expect((await getDestinations()).kind).not.toBe("ok");
+  });
+
+  it.each([
+    "invalid_subscription",
+    "invalid_endpoint",
+    "not_webpush",
+    "webpush_disabled",
+    "webpush_limit",
+    "webpush_unavailable",
+    "destination_changed",
+  ])("maps the %s code to its own kind", async (code) => {
+    respond(JSON.stringify({ error: code }), 409, JSON_CT);
+    expect(await getDestinations()).toEqual({ kind: code });
+  });
+});
+
 describe("api result mapping", () => {
   it("maps a network TypeError to unavailable", async () => {
     vi.stubGlobal("fetch", vi.fn().mockRejectedValue(new TypeError("Failed to fetch")));

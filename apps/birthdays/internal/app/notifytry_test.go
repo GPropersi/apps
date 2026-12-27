@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -239,6 +240,9 @@ func TestDestinationTestSendErrorMapping(t *testing.T) {
 		{"no destination matched", nerr(422, platform.MsgNoDestMatched), 500, "notify_unavailable", false},
 		{"409", nerr(409, "destination disabled"), 500, "notify_unavailable", false},
 		{"unconfigured", platform.ErrNotifsUnconfigured, 500, "notify_unavailable", false},
+		{"401 hub refusal", nerr(401, "secret-endpoint"), 500, "notify_unavailable", false},
+		{"403 hub refusal", nerr(403, "secret-endpoint"), 500, "notify_unavailable", false},
+		{"413 hub refusal", nerr(413, "secret-endpoint"), 500, "notify_unavailable", false},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
@@ -246,6 +250,17 @@ func TestDestinationTestSendErrorMapping(t *testing.T) {
 			d := hn.addDest(alice, "webhook", webhookURL)
 			hn.notifs.sendErrs = []error{c.err}
 			hn.wantStatus(hn.as(alice, "POST", destTestPath(d.Destination.ID), `{}`), c.want, c.code)
+			refused := slices.Contains([]int{401, 403, 413}, platform.NotifsStatus(c.err))
+			logged := strings.Contains(hn.logs.String(), "destination test refused")
+			if refused != logged {
+				t.Fatalf("refused log present=%v, want %v; logs: %s", logged, refused, hn.logs.String())
+			}
+			if refused {
+				if !strings.Contains(hn.logs.String(), fmt.Sprintf("destination_id=%d", d.Destination.ID)) ||
+					!strings.Contains(hn.logs.String(), fmt.Sprintf("status=%d", platform.NotifsStatus(c.err))) || strings.Contains(hn.logs.String(), "secret-endpoint") {
+					t.Fatalf("refused log lacks the id or leaks the text: %s", hn.logs.String())
+				}
+			}
 			if hn.store.dests[0].Stale != c.stale || hn.notifs.lookups != 0 || hn.notifs.ensurePublishers != 0 || len(hn.notifs.sends) != 1 {
 				t.Fatalf("stale=%v lookups=%d ensures=%d sends=%d", hn.store.dests[0].Stale, hn.notifs.lookups, hn.notifs.ensurePublishers, len(hn.notifs.sends))
 			}

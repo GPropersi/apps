@@ -35,6 +35,27 @@ custom kinds by name, Other kinds last; at most 20; the label is the kind name c
 no own-topic rules there are no `channel` params. The same link is returned by the ntfy setup, the ntfy reset and
 `GET /api/routing`.
 
+### Destinations API and web push
+
+Personal destinations have kind `discord`, `webhook` or `webpush` (a browser device). Two routes serve web push:
+
+| Route | Answers |
+|---|---|
+| `GET /api/notify/webpush-key` | always 200: `{"state":"enabled","public_key":"..."}`, `{"state":"disabled"}` or `{"state":"unavailable"}` |
+| `POST /api/notify/webpush` (body: `{"subscription":{endpoint,keys},"device","replaces"?}`) | 201 inserted or 200 updated `{"destination","settings"}`; 400 `invalid_subscription`, `invalid_endpoint`, `invalid_label`; 404 `not_found`; 409 `not_webpush`, `too_many_destinations`, `webpush_disabled`, `webpush_limit`; 424 `webpush_unavailable` |
+
+A `webpush` destination has one local row per device, keyed by an endpoint fingerprint, and `replaces` swaps a device
+in place so routing rules keep working. Its JSON adds `fingerprint` (32 hex) and `expired` (equal to `stale`); no row
+carries the endpoint or keys. Discord and webhook rows are unchanged.
+
+Every write that follows a read of a destination (stale, delete) is a compare-and-set on `notifs_id`. When a replace
+committed in between, Remove, Check again and Send test answer 409 `destination_changed` with no write, and the web
+reloads the list.
+
+Every reminder carries a click URL, the return link base plus `#/b/<date id>` (query and fragment of the base dropped),
+so tapping it opens that date. With no base the reminder carries no URL. A hub API refusal (401, 403 or 413) on Send test
+is logged as `destination test refused` with the `destination_id` and status only.
+
 ## Jobs
 
 Jobs follow [`platform/jobs/CONTRACT.md`](../../platform/jobs/CONTRACT.md).

@@ -139,7 +139,8 @@ type fakeSender struct {
 	state       map[int64]platform.DestinationState // an id with no entry is DestGone
 	calls       []string
 	sent        []platform.Message
-	dupNext     bool // the next Send is accepted with Duplicate: true (the hub already had that idempotency key); cleared after use
+	onLookup    func() // one-shot: runs inside LookupPersonalDestinations, then is cleared (a replace commits after the job's read)
+	dupNext     bool   // the next Send is accepted with Duplicate: true (the hub already had that idempotency key); cleared after use
 }
 
 func (f *fakeSender) Configured() error { return f.configErr }
@@ -169,6 +170,10 @@ func (f *fakeSender) EnsurePublisher(context.Context) error {
 
 func (f *fakeSender) LookupPersonalDestinations(_ context.Context, _ string, ids []int64) (map[int64]platform.DestinationState, error) {
 	f.calls = append(f.calls, "lookup")
+	if hook := f.onLookup; hook != nil {
+		f.onLookup = nil
+		hook()
+	}
 	if f.lookupErr != nil {
 		return nil, f.lookupErr
 	}

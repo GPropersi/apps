@@ -28,12 +28,24 @@ type fakeNotifs struct {
 	state                                                   map[int64]platform.DestinationState // no entry is DestGone
 	nextDest                                                int64
 	beforeProvision                                         func()
+	beforeCreate                                            func()
 	resetEmptyPassword                                      bool
 	onLookup                                                func()
+	onDelete                                                func() // runs inside DeletePersonalDestination, before it records (a replace commits mid-remove)
 	sends                                                   []platform.Message
 	sendErrs                                                []error // consumed in order, one per Send; a nil entry succeeds
 	ensurePublisherErr                                      error
 	ensurePublishers                                        int
+	webpushKey                                              platform.WebPushKey // what WebPushKey returns
+	webpushKeyErr                                           error
+	webpushKeyCalls                                         int
+}
+
+func (f *fakeNotifs) WebPushKey(context.Context) (platform.WebPushKey, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.webpushKeyCalls++
+	return f.webpushKey, f.webpushKeyErr
 }
 
 func (f *fakeNotifs) Send(_ context.Context, m platform.Message) (platform.Result, error) {
@@ -89,9 +101,13 @@ func (f *fakeNotifs) ResetPassword(context.Context, string) (platform.PasswordRe
 }
 
 func (f *fakeNotifs) CreatePersonalDestination(_ context.Context, _ string, in platform.PersonalDestinationInput) (int64, error) {
+	if f.beforeCreate != nil {
+		f.beforeCreate() // outside f.mu, like beforeProvision, so a blocked hook cannot stall other calls
+	}
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.creates++
+	f.rec("create")
 	f.created = append(f.created, in)
 	if f.createErr != nil {
 		return 0, f.createErr
@@ -101,9 +117,13 @@ func (f *fakeNotifs) CreatePersonalDestination(_ context.Context, _ string, in p
 }
 
 func (f *fakeNotifs) DeletePersonalDestination(_ context.Context, _ string, id int64) error {
+	if f.onDelete != nil {
+		f.onDelete() // outside f.mu, like beforeProvision, so the hook may call back into the store
+	}
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.deletes++
+	f.rec("delete")
 	f.deleted = append(f.deleted, id)
 	return f.deleteErr
 }
@@ -113,8 +133,9 @@ func (f *fakeNotifs) LookupPersonalDestinations(_ context.Context, _ string, ids
 	defer f.mu.Unlock()
 	f.lookups++
 	f.lookedUp = append(f.lookedUp, ids)
-	if f.onLookup != nil {
-		f.onLookup()
+	if hook := f.onLookup; hook != nil {
+		f.onLookup = nil // one-shot
+		hook()
 	}
 	if f.lookupErr != nil {
 		return nil, f.lookupErr
@@ -836,6 +857,50 @@ func TestNoSecretsInLogsOrStoredState(t *testing.T) {
 	hn.notifs.provisionErr = nil
 	hn.store.failSetNtfy = errBoom
 	hn.as(bob, "POST", "/api/notify/ntfy", `{}`)
+	hn.store.failSetNtfy = nil
+
+	// Browser push: the endpoint, its tail and the keys never reach the logs, the stored rows or any response.
+	fx := webpushFixture(t)
+	pushEndpoint := fx.Endpoints[0].Endpoint
+	pushEcho := "echo " + pushEndpoint + " " + fx.GoodP256DH + " " + fx.GoodAuth + " "
+	pushReq := registerBody(fx, pushEndpoint, "iPhone", 0)
+	var pushResponses []string
+	register := func(want int) { // each scripted register must take the path it is there to exercise
+		rec := hn.as(alice, "POST", "/api/notify/webpush", pushReq)
+		if rec.Code != want {
+			t.Fatalf("register %d answered %d, want %d: %s", len(pushResponses)+1, rec.Code, want, rec.Body.String())
+		}
+		pushResponses = append(pushResponses, rec.Body.String())
+	}
+	hn.notifs.createErr = &platform.NotifsError{Status: 400, Message: pushEcho + "invalid secrets.endpoint"}
+	register(400)
+	hn.notifs.createErr = &platform.NotifsError{Status: 503, Message: pushEcho}
+	register(424)
+	hn.notifs.createErr = nil
+	register(201)
+	hn.notifs.deleteErr = &platform.NotifsError{Status: 503, Message: pushEcho}
+	register(200) // the same device already has a row: an update, whose old-destination delete fails (warn)
+	hn.store.dests = nil
+	hn.store.failInsertDest = errBoom
+	register(500) // a new row fails to store: cleanup delete fails (warn), 500
+	hn.store.failInsertDest = nil
+	hn.notifs.deleteErr = nil
+	register(201)
+	pushTail := pushEndpoint[len(pushEndpoint)-14:]
+	stored := fmt.Sprintf("%+v", hn.store.dests)
+	for _, secret := range []string{pushEndpoint, pushTail, fx.GoodP256DH, fx.GoodAuth} {
+		for i, resp := range pushResponses {
+			if strings.Contains(resp, secret) {
+				t.Fatalf("response %d contains %q: %s", i, secret, resp)
+			}
+		}
+		if strings.Contains(stored, secret) {
+			t.Fatalf("a stored row contains %q: %s", secret, stored)
+		}
+		if strings.Contains(hn.logs.String(), secret) {
+			t.Fatalf("the log contains %q:\n%s", secret, hn.logs.String())
+		}
+	}
 
 	logs := hn.logs.String()
 	for _, secret := range []string{webhookURL, discordURL, "hooks.example.test", "discord.com", "private.example.test", wh.SigningSecret,

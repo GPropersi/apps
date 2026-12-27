@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { failureText, goneText } from "./messages";
+import { MSG_GENERIC, failureText, goneText } from "./messages";
 
 describe("goneText", () => {
   it("names the label, says to add it again, and avoids internal terms", () => {
@@ -37,8 +37,28 @@ describe("failureText", () => {
     ["invalid_zone", "That time zone isn't recognised. Pick one from the list."],
     ["invalid_hour", "Pick an hour from the list."],
     ["invalid_year", "Enter a year from 1900 to 2200, or leave it empty. A one-off date needs its year."],
+    ["invalid_subscription", "This browser sent incomplete notification details. Turn on notifications again."],
+    ["invalid_endpoint", "This browser's push service is not supported."],
+    ["not_webpush", "That destination is not a browser device."],
+    ["webpush_disabled", "Web push is not turned on for this service yet."],
+    ["webpush_limit", "You have reached the limit of browser devices. Remove one to add another."],
+    ["webpush_unavailable", "Could not reach the notification service. Try again."],
+    ["destination_changed", "That device was just replaced. Reload the page to see the current list."],
   ] as const)("has the copy for %s", (kind, text) => {
     expect(failureText(kind)).toBe(text);
+  });
+
+  it.each([
+    "invalid_subscription",
+    "invalid_endpoint",
+    "not_webpush",
+    "webpush_disabled",
+    "webpush_limit",
+    "webpush_unavailable",
+    "destination_changed",
+  ] as const)("has non-generic text for %s", (kind) => {
+    expect(failureText(kind).length > 0).toBe(true);
+    expect(failureText(kind) === MSG_GENERIC).toBe(false);
   });
 
   it.each([

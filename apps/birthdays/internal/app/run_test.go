@@ -315,6 +315,17 @@ func TestRunLogsTheReturnURL(t *testing.T) {
 	}
 }
 
+func TestRunFillsTheJobsReturnURL(t *testing.T) {
+	d, _ := fakeDeps(t, &fakeBackend{fakeStore: newFakeStore()}, true)
+	d.Notifs = &fakeNotifs{}
+	d.NotifsReturnURL = "https://birthdays.example.test/"
+	d.Jobs = &Jobs{}
+	startRun(t, d, func(string) {})
+	if d.Jobs.ReturnURL != "https://birthdays.example.test/" {
+		t.Fatalf("Jobs.ReturnURL = %q, want the base", d.Jobs.ReturnURL)
+	}
+}
+
 func TestRunCarriesTheReturnURLIntoTheSetupLink(t *testing.T) {
 	for _, value := range []string{"https://birthdays.example.test/", ""} {
 		t.Run("return="+value, func(t *testing.T) {
