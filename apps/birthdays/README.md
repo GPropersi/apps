@@ -69,6 +69,9 @@ Jobs follow [`platform/jobs/CONTRACT.md`](../../platform/jobs/CONTRACT.md).
   re-checks access and the birthday date first, so a stale reminder is skipped, not sent.
 - `notify-batch` notifies the recipient of one pending send batch. It is queued once per committed send, its payload is
   the batch id only, it has a 45 s timeout and is deduped per batch for 24 h.
+- `expire-pending` runs daily at 07:20 in the schedule zone (with catch-up) and deletes every sent batch still unanswered
+  30 days after it was sent (its items go with it; link groups stay). It skips a batch someone is accepting, declining
+  or cancelling at that moment, and a repeated or caught-up run deletes nothing more.
 
 ## Share suggestions
 

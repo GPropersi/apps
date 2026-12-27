@@ -99,6 +99,7 @@ type fakeStore struct {
 	shortCopyReminders       bool       // InsertCopyReminders reports one row fewer than it inserted
 	failListSent             error      // ListSentBatches returns this when set
 	failDeleteSent           error      // DeleteSentBatch returns this when set
+	failExpire               error      // DeleteExpiredSendBatches returns this when set
 	onLockBatch              *batchHook // one-shot: runs in LockIncomingBatch before the existence check
 	afterListIncomingBatches *batchHook // one-shot: runs right after ListIncomingBatches read (under s.mu), before the items read
 

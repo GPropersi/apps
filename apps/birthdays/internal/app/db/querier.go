@@ -20,6 +20,11 @@ type Querier interface {
 	CountPendingSent(ctx context.Context, arg CountPendingSentParams) (CountPendingSentRow, error)
 	CountViewerGifts(ctx context.Context, arg CountViewerGiftsParams) (int64, error)
 	DeleteDateRoute(ctx context.Context, arg DeleteDateRouteParams) error
+	// The expire-pending sweep: a batch still exists only while pending, and one created at or before the cutoff is expired
+	// (exactly 30 days old goes, the cutoff is a parameter so the job clock controls it). Items cascade; link groups stay.
+	// Postgres DELETE has no SKIP LOCKED, so the MATERIALIZED CTE (evaluated once) takes the row locks and skips any batch an
+	// accept, decline or Cancel is holding; the next run removes it if that answer rolls back.
+	DeleteExpiredSendBatches(ctx context.Context, cutoff pgtype.Timestamptz) (int64, error)
 	// Accept and decline both end here; the items cascade.
 	DeleteIncomingBatch(ctx context.Context, arg DeleteIncomingBatchParams) (int64, error)
 	DeleteKindOverride(ctx context.Context, arg DeleteKindOverrideParams) error

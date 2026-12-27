@@ -19,3 +19,7 @@ jobs:
     timeout: 45s
   - name: notify-batch
     timeout: 45s
+  - name: expire-pending
+    schedule: "20 7 * * *"
+    timeout: 55s
+    catch_up: true

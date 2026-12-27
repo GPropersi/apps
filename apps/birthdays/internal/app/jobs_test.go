@@ -38,8 +38,8 @@ func TestDeclaredJobsMatchTheHandlers(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got := strings.Join(declared, ","); got != "reminder-scan,send-reminder,notify-batch" {
-		t.Fatalf("declared jobs = %q, want reminder-scan,send-reminder,notify-batch", got)
+	if got := strings.Join(declared, ","); got != "reminder-scan,send-reminder,notify-batch,expire-pending" {
+		t.Fatalf("declared jobs = %q, want reminder-scan,send-reminder,notify-batch,expire-pending", got)
 	}
 	if err := platform.VerifyJobs(declared, newJobs(newFakeStore()).Funcs()); err != nil {
 		t.Fatal(err)
@@ -60,13 +60,20 @@ func TestAppYAMLDeclaresTheReminderContract(t *testing.T) {
 	}
 }
 
+func TestAppYAMLDeclaresExpirePending(t *testing.T) {
+	want := "  - name: expire-pending\n    schedule: \"20 7 * * *\"\n    timeout: 55s\n    catch_up: true\n"
+	if !strings.Contains(string(appYAMLForTest), want) {
+		t.Fatalf("app.yaml lacks the exact expire-pending block %q", want)
+	}
+}
+
 func TestJobsHandlerAuthAndSuccess(t *testing.T) {
 	j := newJobs(newFakeStore())
 	h, err := platform.JobsHandler([]byte("s3cret"), j.Funcs())
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, job := range []string{"reminder-scan", "send-reminder", "notify-batch"} {
+	for _, job := range []string{"reminder-scan", "send-reminder", "notify-batch", "expire-pending"} {
 		body := `{"v":1,"run_id":"R1","job":"` + job + `","trigger":"queue","attempt":1,"queue_id":"01Z","payload":{}}`
 		post := func(auth string) int {
 			r := httptest.NewRequest(http.MethodPost, "/_jobs/"+job, strings.NewReader(body))

@@ -18,11 +18,15 @@ import (
 )
 
 const (
-	scanWindowDays  = 2               // a reminder missed this many days ago is still sent
-	maxScanEnqueues = 900             // one scan queues at most this many sends
-	jobSendReminder = "send-reminder" // the queued job's name in app.yaml
-	jobNotifyBatch  = "notify-batch"  // the queued job that tells a recipient about a new batch
+	scanWindowDays   = 2                // a reminder missed this many days ago is still sent
+	maxScanEnqueues  = 900              // one scan queues at most this many sends
+	jobSendReminder  = "send-reminder"  // the queued job's name in app.yaml
+	jobNotifyBatch   = "notify-batch"   // the queued job that tells a recipient about a new batch
+	jobExpirePending = "expire-pending" // the daily sweep of unanswered sent batches
 )
+
+// pendingBatchTTL is how long a sent batch may stay unanswered before expire-pending deletes it.
+const pendingBatchTTL = 30 * 24 * time.Hour
 
 // notifyBatchDedupeTTL keeps the queue's dedupe key for a batch for a day, so a repeated enqueue never double-queues.
 const notifyBatchDedupeTTL = 24 * time.Hour
@@ -71,10 +75,28 @@ type Jobs struct {
 // Funcs maps each job name to its handler; platform.VerifyJobs checks the keys against app.yaml `jobs[]`.
 func (j *Jobs) Funcs() map[string]platform.JobFunc {
 	return map[string]platform.JobFunc{
-		"reminder-scan": j.ReminderScan,
-		"send-reminder": j.SendReminder,
-		jobNotifyBatch:  j.NotifyBatch,
+		"reminder-scan":  j.ReminderScan,
+		"send-reminder":  j.SendReminder,
+		jobNotifyBatch:   j.NotifyBatch,
+		jobExpirePending: j.ExpirePending,
 	}
+}
+
+// ExpirePending deletes every sent batch still unanswered pendingBatchTTL after it was sent (items cascade, link groups
+// stay). It is one atomic, time-bounded statement, so a retry or catch-up run deletes nothing more; it needs no
+// transaction, no job_runs row, no payload and no notifs.
+func (j *Jobs) ExpirePending(ctx context.Context, req platform.JobRequest) error {
+	started := time.Now()
+	cutoff := j.now(ctx).Add(-pendingBatchTTL)
+	cutoffStr := cutoff.UTC().Format(time.RFC3339)
+	j.log().Info("expire pending: start", "run_id", req.RunID, "trigger", req.Trigger, "attempt", req.Attempt, "cutoff", cutoffStr)
+	n, err := j.Store.DeleteExpiredSendBatches(ctx, pgtype.Timestamptz{Time: cutoff, Valid: true})
+	if err != nil {
+		j.log().Error("expire pending: failed", "error", err, "cutoff", cutoffStr, "duration_ms", time.Since(started).Milliseconds())
+		return fmt.Errorf("expire pending: %w", err)
+	}
+	j.log().Info("expire pending: end", "deleted", n, "cutoff", cutoffStr, "duration_ms", time.Since(started).Milliseconds())
+	return nil
 }
 
 func (j *Jobs) now(ctx context.Context) time.Time {

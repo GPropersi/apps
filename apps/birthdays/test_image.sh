@@ -285,7 +285,7 @@ post_job() { # <job> <queue_id> [bearer]
   curl -s -o /dev/null -w '%{http_code}' --max-time 10 -X POST -H 'Content-Type: application/json' \
     "${auth[@]+"${auth[@]}"}" -d "$(job_body "$1" "$2")" "$base/_jobs/$1"
 }
-for job in reminder-scan send-reminder notify-batch; do
+for job in reminder-scan send-reminder notify-batch expire-pending; do
   expect_eq "POST /_jobs/$job without a bearer is 401" "$(post_job "$job" q1)" 401
   expect_eq "POST /_jobs/$job with a wrong bearer is 401" "$(post_job "$job" q1 wrong)" 401
 done
@@ -1302,6 +1302,75 @@ expect_eq "DeleteSentBatch: the batch and its items survive that" "$(dbq "SELECT
 expect_eq "DeleteSentBatch: the sender deletes their batch" "$(dbq "$(gen_query deleteSentBatch "$sd_x1" "$sd1")")" "DELETE 1"
 expect_eq "DeleteSentBatch: its items cascade" "$(dbq "SELECT count(*) FROM send_batch_items WHERE batch_id = $sd_x1")" 0
 
+# -- two-session helpers --
+# sd_wait <application_name> <pg_stat_activity column> <value>: polls up to 6 s and echoes the last value seen.
+sd_wait() {
+  local i got=""
+  for i in $(seq 1 60); do
+    got="$(dbq "SELECT coalesce(max($2), '') FROM pg_stat_activity WHERE application_name = '$1' AND state <> 'idle'")"
+    [ "$got" = "$3" ] && break
+    sleep 0.1
+  done
+  echo "$got"
+}
+sd_open() { printf "SET application_name = '%s';\nSET lock_timeout = '30s';\nBEGIN;\n" "$1"; }
+sd_close() { printf 'COMMIT;\n'; }
+sd_sleep() { printf 'SELECT pg_sleep(8);\n'; }
+
+# DeleteExpiredSendBatches (the expire-pending sweep): table-wide, so first drop this block's leftover batches (the 2000-01-01
+# sd_t* rows would match), then use a fixed past cutoff, earlier than any real run date, so other blocks' now() batches survive.
+dml "DELETE FROM send_batches WHERE sender_id IN ($sd1, $sd2, $sd3)"
+ex_cut='2001-06-01 00:00:00+00'
+ex_others="$(dbq "SELECT coalesce(string_agg(id::text, ',' ORDER BY id), '') FROM send_batches")"
+ex_mk() { # <interval relative to the cutoff, e.g. "- interval '1 day'">: inserts one sd1 -> sd2 batch and echoes its id
+  dbq "INSERT INTO send_batches (sender_id, recipient_id, link, created_at) VALUES ($sd1, $sd2, false, '$ex_cut'::timestamptz $1) RETURNING id" | head -n 1
+}
+ex_ids() { dbq "SELECT coalesce(string_agg(id::text, ',' ORDER BY id), '') FROM send_batches"; }
+ex_join() { # the others' ids, then these (ids ascend); either may be empty
+  if [ -n "$ex_others" ] && [ -n "$1" ]; then echo "$ex_others,$1"; else echo "$ex_others$1"; fi
+}
+ex_b1="$(ex_mk '')"
+ex_b2="$(ex_mk "- interval '1 day'")"
+ex_b3="$(ex_mk "+ interval '1 hour'")"
+dml "$(gen_query insertSendBatchItems "$ex_b1" true "$sd1" "$sd_ids")"
+dml "$(gen_query insertSendBatchItems "$ex_b2" false "$sd1" "$sd_ids")"
+dml "$(gen_query insertSendBatchItems "$ex_b3" false "$sd1" "$sd_ids")"
+ex_linked="$(dbq "SELECT count(*) FROM send_batch_items WHERE batch_id = $ex_b1 AND link_group_id = $sd_g")"
+[[ "$ex_linked" -ge 1 ]] || { echo "FAIL: the expire fixture's linked batch has no grouped item ($ex_linked)"; exit 1; }
+ex_group_state() { dbq "SELECT (SELECT count(*) FROM link_groups WHERE id = $sd_g) || '|' || (SELECT link_group_id FROM birthdays WHERE id = $sd_d1)"; }
+ex_before="$(ex_group_state)"
+expect_eq "DeleteExpiredSendBatches: exactly 30 days (the cutoff) and 31 days are removed" "$(dbq "$(gen_query deleteExpiredSendBatches "'$ex_cut'")")" "DELETE 2"
+expect_eq "DeleteExpiredSendBatches: only the 29d23h batch survives, with the other blocks' batches" "$(ex_ids)" "$(ex_join "$ex_b3")"
+expect_eq "DeleteExpiredSendBatches: removed batches' items are gone, the kept batch's intact" \
+  "$(dbq "SELECT (SELECT count(*) FROM send_batch_items WHERE batch_id IN ($ex_b1, $ex_b2)) || ',' || (SELECT count(*) FROM send_batch_items WHERE batch_id = $ex_b3)")" "0,2"
+expect_eq "DeleteExpiredSendBatches: an expired linked batch leaves the link group and the date's group alone" "$(ex_group_state)" "$ex_before"
+expect_eq "DeleteExpiredSendBatches: a second run with the same cutoff deletes nothing" "$(dbq "$(gen_query deleteExpiredSendBatches "'$ex_cut'")")" "DELETE 0"
+dml "DELETE FROM send_batches WHERE id = $ex_b3"
+
+# Two sessions: A holds LockIncomingBatch on an expired batch; the sweep must not wait for it (lock_timeout 2s would error).
+ex_l1="$(ex_mk "- interval '1 day'")"
+ex_l2="$(ex_mk "- interval '2 days'")"
+dml "$(gen_query insertSendBatchItems "$ex_l1" false "$sd1" "$sd_ids")"
+{ sd_open sdA; sdq lockIncomingBatch "$ex_l1" "$sd2"; sd_sleep; sd_close; } > "$T_TMP/sd-a.sql"
+db < "$T_TMP/sd-a.sql" > "$T_TMP/sd-a.out" &
+ex_pa=$!
+expect_eq "expire vs accept: session A holds the batch row and sleeps" "$(sd_wait sdA wait_event PgSleep)" PgSleep
+{ printf "SET lock_timeout = '2s';\n"; sdq deleteExpiredSendBatches "'$ex_cut'"; } > "$T_TMP/sd-b.sql"
+db < "$T_TMP/sd-b.sql" > "$T_TMP/sd-b.out" 2>&1
+expect_eq "expire vs accept: the sweep skipped the locked batch without waiting and deleted the other" "$(grep -c -x 'DELETE 1' "$T_TMP/sd-b.out")|$(grep -c 'lock timeout' "$T_TMP/sd-b.out")" "1|0"
+expect_eq "expire vs accept: the locked batch is still there, the other is gone" "$(ex_ids)" "$(ex_join "$ex_l1")"
+wait "$ex_pa"
+expect_eq "expire vs accept: after A's transaction ends, a rerun removes the batch" "$(dbq "$(gen_query deleteExpiredSendBatches "'$ex_cut'")")" "DELETE 1"
+expect_eq "expire vs accept: nothing of it is left" "$(ex_ids)|$(dbq "SELECT count(*) FROM send_batch_items WHERE batch_id IN ($ex_l1, $ex_l2)")" "$(ex_join "")|0"
+
+# An accept just before the sweep: the batch is already gone, the sweep deletes 0, and the recipient's copy stays.
+ex_c="$(ex_mk "- interval '1 day'")"
+dml "INSERT INTO birthdays (owner_id, name, month, day, yearly, kind_id) VALUES ($sd2, 'EXCOPY', 3, 4, true, 1)"
+expect_eq "expire after accept: the accept's delete removes the batch" "$(dbq "$(gen_query deleteIncomingBatch "$ex_c" "$sd2")")" "DELETE 1"
+expect_eq "expire after accept: the sweep has nothing to delete" "$(dbq "$(gen_query deleteExpiredSendBatches "'$ex_cut'")")" "DELETE 0"
+expect_eq "expire after accept: the recipient's copy is untouched" "$(dbq "SELECT count(*) FROM birthdays WHERE owner_id = $sd2 AND name = 'EXCOPY'")" 1
+dml "DELETE FROM birthdays WHERE owner_id = $sd2 AND name = 'EXCOPY'"
+
 # SearchRecipientsByEmailPrefix: the viewer is excluded, a share-holder is NOT (unlike the share search), byte order, index.
 dml "INSERT INTO birthday_shares (birthday_id, email) VALUES ($sd_d1, 'sdr2@t.test')"
 search_rcp() { # <prefix> <upper> <viewer id> <max rows>
@@ -1320,20 +1389,6 @@ expect_eq "LockOwnedBirthdaysForSend: another owner's id is ignored and the rows
   "$(db -c "$(gen_query lockOwnedBirthdaysForSend "$sd1" "ARRAY[$sd_d3, $sd_d2, $sd_d1]")" < /dev/null | cut -d '|' -f 1 | paste -sd ',' -)" "$sd_d1,$sd_d2"
 dml "DELETE FROM send_batches WHERE sender_id IN ($sd1, $sd2, $sd3)"
 
-# -- two-session helpers --
-# sd_wait <application_name> <pg_stat_activity column> <value>: polls up to 6 s and echoes the last value seen.
-sd_wait() {
-  local i got=""
-  for i in $(seq 1 60); do
-    got="$(dbq "SELECT coalesce(max($2), '') FROM pg_stat_activity WHERE application_name = '$1' AND state <> 'idle'")"
-    [ "$got" = "$3" ] && break
-    sleep 0.1
-  done
-  echo "$got"
-}
-sd_open() { printf "SET application_name = '%s';\nSET lock_timeout = '30s';\nBEGIN;\n" "$1"; }
-sd_close() { printf 'COMMIT;\n'; }
-sd_sleep() { printf 'SELECT pg_sleep(8);\n'; }
 sd_lockuser() { sdq lockUserNoKey "$1"; }
 sd_lock_asc() { # the send's order: both users, ascending id
   if [ "$1" -lt "$2" ]; then sd_lockuser "$1"; sd_lockuser "$2"; else sd_lockuser "$2"; sd_lockuser "$1"; fi
