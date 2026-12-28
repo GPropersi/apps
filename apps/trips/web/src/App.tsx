@@ -10,6 +10,7 @@ import { currentTab, hrefFor, readRoute, routeKey } from "./route";
 import type { Route } from "./route";
 import { Settings } from "./Settings";
 import { TripsList } from "./TripsList";
+import { TripTimeline } from "./TripTimeline";
 
 type Page = "normal" | "expired" | "noidentity";
 type Me =
@@ -252,7 +253,9 @@ export function App() {
         />
       );
     }
-    // #/trips/<id> renders the list until the trip timeline route is added.
+    if (route.name === "trip") {
+      return <TripTimeline key={route.id} id={route.id} onDialogOpenChange={setDialogOpen} />;
+    }
     return <TripsList onDialogOpenChange={setDialogOpen} />;
   }
 
@@ -318,7 +321,7 @@ export function App() {
             </div>
           </div>
         </header>
-        <main ref={mainRef}>
+        <main ref={mainRef} data-route={route.name}>
           <p className="sr-only" role="status" aria-live="polite" data-testid="app-notice">
             {notice}
           </p>

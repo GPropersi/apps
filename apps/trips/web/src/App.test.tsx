@@ -169,12 +169,14 @@ describe("routing and navigation", () => {
     expect(screen.getByText("Light or dark follows your device.")).toBeInTheDocument();
   });
 
-  it("an unknown hash becomes #/trips and #/trips/<id> renders the list", async () => {
+  it("an unknown hash becomes #/trips and #/trips/<id> renders the trip screen, not the list", async () => {
     mount({}, "#/nope");
     await loaded();
     expect(window.location.hash).toBe("#/trips");
     await goTo("#/trips/12");
-    expect(tripsHeading() !== null).toBe(true);
+    expect(tripsHeading() === null).toBe(true);
+    expect(screen.getByRole("heading", { level: 2, name: "Trip" }) !== null).toBe(true);
+    expect(document.querySelector('main[data-route="trip"]') !== null).toBe(true);
     expect(tab("Trips").getAttribute("aria-current")).toBe("page");
   });
 

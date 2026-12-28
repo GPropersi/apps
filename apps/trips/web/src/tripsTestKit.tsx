@@ -5,7 +5,7 @@ import userEvent from "@testing-library/user-event";
 import type { UserEvent } from "@testing-library/user-event";
 import { vi } from "vitest";
 import { App } from "./App";
-import type { Trip } from "./api";
+import type { CustomType, Item, Trip } from "./api";
 
 export type Handler = (init?: RequestInit) => Response | Promise<Response>;
 export type Routes = Record<string, Handler>;
@@ -67,6 +67,41 @@ export function trip(over: Partial<Trip> & { id: number }): Trip {
     ...over,
   };
 }
+
+// The aggregate read's success Content-Type carries a trips=trip-view parameter.
+export function viewJson(body: unknown, status = 200): Response {
+  return new Response(JSON.stringify(body), { status, headers: { "Content-Type": "application/json; trips=trip-view" } });
+}
+
+export function planItem(over: Partial<Item> & { id: number }): Item {
+  return {
+    type: "activity",
+    custom_type_id: null,
+    title: `Item ${over.id}`,
+    start_date: "2027-01-03",
+    start_time: null,
+    slot: null,
+    time_zone: "America/Los_Angeles",
+    end_date: null,
+    end_time: null,
+    end_time_zone: null,
+    confirmation_number: "",
+    address: "",
+    link: "",
+    cost: "",
+    notes: "",
+    version: 1,
+    updated_at: "2026-12-01T00:00:00Z",
+    ...over,
+  };
+}
+
+export function customTypeFx(over: Partial<CustomType> & { id: number }): CustomType {
+  return { name: `Type ${over.id}`, icon: "star", tint: 0, version: 1, updated_at: "2026-12-01T00:00:00Z", ...over };
+}
+
+// A GET /api/trips/<id>/view handler returning the trip, its items and its custom types.
+export const viewOf = (t: Trip, items: Item[] = [], types: CustomType[] = []) => () => viewJson({ trip: t, items, types });
 
 export const listOf = (trips: unknown[]) => () => json({ trips });
 export const count = (key: string) => rec.calls.filter((c) => c === key).length;

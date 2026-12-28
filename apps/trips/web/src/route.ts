@@ -1,5 +1,5 @@
 // Hash routes (no router dependency): #/trips, #/trips/<id>, #/settings. An empty or unknown hash is replaced with
-// #/trips. The trip timeline route is added later; until then it renders the list.
+// #/trips.
 export type Route = { name: "trips" } | { name: "settings" } | { name: "trip"; id: number };
 
 const TRIP_RE = /^#\/trips\/(\d{1,15})$/;
