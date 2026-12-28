@@ -158,6 +158,51 @@ func decodeObject(w http.ResponseWriter, r *http.Request, dst any) bool {
 	return true
 }
 
+// tripViewContentType marks a successful trip-view response. The browser suite and the web client depend on the exact value.
+const tripViewContentType = "application/json; trips=trip-view"
+
+type tripViewOut struct {
+	Trip  tripOut   `json:"trip"`
+	Items []itemOut `json:"items"`
+	Types []typeOut `json:"types"`
+}
+
+// writeTripViewJSON writes the 200 body with the trip-view content type; an encode failure is the plain 500 of writeJSON.
+func writeTripViewJSON(w http.ResponseWriter, v tripViewOut) {
+	var buf bytes.Buffer
+	if err := json.NewEncoder(&buf).Encode(v); err != nil {
+		writeError(w, http.StatusInternalServerError, "internal")
+		return
+	}
+	w.Header().Set("Content-Type", tripViewContentType)
+	w.WriteHeader(http.StatusOK)
+	_, _ = w.Write(buf.Bytes())
+}
+
+func (s *Server) handleTripView(w http.ResponseWriter, r *http.Request) {
+	email, ok := s.email(w, r)
+	if !ok {
+		return
+	}
+	tripID, ok := parseTripID(w, r)
+	if !ok {
+		return
+	}
+	v, err := s.Items.View(r.Context(), email, tripID)
+	if err != nil {
+		s.writeTripError(w, r, "view trip", err)
+		return
+	}
+	out := tripViewOut{Trip: tripJSON(v.Trip), Items: make([]itemOut, 0, len(v.Items)), Types: make([]typeOut, 0, len(v.Types))}
+	for _, it := range v.Items {
+		out.Items = append(out.Items, itemJSON(it))
+	}
+	for _, t := range v.Types {
+		out.Types = append(out.Types, typeJSON(t))
+	}
+	writeTripViewJSON(w, out)
+}
+
 // ---- custom type handlers --------------------------------------------------------------------------------------------------
 
 func (s *Server) handleTypeList(w http.ResponseWriter, r *http.Request) {

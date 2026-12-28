@@ -120,6 +120,39 @@ func (s *itemService) ListTypes(ctx context.Context, actor string, tripID int64)
 	return s.store.ListCustomTypes(ctx, tripID)
 }
 
+// tripViewData is everything the timeline page needs for one trip.
+type tripViewData struct {
+	Trip  tripView
+	Items []db.Item
+	Types []db.CustomType
+}
+
+// View authorizes once and then reads the custom types and the items in one transaction. The transaction is READ
+// COMMITTED, so the reads may straddle a concurrent write; it is not a snapshot, and the web tolerates the skew.
+func (s *itemService) View(ctx context.Context, actor string, tripID int64) (tripViewData, error) {
+	var out tripViewData
+	err := s.tx.InTx(ctx, func(q db.Querier) error {
+		acc, err := authorize(ctx, q, actor, tripID, actRead, false)
+		if err != nil {
+			return err
+		}
+		types, err := q.ListCustomTypes(ctx, tripID)
+		if err != nil {
+			return err
+		}
+		items, err := q.ListItems(ctx, tripID)
+		if err != nil {
+			return err
+		}
+		out = tripViewData{Trip: tripView{Trip: acc.trip, Role: acc.role}, Items: items, Types: types}
+		return nil
+	})
+	if err != nil {
+		return tripViewData{}, err
+	}
+	return out, nil
+}
+
 // nameTaken reports whether name (already trimmed) equals a built-in label or the name of another type of the trip,
 // case-insensitively. The type with id exceptID is left out, so an update may keep or recase its own name.
 func nameTaken(name string, types []db.CustomType, exceptID int64) bool {
