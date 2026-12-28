@@ -79,10 +79,16 @@ then `415 unsupported_media_type`, then `413 too_large`. Errors are `{"error":"<
 | PUT | `/api/items/{id}` | whole item input (last write wins) | `200` stored item | `400 invalid`, `404 not_found`, `409 mode_locked` |
 | PUT | `/api/items/{id}/archive` | `{"archived": bool}` | `200` item | `400 invalid`, `404 not_found` |
 | PUT | `/api/items/{id}/position` | `{"before_id": int or null}` | `200 {"items": [...]}` | `400 invalid`, `404 not_found`, `409 order_stale` |
+| PUT | `/api/items/{id}/sharing` | `{"sharing_mode": "each"\|"together"}` | `200` item (logs never change; only how later reads count them) | `400 invalid` (`field` `sharing_mode`), `404 not_found` |
+| GET | `/api/items/{id}/members` | none | `200 {"members": [{"email", "pending"}]}` (join order, viewer included; `pending` = has not opened Done yet) | `404 not_found` |
+| POST | `/api/items/{id}/members` | `{"email": string}` | `201` members list (added), `200` (already a member, nothing written) | `400 invalid` (`field` `email`), `404 not_found`, `409 member_limit` (20 people, pending included), `409 member_too_many_items`, `429 rate_limited` (`Retry-After`; shares the member-search budget) |
+| DELETE | `/api/items/{id}/members` | `{"email": string}` | `200` members list after the removal (also `200`, unchanged, when the email is not a member). Any member may remove any other, pending or active; for that person it is exactly a leave (membership, logs and applied ops deleted, their remaining order compacted); the item is never deleted | `400 invalid` (`field` `email`, including your own email: leaving is `DELETE /api/items/{id}`), `404 not_found` |
+| DELETE | `/api/items/{id}` | empty or `{}` | `200 {"item_deleted": bool}` (leave: removes your membership, your logs and your applied ops, and compacts your remaining order to 0..n-1; the item itself is deleted only when no membership row, pending included, remains) | `400 invalid` (any key, `field` = that key), `404 not_found` |
 
 - Bodies are strict: one JSON object, unknown keys and `null` (except `target_value`, `daily_goal`, `before_id`) are
   `400 invalid`. An invalid response may add `"field"` naming the first failing key. Item input requires `name`,
-  `emoji`, `color`, `mode`, `target_kind`; `sharing_mode` is not accepted yet.
+  `emoji`, `color`, `mode`, `target_kind`; `sharing_mode` is not accepted here (use
+  `PUT /api/items/{id}/sharing`).
 - `mode_locked`: the item's mode cannot change once it has logs. `too_many_items`: the per-person cap, archived items
   included. `order_stale`: `before_id` is not in the viewer's list; refetch `GET /api/items`. `before_id` is the item to
   move before (`null` = last), indexed over the full list, archived included. A non-member gets `404`, never `403`.
