@@ -26,3 +26,5 @@ apps/done/internal/platform/testdata/webpush-contract.json ipv4
 apps/trips/internal/platform/testdata/webpush-contract.json ipv4
 templates/go-htmx/internal/platform/testdata/webpush-contract.json ipv4
 templates/go-react/internal/platform/testdata/webpush-contract.json ipv4
+# birthdays web device-label test: real browser user-agent strings whose four-part browser version numbers look like IPv4 literals.
+apps/birthdays/web/src/webpush-util.test.ts ipv4
