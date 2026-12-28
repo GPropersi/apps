@@ -36,7 +36,7 @@ EOF
   : > "$d/uv.lock"
   printf 'FROM %s AS uv\nFROM %s AS py-base\n' "${2:-$uvref}" "${3:-$pyref}" > "$d/Dockerfile"
 }
-new_root() { root="$tmp/root-$RANDOM"; mkdir -p "$root"; }
+new_root() { root="$(mktemp -d "$tmp/root-XXXXXX")"; }
 
 run_check() {
   rc=0
