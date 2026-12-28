@@ -11,6 +11,15 @@ export function announce(set: Dispatch<SetStateAction<string>>, message: string)
   set(message);
 }
 
+export const MSG_TRIP_GONE = "This trip isn't available. It may have been deleted, or it isn't shared with you.";
+
+// The strand refusal's headline once the named plans are known. Item editing restores "Move or delete them first,
+// or keep the old dates." when editing exists.
+export function strandText(n: number): string {
+  const tail = "Keep the old dates, or delete/move these plans once editing is available.";
+  return n === 1 ? `1 plan falls outside the new dates. ${tail}` : `${n} plans fall outside the new dates. ${tail}`;
+}
+
 // One user-facing message per server code. The code itself is never shown.
 const BY_KIND: Record<Failure["kind"], string> = {
   unavailable: MSG_UNAVAILABLE,
@@ -22,8 +31,10 @@ const BY_KIND: Record<Failure["kind"], string> = {
   invalid_zone: "Choose a time zone from the list.",
   invalid_setting: "That setting isn't available.",
   too_many_trips: "You've reached the limit of 200 trips. Delete an old one to make room.",
-  version_conflict: "This trip was changed somewhere else. The list has been refreshed; try again.",
-  dates_strand_items: "Some plans on this trip fall outside the new dates. Move them first.",
+  version_conflict: "This trip was changed somewhere else. It has been refreshed; try again.",
+  dates_strand_items:
+    "Some plans on this trip fall outside the new dates. Keep the old dates, or delete/move these plans once editing is available.",
+  trip_not_found: MSG_TRIP_GONE,
   session_expired: "Your sign-in has expired. Reload the page to sign in again.",
   unauthenticated: "We couldn't confirm your sign-in. Reload the page to try again.",
   rate_limited: "Too many tries. Wait a minute and try again.",
@@ -49,6 +60,25 @@ export function failureText(kind: Failure["kind"]): string {
 
 // Not a Failure kind: a trip write failed generically and the list was refetched.
 export const MSG_TRIP_REFRESHED = "This trip changed or is no longer available. The list has been refreshed.";
+
+// Trip page only: a failed (HTTP 500) write whose refetch settled.
+export const MSG_TRIP_SAVE_FAILED = "That didn't save. The trip has been refreshed; try again.";
+export const MSG_TRIP_DELETE_FAILED = "That didn't delete. The trip has been refreshed; try again.";
+
+// Trip page status line when the silent refetch after a write failed (one per write outcome).
+export const MSG_TRIP_SAVED_REFRESH_FAILED =
+  "Trip saved, but couldn't refresh it. What you see may be out of date. Try again, or reload the page.";
+export const MSG_TRIP_CONFLICT_REFRESH_FAILED =
+  "This trip was changed somewhere else, and it couldn't be refreshed. What you see may be out of date. Try again, or reload the page.";
+export const MSG_TRIP_SAVE_FAILED_REFRESH_FAILED =
+  "That didn't save, and the trip couldn't be refreshed. What you see may be out of date. Try again, or reload the page.";
+export const MSG_TRIP_DELETE_FAILED_REFRESH_FAILED =
+  "That didn't delete, and the trip couldn't be refreshed. What you see may be out of date. Try again, or reload the page.";
+
+// Announced when the refetch ends in a session failure (never claim a refresh).
+export const MSG_TRIP_CONFLICT_NOT_REFRESHED = "This trip was changed somewhere else. Reload the page, then try again.";
+export const MSG_TRIP_SAVE_FAILED_NOT_REFRESHED = "That didn't save. Reload the page, then try again.";
+export const MSG_TRIP_DELETE_FAILED_NOT_REFRESHED = "That didn't delete. Reload the page, then try again.";
 
 export const MSG_NTFY_SETUP_HINT = " Tap Show setup again to finish phone setup.";
 export const MSG_PHONE_UNKNOWN = "Phone status is unavailable right now. Try again in a minute.";

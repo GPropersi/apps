@@ -18,8 +18,8 @@ const NOTIFY_CODES = [
 ] as const;
 export type NotifyCode = (typeof NOTIFY_CODES)[number];
 
-// Trip and settings codes the UI shows by name. role_denied and trip_not_found stay generic until role and missing-trip handling is added;
-// version_conflict and dates_strand_items carry no body yet (Steps 6 and 5 add it).
+// Trip and settings codes the UI shows by name. role_denied stays generic until role handling is added; version_conflict
+// carries no body yet (item editing adds it). dates_strand_items is not here: it carries the named plans, parsed in request().
 const TRIP_CODES = [
   "invalid_name",
   "invalid_date",
@@ -27,10 +27,13 @@ const TRIP_CODES = [
   "invalid_zone",
   "too_many_trips",
   "version_conflict",
-  "dates_strand_items",
   "invalid_setting",
+  "trip_not_found",
 ] as const;
 export type TripCode = (typeof TRIP_CODES)[number];
+
+// A plan the server names when a date change would strand it.
+export type ItemRef = { id: number; title: string; start_date: string; end_date: string | null };
 
 export type Failure =
   | { kind: "unavailable" }
@@ -39,7 +42,36 @@ export type Failure =
   | { kind: "invalid_text" }
   | { kind: "generic" }
   | { kind: NotifyCode }
-  | { kind: TripCode };
+  | { kind: TripCode }
+  | { kind: "dates_strand_items"; items: ItemRef[] };
+
+export const ITEM_TYPES = ["travel", "stay", "food", "activity", "rest", "explore", "custom"] as const;
+export type ItemType = (typeof ITEM_TYPES)[number];
+export const SLOTS = ["morning", "afternoon", "evening"] as const;
+export type Slot = (typeof SLOTS)[number];
+
+export type Item = {
+  id: number;
+  type: ItemType;
+  custom_type_id: number | null;
+  title: string;
+  start_date: string;
+  start_time: string | null;
+  slot: Slot | null;
+  time_zone: string;
+  end_date: string | null;
+  end_time: string | null;
+  end_time_zone: string | null;
+  confirmation_number: string;
+  address: string;
+  link: string;
+  cost: string;
+  notes: string;
+  version: number;
+  updated_at: string;
+};
+export type CustomType = { id: number; name: string; icon: string; tint: number; version: number; updated_at: string };
+export type TripView = { trip: Trip; items: Item[]; types: CustomType[] };
 
 export const COLOR_SCHEMES = ["confetti", "frosting", "candle"] as const;
 export type ColorScheme = (typeof COLOR_SCHEMES)[number];
@@ -173,6 +205,92 @@ export const validateTripList: Validate<Trip[]> = (b) => {
 
 export const validateTripBody: Validate<Trip> = (b) => (isRecord(b) ? toTrip(b.trip) : null);
 
+const CLOCK_RE = /^([01]\d|2[0-3]):[0-5]\d$/;
+
+function nullableString(v: unknown): v is string | null {
+  return v === null || typeof v === "string";
+}
+
+function nullableClock(v: unknown): v is string | null {
+  return v === null || (typeof v === "string" && CLOCK_RE.test(v));
+}
+
+function nullableDate(v: unknown): v is string | null {
+  return v === null || (typeof v === "string" && parseISO(v) !== null);
+}
+
+function toItem(v: unknown): Item | null {
+  if (
+    !isRecord(v) ||
+    typeof v.id !== "number" ||
+    !ITEM_TYPES.some((t) => t === v.type) ||
+    !(v.custom_type_id === null || typeof v.custom_type_id === "number") ||
+    typeof v.title !== "string" ||
+    typeof v.start_date !== "string" ||
+    parseISO(v.start_date) === null ||
+    !nullableClock(v.start_time) ||
+    !(v.slot === null || SLOTS.some((s) => s === v.slot)) ||
+    typeof v.time_zone !== "string" ||
+    !nullableDate(v.end_date) ||
+    !nullableClock(v.end_time) ||
+    !nullableString(v.end_time_zone) ||
+    typeof v.confirmation_number !== "string" ||
+    typeof v.address !== "string" ||
+    typeof v.link !== "string" ||
+    typeof v.cost !== "string" ||
+    typeof v.notes !== "string" ||
+    typeof v.version !== "number" ||
+    typeof v.updated_at !== "string"
+  ) {
+    return null;
+  }
+  return v as unknown as Item;
+}
+
+function toCustomType(v: unknown): CustomType | null {
+  if (
+    !isRecord(v) ||
+    typeof v.id !== "number" ||
+    typeof v.name !== "string" ||
+    typeof v.icon !== "string" ||
+    typeof v.tint !== "number" ||
+    !Number.isInteger(v.tint) ||
+    v.tint < 0 ||
+    v.tint > 5 ||
+    typeof v.version !== "number" ||
+    typeof v.updated_at !== "string"
+  ) {
+    return null;
+  }
+  return { id: v.id, name: v.name, icon: v.icon, tint: v.tint, version: v.version, updated_at: v.updated_at };
+}
+
+function mapAll<T>(raw: unknown, conv: (v: unknown) => T | null): T[] | null {
+  if (!Array.isArray(raw)) {
+    return null;
+  }
+  const out: T[] = [];
+  for (const r of raw) {
+    const x = conv(r);
+    if (x === null) {
+      return null;
+    }
+    out.push(x);
+  }
+  return out;
+}
+
+// Unknown extra top-level keys are ignored (later sections).
+export const validateTripView: Validate<TripView> = (b) => {
+  if (!isRecord(b)) {
+    return null;
+  }
+  const trip = toTrip(b.trip);
+  const items = mapAll(b.items, toItem);
+  const types = mapAll(b.types, toCustomType);
+  return trip === null || items === null || types === null ? null : { trip, items, types };
+};
+
 // Bare {color_scheme}, not wrapped. An unknown scheme is a failure here (the server rejects those with invalid_setting).
 export const validateSettings: Validate<Settings> = (b) => {
   const scheme = isRecord(b) ? COLOR_SCHEMES.find((c) => c === b.color_scheme) : undefined;
@@ -235,7 +353,43 @@ function isJSON(res: Response): boolean {
   return (res.headers.get("Content-Type") ?? "").toLowerCase().startsWith("application/json");
 }
 
-async function request<T>(path: string, init: RequestInit, validate: Validate<T>): Promise<ApiResult<T>> {
+// The aggregate read's Content-Type: application/json plus a trips=trip-view parameter (case, spacing and extra
+// parameters tolerated, like isJSON). Success-only: error bodies keep plain application/json.
+function isTripView(res: Response): boolean {
+  const parts = (res.headers.get("Content-Type") ?? "").split(";").map((p) => p.trim().toLowerCase());
+  return parts[0] === "application/json" && parts.slice(1).some((p) => p.replace(/\s*=\s*/, "=") === "trips=trip-view");
+}
+
+function toItemRef(v: unknown): ItemRef | null {
+  if (!isRecord(v) || typeof v.id !== "number" || typeof v.title !== "string" || typeof v.start_date !== "string") {
+    return null;
+  }
+  if (v.end_date != null && typeof v.end_date !== "string") {
+    return null;
+  }
+  return { id: v.id, title: v.title, start_date: v.start_date, end_date: (v.end_date as string | null | undefined) ?? null };
+}
+
+// A body without a valid items array still yields the kind, with no items.
+function strandFailure(body: unknown): Failure {
+  const raw = isRecord(body) && Array.isArray(body.items) ? body.items : [];
+  const items: ItemRef[] = [];
+  for (const r of raw) {
+    const ref = toItemRef(r);
+    if (ref === null) {
+      return { kind: "dates_strand_items", items: [] };
+    }
+    items.push(ref);
+  }
+  return { kind: "dates_strand_items", items };
+}
+
+async function request<T>(
+  path: string,
+  init: RequestInit,
+  validate: Validate<T>,
+  okCheck?: (res: Response) => boolean,
+): Promise<ApiResult<T>> {
   let res: Response;
   try {
     res = await fetch(path, { ...init, credentials: "same-origin", redirect: "manual" });
@@ -279,11 +433,17 @@ async function request<T>(path: string, init: RequestInit, validate: Validate<T>
 
   // 4. OK payload, field error, queue full.
   if (res.ok) {
+    if (okCheck !== undefined && !okCheck(res)) {
+      return GENERIC;
+    }
     const data = validate(body);
     return data === null ? (res.status >= 500 ? UNAVAILABLE : GENERIC) : { kind: "ok", data };
   }
   if (code === "invalid_text") {
     return { kind: "invalid_text" };
+  }
+  if (code === "dates_strand_items") {
+    return strandFailure(body);
   }
   const notify = NOTIFY_CODES.find((c) => c === code);
   if (notify !== undefined) {
@@ -348,6 +508,10 @@ export function postDestinationTest(id: number): Promise<ApiResult<{ phone: Phon
 
 export function listTrips(): Promise<ApiResult<Trip[]>> {
   return request("/api/trips", { method: "GET" }, validateTripList);
+}
+
+export function getTrip(id: number): Promise<ApiResult<TripView>> {
+  return request(`/api/trips/${id}/view`, { method: "GET" }, validateTripView, isTripView);
 }
 
 export function createTrip(input: TripInput): Promise<ApiResult<Trip>> {

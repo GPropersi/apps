@@ -20,8 +20,19 @@ describe("source rules (CSP default-src 'self')", () => {
     expect(hits).toEqual([]);
   });
 
-  it("names no external URL", () => {
-    const hits = all.filter(([, text]) => /https?:\/\//.test(text)).map(([name]) => name);
+  it("never sets a style from script", () => {
+    const hits = all.filter(([, text]) => /\.style\./.test(text) || /setAttribute\(\s*["'`]style["'`]/.test(text)).map(([name]) => name);
     expect(hits).toEqual([]);
+  });
+
+  // The one allowed URL is the maps search builder, in exactly one file.
+  it("names no external URL except the single maps builder literal", () => {
+    const found: string[] = [];
+    for (const [name, text] of all) {
+      for (const m of text.matchAll(/https?:\/\/[^\s"'`)]*/g)) {
+        found.push(`${name} ${m[0]}`);
+      }
+    }
+    expect(found).toEqual(["./maps.ts https://www.google.com/maps/search/?api=1&query="]);
   });
 });

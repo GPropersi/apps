@@ -96,6 +96,8 @@ const PAIRS: [string, string, number][] = [
   ["--accent", "--accent-soft", 4.5],
   ["--muted", "--bg", 3], // muted as a UI colour (timeline rail)
   ["--muted", "--surface", 3],
+  ["--accent", "--bg", 4.5], // travel text, back link (the travel card has no background)
+  ["--accent", "--bg", 3], // the dashed travel line on the rail
 ];
 
 type Mode = "light" | "dark" | "forced dark";
@@ -288,6 +290,27 @@ describe("dialog and trips list styles", () => {
     expect(/@media \(max-width: 29\.99rem\) \{\s*ul\.trips \.pinfo \{ flex: 1 1 calc\(100% - 3\.5rem\); \}/.test(strippedCss)).toBe(true);
     // The second line lines up under the name, past the tile (2.75rem) and the row gap (0.75rem).
     expect(/ul\.trips \.chips \{ margin-left: 3\.5rem; justify-content: flex-start; flex: 1; \}/.test(strippedCss)).toBe(true);
+  });
+
+  it("widens only the trip route's container", () => {
+    const trip = bodyOf('main[data-route="trip"]');
+    expect(decl(trip, "max-width")).toBe("52rem");
+    expect(decl(trip, "margin")).toBe("0 auto");
+    expect(decl(bodyOf("main"), "max-width")).toBe("40rem");
+  });
+
+  it("draws the sticky day head on the page background and focuses the day heading with the focus ring", () => {
+    expect(decl(bodyOf(".dayhead"), "position")).toBe("sticky");
+    expect(decl(bodyOf(".dayhead"), "background")).toBe("var(--bg)");
+    expect(decl(bodyOf(".dayhead h3:focus-visible"), "outline")).toBe("3px solid var(--focus)");
+    expect(decl(bodyOf(".dayhead h3"), "scroll-margin-top")).toBe("4.5rem");
+  });
+
+  it("makes the trips list name link a 2.75rem target", () => {
+    const body = bodyOf("a.tripname");
+    expect(decl(body, "display")).toBe("inline-flex");
+    expect(decl(body, "min-height")).toBe("2.75rem");
+    expect(decl(body, "align-items")).toBe("center");
   });
 
   it("has no global form or label layout rule left from the template", () => {

@@ -88,6 +88,120 @@ export function relativeChip(start: string, today: string): { text: string; soon
   return { text: `in ${plural(months, "month", "months")}`, soon: false };
 }
 
+function isoOf(dayNum: number): string {
+  const d = new Date(dayNum * DAY_MS);
+  return `${String(d.getUTCFullYear()).padStart(4, "0")}-${pad(d.getUTCMonth() + 1)}-${pad(d.getUTCDate())}`;
+}
+
+export function addDays(iso: string, n: number): string {
+  return isoOf(dayNumber(iso) + n);
+}
+
+// Every date from start to end inclusive; empty when either is malformed or end is before start.
+export function tripDays(start: string, end: string): string[] {
+  const n = dayCount(start, end);
+  if (!(n >= 1)) {
+    return [];
+  }
+  return Array.from({ length: n }, (_, i) => addDays(start, i));
+}
+
+const WEEKDAYS = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
+
+// "Jun 6"
+export function shortLabel(iso: string): string {
+  const p = parse(iso);
+  return p === null ? iso : short(p);
+}
+
+// "Sat, Jun 5"
+export function dayShortLabel(iso: string): string {
+  const p = parse(iso);
+  if (p === null) {
+    return iso;
+  }
+  return `${WEEKDAYS[new Date(Date.UTC(p.y, p.m - 1, p.d)).getUTCDay()]}, ${short(p)}`;
+}
+
+type Clock = { h: number; min: number };
+
+function parseClock(hhmm: string): Clock | null {
+  const m = /^(\d{2}):(\d{2})$/.exec(hhmm);
+  if (m === null || Number(m[1]) > 23 || Number(m[2]) > 59) {
+    return null;
+  }
+  return { h: Number(m[1]), min: Number(m[2]) };
+}
+
+function meridiem(c: Clock): string {
+  return c.h < 12 ? "AM" : "PM";
+}
+
+function clock12(c: Clock): string {
+  return `${c.h % 12 === 0 ? 12 : c.h % 12}:${pad(c.min)}`;
+}
+
+// "15:00" -> "3:00 PM"
+export function timeLabel(hhmm: string): string {
+  const c = parseClock(hhmm);
+  return c === null ? hhmm : `${clock12(c)} ${meridiem(c)}`;
+}
+
+// "16:00","18:00" -> "4:00 – 6:00 PM"; across noon the first time keeps its own AM/PM.
+export function timeRangeLabel(from: string, to: string): string {
+  const a = parseClock(from);
+  const b = parseClock(to);
+  if (a === null || b === null) {
+    return `${from} – ${to}`;
+  }
+  const first = meridiem(a) === meridiem(b) ? clock12(a) : `${clock12(a)} ${meridiem(a)}`;
+  return `${first} – ${clock12(b)} ${meridiem(b)}`;
+}
+
+function partOf(parts: Intl.DateTimeFormatPart[], type: string): number {
+  return Number(parts.find((p) => p.type === type)?.value);
+}
+
+// Milliseconds the zone is ahead of UTC at the instant `ms`.
+function zoneOffset(ms: number, zone: string): number {
+  const parts = new Intl.DateTimeFormat("en-US", {
+    timeZone: zone,
+    hourCycle: "h23",
+    year: "numeric",
+    month: "numeric",
+    day: "numeric",
+    hour: "numeric",
+    minute: "numeric",
+    second: "numeric",
+  }).formatToParts(new Date(ms));
+  const asUTC = Date.UTC(
+    partOf(parts, "year"),
+    partOf(parts, "month") - 1,
+    partOf(parts, "day"),
+    partOf(parts, "hour"),
+    partOf(parts, "minute"),
+    partOf(parts, "second"),
+  );
+  return asUTC - Math.floor(ms / 1000) * 1000;
+}
+
+// Epoch ms of a wall-clock date and time in an IANA zone. The offset is looked up at the guess and again at the
+// corrected instant, which settles both DST transition days. NaN for a malformed date, time or zone.
+export function zonedInstant(date: string, time: string, zone: string): number {
+  const p = parse(date);
+  const c = parseClock(time);
+  if (p === null || c === null) {
+    return Number.NaN;
+  }
+  try {
+    const wall = Date.UTC(p.y, p.m - 1, p.d, c.h, c.min);
+    const first = wall - zoneOffset(wall, zone);
+    return wall - zoneOffset(first, zone);
+  } catch {
+    return Number.NaN;
+  }
+}
+
 // "America/Los_Angeles" reads as "America/Los Angeles".
 export function zoneLabel(zone: string): string {
   return zone.replace(/_/g, " ");
