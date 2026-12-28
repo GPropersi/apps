@@ -695,6 +695,54 @@ WITH expired AS MATERIALIZED (
 DELETE FROM send_batches
 WHERE id IN (SELECT id FROM expired);
 
+-- ---------------------------------------------------------------- link groups: linked items (owner-gated reads)
+
+-- name: ListLinkedNotes :many
+-- The shared notes of the other members of the viewer's copy's link group, one per author (their newest), hidden when
+-- either side cut the other. No row (so no results) for a non-owner or an ungrouped date.
+SELECT DISTINCT ON (n.author_id) n.text, a.email AS author_email, n.updated_at
+FROM birthdays vb
+JOIN birthdays nb ON nb.link_group_id = vb.link_group_id
+JOIN date_notes n ON n.birthday_id = nb.id AND n.author_id = nb.owner_id
+JOIN users a ON a.id = n.author_id
+WHERE vb.id = sqlc.arg(birthday_id)::bigint AND vb.owner_id = sqlc.arg(viewer_id)::bigint AND vb.link_group_id IS NOT NULL
+  AND n.author_id <> sqlc.arg(viewer_id)::bigint
+  AND n.shared
+  AND NOT EXISTS (SELECT 1 FROM link_cuts c WHERE c.group_id = vb.link_group_id
+                  AND ((c.cutter_id = sqlc.arg(viewer_id)::bigint AND c.target_id = n.author_id)
+                    OR (c.cutter_id = n.author_id AND c.target_id = sqlc.arg(viewer_id)::bigint)))
+ORDER BY n.author_id, n.updated_at DESC, n.birthday_id DESC;
+
+-- name: ListLinkedGifts :many
+-- The shared gift ideas the other group members wrote on their own copies, under the same group and cut rules.
+SELECT g.id, g.text, a.email AS author_email
+FROM birthdays vb
+JOIN birthdays nb ON nb.link_group_id = vb.link_group_id
+JOIN gift_ideas g ON g.birthday_id = nb.id AND g.author_id = nb.owner_id
+JOIN users a ON a.id = g.author_id
+WHERE vb.id = sqlc.arg(birthday_id)::bigint AND vb.owner_id = sqlc.arg(viewer_id)::bigint AND vb.link_group_id IS NOT NULL
+  AND g.author_id <> sqlc.arg(viewer_id)::bigint
+  AND g.shared
+  AND NOT EXISTS (SELECT 1 FROM link_cuts c WHERE c.group_id = vb.link_group_id
+                  AND ((c.cutter_id = sqlc.arg(viewer_id)::bigint AND c.target_id = g.author_id)
+                    OR (c.cutter_id = g.author_id AND c.target_id = sqlc.arg(viewer_id)::bigint)))
+ORDER BY g.id;
+
+-- name: ListLinkedWith :many
+-- The other people holding a date in the viewer's copy's group: i_cut is the viewer's own cut, sharing is true when
+-- neither side cut the other.
+SELECT u.email,
+       EXISTS (SELECT 1 FROM link_cuts c WHERE c.group_id = vb.link_group_id
+               AND c.cutter_id = sqlc.arg(viewer_id)::bigint AND c.target_id = u.id) AS i_cut,
+       NOT EXISTS (SELECT 1 FROM link_cuts c WHERE c.group_id = vb.link_group_id
+                   AND ((c.cutter_id = sqlc.arg(viewer_id)::bigint AND c.target_id = u.id)
+                     OR (c.cutter_id = u.id AND c.target_id = sqlc.arg(viewer_id)::bigint))) AS sharing
+FROM birthdays vb
+JOIN users u ON u.id IN (SELECT nb.owner_id FROM birthdays nb WHERE nb.link_group_id = vb.link_group_id)
+WHERE vb.id = sqlc.arg(birthday_id)::bigint AND vb.owner_id = sqlc.arg(viewer_id)::bigint AND vb.link_group_id IS NOT NULL
+  AND u.id <> sqlc.arg(viewer_id)::bigint
+ORDER BY u.email;
+
 -- ---------------------------------------------------------------- send copies: recipient side
 
 -- name: ListIncomingBatches :many

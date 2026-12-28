@@ -1714,6 +1714,56 @@ ax_reset
 dml "DELETE FROM users WHERE id IN ($ax1, $ax2)"
 expect_eq "the accept locks block left no rows behind" \
   "$(dbq "SELECT (SELECT count(*) FROM users WHERE email LIKE 'axr%') || ',' || (SELECT count(*) FROM send_batches WHERE sender_id IN ($ax1, $ax2) OR recipient_id IN ($ax1, $ax2)) || ',' || (SELECT count(*) FROM birthdays WHERE owner_id IN ($ax1, $ax2)) || ',' || (SELECT count(*) FROM link_groups WHERE id = $ax_g)")" "0,0,0,0"
+# ---- link-group visibility: the shipped ListLinkedNotes / ListLinkedGifts / ListLinkedWith against the real Postgres ----
+# Fixture (users lv1..lv4): lv1 d1, lv2 d2 and d2b (two copies), lv3 d3 all in one group; lv4 d4 and lv1 d5 ungrouped.
+# One cut, lv1 -> lv3, hides that pair in both directions.
+lv_notes() { dbq "SELECT coalesce(string_agg(text || '@' || author_email, ',' ORDER BY author_email), '-') FROM ($(gen_query listLinkedNotes "$2" "$1")) q"; }
+lv_gifts() { dbq "SELECT coalesce(string_agg(text || '@' || author_email, ',' ORDER BY id), '-') FROM ($(gen_query listLinkedGifts "$2" "$1")) q"; }
+lv_with() { dbq "SELECT coalesce(string_agg(email || '|' || i_cut::text || '|' || sharing::text, ',' ORDER BY email), '-') FROM ($(gen_query listLinkedWith "$1" "$2")) q"; }
+# each helper takes <viewer id> <birthday id>
+dml "INSERT INTO users (email) VALUES ('lv1@t.test'), ('lv2@t.test'), ('lv3@t.test'), ('lv4@t.test')"
+lv1="$(dbq "SELECT id FROM users WHERE email = 'lv1@t.test'")"
+lv2="$(dbq "SELECT id FROM users WHERE email = 'lv2@t.test'")"
+lv3="$(dbq "SELECT id FROM users WHERE email = 'lv3@t.test'")"
+lv4="$(dbq "SELECT id FROM users WHERE email = 'lv4@t.test'")"
+[[ "$lv1" =~ ^[0-9]+$ && "$lv2" =~ ^[0-9]+$ && "$lv3" =~ ^[0-9]+$ && "$lv4" =~ ^[0-9]+$ && "$lv1" -lt "$lv2" && "$lv2" -lt "$lv3" && "$lv3" -lt "$lv4" ]] || { echo "FAIL: link visibility fixture ids ($lv1/$lv2/$lv3/$lv4)"; exit 1; }
+lv_g="$(dbq "$(gen_query insertLinkGroup)" | head -n 1)"
+lv_date() { dbq "INSERT INTO birthdays (owner_id, name, month, day, yearly, kind_id, link_group_id) VALUES ($1, '$2', 5, 6, true, 1, $3) RETURNING id" | head -n 1; }
+lv_d1="$(lv_date "$lv1" d1 "$lv_g")"
+lv_d2="$(lv_date "$lv2" d2 "$lv_g")"
+lv_d2b="$(lv_date "$lv2" d2b "$lv_g")"
+lv_d3="$(lv_date "$lv3" d3 "$lv_g")"
+lv_d3b="$(lv_date "$lv3" d3b "$lv_g")"
+lv_d4="$(lv_date "$lv4" d4 NULL)"
+lv_d5="$(lv_date "$lv1" d5 NULL)"
+dml "INSERT INTO date_notes (birthday_id, author_id, text, shared, updated_at) VALUES
+  ($lv_d1, $lv1, 'n1', true, '2022-01-01'), ($lv_d2, $lv2, 'n2old', true, '2020-01-01'), ($lv_d2b, $lv2, 'n2new', true, '2021-01-01'),
+  ($lv_d3, $lv3, 'n3', true, '2022-01-01'), ($lv_d4, $lv4, 'n4', true, '2022-01-01'), ($lv_d5, $lv1, 'n5', true, '2022-01-01'),
+  ($lv_d3b, $lv3, 'n3private', false, '2023-01-01'), ($lv_d2, $lv1, 'n1ond2', true, '2024-01-01')"
+dml "INSERT INTO gift_ideas (birthday_id, author_id, text, shared) VALUES
+  ($lv_d1, $lv1, 'g1', true), ($lv_d2, $lv2, 'g2a', true), ($lv_d2, $lv2, 'g2x', false), ($lv_d2b, $lv2, 'g2b', true),
+  ($lv_d3, $lv3, 'g3', true), ($lv_d4, $lv4, 'g4', true), ($lv_d5, $lv1, 'g5', true), ($lv_d2, $lv1, 'g1ond2', true)"
+dml "INSERT INTO link_cuts (group_id, cutter_id, target_id) VALUES ($lv_g, $lv1, $lv3)"
+e1=lv1@t.test e2=lv2@t.test e3=lv3@t.test
+expect_eq "linked notes: lv1 sees lv2's newest copy note only (lv3 cut)" "$(lv_notes "$lv1" "$lv_d1")" "n2new@$e2"
+expect_eq "linked notes: lv2 sees lv1 and lv3" "$(lv_notes "$lv2" "$lv_d2")" "n1@$e1,n3@$e3"
+expect_eq "linked notes: lv2 on its second copy sees the same" "$(lv_notes "$lv2" "$lv_d2b")" "n1@$e1,n3@$e3"
+expect_eq "linked notes: lv3 sees lv2 only (lv1 cut, both directions)" "$(lv_notes "$lv3" "$lv_d3")" "n2new@$e2"
+expect_eq "linked notes: an ungrouped date yields nothing, NULL never matches NULL" "$(lv_notes "$lv4" "$lv_d4")|$(lv_notes "$lv1" "$lv_d5")" "-|-"
+expect_eq "linked notes: a non-owner of the date yields nothing" "$(lv_notes "$lv2" "$lv_d1")" "-"
+expect_eq "linked gifts: lv1 sees lv2's shared gifts on both copies, never the private one" "$(lv_gifts "$lv1" "$lv_d1")" "g2a@$e2,g2b@$e2"
+expect_eq "linked gifts: lv2 sees lv1 and lv3 by id" "$(lv_gifts "$lv2" "$lv_d2")" "g1@$e1,g3@$e3"
+expect_eq "linked gifts: lv3 sees lv2 only (lv1 cut)" "$(lv_gifts "$lv3" "$lv_d3")" "g2a@$e2,g2b@$e2"
+expect_eq "linked gifts: ungrouped and non-owner yield nothing" "$(lv_gifts "$lv4" "$lv_d4")|$(lv_gifts "$lv1" "$lv_d5")|$(lv_gifts "$lv2" "$lv_d1")" "-|-|-"
+expect_eq "linked_with: lv1 (i_cut on lv3, no sharing)" "$(lv_with "$lv1" "$lv_d1")" "$e2|false|true,$e3|true|false"
+expect_eq "linked_with: lv2 (one row per user, both sharing)" "$(lv_with "$lv2" "$lv_d2")|$(lv_with "$lv2" "$lv_d2b")" "$e1|false|true,$e3|false|true|$e1|false|true,$e3|false|true"
+expect_eq "linked_with: lv3 (lv1 cut it: i_cut false, sharing false)" "$(lv_with "$lv3" "$lv_d3")" "$e1|false|false,$e2|false|true"
+expect_eq "linked_with: ungrouped and non-owner yield nothing" "$(lv_with "$lv4" "$lv_d4")|$(lv_with "$lv1" "$lv_d5")|$(lv_with "$lv2" "$lv_d1")" "-|-|-"
+# Clean up and assert nothing is left.
+dml "DELETE FROM users WHERE id IN ($lv1, $lv2, $lv3, $lv4)"
+dml "DELETE FROM link_groups WHERE id = $lv_g"
+expect_eq "the link visibility block left no rows behind" \
+  "$(dbq "SELECT (SELECT count(*) FROM users WHERE email LIKE 'lv%@t.test') || ',' || (SELECT count(*) FROM birthdays WHERE id IN ($lv_d1, $lv_d2, $lv_d2b, $lv_d3, $lv_d3b, $lv_d4, $lv_d5)) || ',' || (SELECT count(*) FROM link_cuts WHERE group_id = $lv_g OR cutter_id IN ($lv1, $lv2, $lv3, $lv4) OR target_id IN ($lv1, $lv2, $lv3, $lv4)) || ',' || (SELECT count(*) FROM link_groups WHERE id = $lv_g) || ',' || (SELECT count(*) FROM date_notes WHERE author_id IN ($lv1, $lv2, $lv3, $lv4) OR birthday_id IN ($lv_d1, $lv_d2, $lv_d2b, $lv_d3, $lv_d3b, $lv_d4, $lv_d5)) || ',' || (SELECT count(*) FROM gift_ideas WHERE author_id IN ($lv1, $lv2, $lv3, $lv4) OR birthday_id IN ($lv_d1, $lv_d2, $lv_d2b, $lv_d3, $lv_d3b, $lv_d4, $lv_d5))")" "0,0,0,0,0,0"
 # ---- reminder jobs against the real database and Redis ----
 # The container's clock cannot be injected, so every seed date derives from the real Los Angeles date in SQL: a birthday
 # whose occurrence is tomorrow with offset 1 is due today.

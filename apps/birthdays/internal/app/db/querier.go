@@ -106,6 +106,15 @@ type Querier interface {
 	// Built-ins are user_id NULL (ids 1 Birthday, 2 Anniversary, 3 Other kinds). Other kinds (3) is never listed.
 	// A name clashes when any built-in name (Other kinds included) or one of the caller's customs matches it, case-insensitively.
 	ListKinds(ctx context.Context, userID int64) ([]ListKindsRow, error)
+	// The shared gift ideas the other group members wrote on their own copies, under the same group and cut rules.
+	ListLinkedGifts(ctx context.Context, arg ListLinkedGiftsParams) ([]ListLinkedGiftsRow, error)
+	// ---------------------------------------------------------------- link groups: linked items (owner-gated reads)
+	// The shared notes of the other members of the viewer's copy's link group, one per author (their newest), hidden when
+	// either side cut the other. No row (so no results) for a non-owner or an ungrouped date.
+	ListLinkedNotes(ctx context.Context, arg ListLinkedNotesParams) ([]ListLinkedNotesRow, error)
+	// The other people holding a date in the viewer's copy's group: i_cut is the viewer's own cut, sharing is true when
+	// neither side cut the other.
+	ListLinkedWith(ctx context.Context, arg ListLinkedWithParams) ([]ListLinkedWithRow, error)
 	// The kinds that need an own-topic channel: a kind rule with ntfy 'own', or the viewer-effective kind (same CASE as the
 	// viewer queries, override first) of a viewable date with a date rule ntfy 'own'. Order: Birthday, Anniversary, the
 	// caller's custom kinds by lower(name), Other kinds last.

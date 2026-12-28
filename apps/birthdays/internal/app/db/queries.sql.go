@@ -1566,6 +1566,150 @@ func (q *Queries) ListKinds(ctx context.Context, userID int64) ([]ListKindsRow, 
 	return items, nil
 }
 
+const listLinkedGifts = `-- name: ListLinkedGifts :many
+SELECT g.id, g.text, a.email AS author_email
+FROM birthdays vb
+JOIN birthdays nb ON nb.link_group_id = vb.link_group_id
+JOIN gift_ideas g ON g.birthday_id = nb.id AND g.author_id = nb.owner_id
+JOIN users a ON a.id = g.author_id
+WHERE vb.id = $1::bigint AND vb.owner_id = $2::bigint AND vb.link_group_id IS NOT NULL
+  AND g.author_id <> $2::bigint
+  AND g.shared
+  AND NOT EXISTS (SELECT 1 FROM link_cuts c WHERE c.group_id = vb.link_group_id
+                  AND ((c.cutter_id = $2::bigint AND c.target_id = g.author_id)
+                    OR (c.cutter_id = g.author_id AND c.target_id = $2::bigint)))
+ORDER BY g.id
+`
+
+type ListLinkedGiftsParams struct {
+	BirthdayID int64
+	ViewerID   int64
+}
+
+type ListLinkedGiftsRow struct {
+	ID          int64
+	Text        string
+	AuthorEmail string
+}
+
+// The shared gift ideas the other group members wrote on their own copies, under the same group and cut rules.
+func (q *Queries) ListLinkedGifts(ctx context.Context, arg ListLinkedGiftsParams) ([]ListLinkedGiftsRow, error) {
+	rows, err := q.db.Query(ctx, listLinkedGifts, arg.BirthdayID, arg.ViewerID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListLinkedGiftsRow
+	for rows.Next() {
+		var i ListLinkedGiftsRow
+		if err := rows.Scan(&i.ID, &i.Text, &i.AuthorEmail); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listLinkedNotes = `-- name: ListLinkedNotes :many
+
+SELECT DISTINCT ON (n.author_id) n.text, a.email AS author_email, n.updated_at
+FROM birthdays vb
+JOIN birthdays nb ON nb.link_group_id = vb.link_group_id
+JOIN date_notes n ON n.birthday_id = nb.id AND n.author_id = nb.owner_id
+JOIN users a ON a.id = n.author_id
+WHERE vb.id = $1::bigint AND vb.owner_id = $2::bigint AND vb.link_group_id IS NOT NULL
+  AND n.author_id <> $2::bigint
+  AND n.shared
+  AND NOT EXISTS (SELECT 1 FROM link_cuts c WHERE c.group_id = vb.link_group_id
+                  AND ((c.cutter_id = $2::bigint AND c.target_id = n.author_id)
+                    OR (c.cutter_id = n.author_id AND c.target_id = $2::bigint)))
+ORDER BY n.author_id, n.updated_at DESC, n.birthday_id DESC
+`
+
+type ListLinkedNotesParams struct {
+	BirthdayID int64
+	ViewerID   int64
+}
+
+type ListLinkedNotesRow struct {
+	Text        string
+	AuthorEmail string
+	UpdatedAt   pgtype.Timestamptz
+}
+
+// ---------------------------------------------------------------- link groups: linked items (owner-gated reads)
+// The shared notes of the other members of the viewer's copy's link group, one per author (their newest), hidden when
+// either side cut the other. No row (so no results) for a non-owner or an ungrouped date.
+func (q *Queries) ListLinkedNotes(ctx context.Context, arg ListLinkedNotesParams) ([]ListLinkedNotesRow, error) {
+	rows, err := q.db.Query(ctx, listLinkedNotes, arg.BirthdayID, arg.ViewerID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListLinkedNotesRow
+	for rows.Next() {
+		var i ListLinkedNotesRow
+		if err := rows.Scan(&i.Text, &i.AuthorEmail, &i.UpdatedAt); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listLinkedWith = `-- name: ListLinkedWith :many
+SELECT u.email,
+       EXISTS (SELECT 1 FROM link_cuts c WHERE c.group_id = vb.link_group_id
+               AND c.cutter_id = $1::bigint AND c.target_id = u.id) AS i_cut,
+       NOT EXISTS (SELECT 1 FROM link_cuts c WHERE c.group_id = vb.link_group_id
+                   AND ((c.cutter_id = $1::bigint AND c.target_id = u.id)
+                     OR (c.cutter_id = u.id AND c.target_id = $1::bigint))) AS sharing
+FROM birthdays vb
+JOIN users u ON u.id IN (SELECT nb.owner_id FROM birthdays nb WHERE nb.link_group_id = vb.link_group_id)
+WHERE vb.id = $2::bigint AND vb.owner_id = $1::bigint AND vb.link_group_id IS NOT NULL
+  AND u.id <> $1::bigint
+ORDER BY u.email
+`
+
+type ListLinkedWithParams struct {
+	ViewerID   int64
+	BirthdayID int64
+}
+
+type ListLinkedWithRow struct {
+	Email   string
+	ICut    bool
+	Sharing bool
+}
+
+// The other people holding a date in the viewer's copy's group: i_cut is the viewer's own cut, sharing is true when
+// neither side cut the other.
+func (q *Queries) ListLinkedWith(ctx context.Context, arg ListLinkedWithParams) ([]ListLinkedWithRow, error) {
+	rows, err := q.db.Query(ctx, listLinkedWith, arg.ViewerID, arg.BirthdayID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListLinkedWithRow
+	for rows.Next() {
+		var i ListLinkedWithRow
+		if err := rows.Scan(&i.Email, &i.ICut, &i.Sharing); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const listOwnTopicKinds = `-- name: ListOwnTopicKinds :many
 SELECT k.id, k.name
 FROM kinds k

@@ -56,6 +56,12 @@ func (s *fakeStore) ListViewerNotes(_ context.Context, a db.ListViewerNotesParam
 		out = append(out, db.ListViewerNotesRow{Text: n.Text, Shared: n.Shared, AuthorEmail: author.Email,
 			Mine: n.AuthorID == a.ViewerID, UpdatedAt: pgtype.Timestamptz{Time: n.UpdatedAt, Valid: true}})
 	}
+	if s.existingNotesOrder != nil {
+		slices.SortStableFunc(out, func(x, y db.ListViewerNotesRow) int {
+			return cmp.Compare(s.noteRank(x.AuthorEmail), s.noteRank(y.AuthorEmail))
+		})
+		return out, nil
+	}
 	slices.SortStableFunc(out, func(x, y db.ListViewerNotesRow) int {
 		if x.Mine != y.Mine {
 			if x.Mine {
@@ -66,6 +72,14 @@ func (s *fakeStore) ListViewerNotes(_ context.Context, a db.ListViewerNotesParam
 		return cmp.Compare(x.AuthorEmail, y.AuthorEmail)
 	})
 	return out, nil
+}
+
+// noteRank is an author's index in existingNotesOrder; unlisted authors rank after every listed one.
+func (s *fakeStore) noteRank(email string) int {
+	if i := slices.Index(s.existingNotesOrder, email); i >= 0 {
+		return i
+	}
+	return len(s.existingNotesOrder)
 }
 
 func (s *fakeStore) DeleteOwnNote(_ context.Context, a db.DeleteOwnNoteParams) error {

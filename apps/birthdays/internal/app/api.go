@@ -763,6 +763,16 @@ func (s *Server) handleGetBirthday(w http.ResponseWriter, r *http.Request) {
 		}
 		resp["shares"] = shares
 	}
+	linkedWith := []linkedWithJSON{}
+	if b.IsMine {
+		var err error
+		linkedWith, err = s.linkedWithFor(r.Context(), v, id)
+		if err != nil {
+			s.internal(w, r, "list linked with", err)
+			return
+		}
+	}
+	resp["linked_with"] = linkedWith
 	// Hidden sections keep their data: Gift ideas off gives gifts: [] (the deployed web needs the array), Notes off
 	// omits the notes key. The flags come from the viewer row, not a second query.
 	gifts := []giftJSON{}
@@ -773,12 +783,22 @@ func (s *Server) handleGetBirthday(w http.ResponseWriter, r *http.Request) {
 			s.internal(w, r, "list gifts", err)
 			return
 		}
+		gifts, err = s.mergeLinkedGifts(r.Context(), v, id, gifts)
+		if err != nil {
+			s.internal(w, r, "list linked gifts", err)
+			return
+		}
 	}
 	resp["gifts"] = gifts
 	if b.Kind.Notes {
 		notes, err := s.notesFor(r.Context(), v, id)
 		if err != nil {
 			s.internal(w, r, "list notes", err)
+			return
+		}
+		notes, err = s.mergeLinkedNotes(r.Context(), v, id, notes)
+		if err != nil {
+			s.internal(w, r, "list linked notes", err)
 			return
 		}
 		resp["notes"] = notes

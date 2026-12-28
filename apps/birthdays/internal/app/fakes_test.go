@@ -88,6 +88,8 @@ type fakeStore struct {
 	onLockUserNoKey          *userHook  // one-shot: runs in LockUserNoKey for its user, before the existence check
 	failInsertSendBatch      error      // InsertSendBatch returns this when set
 	failInsertSendItems      error      // InsertSendBatchItems inserts the items, then returns this when set
+	failLinkedQuery          string     // the named linked read (ListLinkedNotes, ListLinkedGifts, ListLinkedWith) returns errBoom when set
+	existingNotesOrder       []string   // ListViewerNotes orders rows by the index of their AuthorEmail here (unlisted last) instead of own-first byte order
 	failLinkGroupShort       bool       // SetBirthdayLinkGroup reports one row fewer than it updated
 	failSendItemsShort       bool       // InsertSendBatchItems reports one row fewer than it inserted
 	forceRecipientID         int64      // GetUserIDByEmail returns this id for any email when non-zero
@@ -180,6 +182,7 @@ func (s *fakeStore) InTx(_ context.Context, fn func(db.Querier) error) error {
 		failListSent: s.failListSent, failDeleteSent: s.failDeleteSent,
 		shortInsertCopies: s.shortInsertCopies, shortCopyReminders: s.shortCopyReminders,
 		onLockBatch: s.onLockBatch, afterListIncomingBatches: s.afterListIncomingBatches,
+		failLinkedQuery: s.failLinkedQuery, existingNotesOrder: s.existingNotesOrder,
 		failLinkGroupShort: s.failLinkGroupShort, failSendItemsShort: s.failSendItemsShort, forceRecipientID: s.forceRecipientID,
 		failUpsertOverride: s.failUpsertOverride, failDeleteOverride: s.failDeleteOverride,
 		failRepointOverrides: s.failRepointOverrides, failDeleteOverridesForKind: s.failDeleteOverridesForKind,
