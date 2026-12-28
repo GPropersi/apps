@@ -299,6 +299,7 @@ func TestNewWriteRoutesRejectCrossSite(t *testing.T) {
 	routes := map[string]req{
 		"post members": {method: "POST", path: membersURL(1), body: `{"email":"bob@example.test"}`},
 		"put sharing":  {method: "PUT", path: "/api/items/1/sharing", body: `{"sharing_mode":"each"}`},
+		"delete item":  {method: "DELETE", path: "/api/items/1"},
 	}
 	headers := map[string]map[string]string{
 		"origin":     {"Origin": "https://evil.example"},

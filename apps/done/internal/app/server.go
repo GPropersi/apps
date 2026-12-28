@@ -80,6 +80,7 @@ func (s *Server) Handler() http.Handler {
 		write.Post("/items", s.handleCreateItem)
 		api.Get("/items/{id}", s.handleGetItem)
 		write.Put("/items/{id}", s.handleUpdateItem)
+		write.Delete("/items/{id}", s.handleLeaveItem)
 		write.Put("/items/{id}/archive", s.handleArchiveItem)
 		write.Put("/items/{id}/position", s.handleMoveItem)
 		write.Put("/items/{id}/sharing", s.handleSetSharingMode)

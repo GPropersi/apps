@@ -10,8 +10,9 @@ import (
 
 // Per-person archive and move touch only the acting viewer's own item_members rows. Neither takes the item lock, and
 // there is no lock cycle with the paths that do: a move locks one person's membership rows in a fixed item_id order
-// (LockViewerPositions) and never an item lock, while master Step 4's leave takes the item lock first and then that
-// item's membership rows. Step 4's tests must include one viewer's move racing the same viewer's leave of an item.
+// (LockViewerPositions) and never an item lock, while leave (items_leave.go) takes the item lock first and then that
+// person's membership rows in the same item_id order. pg_leave_integration_test.go proves a move racing the same
+// viewer's leave of an item.
 
 // archiveFields and positionFields are the allowed body keys of the two routes.
 var (
