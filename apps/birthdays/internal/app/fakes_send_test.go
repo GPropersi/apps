@@ -176,6 +176,9 @@ func (s *fakeStore) GetUserIDByEmail(_ context.Context, email string) (int64, er
 		s.mu.Lock()
 		defer s.mu.Unlock()
 	}
+	if s.failLinked("GetUserIDByEmail") {
+		return 0, errBoom
+	}
 	if s.forceRecipientID != 0 {
 		return s.forceRecipientID, nil
 	}
@@ -204,6 +207,9 @@ func (s *fakeStore) LockOwnedBirthdaysForSend(_ context.Context, a db.LockOwnedB
 }
 
 func (s *fakeStore) ListUserLinkGroups(_ context.Context, a db.ListUserLinkGroupsParams) ([]int64, error) {
+	if s.failLinked("ListUserLinkGroups") {
+		return nil, errBoom
+	}
 	var out []int64
 	for _, b := range s.birthdays {
 		if b.OwnerID == a.UserID && b.LinkGroupID != 0 && slices.Contains(a.Groups, b.LinkGroupID) && !slices.Contains(out, b.LinkGroupID) {

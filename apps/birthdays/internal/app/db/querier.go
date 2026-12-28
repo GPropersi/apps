@@ -11,6 +11,8 @@ import (
 )
 
 type Querier interface {
+	// Does not touch updated_at: leaving a group is not an edit (mirrors SetBirthdayLinkGroup).
+	ClearBirthdayLinkGroup(ctx context.Context, arg ClearBirthdayLinkGroupParams) (int64, error)
 	CountCustomKinds(ctx context.Context, userID int64) (int64, error)
 	CountDestinations(ctx context.Context, userID int64) (int64, error)
 	CountKindDates(ctx context.Context, arg CountKindDatesParams) (int64, error)
@@ -30,6 +32,7 @@ type Querier interface {
 	DeleteKindOverride(ctx context.Context, arg DeleteKindOverrideParams) error
 	DeleteKindOverridesForKind(ctx context.Context, arg DeleteKindOverridesForKindParams) error
 	DeleteKindRoute(ctx context.Context, arg DeleteKindRouteParams) error
+	DeleteLinkCut(ctx context.Context, arg DeleteLinkCutParams) (int64, error)
 	// Compare-and-set on notifs_id, like SetOwnDestinationStale.
 	DeleteOwnDestination(ctx context.Context, arg DeleteOwnDestinationParams) (int64, error)
 	DeleteOwnGift(ctx context.Context, arg DeleteOwnGiftParams) (int64, error)
@@ -53,6 +56,8 @@ type Querier interface {
 	DeleteSharedPersonGifts(ctx context.Context, arg DeleteSharedPersonGiftsParams) error
 	DeleteSharedPersonNotes(ctx context.Context, arg DeleteSharedPersonNotesParams) error
 	DeleteSharedPersonReminders(ctx context.Context, arg DeleteSharedPersonRemindersParams) error
+	// Every cut in the group where the user is the cutter or the target (their last copy left the group).
+	DeleteUserGroupCuts(ctx context.Context, arg DeleteUserGroupCutsParams) (int64, error)
 	DeleteViewerReminder(ctx context.Context, arg DeleteViewerReminderParams) (int64, error)
 	DeleteViewerSendHour(ctx context.Context, arg DeleteViewerSendHourParams) error
 	GetDestinationCounts(ctx context.Context, userID int64) (GetDestinationCountsRow, error)
@@ -65,6 +70,8 @@ type Querier interface {
 	// The birthday an idea hangs off, for its author only; the handler then re-checks the author can still see that birthday.
 	GetOwnGiftBirthday(ctx context.Context, arg GetOwnGiftBirthdayParams) (int64, error)
 	GetOwnWebPushByFingerprint(ctx context.Context, arg GetOwnWebPushByFingerprintParams) (GetOwnWebPushByFingerprintRow, error)
+	// No row lock: read under the owner's user lock, which every link_group_id writer also takes.
+	GetOwnedBirthdayLinkGroup(ctx context.Context, arg GetOwnedBirthdayLinkGroupParams) (pgtype.Int8, error)
 	// The send job's re-read: the birthday, the person, whether they still have access and their current offsets.
 	// kind_id and kind_name are the viewer-effective kind (same CASE as GetViewerBirthday), not the owner's stored kind.
 	GetReminderContext(ctx context.Context, arg GetReminderContextParams) (GetReminderContextRow, error)
@@ -83,6 +90,7 @@ type Querier interface {
 	InsertJobRun(ctx context.Context, arg InsertJobRunParams) (int64, error)
 	// Returns no row when the name clashes (the unique indexes stay as a backstop only).
 	InsertKind(ctx context.Context, arg InsertKindParams) (InsertKindRow, error)
+	InsertLinkCut(ctx context.Context, arg InsertLinkCutParams) error
 	InsertLinkGroup(ctx context.Context) (int64, error)
 	InsertOwnedShare(ctx context.Context, arg InsertOwnedShareParams) (int64, error)
 	InsertReminderSent(ctx context.Context, arg InsertReminderSentParams) (int64, error)
@@ -106,6 +114,15 @@ type Querier interface {
 	// Built-ins are user_id NULL (ids 1 Birthday, 2 Anniversary, 3 Other kinds). Other kinds (3) is never listed.
 	// A name clashes when any built-in name (Other kinds included) or one of the caller's customs matches it, case-insensitively.
 	ListKinds(ctx context.Context, userID int64) ([]ListKindsRow, error)
+	// The shared gift ideas the other group members wrote on their own copies, under the same group and cut rules.
+	ListLinkedGifts(ctx context.Context, arg ListLinkedGiftsParams) ([]ListLinkedGiftsRow, error)
+	// ---------------------------------------------------------------- link groups: linked items (owner-gated reads)
+	// The shared notes of the other members of the viewer's copy's link group, one per author (their newest), hidden when
+	// either side cut the other. No row (so no results) for a non-owner or an ungrouped date.
+	ListLinkedNotes(ctx context.Context, arg ListLinkedNotesParams) ([]ListLinkedNotesRow, error)
+	// The other people holding a date in the viewer's copy's group: i_cut is the viewer's own cut, sharing is true when
+	// neither side cut the other.
+	ListLinkedWith(ctx context.Context, arg ListLinkedWithParams) ([]ListLinkedWithRow, error)
 	// The kinds that need an own-topic channel: a kind rule with ntfy 'own', or the viewer-effective kind (same CASE as the
 	// viewer queries, override first) of a viewable date with a date rule ntfy 'own'. Order: Birthday, Anniversary, the
 	// caller's custom kinds by lower(name), Other kinds last.
@@ -146,6 +163,9 @@ type Querier interface {
 	// No row for a missing, answered, cancelled or another recipient's batch.
 	LockIncomingBatch(ctx context.Context, arg LockIncomingBatchParams) (LockIncomingBatchRow, error)
 	LockOwnedBirthday(ctx context.Context, arg LockOwnedBirthdayParams) (int64, error)
+	// ---------------------------------------------------------------- link groups: cut, Unlink and last-copy cleanup (write paths)
+	// The owner's date row FOR UPDATE with its group read under the lock (taken after LockUserNoKey).
+	LockOwnedBirthdayGroup(ctx context.Context, arg LockOwnedBirthdayGroupParams) (LockOwnedBirthdayGroupRow, error)
 	// Ascending id order, so two sends over overlapping ids lock in the same order.
 	LockOwnedBirthdaysForSend(ctx context.Context, arg LockOwnedBirthdaysForSendParams) ([]LockOwnedBirthdaysForSendRow, error)
 	// Row locks that serialize a count-then-insert limit check and the unshare cleanup (READ COMMITTED has no other guard).

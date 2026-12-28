@@ -1471,6 +1471,46 @@ sd_expect_deadlock() {
   dml "DELETE FROM send_batches WHERE sender_id IN ($sd1, $sd2, $sd3)"
 }
 
+# lk_leave <session> <user> <copy> <lock yes|no> <sleep none|mid|end> <delete|unlink>: the shipped leave sequence of the
+# owner delete (deleteOwnedBirthday) or Unlink (clearBirthdayLinkGroup), built from the shipped query text:
+# lockUserNoKey, lockOwnedBirthdayGroup (the group comes from the locked row), the delete or clear, the listUserLinkGroups
+# last-copy check and deleteUserGroupCuts only when the user has no copy left. mid = sleep after the date lock, end = before COMMIT.
+# Valid for grouped dates only (it omits the Go handler's ungrouped skip and Unlink's rows-affected check).
+lk_leave() {
+  local s="$1" u="$2" c="$3" lock="$4" slp="$5" act="$6"
+  sd_open "$s"
+  if [ "$lock" = yes ]; then sd_lockuser "$u"; fi
+  printf '%s\n\\gset lk_\n' "$(gen_query lockOwnedBirthdayGroup "$c" "$u")"
+  if [ "$slp" = mid ]; then sd_sleep; fi
+  if [ "$act" = unlink ]; then sdq clearBirthdayLinkGroup "$c" "$u"; else sdq deleteOwnedBirthday "$c" "$u"; fi
+  printf 'SELECT count(*) = 0 AS last FROM (\n%s\n) q \\gset lk_\n\\if :lk_last\n' "$(gen_query listUserLinkGroups "$u" "ARRAY[:lk_link_group_id]")"
+  sdq deleteUserGroupCuts :lk_link_group_id "$u"
+  printf '\\endif\n'
+  if [ "$slp" = end ]; then sd_sleep; fi
+  sd_close
+}
+# lk_put <session> <viewer> <target> <viewer's date> <asc|viewer lock order> <none|between|end sleep> <check yes|no>: the shipped
+# PUT linked-with cut sequence: both user locks, getOwnedBirthdayLinkGroup, the target's membership re-check (listUserLinkGroups,
+# skipped when check is no) and insertLinkCut.
+lk_put() {
+  local s="$1" v="$2" t="$3" d="$4" order="$5" slp="$6" chk="$7" first second
+  if [ "$order" = viewer ]; then first="$v" second="$t"
+  elif [ "$v" -lt "$t" ]; then first="$v" second="$t"
+  else first="$t" second="$v"; fi
+  sd_open "$s"
+  sd_lockuser "$first"
+  if [ "$slp" = between ]; then sd_sleep; fi
+  sd_lockuser "$second"
+  printf '%s\n\\gset lk_\n' "$(gen_query getOwnedBirthdayLinkGroup "$d" "$v")"
+  if [ "$chk" = yes ]; then
+    printf 'SELECT count(*) > 0 AS member FROM (\n%s\n) q \\gset lk_\n\\if :lk_member\n' "$(gen_query listUserLinkGroups "$t" "ARRAY[:lk_link_group_id]")"
+  fi
+  sdq insertLinkCut :lk_link_group_id "$v" "$t"
+  if [ "$chk" = yes ]; then printf '\\endif\n'; fi
+  if [ "$slp" = end ]; then sd_sleep; fi
+  sd_close
+}
+
 # Case 1, sender's own date (inDateLock vs send): A is inDateLock's order (user, sleep, then the date), B is the send.
 { sd_open sdA; sdq lockUser "$sd1"; sd_sleep; sdq lockBirthdayShared "$sd_d1"; sd_close; } > "$T_TMP/sd-a.sql"
 { sd_open sdB; sd_lock_asc "$sd1" "$sd2"; sd_send_rest "$sd1" "$sd2" "$sd_d1"; sd_close; } > "$T_TMP/sd-b.sql"
@@ -1713,22 +1753,30 @@ expect_eq "accept vs cancel, cancel first: the accept's lock returned no row" "$
 expect_eq "accept vs cancel, cancel first: no copy was made" "$(ax_copies "$ax2")" 0
 ax_reset
 
-# Case 2: the sender deletes their only copy in the group (the Step 4 order: user lock, then the delete) while a linked
-# accept runs. B waits at LockUserNoKey(sender); after A commits the group is no longer joinable and the copy lands unlinked.
-ax_sender_case() { # <sender> <recipient> <label>
+# Case 2: the sender deletes their only copy in the group, or Unlinks it (the shipped sequence, lk_leave: user lock, date
+# lock, the delete or clear, the last-copy check), while a linked accept runs. B waits at LockUserNoKey(sender); after A
+# commits the group is no longer joinable and the copy lands unlinked. A delete removes the sender's date; an Unlink keeps
+# it with a NULL group.
+ax_sender_case() { # <sender> <recipient> <label> <delete|unlink>
+  local want="0,-,0"
+  [ "$4" = unlink ] && want="1,-,0"
   ax_seed "$1" "$2"
-  { sd_open sdA; sdq lockUser "$1"; sd_sleep; printf 'DELETE FROM birthdays WHERE id = %s;\n' "$ax_ds"; sd_close; } > "$T_TMP/sd-a.sql"
+  dml "INSERT INTO link_cuts (group_id, cutter_id, target_id) VALUES ($ax_g, $1, $2), ($ax_g, $2, $1)" # the leave must drop these
+  lk_leave sdA "$1" "$ax_ds" yes mid "$4" > "$T_TMP/sd-a.sql"
   ax_accept sdB "$ax_b" "$2" "$1" "$ax_g" asc none > "$T_TMP/sd-b.sql"
   sd_run "$3" -
   ax_expect_clean "$3"
   expect_eq "$3: the copy exists and has no link group" \
     "$(dbq "SELECT count(*) || ',' || coalesce(max(link_group_id::text), '-') FROM birthdays WHERE owner_id = $2 AND name = 'AXI'")" "1,-"
-  expect_eq "$3: the sender's copy is gone and the batch was answered" \
-    "$(dbq "SELECT (SELECT count(*) FROM birthdays WHERE id = $ax_ds) || ',' || (SELECT count(*) FROM send_batches WHERE id = $ax_b)")" "0,0"
+  expect_eq "$3: the sender's date (count, group) and the answered batch (count)" \
+    "$(dbq "SELECT (SELECT count(*) || ',' || coalesce(max(link_group_id::text), '-') FROM birthdays WHERE id = $ax_ds) || ',' || (SELECT count(*) FROM send_batches WHERE id = $ax_b)")" "$want"
+  expect_eq "$3: the sender's last-copy leave dropped the cuts between the two users" "$(dbq "SELECT count(*) FROM link_cuts WHERE group_id = $ax_g")" 0
   ax_reset
 }
-ax_sender_case "$ax1" "$ax2" "accept vs sender delete, sender id lower"
-ax_sender_case "$ax2" "$ax1" "accept vs sender delete, sender id higher"
+ax_sender_case "$ax1" "$ax2" "accept vs sender delete, sender id lower" delete
+ax_sender_case "$ax2" "$ax1" "accept vs sender delete, sender id higher" delete
+ax_sender_case "$ax1" "$ax2" "accept vs sender unlink, sender id lower" unlink
+ax_sender_case "$ax2" "$ax1" "accept vs sender unlink, sender id higher" unlink
 
 # Case 3: an accept of an older linked batch x1 -> x2 (by x2) against x2's send to x1. A holds its first user lock and sleeps
 # before the second; B starts during the sleep. Both ascending: no deadlock. Control: the accept locks viewer-first
@@ -1753,6 +1801,184 @@ ax_reset
 dml "DELETE FROM users WHERE id IN ($ax1, $ax2)"
 expect_eq "the accept locks block left no rows behind" \
   "$(dbq "SELECT (SELECT count(*) FROM users WHERE email LIKE 'axr%') || ',' || (SELECT count(*) FROM send_batches WHERE sender_id IN ($ax1, $ax2) OR recipient_id IN ($ax1, $ax2)) || ',' || (SELECT count(*) FROM birthdays WHERE owner_id IN ($ax1, $ax2)) || ',' || (SELECT count(*) FROM link_groups WHERE id = $ax_g)")" "0,0,0,0"
+# ---- link-group visibility: the shipped ListLinkedNotes / ListLinkedGifts / ListLinkedWith against the real Postgres ----
+# Fixture (users lv1..lv4): lv1 d1, lv2 d2 and d2b (two copies), lv3 d3 all in one group; lv4 d4 and lv1 d5 ungrouped.
+# One cut, lv1 -> lv3, hides that pair in both directions.
+lv_notes() { dbq "SELECT coalesce(string_agg(text || '@' || author_email, ',' ORDER BY author_email), '-') FROM ($(gen_query listLinkedNotes "$2" "$1")) q"; }
+lv_gifts() { dbq "SELECT coalesce(string_agg(text || '@' || author_email, ',' ORDER BY id), '-') FROM ($(gen_query listLinkedGifts "$2" "$1")) q"; }
+lv_with() { dbq "SELECT coalesce(string_agg(email || '|' || i_cut::text || '|' || sharing::text, ',' ORDER BY email), '-') FROM ($(gen_query listLinkedWith "$1" "$2")) q"; }
+# each helper takes <viewer id> <birthday id>
+dml "INSERT INTO users (email) VALUES ('lv1@t.test'), ('lv2@t.test'), ('lv3@t.test'), ('lv4@t.test')"
+lv1="$(dbq "SELECT id FROM users WHERE email = 'lv1@t.test'")"
+lv2="$(dbq "SELECT id FROM users WHERE email = 'lv2@t.test'")"
+lv3="$(dbq "SELECT id FROM users WHERE email = 'lv3@t.test'")"
+lv4="$(dbq "SELECT id FROM users WHERE email = 'lv4@t.test'")"
+[[ "$lv1" =~ ^[0-9]+$ && "$lv2" =~ ^[0-9]+$ && "$lv3" =~ ^[0-9]+$ && "$lv4" =~ ^[0-9]+$ && "$lv1" -lt "$lv2" && "$lv2" -lt "$lv3" && "$lv3" -lt "$lv4" ]] || { echo "FAIL: link visibility fixture ids ($lv1/$lv2/$lv3/$lv4)"; exit 1; }
+lv_g="$(dbq "$(gen_query insertLinkGroup)" | head -n 1)"
+lv_date() { dbq "INSERT INTO birthdays (owner_id, name, month, day, yearly, kind_id, link_group_id) VALUES ($1, '$2', 5, 6, true, 1, $3) RETURNING id" | head -n 1; }
+lv_d1="$(lv_date "$lv1" d1 "$lv_g")"
+lv_d2="$(lv_date "$lv2" d2 "$lv_g")"
+lv_d2b="$(lv_date "$lv2" d2b "$lv_g")"
+lv_d3="$(lv_date "$lv3" d3 "$lv_g")"
+lv_d3b="$(lv_date "$lv3" d3b "$lv_g")"
+lv_d4="$(lv_date "$lv4" d4 NULL)"
+lv_d5="$(lv_date "$lv1" d5 NULL)"
+dml "INSERT INTO date_notes (birthday_id, author_id, text, shared, updated_at) VALUES
+  ($lv_d1, $lv1, 'n1', true, '2022-01-01'), ($lv_d2, $lv2, 'n2old', true, '2020-01-01'), ($lv_d2b, $lv2, 'n2new', true, '2021-01-01'),
+  ($lv_d3, $lv3, 'n3', true, '2022-01-01'), ($lv_d4, $lv4, 'n4', true, '2022-01-01'), ($lv_d5, $lv1, 'n5', true, '2022-01-01'),
+  ($lv_d3b, $lv3, 'n3private', false, '2023-01-01'), ($lv_d2, $lv1, 'n1ond2', true, '2024-01-01')"
+dml "INSERT INTO gift_ideas (birthday_id, author_id, text, shared) VALUES
+  ($lv_d1, $lv1, 'g1', true), ($lv_d2, $lv2, 'g2a', true), ($lv_d2, $lv2, 'g2x', false), ($lv_d2b, $lv2, 'g2b', true),
+  ($lv_d3, $lv3, 'g3', true), ($lv_d4, $lv4, 'g4', true), ($lv_d5, $lv1, 'g5', true), ($lv_d2, $lv1, 'g1ond2', true)"
+dml "INSERT INTO link_cuts (group_id, cutter_id, target_id) VALUES ($lv_g, $lv1, $lv3)"
+e1=lv1@t.test e2=lv2@t.test e3=lv3@t.test
+expect_eq "linked notes: lv1 sees lv2's newest copy note only (lv3 cut)" "$(lv_notes "$lv1" "$lv_d1")" "n2new@$e2"
+expect_eq "linked notes: lv2 sees lv1 and lv3" "$(lv_notes "$lv2" "$lv_d2")" "n1@$e1,n3@$e3"
+expect_eq "linked notes: lv2 on its second copy sees the same" "$(lv_notes "$lv2" "$lv_d2b")" "n1@$e1,n3@$e3"
+expect_eq "linked notes: lv3 sees lv2 only (lv1 cut, both directions)" "$(lv_notes "$lv3" "$lv_d3")" "n2new@$e2"
+expect_eq "linked notes: an ungrouped date yields nothing, NULL never matches NULL" "$(lv_notes "$lv4" "$lv_d4")|$(lv_notes "$lv1" "$lv_d5")" "-|-"
+expect_eq "linked notes: a non-owner of the date yields nothing" "$(lv_notes "$lv2" "$lv_d1")" "-"
+expect_eq "linked gifts: lv1 sees lv2's shared gifts on both copies, never the private one" "$(lv_gifts "$lv1" "$lv_d1")" "g2a@$e2,g2b@$e2"
+expect_eq "linked gifts: lv2 sees lv1 and lv3 by id" "$(lv_gifts "$lv2" "$lv_d2")" "g1@$e1,g3@$e3"
+expect_eq "linked gifts: lv3 sees lv2 only (lv1 cut)" "$(lv_gifts "$lv3" "$lv_d3")" "g2a@$e2,g2b@$e2"
+expect_eq "linked gifts: ungrouped and non-owner yield nothing" "$(lv_gifts "$lv4" "$lv_d4")|$(lv_gifts "$lv1" "$lv_d5")|$(lv_gifts "$lv2" "$lv_d1")" "-|-|-"
+expect_eq "linked_with: lv1 (i_cut on lv3, no sharing)" "$(lv_with "$lv1" "$lv_d1")" "$e2|false|true,$e3|true|false"
+expect_eq "linked_with: lv2 (one row per user, both sharing)" "$(lv_with "$lv2" "$lv_d2")|$(lv_with "$lv2" "$lv_d2b")" "$e1|false|true,$e3|false|true|$e1|false|true,$e3|false|true"
+expect_eq "linked_with: lv3 (lv1 cut it: i_cut false, sharing false)" "$(lv_with "$lv3" "$lv_d3")" "$e1|false|false,$e2|false|true"
+expect_eq "linked_with: ungrouped and non-owner yield nothing" "$(lv_with "$lv4" "$lv_d4")|$(lv_with "$lv1" "$lv_d5")|$(lv_with "$lv2" "$lv_d1")" "-|-|-"
+# Tie: one author on two copies with the same updated_at, the higher birthday_id's text wins (lv3's d3 and d3b notes).
+dml "UPDATE date_notes SET shared = true, text = 'n3tie', updated_at = '2022-01-01' WHERE birthday_id = $lv_d3b AND author_id = $lv3"
+expect_eq "linked notes: same updated_at on two copies, the higher birthday_id's text wins" "$(lv_notes "$lv2" "$lv_d2")" "n1@$e1,n3tie@$e3"
+dml "UPDATE date_notes SET shared = false, text = 'n3private', updated_at = '2023-01-01' WHERE birthday_id = $lv_d3b AND author_id = $lv3"
+# The shipped write statements, one session: the same text the cut, Unlink and leave paths run.
+lv_g2="$(dbq "$(gen_query insertLinkGroup)" | head -n 1)"
+[[ "$lv_g2" =~ ^[0-9]+$ ]] || { echo "FAIL: link write fixture group ($lv_g2)"; exit 1; }
+lv_cuts() { dbq "SELECT coalesce(string_agg(cutter_id || '>' || target_id, ',' ORDER BY cutter_id, target_id), '-') FROM link_cuts WHERE group_id = $1"; }
+expect_eq "InsertLinkCut: the first insert adds the row" "$(dbq "$(gen_query insertLinkCut "$lv_g" "$lv2" "$lv3")")" "INSERT 0 1"
+expect_eq "InsertLinkCut: the same cut again is a no-op (ON CONFLICT DO NOTHING)" "$(dbq "$(gen_query insertLinkCut "$lv_g" "$lv2" "$lv3")")" "INSERT 0 0"
+expect_eq "InsertLinkCut: one row for that pair" "$(dbq "SELECT count(*) FROM link_cuts WHERE group_id = $lv_g AND cutter_id = $lv2 AND target_id = $lv3")" 1
+expect_eq "DeleteLinkCut: removes the cut (1 row)" "$(dbq "$(gen_query deleteLinkCut "$lv_g" "$lv2" "$lv3")")" "DELETE 1"
+expect_eq "DeleteLinkCut: a second delete removes nothing" "$(dbq "$(gen_query deleteLinkCut "$lv_g" "$lv2" "$lv3")")" "DELETE 0"
+dml "UPDATE birthdays SET updated_at = '2001-01-01 00:00:00+00' WHERE id = $lv_d2b"
+expect_eq "ClearBirthdayLinkGroup: another owner clears nothing" "$(dbq "$(gen_query clearBirthdayLinkGroup "$lv_d2b" "$lv1")")" "UPDATE 0"
+expect_eq "ClearBirthdayLinkGroup: the owner clears the group (1 row)" "$(dbq "$(gen_query clearBirthdayLinkGroup "$lv_d2b" "$lv2")")" "UPDATE 1"
+expect_eq "ClearBirthdayLinkGroup: an already ungrouped date clears nothing" "$(dbq "$(gen_query clearBirthdayLinkGroup "$lv_d2b" "$lv2")")" "UPDATE 0"
+expect_eq "ClearBirthdayLinkGroup: the group is NULL and updated_at is untouched (leaving a group is not an edit)" \
+  "$(dbq "SELECT coalesce(link_group_id::text, '-') || '|' || (updated_at = '2001-01-01 00:00:00+00'::timestamptz)::text FROM birthdays WHERE id = $lv_d2b")" "-|true"
+# lv_g now holds lv1>lv3 (the fixture's cut); add lv3>lv2 and lv2>lv1, and in the other group lv3>lv1 and lv1>lv3.
+dml "INSERT INTO link_cuts (group_id, cutter_id, target_id) VALUES ($lv_g, $lv3, $lv2), ($lv_g, $lv2, $lv1), ($lv_g2, $lv3, $lv1), ($lv_g2, $lv1, $lv3)"
+expect_eq "DeleteUserGroupCuts: drops the user's cuts as cutter and as target in that group" "$(dbq "$(gen_query deleteUserGroupCuts "$lv_g" "$lv3")")" "DELETE 2"
+expect_eq "DeleteUserGroupCuts: the others' cut in that group and the user's cuts in another group survive" \
+  "$(lv_cuts "$lv_g")|$(lv_cuts "$lv_g2")" "$lv2>$lv1|$lv1>$lv3,$lv3>$lv1"
+expect_eq "LockOwnedBirthdayGroup: the owner gets the date id and its group" "$(dbq "$(gen_query lockOwnedBirthdayGroup "$lv_d2" "$lv2")")" "$lv_d2|$lv_g"
+expect_eq "LockOwnedBirthdayGroup: a non-owner gets no row" "$(dbq "$(gen_query lockOwnedBirthdayGroup "$lv_d2" "$lv1")")" ""
+expect_eq "LockOwnedBirthdayGroup: an ungrouped date returns a NULL group" "$(dbq "$(gen_query lockOwnedBirthdayGroup "$lv_d5" "$lv1")")" "$lv_d5|"
+# Clean up and assert nothing is left.
+dml "DELETE FROM users WHERE id IN ($lv1, $lv2, $lv3, $lv4)"
+dml "DELETE FROM link_groups WHERE id IN ($lv_g, $lv_g2)"
+expect_eq "the link visibility block left no rows behind" \
+  "$(dbq "SELECT (SELECT count(*) FROM users WHERE email LIKE 'lv%@t.test') || ',' || (SELECT count(*) FROM birthdays WHERE id IN ($lv_d1, $lv_d2, $lv_d2b, $lv_d3, $lv_d3b, $lv_d4, $lv_d5)) || ',' || (SELECT count(*) FROM link_cuts WHERE group_id IN ($lv_g, $lv_g2) OR cutter_id IN ($lv1, $lv2, $lv3, $lv4) OR target_id IN ($lv1, $lv2, $lv3, $lv4)) || ',' || (SELECT count(*) FROM link_groups WHERE id IN ($lv_g, $lv_g2)) || ',' || (SELECT count(*) FROM date_notes WHERE author_id IN ($lv1, $lv2, $lv3, $lv4) OR birthday_id IN ($lv_d1, $lv_d2, $lv_d2b, $lv_d3, $lv_d3b, $lv_d4, $lv_d5)) || ',' || (SELECT count(*) FROM gift_ideas WHERE author_id IN ($lv1, $lv2, $lv3, $lv4) OR birthday_id IN ($lv_d1, $lv_d2, $lv_d2b, $lv_d3, $lv_d3b, $lv_d4, $lv_d5))")" "0,0,0,0,0,0"
+# ---- link-group writes: the shipped cut, Unlink and leave sequences under two sessions (lk_leave and lk_put above) ----
+# lk1 < lk2 < lk3 by id. Every guarded case asserts B waited on a lock (sd_run), no deadlock, both COMMIT (ax_expect_clean) and the
+# final cut state; every control removes the lock or the re-check the case guards and asserts the failure it prevents.
+dml "INSERT INTO users (email) VALUES ('lkw1@t.test'), ('lkw2@t.test'), ('lkw3@t.test')"
+lk1="$(dbq "SELECT id FROM users WHERE email = 'lkw1@t.test'")"
+lk2="$(dbq "SELECT id FROM users WHERE email = 'lkw2@t.test'")"
+lk3="$(dbq "SELECT id FROM users WHERE email = 'lkw3@t.test'")"
+[[ "$lk1" =~ ^[0-9]+$ && "$lk2" =~ ^[0-9]+$ && "$lk3" =~ ^[0-9]+$ && "$lk1" -lt "$lk2" && "$lk2" -lt "$lk3" ]] || { echo "FAIL: link write fixture ids ($lk1/$lk2/$lk3)"; exit 1; }
+lk_g=0
+lk_state() { dbq "SELECT coalesce(string_agg(cutter_id || '>' || target_id, ',' ORDER BY cutter_id, target_id), '-') FROM link_cuts WHERE group_id = $lk_g"; }
+lk_reset() {
+  dml "DELETE FROM birthdays WHERE owner_id IN ($lk1, $lk2, $lk3)"
+  dml "DELETE FROM link_groups WHERE id = $lk_g"
+}
+lk_seed_vt() { # <viewer> <target>: a fresh group with one copy each
+  lk_g="$(dbq "$(gen_query insertLinkGroup)" | head -n 1)"
+  lk_dv="$(lv_date "$1" v "$lk_g")"
+  lk_dt="$(lv_date "$2" t "$lk_g")"
+  [[ "$lk_g" =~ ^[0-9]+$ && "$lk_dv" =~ ^[0-9]+$ && "$lk_dt" =~ ^[0-9]+$ ]] || { echo "FAIL: link write fixture rows ($lk_g/$lk_dv/$lk_dt)"; exit 1; }
+}
+lk_inserted() { grep -c -x 'INSERT 0 1' "$1"; }
+
+# T1: two concurrent last-copy leaves. lk2 holds two copies (a1, a2) in the group, lk1 has cuts to and from lk2 and one to lk3.
+lk_seed_t1() {
+  lk_g="$(dbq "$(gen_query insertLinkGroup)" | head -n 1)"
+  lk_m="$(lv_date "$lk1" m "$lk_g")"
+  lk_a1="$(lv_date "$lk2" a1 "$lk_g")"
+  lk_a2="$(lv_date "$lk2" a2 "$lk_g")"
+  lk_x="$(lv_date "$lk3" x "$lk_g")"
+  [[ "$lk_g" =~ ^[0-9]+$ && "$lk_m" =~ ^[0-9]+$ && "$lk_a1" =~ ^[0-9]+$ && "$lk_a2" =~ ^[0-9]+$ && "$lk_x" =~ ^[0-9]+$ ]] || { echo "FAIL: leave fixture rows ($lk_g/$lk_m/$lk_a1/$lk_a2/$lk_x)"; exit 1; }
+  dml "INSERT INTO link_cuts (group_id, cutter_id, target_id) VALUES ($lk_g, $lk1, $lk2), ($lk_g, $lk2, $lk1), ($lk_g, $lk1, $lk3)"
+}
+lk_seed_t1
+lk_leave sdA "$lk2" "$lk_a1" yes end delete > "$T_TMP/sd-a.sql"
+lk_leave sdB "$lk2" "$lk_a2" yes none delete > "$T_TMP/sd-b.sql"
+sd_run "two last-copy leaves" -
+ax_expect_clean "two last-copy leaves"
+expect_eq "two last-copy leaves: no cut mentions the user, the others' cut is intact" "$(lk_state)" "$lk1>$lk3"
+expect_eq "two last-copy leaves: both copies are gone" "$(dbq "SELECT count(*) FROM birthdays WHERE owner_id = $lk2")" 0
+lk_reset
+# Negative control: neither leave takes the user lock, so each sees the other's copy still present, neither drops the cuts.
+lk_seed_t1
+lk_leave sdA "$lk2" "$lk_a1" no end delete > "$T_TMP/sd-a.sql"
+lk_leave sdB "$lk2" "$lk_a2" no none delete > "$T_TMP/sd-b.sql"
+db < "$T_TMP/sd-a.sql" > "$T_TMP/sd-a.out" 2>&1 &
+lk_pa=$!
+expect_eq "two last-copy leaves control: session A has left its copy and sleeps" "$(sd_wait sdA wait_event PgSleep)" PgSleep
+db < "$T_TMP/sd-b.sql" > "$T_TMP/sd-b.out" 2>&1
+wait "$lk_pa"
+expect_eq "two last-copy leaves control: both committed without error" "$(sd_out | grep -c -x COMMIT)|$(sd_out | grep -c 'ERROR:')" "2|0"
+expect_eq "two last-copy leaves control: without the user lock the user's cuts stay (stale)" "$(lk_state)" "$lk1>$lk2,$lk1>$lk3,$lk2>$lk1"
+lk_reset
+
+# T2: a cut against the target's last-copy leave, both id orders and both arrival orders, then a control without the re-check.
+lk_cut_vs_leave() { # <viewer> <target> <label>
+  lk_seed_vt "$1" "$2"
+  lk_leave sdA "$2" "$lk_dt" yes end delete > "$T_TMP/sd-a.sql"
+  lk_put sdB "$1" "$2" "$lk_dv" asc none yes > "$T_TMP/sd-b.sql"
+  sd_run "$3, leave first" -
+  ax_expect_clean "$3, leave first"
+  expect_eq "$3, leave first: the cut found the target gone and inserted nothing" "$(lk_state)|$(lk_inserted "$T_TMP/sd-b.out")" "-|0"
+  lk_reset
+  lk_seed_vt "$1" "$2"
+  lk_put sdA "$1" "$2" "$lk_dv" asc end yes > "$T_TMP/sd-a.sql"
+  lk_leave sdB "$2" "$lk_dt" yes none delete > "$T_TMP/sd-b.sql"
+  sd_run "$3, cut first" -
+  ax_expect_clean "$3, cut first"
+  expect_eq "$3, cut first: the cut was inserted, then the leave dropped it" "$(lk_inserted "$T_TMP/sd-a.out")|$(lk_state)" "1|-"
+  lk_reset
+}
+lk_cut_vs_leave "$lk1" "$lk2" "cut vs target leave, viewer id lower"
+lk_cut_vs_leave "$lk2" "$lk1" "cut vs target leave, viewer id higher"
+lk_seed_vt "$lk1" "$lk2"
+lk_leave sdA "$lk2" "$lk_dt" yes end delete > "$T_TMP/sd-a.sql"
+lk_put sdB "$lk1" "$lk2" "$lk_dv" asc none no > "$T_TMP/sd-b.sql"
+sd_run "cut vs target leave control, no re-check" -
+ax_expect_clean "cut vs target leave control, no re-check"
+expect_eq "cut vs target leave control: without the re-check the cut of a departed target is stale" "$(lk_state)|$(lk_inserted "$T_TMP/sd-b.out")" "$lk1>$lk2|1"
+lk_reset
+
+# T3: opposite cuts (lk1 cuts lk2 while lk2 cuts lk1). A sleeps between its two user locks. Ascending locks: no deadlock.
+lk_seed_vt "$lk1" "$lk2"
+lk_put sdA "$lk1" "$lk2" "$lk_dv" asc between yes > "$T_TMP/sd-a.sql"
+lk_put sdB "$lk2" "$lk1" "$lk_dt" asc none yes > "$T_TMP/sd-b.sql"
+sd_run "opposite cuts" -
+ax_expect_clean "opposite cuts"
+expect_eq "opposite cuts: both cuts landed" "$(lk_state)" "$lk1>$lk2,$lk2>$lk1"
+lk_reset
+# Control: B locks viewer-first (lk2 then lk1), which crosses A's ascending order.
+lk_seed_vt "$lk1" "$lk2"
+lk_put sdA "$lk1" "$lk2" "$lk_dv" asc between yes > "$T_TMP/sd-a.sql"
+lk_put sdB "$lk2" "$lk1" "$lk_dt" viewer none yes > "$T_TMP/sd-b.sql"
+sd_run "opposite cuts, viewer-first order" -
+n="$(sd_dead)"
+expect_eq "opposite cuts: the viewer-first order reports deadlock detected" "$([ "$n" -ge 1 ] && echo yes || echo "no ($n)")" yes
+lk_reset
+
+# Clean up the users and assert nothing is left.
+dml "DELETE FROM users WHERE id IN ($lk1, $lk2, $lk3)"
+expect_eq "the link write block left no rows behind" \
+  "$(dbq "SELECT (SELECT count(*) FROM users WHERE email LIKE 'lkw%@t.test') || ',' || (SELECT count(*) FROM birthdays WHERE owner_id IN ($lk1, $lk2, $lk3)) || ',' || (SELECT count(*) FROM link_cuts WHERE group_id = $lk_g OR cutter_id IN ($lk1, $lk2, $lk3) OR target_id IN ($lk1, $lk2, $lk3)) || ',' || (SELECT count(*) FROM link_groups WHERE id = $lk_g)")" "0,0,0,0"
 # ---- reminder jobs against the real database and Redis ----
 # The container's clock cannot be injected, so every seed date derives from the real Los Angeles date in SQL: a birthday
 # whose occurrence is tomorrow with offset 1 is due today.

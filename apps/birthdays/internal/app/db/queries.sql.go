@@ -11,6 +11,25 @@ import (
 	"github.com/jackc/pgx/v5/pgtype"
 )
 
+const clearBirthdayLinkGroup = `-- name: ClearBirthdayLinkGroup :execrows
+UPDATE birthdays SET link_group_id = NULL
+WHERE id = $1::bigint AND owner_id = $2::bigint AND link_group_id IS NOT NULL
+`
+
+type ClearBirthdayLinkGroupParams struct {
+	BirthdayID int64
+	OwnerID    int64
+}
+
+// Does not touch updated_at: leaving a group is not an edit (mirrors SetBirthdayLinkGroup).
+func (q *Queries) ClearBirthdayLinkGroup(ctx context.Context, arg ClearBirthdayLinkGroupParams) (int64, error) {
+	result, err := q.db.Exec(ctx, clearBirthdayLinkGroup, arg.BirthdayID, arg.OwnerID)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
 const countCustomKinds = `-- name: CountCustomKinds :one
 SELECT count(*)::bigint FROM kinds WHERE user_id = $1::bigint
 `
@@ -212,6 +231,25 @@ type DeleteKindRouteParams struct {
 func (q *Queries) DeleteKindRoute(ctx context.Context, arg DeleteKindRouteParams) error {
 	_, err := q.db.Exec(ctx, deleteKindRoute, arg.UserID, arg.KindID)
 	return err
+}
+
+const deleteLinkCut = `-- name: DeleteLinkCut :execrows
+DELETE FROM link_cuts
+WHERE group_id = $1::bigint AND cutter_id = $2::bigint AND target_id = $3::bigint
+`
+
+type DeleteLinkCutParams struct {
+	GroupID  int64
+	CutterID int64
+	TargetID int64
+}
+
+func (q *Queries) DeleteLinkCut(ctx context.Context, arg DeleteLinkCutParams) (int64, error) {
+	result, err := q.db.Exec(ctx, deleteLinkCut, arg.GroupID, arg.CutterID, arg.TargetID)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
 }
 
 const deleteOwnDestination = `-- name: DeleteOwnDestination :execrows
@@ -508,6 +546,25 @@ func (q *Queries) DeleteSharedPersonReminders(ctx context.Context, arg DeleteSha
 	return err
 }
 
+const deleteUserGroupCuts = `-- name: DeleteUserGroupCuts :execrows
+DELETE FROM link_cuts
+WHERE group_id = $1::bigint AND (cutter_id = $2::bigint OR target_id = $2::bigint)
+`
+
+type DeleteUserGroupCutsParams struct {
+	GroupID int64
+	UserID  int64
+}
+
+// Every cut in the group where the user is the cutter or the target (their last copy left the group).
+func (q *Queries) DeleteUserGroupCuts(ctx context.Context, arg DeleteUserGroupCutsParams) (int64, error) {
+	result, err := q.db.Exec(ctx, deleteUserGroupCuts, arg.GroupID, arg.UserID)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
 const deleteViewerReminder = `-- name: DeleteViewerReminder :execrows
 DELETE FROM reminder_settings rs
 USING birthdays b
@@ -732,6 +789,23 @@ func (q *Queries) GetOwnWebPushByFingerprint(ctx context.Context, arg GetOwnWebP
 		&i.Fingerprint,
 	)
 	return i, err
+}
+
+const getOwnedBirthdayLinkGroup = `-- name: GetOwnedBirthdayLinkGroup :one
+SELECT link_group_id FROM birthdays WHERE id = $1::bigint AND owner_id = $2::bigint
+`
+
+type GetOwnedBirthdayLinkGroupParams struct {
+	BirthdayID int64
+	OwnerID    int64
+}
+
+// No row lock: read under the owner's user lock, which every link_group_id writer also takes.
+func (q *Queries) GetOwnedBirthdayLinkGroup(ctx context.Context, arg GetOwnedBirthdayLinkGroupParams) (pgtype.Int8, error) {
+	row := q.db.QueryRow(ctx, getOwnedBirthdayLinkGroup, arg.BirthdayID, arg.OwnerID)
+	var link_group_id pgtype.Int8
+	err := row.Scan(&link_group_id)
+	return link_group_id, err
 }
 
 const getReminderContext = `-- name: GetReminderContext :one
@@ -1123,6 +1197,23 @@ func (q *Queries) InsertKind(ctx context.Context, arg InsertKindParams) (InsertK
 		&i.Notes,
 	)
 	return i, err
+}
+
+const insertLinkCut = `-- name: InsertLinkCut :exec
+INSERT INTO link_cuts (group_id, cutter_id, target_id)
+VALUES ($1::bigint, $2::bigint, $3::bigint)
+ON CONFLICT DO NOTHING
+`
+
+type InsertLinkCutParams struct {
+	GroupID  int64
+	CutterID int64
+	TargetID int64
+}
+
+func (q *Queries) InsertLinkCut(ctx context.Context, arg InsertLinkCutParams) error {
+	_, err := q.db.Exec(ctx, insertLinkCut, arg.GroupID, arg.CutterID, arg.TargetID)
+	return err
 }
 
 const insertLinkGroup = `-- name: InsertLinkGroup :one
@@ -1556,6 +1647,150 @@ func (q *Queries) ListKinds(ctx context.Context, userID int64) ([]ListKindsRow, 
 			&i.Notes,
 			&i.DateCount,
 		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listLinkedGifts = `-- name: ListLinkedGifts :many
+SELECT g.id, g.text, a.email AS author_email
+FROM birthdays vb
+JOIN birthdays nb ON nb.link_group_id = vb.link_group_id
+JOIN gift_ideas g ON g.birthday_id = nb.id AND g.author_id = nb.owner_id
+JOIN users a ON a.id = g.author_id
+WHERE vb.id = $1::bigint AND vb.owner_id = $2::bigint AND vb.link_group_id IS NOT NULL
+  AND g.author_id <> $2::bigint
+  AND g.shared
+  AND NOT EXISTS (SELECT 1 FROM link_cuts c WHERE c.group_id = vb.link_group_id
+                  AND ((c.cutter_id = $2::bigint AND c.target_id = g.author_id)
+                    OR (c.cutter_id = g.author_id AND c.target_id = $2::bigint)))
+ORDER BY g.id
+`
+
+type ListLinkedGiftsParams struct {
+	BirthdayID int64
+	ViewerID   int64
+}
+
+type ListLinkedGiftsRow struct {
+	ID          int64
+	Text        string
+	AuthorEmail string
+}
+
+// The shared gift ideas the other group members wrote on their own copies, under the same group and cut rules.
+func (q *Queries) ListLinkedGifts(ctx context.Context, arg ListLinkedGiftsParams) ([]ListLinkedGiftsRow, error) {
+	rows, err := q.db.Query(ctx, listLinkedGifts, arg.BirthdayID, arg.ViewerID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListLinkedGiftsRow
+	for rows.Next() {
+		var i ListLinkedGiftsRow
+		if err := rows.Scan(&i.ID, &i.Text, &i.AuthorEmail); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listLinkedNotes = `-- name: ListLinkedNotes :many
+
+SELECT DISTINCT ON (n.author_id) n.text, a.email AS author_email, n.updated_at
+FROM birthdays vb
+JOIN birthdays nb ON nb.link_group_id = vb.link_group_id
+JOIN date_notes n ON n.birthday_id = nb.id AND n.author_id = nb.owner_id
+JOIN users a ON a.id = n.author_id
+WHERE vb.id = $1::bigint AND vb.owner_id = $2::bigint AND vb.link_group_id IS NOT NULL
+  AND n.author_id <> $2::bigint
+  AND n.shared
+  AND NOT EXISTS (SELECT 1 FROM link_cuts c WHERE c.group_id = vb.link_group_id
+                  AND ((c.cutter_id = $2::bigint AND c.target_id = n.author_id)
+                    OR (c.cutter_id = n.author_id AND c.target_id = $2::bigint)))
+ORDER BY n.author_id, n.updated_at DESC, n.birthday_id DESC
+`
+
+type ListLinkedNotesParams struct {
+	BirthdayID int64
+	ViewerID   int64
+}
+
+type ListLinkedNotesRow struct {
+	Text        string
+	AuthorEmail string
+	UpdatedAt   pgtype.Timestamptz
+}
+
+// ---------------------------------------------------------------- link groups: linked items (owner-gated reads)
+// The shared notes of the other members of the viewer's copy's link group, one per author (their newest), hidden when
+// either side cut the other. No row (so no results) for a non-owner or an ungrouped date.
+func (q *Queries) ListLinkedNotes(ctx context.Context, arg ListLinkedNotesParams) ([]ListLinkedNotesRow, error) {
+	rows, err := q.db.Query(ctx, listLinkedNotes, arg.BirthdayID, arg.ViewerID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListLinkedNotesRow
+	for rows.Next() {
+		var i ListLinkedNotesRow
+		if err := rows.Scan(&i.Text, &i.AuthorEmail, &i.UpdatedAt); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listLinkedWith = `-- name: ListLinkedWith :many
+SELECT u.email,
+       EXISTS (SELECT 1 FROM link_cuts c WHERE c.group_id = vb.link_group_id
+               AND c.cutter_id = $1::bigint AND c.target_id = u.id) AS i_cut,
+       NOT EXISTS (SELECT 1 FROM link_cuts c WHERE c.group_id = vb.link_group_id
+                   AND ((c.cutter_id = $1::bigint AND c.target_id = u.id)
+                     OR (c.cutter_id = u.id AND c.target_id = $1::bigint))) AS sharing
+FROM birthdays vb
+JOIN users u ON u.id IN (SELECT nb.owner_id FROM birthdays nb WHERE nb.link_group_id = vb.link_group_id)
+WHERE vb.id = $2::bigint AND vb.owner_id = $1::bigint AND vb.link_group_id IS NOT NULL
+  AND u.id <> $1::bigint
+ORDER BY u.email
+`
+
+type ListLinkedWithParams struct {
+	ViewerID   int64
+	BirthdayID int64
+}
+
+type ListLinkedWithRow struct {
+	Email   string
+	ICut    bool
+	Sharing bool
+}
+
+// The other people holding a date in the viewer's copy's group: i_cut is the viewer's own cut, sharing is true when
+// neither side cut the other.
+func (q *Queries) ListLinkedWith(ctx context.Context, arg ListLinkedWithParams) ([]ListLinkedWithRow, error) {
+	rows, err := q.db.Query(ctx, listLinkedWith, arg.ViewerID, arg.BirthdayID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListLinkedWithRow
+	for rows.Next() {
+		var i ListLinkedWithRow
+		if err := rows.Scan(&i.Email, &i.ICut, &i.Sharing); err != nil {
 			return nil, err
 		}
 		items = append(items, i)
@@ -2185,6 +2420,30 @@ func (q *Queries) LockOwnedBirthday(ctx context.Context, arg LockOwnedBirthdayPa
 	var id int64
 	err := row.Scan(&id)
 	return id, err
+}
+
+const lockOwnedBirthdayGroup = `-- name: LockOwnedBirthdayGroup :one
+
+SELECT id, link_group_id FROM birthdays WHERE id = $1::bigint AND owner_id = $2::bigint FOR UPDATE
+`
+
+type LockOwnedBirthdayGroupParams struct {
+	BirthdayID int64
+	OwnerID    int64
+}
+
+type LockOwnedBirthdayGroupRow struct {
+	ID          int64
+	LinkGroupID pgtype.Int8
+}
+
+// ---------------------------------------------------------------- link groups: cut, Unlink and last-copy cleanup (write paths)
+// The owner's date row FOR UPDATE with its group read under the lock (taken after LockUserNoKey).
+func (q *Queries) LockOwnedBirthdayGroup(ctx context.Context, arg LockOwnedBirthdayGroupParams) (LockOwnedBirthdayGroupRow, error) {
+	row := q.db.QueryRow(ctx, lockOwnedBirthdayGroup, arg.BirthdayID, arg.OwnerID)
+	var i LockOwnedBirthdayGroupRow
+	err := row.Scan(&i.ID, &i.LinkGroupID)
+	return i, err
 }
 
 const lockOwnedBirthdaysForSend = `-- name: LockOwnedBirthdaysForSend :many

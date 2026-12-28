@@ -105,6 +105,8 @@ func (s *Server) Handler() http.Handler {
 		write.Put("/birthdays/{id}", s.handlePutBirthday)
 		write.Delete("/birthdays/{id}", s.handleDeleteBirthday)
 		write.Put("/birthdays/{id}/reminders", s.handlePutReminders)
+		write.Put("/birthdays/{id}/linked-with", s.handlePutLinkedWith)
+		write.Delete("/birthdays/{id}/link", s.handleDeleteLink)
 		write.Post("/birthdays/{id}/shares", s.handlePostShare)
 		write.Delete("/birthdays/{id}/shares", s.handleDeleteShare)
 		write.Put("/birthdays/{id}/kind", s.handlePutBirthdayKind)
