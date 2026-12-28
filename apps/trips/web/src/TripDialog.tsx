@@ -2,11 +2,11 @@ import { useEffect, useRef, useState } from "react";
 import type { FormEvent } from "react";
 import { flushSync } from "react-dom";
 import { tripFieldFor } from "./api";
-import type { Failure, Trip, TripField, TripInput } from "./api";
+import type { Failure, ItemRef, Trip, TripField, TripInput } from "./api";
 import { useApi } from "./apiContext";
-import { zoneLabel } from "./dates";
+import { formatRange, shortLabel, zoneLabel } from "./dates";
 import { Dialog } from "./Dialog";
-import { failureText, isSessionFailure } from "./messages";
+import { failureText, isSessionFailure, strandText } from "./messages";
 
 // What the dialog asks TripsList to do. TripsList owns every trip write and resolves with the Failure or null (ok).
 export type TripAction =
@@ -69,6 +69,13 @@ function zoneOptions(...required: string[]): string[] {
   return out;
 }
 
+const STRAND_ID = "trip-strand";
+
+// "Jun 5" for a one-day plan, "Jun 6 – 8" when it ends on another day (the year only shows across a year boundary).
+function strandDate(it: ItemRef): string {
+  return it.end_date !== null && it.end_date !== it.start_date ? formatRange(it.start_date, it.end_date, it.start_date) : shortLabel(it.start_date);
+}
+
 type Errors = Partial<Record<TripField, string>>;
 const FIELD_ORDER: TripField[] = ["name", "start", "end", "zone"];
 
@@ -94,6 +101,9 @@ export function TripDialog({
   const [alert, setAlert] = useState("");
   const [failure, setFailure] = useState<Failure | null>(null);
   const [busyText, setBusyText] = useState("");
+  // The plans the server named in a date-change refusal; empty means no list. Held apart from `errors` so the alert
+  // line stays visible while the date inputs carry aria-invalid.
+  const [strand, setStrand] = useState<ItemRef[]>([]);
 
   const busyRef = useRef(false);
   const mountedRef = useRef(true);
@@ -138,6 +148,11 @@ export function TripDialog({
       focusReloadRef.current = true;
       return;
     }
+    if (f.kind === "dates_strand_items" && f.items.length > 0) {
+      setStrand(f.items);
+      setAlert(strandText(f.items.length));
+      return;
+    }
     setAlert(failureText(f.kind));
     const field = tripFieldFor(f.kind, input);
     if (field !== null) {
@@ -152,6 +167,7 @@ export function TripDialog({
     setFailure(null);
     setAlert("");
     setErrors({});
+    setStrand([]);
     let f: Failure | null;
     try {
       f = await onSubmit(action);
@@ -249,7 +265,7 @@ export function TripDialog({
   const alertLine = (
     <>
       {/* The inline field error already shows the text, so the live region stays announced but not repeated on screen. */}
-      <p className={Object.values(errors).some((m) => m !== undefined) ? "sr-only" : "fielderr"} role="alert">
+      <p id="trip-alert" className={Object.values(errors).some((m) => m !== undefined) ? "sr-only" : "fielderr"} role="alert">
         {alertText}
       </p>
       {sessionF !== null && (
@@ -265,7 +281,12 @@ export function TripDialog({
 
   function errProps(field: TripField, id: string) {
     const msg = errors[field];
-    return { "aria-invalid": msg === undefined ? undefined : (true as const), "aria-describedby": msg === undefined ? undefined : id };
+    const stranded = (field === "start" || field === "end") && strand.length > 0;
+    const describedBy = [msg === undefined ? "" : id, stranded ? STRAND_ID : ""].filter((s) => s !== "").join(" ");
+    return {
+      "aria-invalid": msg === undefined && !stranded ? undefined : (true as const),
+      "aria-describedby": describedBy === "" ? undefined : describedBy,
+    };
   }
 
   function clear(field: TripField) {
@@ -314,6 +335,7 @@ export function TripDialog({
                 {...errProps("start", "trip-start-err")}
                 onChange={(e) => {
                   setStart(e.target.value);
+                  setStrand([]);
                   clear("start");
                 }}
               />
@@ -331,6 +353,7 @@ export function TripDialog({
                 {...errProps("end", "trip-end-err")}
                 onChange={(e) => {
                   setEnd(e.target.value);
+                  setStrand([]);
                   clear("end");
                 }}
               />
@@ -339,6 +362,13 @@ export function TripDialog({
               </p>
             </div>
           </div>
+          {strand.length > 0 && (
+            <ul className="strand" id={STRAND_ID} aria-labelledby="trip-alert" tabIndex={0}>
+              {strand.map((it) => (
+                <li key={it.id}>{`${it.title} · ${strandDate(it)}`}</li>
+              ))}
+            </ul>
+          )}
           <div className="field">
             <label htmlFor="trip-zone">Time zone</label>
             <select

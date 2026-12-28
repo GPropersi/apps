@@ -340,6 +340,20 @@ describe("close and refetch", () => {
     expect(count("GET /api/trips")).toBe(2);
   });
 
+  it("a 404 trip_not_found on delete takes the same path", async () => {
+    const { user } = mountTrips({
+      "GET /api/trips": listOf([SOON]),
+      "DELETE /api/trips/2": () => json({ error: "trip_not_found" }, 404),
+    });
+    await screen.findByText("Ski week");
+    await user.click(btn("Edit Ski week"));
+    await user.click(btn("Delete trip…"));
+    await user.click(btn("Delete trip"));
+    await waitFor(() => expect(notice()).toBe(MSG_TRIP_REFRESHED));
+    expect(dialog() === null).toBe(true);
+    expect(count("GET /api/trips")).toBe(2);
+  });
+
   it("a generic failure on create stays in the dialog with no refetch", async () => {
     const { user } = mountTrips({
       "GET /api/trips": listOf([SOON]),

@@ -6,6 +6,7 @@ import {
   deleteTrip,
   getDestinations,
   getMe,
+  getTrip,
   listTrips,
   postDestination,
   postDestinationTest,
@@ -462,20 +463,105 @@ describe("trip calls", () => {
     [400, "invalid_zone"],
     [409, "too_many_trips"],
     [409, "version_conflict"],
-    [409, "dates_strand_items"],
+    [404, "trip_not_found"],
     [400, "invalid_setting"],
   ])("maps %i %s to its own kind", async (status, code) => {
     respond(JSON.stringify({ error: code }), status, JSON_CT);
     expect(await updateTrip(3, INPUT, 2)).toEqual({ kind: code });
   });
 
-  it("maps invalid_text to its own result and role_denied and trip_not_found to generic", async () => {
+  it("maps invalid_text to its own result and role_denied to generic", async () => {
     respond('{"error":"invalid_text"}', 400, JSON_CT);
     expect(await createTrip(INPUT)).toEqual({ kind: "invalid_text" });
     respond('{"error":"role_denied"}', 403, JSON_CT);
     expect(await updateTrip(3, INPUT, 2)).toEqual({ kind: "generic" });
+  });
+
+  it("dates_strand_items keeps the named plans, and [] when the items are missing or malformed", async () => {
+    const ref = { id: 9, title: "Castle", start_date: "2027-03-09", end_date: null };
+    respond(JSON.stringify({ error: "dates_strand_items", items: [ref] }), 409, JSON_CT);
+    expect(await updateTrip(3, INPUT, 2)).toEqual({ kind: "dates_strand_items", items: [ref] });
+    respond(JSON.stringify({ error: "dates_strand_items" }), 409, JSON_CT);
+    expect(await updateTrip(3, INPUT, 2)).toEqual({ kind: "dates_strand_items", items: [] });
+    respond(JSON.stringify({ error: "dates_strand_items", items: "x" }), 409, JSON_CT);
+    expect(await updateTrip(3, INPUT, 2)).toEqual({ kind: "dates_strand_items", items: [] });
+    respond(JSON.stringify({ error: "dates_strand_items", items: [{ id: "x" }] }), 409, JSON_CT);
+    expect(await updateTrip(3, INPUT, 2)).toEqual({ kind: "dates_strand_items", items: [] });
+  });
+});
+
+const VIEW_CT = { "Content-Type": "application/json; trips=trip-view" };
+const ITEM = {
+  id: 11,
+  type: "activity",
+  custom_type_id: null,
+  title: "Castle",
+  start_date: "2027-03-02",
+  start_time: "10:00",
+  slot: null,
+  time_zone: "Europe/Lisbon",
+  end_date: null,
+  end_time: "12:00",
+  end_time_zone: null,
+  confirmation_number: "",
+  address: "",
+  link: "",
+  cost: "",
+  notes: "",
+  version: 1,
+  updated_at: "2026-12-27T10:00:00Z",
+};
+const CTYPE = { id: 4, name: "Spa", icon: "sparkle", tint: 3, version: 1, updated_at: "2026-12-27T10:00:00Z" };
+const VIEW = { trip: T, items: [ITEM], types: [CTYPE] };
+
+describe("getTrip", () => {
+  it("returns the trip, items and types and calls the view route", async () => {
+    const f = respond(JSON.stringify(VIEW), 200, VIEW_CT);
+    expect(await getTrip(3)).toEqual({ kind: "ok", data: VIEW });
+    expect(f.mock.calls[0][0]).toBe("/api/trips/3/view");
+  });
+
+  it("a 200 with bare application/json, a wrong parameter or only a charset is generic", async () => {
+    for (const ct of ["application/json", "application/json; trips=other", "application/json; charset=utf-8"]) {
+      respond(JSON.stringify(VIEW), 200, { "Content-Type": ct });
+      expect(await getTrip(3)).toEqual({ kind: "generic" });
+    }
+  });
+
+  it.each([
+    "application/json;trips=trip-view",
+    "application/json ; trips = trip-view",
+    "Application/JSON; Trips=Trip-View",
+    "application/json; trips=trip-view; charset=utf-8",
+  ])("accepts the Content-Type %s", async (ct) => {
+    respond(JSON.stringify(VIEW), 200, { "Content-Type": ct });
+    expect((await getTrip(3)).kind).toBe("ok");
+  });
+
+  it("maps 404 trip_not_found, a 403 HTML page and a fetch throw", async () => {
     respond('{"error":"trip_not_found"}', 404, JSON_CT);
-    expect(await deleteTrip(3, 2)).toEqual({ kind: "generic" });
+    expect(await getTrip(3)).toEqual({ kind: "trip_not_found" });
+    respond("<html></html>", 403, HTML);
+    expect(await getTrip(3)).toEqual({ kind: "session_expired" });
+    vi.stubGlobal("fetch", vi.fn().mockRejectedValue(new TypeError("down")));
+    expect(await getTrip(3)).toEqual({ kind: "unavailable" });
+  });
+
+  it("ignores unknown extra sections and an item whose custom type is missing", async () => {
+    const orphan = { ...ITEM, id: 12, type: "custom", custom_type_id: 99 };
+    respond(JSON.stringify({ ...VIEW, items: [orphan], later: { x: 1 } }), 200, VIEW_CT);
+    expect(await getTrip(3)).toMatchObject({ kind: "ok", data: { items: [{ id: 12, custom_type_id: 99 }] } });
+  });
+
+  it("fails closed on a bad item type, a tint outside 0..5 or a malformed time", async () => {
+    for (const bad of [
+      { ...VIEW, items: [{ ...ITEM, type: "flying" }] },
+      { ...VIEW, types: [{ ...CTYPE, tint: 6 }] },
+      { ...VIEW, items: [{ ...ITEM, start_time: "25:99" }] },
+    ]) {
+      respond(JSON.stringify(bad), 200, VIEW_CT);
+      expect(await getTrip(3)).toEqual({ kind: "generic" });
+    }
   });
 });
 

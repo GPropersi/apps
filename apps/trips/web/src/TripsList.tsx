@@ -1,12 +1,14 @@
 import { useEffect, useRef, useState } from "react";
 import { flushSync } from "react-dom";
-import { createTrip, deleteTrip, listTrips, updateTrip } from "./api";
-import type { ApiResult, Failure, Trip } from "./api";
+import { listTrips } from "./api";
+import type { Failure, Trip } from "./api";
 import { useApi } from "./apiContext";
 import { dayCount, dayLabel, formatRange, localISO, relativeChip, tripCount, tripPhase, zoneLabel } from "./dates";
-import { announce, failureText, isSessionFailure, MSG_TRIP_REFRESHED } from "./messages";
+import { announce, failureText, isSessionFailure } from "./messages";
+import { hrefFor } from "./route";
 import { TripDialog } from "./TripDialog";
-import type { TripAction } from "./TripDialog";
+import { useTripWrites } from "./useTripWrites";
+import type { WriteResult } from "./useTripWrites";
 
 type Load = { s: "loading" } | { s: "ok"; trips: Trip[] } | { s: "error"; failure: Failure };
 type DialogState = null | { mode: "create" } | { mode: "edit"; trip: Trip };
@@ -138,20 +140,9 @@ export function TripsList({ onDialogOpenChange }: { onDialogOpenChange: (open: b
     focusHeading();
   }
 
-  function send(action: TripAction): Promise<ApiResult<Trip | true>> {
-    switch (action.kind) {
-      case "create":
-        return run<Trip | true>(() => createTrip(action.input));
-      case "edit":
-        return run<Trip | true>(() => updateTrip(action.trip.id, action.input, action.trip.version));
-      case "delete":
-        return run<Trip | true>(() => deleteTrip(action.trip.id, action.trip.version));
-    }
-  }
-
   // Close the dialog, refetch silently, then announce and focus once it settles. A session failure in the refetch
   // leaves the notice and focus to App's banner (a "list has been refreshed" notice would be false).
-  async function closeAndRefresh(trip: Trip, message: string) {
+  async function closeAndRefresh(trip: Trip | null, message: string) {
     flushSync(() => setDialog(null));
     const settled = await fetchList("silent");
     if (settled !== "session") {
@@ -160,51 +151,48 @@ export function TripsList({ onDialogOpenChange }: { onDialogOpenChange: (open: b
     if (settled === "session" || !mountedRef.current || dialogRef.current !== null || !focusUnmoved()) {
       return;
     }
-    if (settled === "failed") {
+    if (settled === "failed" || trip === null) {
       focusHeading();
     } else {
       focusRowOrHeading(trip.id);
     }
   }
 
-  async function submit(action: TripAction): Promise<Failure | null> {
-    const res = await send(action);
-    if (res.kind !== "ok") {
-      if (action.kind !== "create" && (res.kind === "version_conflict" || res.kind === "generic")) {
-        await closeAndRefresh(action.trip, res.kind === "version_conflict" ? failureText("version_conflict") : MSG_TRIP_REFRESHED);
-        return null;
-      }
-      return res;
+  async function onChanged(result: WriteResult) {
+    if (result.outcome !== "saved") {
+      await closeAndRefresh(result.trip, result.message);
+      return;
     }
     // A local write supersedes any fetch still in flight.
     seqRef.current += 1;
-    const data = res.data;
+    const saved = result.trip;
     flushSync(() => {
       setLoad((prev) => {
         if (prev.s !== "ok") {
           return prev;
         }
-        if (action.kind === "delete") {
-          return { s: "ok", trips: prev.trips.filter((t) => t.id !== action.trip.id) };
+        if (result.action === "delete" && saved !== null) {
+          return { s: "ok", trips: prev.trips.filter((t) => t.id !== saved.id) };
         }
-        if (typeof data === "boolean") {
+        if (result.action === "delete" || saved === null) {
           return prev;
         }
-        const rest = prev.trips.filter((t) => t.id !== data.id);
-        return { s: "ok", trips: sortTrips([...rest, data]) };
+        const rest = prev.trips.filter((t) => t.id !== saved.id);
+        return { s: "ok", trips: sortTrips([...rest, saved]) };
       });
       setDialog(null);
     });
-    announce(setNotice, action.kind === "create" ? "Trip created." : action.kind === "edit" ? "Trip saved." : "Trip deleted.");
+    announce(setNotice, result.message);
     if (mountedRef.current && dialogRef.current === null) {
-      if (action.kind === "delete" || typeof data === "boolean") {
+      if (result.action === "delete" || saved === null) {
         focusHeading();
       } else {
-        focusRowOrHeading(data.id);
+        focusRowOrHeading(saved.id);
       }
     }
-    return null;
   }
+
+  const { submit } = useTripWrites({ onChanged });
 
   function openDialog(next: NonNullable<DialogState>) {
     if (pageDown) {
@@ -234,7 +222,11 @@ export function TripsList({ onDialogOpenChange }: { onDialogOpenChange: (open: b
           <TripIcon />
         </span>
         <div className="pinfo">
-          <strong>{t.name}</strong>
+          <strong>
+            <a className="tripname" href={hrefFor({ name: "trip", id: t.id })}>
+              {t.name}
+            </a>
+          </strong>
           <div className="meta">
             <span>{formatRange(t.start_date, t.end_date, today)}</span> · <span>{dayLabel(dayCount(t.start_date, t.end_date))}</span> ·{" "}
             <span>{zoneLabel(t.time_zone)}</span>

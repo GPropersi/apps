@@ -1,5 +1,20 @@
 import { describe, expect, it } from "vitest";
-import { dayCount, dayLabel, formatRange, localISO, relativeChip, tripCount, tripPhase, zoneLabel } from "./dates";
+import {
+  addDays,
+  dayCount,
+  dayLabel,
+  dayShortLabel,
+  formatRange,
+  localISO,
+  relativeChip,
+  timeLabel,
+  timeRangeLabel,
+  tripCount,
+  tripDays,
+  tripPhase,
+  zonedInstant,
+  zoneLabel,
+} from "./dates";
 
 const TODAY = "2026-12-27";
 
@@ -82,5 +97,42 @@ describe("localISO and zoneLabel", () => {
   });
   it("replaces underscores", () => {
     expect(zoneLabel("America/Los_Angeles")).toBe("America/Los Angeles");
+  });
+});
+
+describe("timeline date helpers", () => {
+  it("adds days across month and year ends", () => {
+    expect(addDays("2027-01-30", 3)).toBe("2027-02-02");
+    expect(addDays("2026-12-31", 1)).toBe("2027-01-01");
+    expect(addDays("2027-03-01", -1)).toBe("2027-02-28");
+  });
+  it("lists a trip's days inclusively", () => {
+    expect(tripDays("2027-06-04", "2027-06-06").join(",")).toBe("2027-06-04,2027-06-05,2027-06-06");
+    expect(tripDays("2027-06-04", "2027-06-04").length).toBe(1);
+    expect(tripDays("2027-06-05", "2027-06-04").length).toBe(0);
+  });
+  it("labels a day", () => {
+    expect(dayShortLabel("2027-06-05")).toBe("Sat, Jun 5");
+  });
+  it("formats times and ranges", () => {
+    expect(timeLabel("15:00")).toBe("3:00 PM");
+    expect(timeLabel("00:05")).toBe("12:05 AM");
+    expect(timeLabel("12:00")).toBe("12:00 PM");
+    expect(timeRangeLabel("16:00", "18:00")).toBe("4:00 – 6:00 PM");
+    expect(timeRangeLabel("11:00", "13:00")).toBe("11:00 AM – 1:00 PM");
+  });
+  it("converts wall-clock time in a zone to an instant", () => {
+    expect(new Date(zonedInstant("2027-06-05", "12:00", "Europe/Lisbon")).toISOString()).toBe("2027-06-05T11:00:00.000Z");
+    expect(new Date(zonedInstant("2027-01-05", "12:00", "Asia/Tokyo")).toISOString()).toBe("2027-01-05T03:00:00.000Z");
+  });
+  it("is right on both DST transition days (US 2027: Mar 14 and Nov 7)", () => {
+    expect(new Date(zonedInstant("2027-03-14", "01:30", "America/New_York")).toISOString()).toBe("2027-03-14T06:30:00.000Z");
+    expect(new Date(zonedInstant("2027-03-14", "03:30", "America/New_York")).toISOString()).toBe("2027-03-14T07:30:00.000Z");
+    expect(new Date(zonedInstant("2027-11-07", "00:30", "America/New_York")).toISOString()).toBe("2027-11-07T04:30:00.000Z");
+    expect(new Date(zonedInstant("2027-11-07", "03:00", "America/New_York")).toISOString()).toBe("2027-11-07T08:00:00.000Z");
+  });
+  it("is NaN for malformed input", () => {
+    expect(Number.isNaN(zonedInstant("nope", "10:00", "Europe/Lisbon"))).toBe(true);
+    expect(Number.isNaN(zonedInstant("2027-06-05", "10:00", "Nowhere/Land"))).toBe(true);
   });
 });
