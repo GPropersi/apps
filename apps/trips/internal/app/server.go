@@ -102,6 +102,7 @@ func (s *Server) Handler() http.Handler {
 		api.Get("/trips", s.handleTripsList)
 		api.With(s.stateChanging).Post("/trips", s.handleTripCreate)
 		api.Get("/trips/{tripID}", s.handleTripGet)
+		api.Get("/trips/{tripID}/view", s.handleTripView)
 		api.With(s.stateChanging).Put("/trips/{tripID}", s.handleTripUpdate)
 		api.With(s.stateChanging).Delete("/trips/{tripID}", s.handleTripDelete)
 		api.Get("/trips/{tripID}/types", s.handleTypeList)
