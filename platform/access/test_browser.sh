@@ -83,11 +83,13 @@ fi
 # shellcheck source=../jobs/go-env.sh disable=SC1091
 . "$here/../jobs/go-env.sh" || { echo "FAIL: test_browser: the pinned Go toolchain is not usable"; exit 1; }
 
-# 1. The harness. TMPDIR is the work dir so the harness's audit file lives where the containers can mount it.
+# 1. The harness. TMPDIR is the work dir so the harness's audit file lives where the containers can mount it. GOTMPDIR is
+# set to the same dir because `go test` points the test binary's TMPDIR at an inherited GOTMPDIR (hostq/capped.sh export
+# one under ~/.cache), which would put the audit file outside the mount and make the audit checks read nothing.
 mkdir -p "$work/tmp" "$work/app"
 say "phase harness: building and starting TestBrowserHarness"
 start=$SECONDS
-(cd "$here" && TMPDIR="$work/tmp" PORTAL_HARNESS_READY="$ready" exec timeout -k 5 1500 go test -run '^TestBrowserHarness$' -count=1 ./cmd/admin-portal/) > "$work/harness.txt" 2>&1 &
+(cd "$here" && TMPDIR="$work/tmp" GOTMPDIR="$work/tmp" PORTAL_HARNESS_READY="$ready" exec timeout -k 5 1500 go test -run '^TestBrowserHarness$' -count=1 ./cmd/admin-portal/) > "$work/harness.txt" 2>&1 &
 gopid=$!
 for _ in $(seq 1 240); do
   [ -s "$ready" ] && break
