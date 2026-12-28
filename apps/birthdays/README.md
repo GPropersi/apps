@@ -277,6 +277,17 @@ stale-destination retry re-plans from the same rule with the surviving ids. Each
 - Only the caller's stored rules are listed (`kind_rules` by `kind_id`, `date_rules` by `birthday_id`, only for dates
   still viewable). `setup_url` is null without an ntfy id; an own-topic rule is still stored then.
 
+## Service worker and icons
+
+`web/public/sw.js` is the push service worker, served at `/sw.js` (scope `/`, `Cache-Control: no-cache`). It handles
+`push` (show a notification), `notificationclick` (open the date) and `pushsubscriptionchange` (best-effort
+re-register). It has no `fetch` handler, so it never caches or intercepts a request.
+
+The PNG icons in `web/public/` (`apple-touch-icon`, `icon-192`, `icon-512`, `icon-maskable-512`,
+`icon-monochrome-192`, `badge-96`) are generated once from `web/public/favicon.svg` and the variant sources in
+`web/icons/`; the pinned tool and command are in `web/icons/README.md`. `test_image.sh` checks the built container
+serves each with the right type and size.
+
 ## Shared platform package
 
 `internal/platform/` is the shared helper package; never edit it inside this app. It is a copy of the template's, and
