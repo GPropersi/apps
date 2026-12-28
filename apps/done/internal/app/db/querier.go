@@ -13,6 +13,14 @@ type Querier interface {
 	CountItemMembers(ctx context.Context, itemID int64) (int64, error)
 	// Memberships of one viewer, archived included.
 	CountViewerItems(ctx context.Context, viewerEmail string) (int64, error)
+	// Deletes the item; logs, item_members and applied_ops rows go with it (ON DELETE CASCADE). Call it under the item lock.
+	DeleteItem(ctx context.Context, id int64) error
+	// Removes one person's membership row. Call it under the item lock (LockItem first).
+	DeleteItemMember(ctx context.Context, arg DeleteItemMemberParams) (int64, error)
+	// Removes one person's applied-op rows on the item (no FK to item_members either).
+	DeleteMemberAppliedOps(ctx context.Context, arg DeleteMemberAppliedOpsParams) error
+	// Removes one person's logs on the item. logs has no FK to item_members, so a leave deletes them explicitly.
+	DeleteMemberLogs(ctx context.Context, arg DeleteMemberLogsParams) error
 	// Creates the person's row with every column at its default; an existing row is left alone.
 	EnsureUserSettings(ctx context.Context, email string) error
 	// ===== Done base queries (items, settings, locks) =====
@@ -46,6 +54,8 @@ type Querier interface {
 	SearchMembers(ctx context.Context, arg SearchMembersParams) ([]string, error)
 	// Archives or restores the item for one member only. Re-archiving keeps the first archived_at; position is untouched.
 	SetItemArchived(ctx context.Context, arg SetItemArchivedParams) (int64, error)
+	// Switches how a shared item counts; logs are untouched. Call it under the item lock (LockItem first).
+	SetItemSharingMode(ctx context.Context, arg SetItemSharingModeParams) (int64, error)
 	// Rewrites the person's positions to 0..n-1 following the given id order.
 	SetViewerPositions(ctx context.Context, arg SetViewerPositionsParams) error
 	// Whole-item edit; sharing_mode is untouched. Call it under the item lock (LockItem first).

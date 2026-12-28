@@ -12,10 +12,6 @@ import (
 	"github.com/gpropersi/apps/apps/done/internal/app/db"
 )
 
-// errFakeUnimplemented is what the fake's not-yet-needed item queries return: a handler test that reaches one fails
-// loudly instead of reading a zero value.
-var errFakeUnimplemented = errors.New("fakeStore: query not implemented yet")
-
 // errListBeforeLock is what the fake's ListViewerPositions returns when it runs without a preceding LockViewerPositions.
 var errListBeforeLock = errors.New("fakeStore: ListViewerPositions before LockViewerPositions")
 
@@ -124,6 +120,9 @@ func (s *fakeStore) IsItemMember(_ context.Context, arg db.IsItemMemberParams) (
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.storeCalls++
+	if s.failIsItemMember != nil {
+		return false, s.failIsItemMember
+	}
 	for _, m := range s.itemMembers {
 		if m.ItemID == arg.ItemID && m.Email == arg.Email {
 			return true, nil
@@ -159,6 +158,36 @@ func (s *fakeStore) UpdateItem(_ context.Context, arg db.UpdateItemParams) (int6
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	n, _, err := s.updateItemLocked(arg)
+	return n, err
+}
+
+// setItemSharingModeLocked mirrors the SQL and returns the rows affected and an undo. Caller holds s.mu.
+func (s *fakeStore) setItemSharingModeLocked(arg db.SetItemSharingModeParams) (int64, undo, error) {
+	s.storeCalls++
+	if s.failSetItemSharingMode != nil {
+		return 0, nil, s.failSetItemSharingMode
+	}
+	old, ok := s.items[arg.ID]
+	if !ok {
+		return 0, nil, nil
+	}
+	row := old
+	row.SharingMode = arg.SharingMode
+	s.items[arg.ID] = row
+	if s.failAfterSharing != nil {
+		prev := s.failGetViewerItem
+		s.failGetViewerItem = s.failAfterSharing // the re-read after the write fails
+		s.failAfterSharing = nil                 // one-shot
+		return 1, func() { s.items[arg.ID] = old; s.failGetViewerItem = prev }, nil
+	}
+	return 1, func() { s.items[arg.ID] = old }, nil
+}
+
+// SetItemSharingMode outside a transaction (no undo); inside one, txStore's override records the inverse.
+func (s *fakeStore) SetItemSharingMode(_ context.Context, arg db.SetItemSharingModeParams) (int64, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	n, _, err := s.setItemSharingModeLocked(arg)
 	return n, err
 }
 
@@ -263,6 +292,130 @@ func (s *fakeStore) SetViewerPositions(_ context.Context, arg db.SetViewerPositi
 	return err
 }
 
+// deleteItemMemberLocked mirrors the SQL: removes the email's row on the item, returns the rows affected and an undo.
+// Caller holds s.mu.
+func (s *fakeStore) deleteItemMemberLocked(arg db.DeleteItemMemberParams) (int64, undo, error) {
+	s.storeCalls++
+	if s.failDeleteItemMember != nil {
+		return 0, nil, s.failDeleteItemMember
+	}
+	old := s.itemMembers
+	kept := make([]db.ItemMember, 0, len(old))
+	for _, m := range old {
+		if m.ItemID != arg.ItemID || m.Email != arg.Email {
+			kept = append(kept, m)
+		}
+	}
+	n := int64(len(old) - len(kept))
+	s.itemMembers = kept
+	return n, func() { s.itemMembers = old }, nil
+}
+
+// DeleteItemMember outside a transaction (no undo); inside one, txStore's override records the inverse.
+func (s *fakeStore) DeleteItemMember(_ context.Context, arg db.DeleteItemMemberParams) (int64, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	n, _, err := s.deleteItemMemberLocked(arg)
+	return n, err
+}
+
+// deleteMemberLogsLocked mirrors the SQL and returns an undo. Caller holds s.mu.
+func (s *fakeStore) deleteMemberLogsLocked(arg db.DeleteMemberLogsParams) (undo, error) {
+	s.storeCalls++
+	if s.failDeleteMemberLogs != nil {
+		return nil, s.failDeleteMemberLogs
+	}
+	old := s.logs
+	kept := make([]db.Log, 0, len(old))
+	for _, l := range old {
+		if l.ItemID != arg.ItemID || l.Email != arg.Email {
+			kept = append(kept, l)
+		}
+	}
+	s.logs = kept
+	return func() { s.logs = old }, nil
+}
+
+// DeleteMemberLogs outside a transaction (no undo); inside one, txStore's override records the inverse.
+func (s *fakeStore) DeleteMemberLogs(_ context.Context, arg db.DeleteMemberLogsParams) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	_, err := s.deleteMemberLogsLocked(arg)
+	return err
+}
+
+// deleteMemberAppliedOpsLocked mirrors the SQL and returns an undo. Caller holds s.mu.
+func (s *fakeStore) deleteMemberAppliedOpsLocked(arg db.DeleteMemberAppliedOpsParams) (undo, error) {
+	s.storeCalls++
+	if s.failDeleteMemberOps != nil {
+		return nil, s.failDeleteMemberOps
+	}
+	old := s.appliedOps
+	kept := make([]db.AppliedOp, 0, len(old))
+	for _, o := range old {
+		if o.ItemID != arg.ItemID || o.Email != arg.Email {
+			kept = append(kept, o)
+		}
+	}
+	s.appliedOps = kept
+	return func() { s.appliedOps = old }, nil
+}
+
+// DeleteMemberAppliedOps outside a transaction (no undo); inside one, txStore's override records the inverse.
+func (s *fakeStore) DeleteMemberAppliedOps(_ context.Context, arg db.DeleteMemberAppliedOpsParams) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	_, err := s.deleteMemberAppliedOpsLocked(arg)
+	return err
+}
+
+// deleteItemLocked mirrors the SQL and its ON DELETE CASCADE: the item's members, logs and applied ops go too. It
+// returns an undo. Caller holds s.mu.
+func (s *fakeStore) deleteItemLocked(id int64) (undo, error) {
+	s.storeCalls++
+	if s.failDeleteItem != nil {
+		return nil, s.failDeleteItem
+	}
+	oldItem, had := s.items[id]
+	oldMembers, oldLogs, oldOps := s.itemMembers, s.logs, s.appliedOps
+	delete(s.items, id)
+	s.itemMembers = filterOut(oldMembers, func(m db.ItemMember) bool { return m.ItemID == id })
+	s.logs = filterOut(oldLogs, func(l db.Log) bool { return l.ItemID == id })
+	s.appliedOps = filterOut(oldOps, func(o db.AppliedOp) bool { return o.ItemID == id })
+	return func() {
+		if had {
+			s.items[id] = oldItem
+		}
+		s.itemMembers, s.logs, s.appliedOps = oldMembers, oldLogs, oldOps
+	}, nil
+}
+
+// filterOut returns a new slice without the elements drop selects.
+func filterOut[T any](in []T, drop func(T) bool) []T {
+	out := make([]T, 0, len(in))
+	for _, v := range in {
+		if !drop(v) {
+			out = append(out, v)
+		}
+	}
+	return out
+}
+
+// DeleteItem outside a transaction (no undo); inside one, txStore's override records the inverse.
+func (s *fakeStore) DeleteItem(_ context.Context, id int64) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	_, err := s.deleteItemLocked(id)
+	return err
+}
+
+// seedAppliedOp stores an applied_ops row.
+func (s *fakeStore) seedAppliedOp(o db.AppliedOp) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.appliedOps = append(s.appliedOps, o)
+}
+
 // seedItem stores an items row (the id is the row's own).
 func (s *fakeStore) seedItem(item db.Item) {
 	s.mu.Lock()
@@ -358,8 +511,40 @@ func (s *fakeStore) ItemHasLogs(_ context.Context, itemID int64) (bool, error) {
 	return s.hasLogsLocked(itemID), nil
 }
 
-func (s *fakeStore) ListItemMembers(context.Context, db.ListItemMembersParams) ([]db.ListItemMembersRow, error) {
-	return nil, errFakeUnimplemented
+// ListItemMembers mirrors the SQL: rows only when the viewer has a membership row, ordered by join time then email;
+// Pending is true when the email has no members row.
+func (s *fakeStore) ListItemMembers(_ context.Context, arg db.ListItemMembersParams) ([]db.ListItemMembersRow, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.storeCalls++
+	if s.failListItemMembers != nil {
+		return nil, s.failListItemMembers
+	}
+	var rows []db.ItemMember
+	viewerIn := false
+	for _, m := range s.itemMembers {
+		if m.ItemID != arg.ItemID {
+			continue
+		}
+		rows = append(rows, m)
+		if m.Email == arg.ViewerEmail {
+			viewerIn = true
+		}
+	}
+	if !viewerIn {
+		return nil, nil
+	}
+	sort.Slice(rows, func(i, j int) bool {
+		if !rows[i].JoinedAt.Time.Equal(rows[j].JoinedAt.Time) {
+			return rows[i].JoinedAt.Time.Before(rows[j].JoinedAt.Time)
+		}
+		return rows[i].Email < rows[j].Email
+	})
+	out := make([]db.ListItemMembersRow, 0, len(rows))
+	for _, m := range rows {
+		out = append(out, db.ListItemMembersRow{Email: m.Email, JoinedAt: m.JoinedAt, Pending: !s.members[m.Email]})
+	}
+	return out, nil
 }
 
 // CountViewerItems counts the viewer's item_members rows, archived included.
@@ -409,7 +594,9 @@ func (s *fakeStore) insertItemMemberLocked(arg db.InsertItemMemberParams) (undo,
 			pos = m.Position + 1
 		}
 	}
-	s.itemMembers = append(s.itemMembers, db.ItemMember{ItemID: arg.ItemID, Email: arg.Email, Position: pos})
+	s.joinSeq++ // monotonic, so join order is deterministic
+	joined := pgtype.Timestamptz{Time: time.Unix(1_800_000_000+s.joinSeq, 0).UTC(), Valid: true}
+	s.itemMembers = append(s.itemMembers, db.ItemMember{ItemID: arg.ItemID, Email: arg.Email, Position: pos, JoinedAt: joined})
 	n := len(s.itemMembers)
 	return func() { s.itemMembers = s.itemMembers[:n-1] }, nil
 }
@@ -430,6 +617,19 @@ func (s *fakeStore) InsertItemMember(_ context.Context, arg db.InsertItemMemberP
 	return err
 }
 
-func (s *fakeStore) CountItemMembers(context.Context, int64) (int64, error) {
-	return 0, errFakeUnimplemented
+// CountItemMembers counts the item's item_members rows, pending and archived included.
+func (s *fakeStore) CountItemMembers(_ context.Context, itemID int64) (int64, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.storeCalls++
+	if s.failCountItemMembers != nil {
+		return 0, s.failCountItemMembers
+	}
+	var n int64
+	for _, m := range s.itemMembers {
+		if m.ItemID == itemID {
+			n++
+		}
+	}
+	return n, nil
 }

@@ -106,6 +106,10 @@ UPDATE items SET
   updated_at = now()
 WHERE id = sqlc.arg(id);
 
+-- name: SetItemSharingMode :execrows
+-- Switches how a shared item counts; logs are untouched. Call it under the item lock (LockItem first).
+UPDATE items SET sharing_mode = sqlc.arg(sharing_mode), updated_at = now() WHERE id = sqlc.arg(id);
+
 -- name: InsertItemMember :exec
 -- Adds the person at the end of their own order (0 for their first item).
 INSERT INTO item_members (item_id, email, position)
@@ -121,6 +125,22 @@ SELECT count(*)::bigint FROM item_members WHERE item_id = sqlc.arg(item_id);
 UPDATE item_members
 SET archived_at = CASE WHEN sqlc.arg(archived)::boolean THEN COALESCE(archived_at, now()) ELSE NULL END
 WHERE item_id = sqlc.arg(item_id) AND email = sqlc.arg(email);
+
+-- name: DeleteItemMember :execrows
+-- Removes one person's membership row. Call it under the item lock (LockItem first).
+DELETE FROM item_members WHERE item_id = sqlc.arg(item_id) AND email = sqlc.arg(email);
+
+-- name: DeleteMemberLogs :exec
+-- Removes one person's logs on the item. logs has no FK to item_members, so a leave deletes them explicitly.
+DELETE FROM logs WHERE item_id = sqlc.arg(item_id) AND email = sqlc.arg(email);
+
+-- name: DeleteMemberAppliedOps :exec
+-- Removes one person's applied-op rows on the item (no FK to item_members either).
+DELETE FROM applied_ops WHERE item_id = sqlc.arg(item_id) AND email = sqlc.arg(email);
+
+-- name: DeleteItem :exec
+-- Deletes the item; logs, item_members and applied_ops rows go with it (ON DELETE CASCADE). Call it under the item lock.
+DELETE FROM items WHERE id = sqlc.arg(id);
 
 -- name: LockViewerPositions :exec
 -- Locks every membership row of one person in a fixed item_id order; nothing is read from the result. Take it before

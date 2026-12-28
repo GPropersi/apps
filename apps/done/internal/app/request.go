@@ -36,9 +36,12 @@ type object map[string]json.RawMessage
 // lexicographically smallest key outside allowed. Typing and null handling are per key, through object.value, so the
 // handler can report the first failure in its published check order.
 func decodeObject(r *http.Request, allowed ...string) (object, *bodyError) {
-	body, tooLarge := readBody(r)
+	body, tooLarge, failed := readBody(r)
 	if tooLarge {
 		return nil, &bodyError{status: http.StatusRequestEntityTooLarge, code: "too_large"}
+	}
+	if failed {
+		return nil, &bodyError{status: http.StatusBadRequest, code: "invalid"}
 	}
 	if !utf8.Valid(body) {
 		return nil, &bodyError{status: http.StatusBadRequest, code: "invalid"}
