@@ -2,5 +2,6 @@
 web/dist
 internal/app/static
 test_*.sh
+browser
 Dockerfile
 .dockerignore
