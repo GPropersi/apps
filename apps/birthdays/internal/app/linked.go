@@ -42,7 +42,7 @@ func (s *Server) mergeLinkedGifts(ctx context.Context, v viewer, birthdayID int6
 		return gifts, nil
 	}
 	for _, g := range rows {
-		gifts = append(gifts, giftJSON{ID: g.ID, Text: g.Text, Shared: true, AuthorEmail: g.AuthorEmail, Mine: false})
+		gifts = append(gifts, giftJSON{ID: g.ID, Text: g.Text, Shared: true, AuthorEmail: g.AuthorEmail})
 	}
 	slices.SortFunc(gifts, func(a, b giftJSON) int { return cmp.Compare(a.ID, b.ID) })
 	return gifts, nil
@@ -60,7 +60,7 @@ func (s *Server) mergeLinkedNotes(ctx context.Context, v viewer, birthdayID int6
 		if hasNoteBy(notes, n.AuthorEmail) {
 			continue
 		}
-		linked = append(linked, noteJSON{Text: n.Text, Shared: true, AuthorEmail: n.AuthorEmail, Mine: false,
+		linked = append(linked, noteJSON{Text: n.Text, Shared: true, AuthorEmail: n.AuthorEmail,
 			UpdatedAt: n.UpdatedAt.Time.UTC().Format(time.RFC3339)})
 	}
 	return insertLinkedNotes(notes, linked), nil

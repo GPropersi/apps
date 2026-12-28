@@ -1807,6 +1807,10 @@ expect_eq "linked_with: lv1 (i_cut on lv3, no sharing)" "$(lv_with "$lv1" "$lv_d
 expect_eq "linked_with: lv2 (one row per user, both sharing)" "$(lv_with "$lv2" "$lv_d2")|$(lv_with "$lv2" "$lv_d2b")" "$e1|false|true,$e3|false|true|$e1|false|true,$e3|false|true"
 expect_eq "linked_with: lv3 (lv1 cut it: i_cut false, sharing false)" "$(lv_with "$lv3" "$lv_d3")" "$e1|false|false,$e2|false|true"
 expect_eq "linked_with: ungrouped and non-owner yield nothing" "$(lv_with "$lv4" "$lv_d4")|$(lv_with "$lv1" "$lv_d5")|$(lv_with "$lv2" "$lv_d1")" "-|-|-"
+# Tie: one author on two copies with the same updated_at, the higher birthday_id's text wins (lv3's d3 and d3b notes).
+dml "UPDATE date_notes SET shared = true, text = 'n3tie', updated_at = '2022-01-01' WHERE birthday_id = $lv_d3b AND author_id = $lv3"
+expect_eq "linked notes: same updated_at on two copies, the higher birthday_id's text wins" "$(lv_notes "$lv2" "$lv_d2")" "n1@$e1,n3tie@$e3"
+dml "UPDATE date_notes SET shared = false, text = 'n3private', updated_at = '2023-01-01' WHERE birthday_id = $lv_d3b AND author_id = $lv3"
 # The shipped write statements, one session: the same text the cut, Unlink and leave paths run.
 lv_g2="$(dbq "$(gen_query insertLinkGroup)" | head -n 1)"
 [[ "$lv_g2" =~ ^[0-9]+$ ]] || { echo "FAIL: link write fixture group ($lv_g2)"; exit 1; }

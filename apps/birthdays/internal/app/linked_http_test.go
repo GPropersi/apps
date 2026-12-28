@@ -8,7 +8,7 @@ import (
 	"testing"
 )
 
-// HTTP behaviour of the link-group write routes (plan Step 2): PUT .../linked-with and DELETE .../link, and the
+// HTTP behaviour of the link-group write routes: PUT .../linked-with and DELETE .../link, and the
 // failure table over them and the grouped owner delete.
 
 const dave = "dave@example.test"
@@ -26,8 +26,7 @@ func cutBody(email string, sharing bool) string {
 }
 
 func (f *linkedFx) group() int64 {
-	b, _ := f.hn.store.birthdayByID(f.a)
-	return b.LinkGroupID
+	return f.groupOf(f.a)
 }
 
 func (f *linkedFx) wantCuts(want ...fLinkCut) {

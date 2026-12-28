@@ -6,7 +6,7 @@ import (
 	"testing"
 )
 
-// Leave semantics and lock discipline of the link-group write paths (plan Step 2).
+// Leave semantics and lock discipline of the link-group write paths.
 
 func dateDelete(id int64) string { return fmt.Sprintf("/api/birthdays/%d", id) }
 

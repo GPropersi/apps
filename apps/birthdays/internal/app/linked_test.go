@@ -8,7 +8,7 @@ import (
 	"time"
 )
 
-// Link-group visibility on the date detail (master Step 4, plan Step 1): linked notes, gifts and linked_with.
+// Link-group visibility on the date detail : linked notes, gifts and linked_with.
 
 type linkedWithT struct {
 	Email   string `json:"email"`
@@ -43,8 +43,7 @@ func newLinkedFx(t *testing.T) *linkedFx {
 }
 
 func (f *linkedFx) cut(cutter, target string) {
-	g := f.hn.store.birthdays[0].LinkGroupID
-	f.hn.store.linkCuts = append(f.hn.store.linkCuts, fLinkCut{GroupID: g, CutterID: f.hn.uid(cutter), TargetID: f.hn.uid(target)})
+	f.hn.store.linkCuts = append(f.hn.store.linkCuts, fLinkCut{GroupID: f.groupOf(f.a), CutterID: f.hn.uid(cutter), TargetID: f.hn.uid(target)})
 }
 
 // groupTogetherInto puts date id into the link group that date in already holds.
