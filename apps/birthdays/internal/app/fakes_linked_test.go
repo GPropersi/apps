@@ -67,6 +67,9 @@ func (s *fakeStore) ClearBirthdayLinkGroup(_ context.Context, a db.ClearBirthday
 	if s.failLinked("ClearBirthdayLinkGroup") {
 		return n, errBoom
 	}
+	if s.failLinked("ClearBirthdayLinkGroupShort") && n > 0 { // reports one row fewer than it cleared
+		n--
+	}
 	return n, nil
 }
 

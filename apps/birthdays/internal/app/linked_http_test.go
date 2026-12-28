@@ -123,6 +123,38 @@ func TestUnlinkClearsOnlyThatCopyAndAnswersNotFoundAfter(t *testing.T) {
 	hn.wantSendError(hn.as(alice, "DELETE", "/api/birthdays/abc/link", ""), 404, "not_found")
 }
 
+func TestUnlinkFailsClosedWhenTheClearReportsNoRow(t *testing.T) {
+	f := newLinkedFx(t)
+	hn := f.hn
+	beforeB := slices.Clone(hn.store.birthdays)
+	hn.store.failLinkedQuery = "ClearBirthdayLinkGroupShort"
+	hn.wantSendError(hn.as(alice, "DELETE", unlinkPath(f.a), ""), 404, "not_found")
+	if !reflect.DeepEqual(hn.store.birthdays, beforeB) {
+		t.Fatalf("birthdays changed:\n got %+v\nwant %+v", hn.store.birthdays, beforeB)
+	}
+	logs := hn.logs.String()
+	if strings.Contains(logs, "level=ERROR") || !strings.Contains(logs, "unlink rolled back") || !strings.Contains(logs, "locked row not cleared") {
+		t.Fatalf("want one Info rollback log naming the branch, got:\n%s", logs)
+	}
+}
+
+func TestLinkWritesLogSuccessAndRollbackReason(t *testing.T) {
+	f := newLinkedFx(t)
+	hn := f.hn
+	hn.wantStatus(hn.as(alice, "PUT", linkedWithPath(f.a), cutBody(bob, false)), 204, "")
+	logs := hn.logs.String()
+	if n := strings.Count(logs, "msg=\"put linked-with\""); n != 1 || !strings.Contains(logs, "target_id=") {
+		t.Fatalf("want one success log with target_id, got:\n%s", logs)
+	}
+	hn.wantSendError(hn.as(alice, "DELETE", unlinkPath(f.b), ""), 404, "not_found") // not alice's date
+	if logs = hn.logs.String(); !strings.Contains(logs, "unlink rolled back") || !strings.Contains(logs, "lock date") {
+		t.Fatalf("want a rollback log naming the lock that found nothing, got:\n%s", logs)
+	}
+	if strings.Contains(logs, "level=ERROR") {
+		t.Fatalf("unexpected ERROR log:\n%s", logs)
+	}
+}
+
 func TestLinkWriteStoreFailuresRollBack(t *testing.T) {
 	type tc struct {
 		name, query, step string
@@ -151,6 +183,14 @@ func TestLinkWriteStoreFailuresRollBack(t *testing.T) {
 		{"owner delete one of two copies", "DeleteOwnedBirthday", "delete birthday",
 			func(f *linkedFx) (string, string, string) { return "DELETE", fmt.Sprintf("/api/birthdays/%d", f.a), "" }, twoCopies},
 		{"owner delete the last copy", "DeleteUserGroupCuts", "delete birthday",
+			func(f *linkedFx) (string, string, string) { return "DELETE", fmt.Sprintf("/api/birthdays/%d", f.a), "" }, seedCuts},
+		{"PUT target email lookup", "GetUserIDByEmail", "put linked-with lookup",
+			func(f *linkedFx) (string, string, string) { return "PUT", linkedWithPath(f.a), cutBody(bob, false) }, nil},
+		{"PUT member re-check", "ListUserLinkGroups", "put linked-with",
+			func(f *linkedFx) (string, string, string) { return "PUT", linkedWithPath(f.a), cutBody(bob, false) }, nil},
+		{"Unlink last-copy check", "ListUserLinkGroups", "unlink",
+			func(f *linkedFx) (string, string, string) { return "DELETE", unlinkPath(f.a), "" }, seedCuts},
+		{"owner delete last-copy check", "ListUserLinkGroups", "delete birthday",
 			func(f *linkedFx) (string, string, string) { return "DELETE", fmt.Sprintf("/api/birthdays/%d", f.a), "" }, seedCuts},
 	}
 	for _, c := range cases {
