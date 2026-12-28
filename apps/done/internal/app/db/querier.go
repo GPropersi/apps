@@ -17,18 +17,25 @@ type Querier interface {
 	DeleteItem(ctx context.Context, id int64) error
 	// Removes one person's membership row. Call it under the item lock (LockItem first).
 	DeleteItemMember(ctx context.Context, arg DeleteItemMemberParams) (int64, error)
+	DeleteLog(ctx context.Context, arg DeleteLogParams) error
 	// Removes one person's applied-op rows on the item (no FK to item_members either).
 	DeleteMemberAppliedOps(ctx context.Context, arg DeleteMemberAppliedOpsParams) error
 	// Removes one person's logs on the item. logs has no FK to item_members, so a leave deletes them explicitly.
 	DeleteMemberLogs(ctx context.Context, arg DeleteMemberLogsParams) error
 	// Creates the person's row with every column at its default; an existing row is left alone.
 	EnsureUserSettings(ctx context.Context, email string) error
+	GetAppliedOp(ctx context.Context, arg GetAppliedOpParams) (GetAppliedOpRow, error)
+	// ===== Done logging queries (logs, applied_ops) =====
+	GetLog(ctx context.Context, arg GetLogParams) (Log, error)
 	// ===== Done base queries (items, settings, locks) =====
 	// Visibility rule: an item is visible to a viewer exactly when an item_members row exists for (item, viewer email).
 	// The viewer email is already lowercased in Go, so these queries never lowercase it. Every viewer query applies the
 	// rule; a non-member reads nothing. Lock order for writers: LockItem first, then any membership read.
 	GetUserSettings(ctx context.Context, email string) (UserSetting, error)
 	GetViewerItem(ctx context.Context, arg GetViewerItemParams) (GetViewerItemRow, error)
+	// The pool runs QueryExecModeExec (no prepared statements), so a []byte argument is sent as bytea: result is decoded
+	// from its UTF-8 bytes here, never passed as a bare jsonb parameter.
+	InsertAppliedOp(ctx context.Context, arg InsertAppliedOpParams) error
 	// sharing_mode, created_at and updated_at take their column defaults.
 	InsertItem(ctx context.Context, arg InsertItemParams) (int64, error)
 	// Adds the person at the end of their own order (0 for their first item).
@@ -36,6 +43,8 @@ type Querier interface {
 	IsItemMember(ctx context.Context, arg IsItemMemberParams) (bool, error)
 	// True when any logs row exists for the item, note-only rows included (the mode lock).
 	ItemHasLogs(ctx context.Context, itemID int64) (bool, error)
+	// Per-day totals over an inclusive day range; a NULL email covers every member's rows. A note-only row adds 0.
+	ListDayCounts(ctx context.Context, arg ListDayCountsParams) ([]ListDayCountsRow, error)
 	// Members of an item with their join time and whether they are still pending (no members row). A viewer who is not
 	// a member of the item gets no rows.
 	ListItemMembers(ctx context.Context, arg ListItemMembersParams) ([]ListItemMembersRow, error)
@@ -47,6 +56,8 @@ type Querier interface {
 	// Locks every membership row of one person in a fixed item_id order; nothing is read from the result. Take it before
 	// ListViewerPositions so the order read afterwards includes any concurrent move that committed.
 	LockViewerPositions(ctx context.Context, email string) error
+	// Deletes up to batch rows older than the cutoff, oldest first; SKIP LOCKED never waits on a row another transaction holds.
+	PruneAppliedOps(ctx context.Context, arg PruneAppliedOpsParams) (int64, error)
 	// Records everyone who has signed in (one row per lowercase email); a repeat sign-in is a no-op.
 	RecordMember(ctx context.Context, email string) error
 	// Prefix search as a range (the ~>=~ / ~<~ operators use the text_pattern_ops index under any collation; there is no
@@ -56,8 +67,13 @@ type Querier interface {
 	SetItemArchived(ctx context.Context, arg SetItemArchivedParams) (int64, error)
 	// Switches how a shared item counts; logs are untouched. Call it under the item lock (LockItem first).
 	SetItemSharingMode(ctx context.Context, arg SetItemSharingModeParams) (int64, error)
+	// Upsert of one person's day. A new row gets logged_at = updated_at = now; an update keeps logged_at. Callers delete
+	// the row instead of writing count 0 with a NULL note (logs_content_check). Call it under the item lock.
+	SetLog(ctx context.Context, arg SetLogParams) error
 	// Rewrites the person's positions to 0..n-1 following the given id order.
 	SetViewerPositions(ctx context.Context, arg SetViewerPositionsParams) error
+	// All-time total of the item's counts; a NULL email sums every member's rows.
+	SumItemCount(ctx context.Context, arg SumItemCountParams) (int64, error)
 	// Whole-item edit; sharing_mode is untouched. Call it under the item lock (LockItem first).
 	UpdateItem(ctx context.Context, arg UpdateItemParams) (int64, error)
 	// A null narg keeps the column. time_zone_confirmed turns true only when this write supplied time_zone.

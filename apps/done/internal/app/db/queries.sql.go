@@ -63,6 +63,21 @@ func (q *Queries) DeleteItemMember(ctx context.Context, arg DeleteItemMemberPara
 	return result.RowsAffected(), nil
 }
 
+const deleteLog = `-- name: DeleteLog :exec
+DELETE FROM logs WHERE item_id = $1 AND email = $2 AND day = $3
+`
+
+type DeleteLogParams struct {
+	ItemID int64
+	Email  string
+	Day    pgtype.Date
+}
+
+func (q *Queries) DeleteLog(ctx context.Context, arg DeleteLogParams) error {
+	_, err := q.db.Exec(ctx, deleteLog, arg.ItemID, arg.Email, arg.Day)
+	return err
+}
+
 const deleteMemberAppliedOps = `-- name: DeleteMemberAppliedOps :exec
 DELETE FROM applied_ops WHERE item_id = $1 AND email = $2
 `
@@ -102,6 +117,56 @@ ON CONFLICT (email) DO NOTHING
 func (q *Queries) EnsureUserSettings(ctx context.Context, email string) error {
 	_, err := q.db.Exec(ctx, ensureUserSettings, email)
 	return err
+}
+
+const getAppliedOp = `-- name: GetAppliedOp :one
+SELECT payload_hash, result FROM applied_ops
+WHERE item_id = $1 AND email = $2 AND op_id = $3
+`
+
+type GetAppliedOpParams struct {
+	ItemID int64
+	Email  string
+	OpID   string
+}
+
+type GetAppliedOpRow struct {
+	PayloadHash []byte
+	Result      []byte
+}
+
+func (q *Queries) GetAppliedOp(ctx context.Context, arg GetAppliedOpParams) (GetAppliedOpRow, error) {
+	row := q.db.QueryRow(ctx, getAppliedOp, arg.ItemID, arg.Email, arg.OpID)
+	var i GetAppliedOpRow
+	err := row.Scan(&i.PayloadHash, &i.Result)
+	return i, err
+}
+
+const getLog = `-- name: GetLog :one
+
+SELECT item_id, email, day, count, note, logged_at, updated_at FROM logs WHERE item_id = $1 AND email = $2 AND day = $3
+`
+
+type GetLogParams struct {
+	ItemID int64
+	Email  string
+	Day    pgtype.Date
+}
+
+// ===== Done logging queries (logs, applied_ops) =====
+func (q *Queries) GetLog(ctx context.Context, arg GetLogParams) (Log, error) {
+	row := q.db.QueryRow(ctx, getLog, arg.ItemID, arg.Email, arg.Day)
+	var i Log
+	err := row.Scan(
+		&i.ItemID,
+		&i.Email,
+		&i.Day,
+		&i.Count,
+		&i.Note,
+		&i.LoggedAt,
+		&i.UpdatedAt,
+	)
+	return i, err
 }
 
 const getUserSettings = `-- name: GetUserSettings :one
@@ -185,6 +250,35 @@ func (q *Queries) GetViewerItem(ctx context.Context, arg GetViewerItemParams) (G
 	return i, err
 }
 
+const insertAppliedOp = `-- name: InsertAppliedOp :exec
+INSERT INTO applied_ops (item_id, email, op_id, payload_hash, result, created_at)
+VALUES ($1, $2, $3, $4,
+        convert_from($5::bytea, 'UTF8')::jsonb, $6)
+`
+
+type InsertAppliedOpParams struct {
+	ItemID      int64
+	Email       string
+	OpID        string
+	PayloadHash []byte
+	Result      []byte
+	CreatedAt   pgtype.Timestamptz
+}
+
+// The pool runs QueryExecModeExec (no prepared statements), so a []byte argument is sent as bytea: result is decoded
+// from its UTF-8 bytes here, never passed as a bare jsonb parameter.
+func (q *Queries) InsertAppliedOp(ctx context.Context, arg InsertAppliedOpParams) error {
+	_, err := q.db.Exec(ctx, insertAppliedOp,
+		arg.ItemID,
+		arg.Email,
+		arg.OpID,
+		arg.PayloadHash,
+		arg.Result,
+		arg.CreatedAt,
+	)
+	return err
+}
+
 const insertItem = `-- name: InsertItem :one
 INSERT INTO items (name, emoji, color, mode, target_kind, target_value, daily_goal)
 VALUES ($1, $2, $3, $4, $5,
@@ -263,6 +357,53 @@ func (q *Queries) ItemHasLogs(ctx context.Context, itemID int64) (bool, error) {
 	var has_logs bool
 	err := row.Scan(&has_logs)
 	return has_logs, err
+}
+
+const listDayCounts = `-- name: ListDayCounts :many
+SELECT day, COALESCE(SUM(count), 0)::bigint AS total FROM logs
+WHERE item_id = $1
+  AND ($2::text IS NULL OR email = $2::text)
+  AND day >= $3 AND day <= $4
+GROUP BY day
+ORDER BY day
+`
+
+type ListDayCountsParams struct {
+	ItemID  int64
+	Email   pgtype.Text
+	FromDay pgtype.Date
+	ToDay   pgtype.Date
+}
+
+type ListDayCountsRow struct {
+	Day   pgtype.Date
+	Total int64
+}
+
+// Per-day totals over an inclusive day range; a NULL email covers every member's rows. A note-only row adds 0.
+func (q *Queries) ListDayCounts(ctx context.Context, arg ListDayCountsParams) ([]ListDayCountsRow, error) {
+	rows, err := q.db.Query(ctx, listDayCounts,
+		arg.ItemID,
+		arg.Email,
+		arg.FromDay,
+		arg.ToDay,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListDayCountsRow
+	for rows.Next() {
+		var i ListDayCountsRow
+		if err := rows.Scan(&i.Day, &i.Total); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
 }
 
 const listItemMembers = `-- name: ListItemMembers :many
@@ -416,6 +557,30 @@ func (q *Queries) LockViewerPositions(ctx context.Context, email string) error {
 	return err
 }
 
+const pruneAppliedOps = `-- name: PruneAppliedOps :execrows
+DELETE FROM applied_ops WHERE (item_id, email, op_id) IN (
+  SELECT item_id, email, op_id FROM applied_ops
+  WHERE created_at < $1::timestamptz
+  ORDER BY created_at
+  LIMIT $2::int
+  FOR UPDATE SKIP LOCKED
+)
+`
+
+type PruneAppliedOpsParams struct {
+	Cutoff pgtype.Timestamptz
+	Batch  int32
+}
+
+// Deletes up to batch rows older than the cutoff, oldest first; SKIP LOCKED never waits on a row another transaction holds.
+func (q *Queries) PruneAppliedOps(ctx context.Context, arg PruneAppliedOpsParams) (int64, error) {
+	result, err := q.db.Exec(ctx, pruneAppliedOps, arg.Cutoff, arg.Batch)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
 const recordMember = `-- name: RecordMember :exec
 INSERT INTO members (email) VALUES ($1)
 ON CONFLICT (email) DO NOTHING
@@ -509,6 +674,36 @@ func (q *Queries) SetItemSharingMode(ctx context.Context, arg SetItemSharingMode
 	return result.RowsAffected(), nil
 }
 
+const setLog = `-- name: SetLog :exec
+INSERT INTO logs (item_id, email, day, count, note, logged_at, updated_at)
+VALUES ($1, $2, $3, $4, $5, $6, $6)
+ON CONFLICT (item_id, email, day) DO UPDATE
+SET count = EXCLUDED.count, note = EXCLUDED.note, updated_at = EXCLUDED.updated_at
+`
+
+type SetLogParams struct {
+	ItemID int64
+	Email  string
+	Day    pgtype.Date
+	Count  int32
+	Note   pgtype.Text
+	Now    pgtype.Timestamptz
+}
+
+// Upsert of one person's day. A new row gets logged_at = updated_at = now; an update keeps logged_at. Callers delete
+// the row instead of writing count 0 with a NULL note (logs_content_check). Call it under the item lock.
+func (q *Queries) SetLog(ctx context.Context, arg SetLogParams) error {
+	_, err := q.db.Exec(ctx, setLog,
+		arg.ItemID,
+		arg.Email,
+		arg.Day,
+		arg.Count,
+		arg.Note,
+		arg.Now,
+	)
+	return err
+}
+
 const setViewerPositions = `-- name: SetViewerPositions :exec
 UPDATE item_members im SET position = o.ord - 1
 FROM unnest($2::bigint[]) WITH ORDINALITY AS o(item_id, ord)
@@ -524,6 +719,24 @@ type SetViewerPositionsParams struct {
 func (q *Queries) SetViewerPositions(ctx context.Context, arg SetViewerPositionsParams) error {
 	_, err := q.db.Exec(ctx, setViewerPositions, arg.Email, arg.ItemIds)
 	return err
+}
+
+const sumItemCount = `-- name: SumItemCount :one
+SELECT COALESCE(SUM(count), 0)::bigint AS total FROM logs
+WHERE item_id = $1 AND ($2::text IS NULL OR email = $2::text)
+`
+
+type SumItemCountParams struct {
+	ItemID int64
+	Email  pgtype.Text
+}
+
+// All-time total of the item's counts; a NULL email sums every member's rows.
+func (q *Queries) SumItemCount(ctx context.Context, arg SumItemCountParams) (int64, error) {
+	row := q.db.QueryRow(ctx, sumItemCount, arg.ItemID, arg.Email)
+	var total int64
+	err := row.Scan(&total)
+	return total, err
 }
 
 const updateItem = `-- name: UpdateItem :execrows

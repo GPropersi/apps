@@ -20,7 +20,7 @@ const (
 	maxEmojiBytes = 32
 	// maxNoteBytes is UTF-8 bytes; mirrors logs_note_check (octet_length(note) <= 1000).
 	maxNoteBytes = 1000
-	// maxOpEnvelopeBytes is an assumed budget for Step 5's encoded op minus its note, not a measured one.
+	// maxOpEnvelopeBytes is the budget for an encoded op minus its note, measured by TestOpEnvelopeBudget.
 	maxOpEnvelopeBytes = 400
 	// exportLimit is CSV exports allowed per viewer per window.
 	exportLimit = 5

@@ -17,7 +17,7 @@ export const maxDaysTarget = 7;
 export const maxEmojiBytes = 32;
 /** UTF-8 bytes; mirrors logs_note_check (octet_length(note) <= 1000). */
 export const maxNoteBytes = 1000;
-/** Assumed budget for the encoded op minus its note (verified by Step 5). */
+/** Budget for the encoded op minus its note (measured by TestOpEnvelopeBudget). */
 export const maxOpEnvelopeBytes = 400;
 /** CSV exports allowed per viewer per window. */
 export const exportLimit = 5;

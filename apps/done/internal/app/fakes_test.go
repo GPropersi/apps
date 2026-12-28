@@ -73,6 +73,17 @@ type fakeStore struct {
 	failDeleteMemberOps  error          // DeleteMemberAppliedOps returns this when set
 	failDeleteItem       error          // DeleteItem returns this when set
 
+	failGetLog          error // GetLog returns this when set (fakes_logs_test.go)
+	failSetLog          error // SetLog returns this when set
+	failDeleteLog       error // DeleteLog returns this when set
+	failSumItemCount    error // SumItemCount returns this when set
+	failListDayCounts   error // ListDayCounts returns this when set
+	failGetAppliedOp    error // GetAppliedOp returns this when set
+	failInsertAppliedOp error // InsertAppliedOp returns this when set
+	failPruneAppliedOps error // PruneAppliedOps returns this when set
+	pruneCalls          int   // PruneAppliedOps calls (storeCalls counts reads too, so it cannot prove "no writes")
+	pruneBatchLimit     int   // batch size of the last PruneAppliedOps call
+
 	failListItemMembers  error // ListItemMembers returns this when set
 	failCountItemMembers error // CountItemMembers returns this when set
 	failIsItemMember     error // IsItemMember returns this when set

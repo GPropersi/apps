@@ -154,6 +154,42 @@ func (t *txStore) DeleteMemberAppliedOps(_ context.Context, arg db.DeleteMemberA
 	return err
 }
 
+// SetLog inside a transaction records its inverse.
+func (t *txStore) SetLog(_ context.Context, arg db.SetLogParams) error {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	u, err := t.setLogLocked(arg)
+	t.record(u)
+	return err
+}
+
+// DeleteLog inside a transaction records its inverse.
+func (t *txStore) DeleteLog(_ context.Context, arg db.DeleteLogParams) error {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	u, err := t.deleteLogLocked(arg)
+	t.record(u)
+	return err
+}
+
+// InsertAppliedOp inside a transaction records its inverse.
+func (t *txStore) InsertAppliedOp(_ context.Context, arg db.InsertAppliedOpParams) error {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	u, err := t.insertAppliedOpLocked(arg)
+	t.record(u)
+	return err
+}
+
+// PruneAppliedOps inside a transaction records its inverse.
+func (t *txStore) PruneAppliedOps(_ context.Context, arg db.PruneAppliedOpsParams) (int64, error) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	n, u, err := t.pruneAppliedOpsLocked(arg)
+	t.record(u)
+	return n, err
+}
+
 // DeleteItem inside a transaction records its inverse.
 func (t *txStore) DeleteItem(_ context.Context, id int64) error {
 	t.mu.Lock()
