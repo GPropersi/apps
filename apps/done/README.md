@@ -95,6 +95,54 @@ then `415 unsupported_media_type`, then `413 too_large`. Errors are `{"error":"<
 - Settings `is_default` is true until a PATCH that includes `time_zone` has been stored (no row, or the zone was never
   confirmed); a PATCH of other fields leaves it true.
 
+## Logging API
+
+`POST /api/items/{id}/logs` is the one idempotent write behind the tap, backdating, notes and the offline outbox. One
+route, the body's `kind` picks the write. Each write is applied once inside the item-locked transaction and its
+response is stored per (item, person, `op_id`); a replay returns that stored response with `replayed: true`. Payload
+version 1 is frozen: queued device ops replay across deploys.
+
+Body (flat object; unknown keys are `400 invalid` with `field`):
+
+| key | rule |
+|---|---|
+| `v` | exactly `1` |
+| `op_id` | 1..64 characters of `A-Za-z0-9_-` |
+| `kind` | `add`, `remove` (once items), `delta`, `set_count` (counts items) or `note` (either) |
+| `day` | `YYYY-MM-DD`, not before 2000-01-01 |
+| `tapped_at` | RFC 3339, at most 64 bytes |
+| `delta` | with `delta` only: nonzero, -999..999 (new count is clamped to 0..999) |
+| `count` | with `set_count` only: 0..999 |
+| `note` | with `note` only: string or `null`; `""` and `null` clear it; at most 1000 bytes |
+
+A kind-specific key sent with another kind is `400 invalid` naming that key. Validation runs before any store call and
+reports the first failure in the order `v`, `op_id`, `kind`, `day`, `tapped_at`, the kind's key.
+
+Check order inside the transaction (a refusal writes nothing):
+
+1. Missing item, non-member or a member who left: `404 not_found`, even for an op id applied earlier.
+2. Op id already applied: same payload returns the stored response with `replayed: true`; a different payload is
+   `400 invalid` (`field` `op_id`).
+3. `tapped_at` older than 90 days: `400 op_expired`.
+4. `tapped_at` more than 24 hours ahead of the server: `400 future_tapped_at`.
+5. `day` later than tomorrow in the person's own day (their time zone and day end): `400 future_day`. A stored time zone or
+   week start that fails to parse is `500 internal` here (after steps 1-4, before any refusal of step 6).
+6. Kind not allowed for the item's mode: `400 invalid` (`field` `kind`).
+7. Apply, store the op, prune up to 100 applied-op rows older than 91 days.
+
+Response (`200`): `v`, `op_id`, `day`, `done`, `count` (your own), `applied_delta` (your own count after minus before,
+after clamping; `0` for a no-op and for `note`), `day_total` (all members in Together mode), `note` (your own, never
+another member's), `week` (`{start, progress, target}`, `null` without a target), `goal_reached`, `target_reached`,
+`milestone_reached` (10, 50, 100, 250 or 500) and `replayed`. The flags are only set when `day` is the person's today. A
+stored response shows the state at the original write; do not apply it as current.
+
+Errors: `401 unauthenticated`, `403 cross_site`, `404 not_found`, `413 too_large`, `415 unsupported_media_type`,
+`400 invalid` / `op_expired` / `future_day` / `future_tapped_at` (all permanent). This route never answers 409 or 429.
+`408`, `425`, `429`, `5xx` and network failures are transient; anything else is permanent.
+
+Known limitation: a person who leaves and re-joins an item loses their applied-op rows, so a still-queued duplicate of
+an earlier op is applied again instead of replayed.
+
 ## Member search
 
 `GET /api/members?q=<prefix>` suggests people who have signed in to this app, by the first letters of their email.
