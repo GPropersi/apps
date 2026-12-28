@@ -86,6 +86,7 @@ func (s *Server) Handler() http.Handler {
 		write.Put("/items/{id}/sharing", s.handleSetSharingMode)
 		api.Get("/items/{id}/members", s.handleListItemMembers)
 		write.Post("/items/{id}/members", s.handleAddItemMember)
+		write.Delete("/items/{id}/members", s.handleRemoveItemMember)
 	})
 
 	r.Handle("/*", spaHandler{files: s.Static})

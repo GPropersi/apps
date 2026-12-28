@@ -281,6 +281,16 @@ func TestMemberReadFailuresAre500AndRollBack(t *testing.T) {
 		t.Errorf("add re-read failure left %d rows, want 1", n)
 	}
 
+	hn = newHarness(t)
+	seedLeavable(hn)
+	hn.store.failListItemMembers = errBoom
+	wantBody(t, "remove", hn.do(req{method: "DELETE", path: membersURL(1), json: true, body: `{"email":"` + otherEmail + `"}`}),
+		500, `{"error":"internal"}`)
+	if len(hn.store.itemMembers) != 2 || len(hn.store.logs) != 2 || len(hn.store.appliedOps) != 2 {
+		t.Errorf("remove re-read failure left members %d logs %d ops %d, want 2 each",
+			len(hn.store.itemMembers), len(hn.store.logs), len(hn.store.appliedOps))
+	}
+
 	for name, inject := range map[string]func(*fakeStore){
 		"add count":  func(s *fakeStore) { s.failCountItemMembers = errBoom },
 		"add member": func(s *fakeStore) { s.failIsItemMember = errBoom },
@@ -297,9 +307,10 @@ func TestMemberReadFailuresAre500AndRollBack(t *testing.T) {
 
 func TestNewWriteRoutesRejectCrossSite(t *testing.T) {
 	routes := map[string]req{
-		"post members": {method: "POST", path: membersURL(1), body: `{"email":"bob@example.test"}`},
-		"put sharing":  {method: "PUT", path: "/api/items/1/sharing", body: `{"sharing_mode":"each"}`},
-		"delete item":  {method: "DELETE", path: "/api/items/1"},
+		"post members":  {method: "POST", path: membersURL(1), body: `{"email":"bob@example.test"}`},
+		"put sharing":   {method: "PUT", path: "/api/items/1/sharing", body: `{"sharing_mode":"each"}`},
+		"delete item":   {method: "DELETE", path: "/api/items/1"},
+		"delete member": {method: "DELETE", path: membersURL(1), body: `{"email":"bob@example.test"}`},
 	}
 	headers := map[string]map[string]string{
 		"origin":     {"Origin": "https://evil.example"},
