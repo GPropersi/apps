@@ -156,3 +156,54 @@ SELECT item_id FROM item_members WHERE email = sqlc.arg(email) ORDER BY position
 UPDATE item_members im SET position = o.ord - 1
 FROM unnest(sqlc.arg(item_ids)::bigint[]) WITH ORDINALITY AS o(item_id, ord)
 WHERE im.email = sqlc.arg(email) AND im.item_id = o.item_id;
+
+-- ===== Done logging queries (logs, applied_ops) =====
+
+-- name: GetLog :one
+SELECT * FROM logs WHERE item_id = sqlc.arg(item_id) AND email = sqlc.arg(email) AND day = sqlc.arg(day);
+
+-- name: SetLog :exec
+-- Upsert of one person's day. A new row gets logged_at = updated_at = now; an update keeps logged_at. Callers delete
+-- the row instead of writing count 0 with a NULL note (logs_content_check). Call it under the item lock.
+INSERT INTO logs (item_id, email, day, count, note, logged_at, updated_at)
+VALUES (sqlc.arg(item_id), sqlc.arg(email), sqlc.arg(day), sqlc.arg(count), sqlc.narg(note), sqlc.arg(now), sqlc.arg(now))
+ON CONFLICT (item_id, email, day) DO UPDATE
+SET count = EXCLUDED.count, note = EXCLUDED.note, updated_at = EXCLUDED.updated_at;
+
+-- name: DeleteLog :exec
+DELETE FROM logs WHERE item_id = sqlc.arg(item_id) AND email = sqlc.arg(email) AND day = sqlc.arg(day);
+
+-- name: SumItemCount :one
+-- All-time total of the item's counts; a NULL email sums every member's rows.
+SELECT COALESCE(SUM(count), 0)::bigint AS total FROM logs
+WHERE item_id = sqlc.arg(item_id) AND (sqlc.narg(email)::text IS NULL OR email = sqlc.narg(email)::text);
+
+-- name: ListDayCounts :many
+-- Per-day totals over an inclusive day range; a NULL email covers every member's rows. A note-only row adds 0.
+SELECT day, COALESCE(SUM(count), 0)::bigint AS total FROM logs
+WHERE item_id = sqlc.arg(item_id)
+  AND (sqlc.narg(email)::text IS NULL OR email = sqlc.narg(email)::text)
+  AND day >= sqlc.arg(from_day) AND day <= sqlc.arg(to_day)
+GROUP BY day
+ORDER BY day;
+
+-- name: GetAppliedOp :one
+SELECT payload_hash, result FROM applied_ops
+WHERE item_id = sqlc.arg(item_id) AND email = sqlc.arg(email) AND op_id = sqlc.arg(op_id);
+
+-- name: InsertAppliedOp :exec
+-- The pool runs QueryExecModeExec (no prepared statements), so a []byte argument is sent as bytea: result is decoded
+-- from its UTF-8 bytes here, never passed as a bare jsonb parameter.
+INSERT INTO applied_ops (item_id, email, op_id, payload_hash, result, created_at)
+VALUES (sqlc.arg(item_id), sqlc.arg(email), sqlc.arg(op_id), sqlc.arg(payload_hash),
+        convert_from(sqlc.arg(result)::bytea, 'UTF8')::jsonb, sqlc.arg(created_at));
+
+-- name: PruneAppliedOps :execrows
+-- Deletes up to batch rows older than the cutoff, oldest first; SKIP LOCKED never waits on a row another transaction holds.
+DELETE FROM applied_ops WHERE (item_id, email, op_id) IN (
+  SELECT item_id, email, op_id FROM applied_ops
+  WHERE created_at < sqlc.arg(cutoff)::timestamptz
+  ORDER BY created_at
+  LIMIT sqlc.arg(batch)::int
+  FOR UPDATE SKIP LOCKED
+);
