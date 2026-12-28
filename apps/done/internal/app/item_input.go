@@ -9,7 +9,8 @@ import (
 	"github.com/jackc/pgx/v5/pgtype"
 )
 
-// itemFields are the keys an item body (POST and PUT) may carry. sharing_mode is not accepted until master Step 4.
+// itemFields are the keys an item body (POST and PUT) may carry. sharing_mode is deliberately not accepted: it
+// has its own route (PUT /api/items/{id}/sharing), so an item save and a sharing switch cannot overwrite each other.
 var itemFields = []string{"name", "emoji", "color", "mode", "target_kind", "target_value", "daily_goal"}
 
 var (
