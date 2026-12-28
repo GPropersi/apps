@@ -225,7 +225,6 @@ func TestLinkedOneMemberAndEmptiedGroups(t *testing.T) {
 func TestLinkedLiveShareViewerGetsNothing(t *testing.T) {
 	f := newLinkedFx(t)
 	hn := f.hn
-	dave := "dave@example.test"
 	hn.viewerOf(dave)
 	hn.share(alice, f.a, dave)
 	hn.putNote(dave, f.a, `{"text":"N-dave","shared":true}`)
@@ -245,7 +244,6 @@ func TestLinkedDedupesAuthorAlreadyListed(t *testing.T) {
 
 func TestLinkedExistingOrderIsNeverResorted(t *testing.T) {
 	hn := threeUsers(t)
-	dave := "dave@example.test"
 	hn.viewerOf(dave)
 	// Live-share only date (no group): rows keep exactly the fake's override order.
 	a := hn.mkDates(alice, 1)[0]
@@ -280,7 +278,6 @@ func TestLinkedExistingOrderIsNeverResorted(t *testing.T) {
 func TestLinkedRecipientNoteOnMembersCopyIsNotLinked(t *testing.T) {
 	f := newLinkedFx(t)
 	hn := f.hn
-	dave := "dave@example.test"
 	hn.viewerOf(dave)
 	hn.share(bob, f.b, dave)
 	hn.share(bob, f.b, carol)
