@@ -11,6 +11,25 @@ import (
 	"github.com/jackc/pgx/v5/pgtype"
 )
 
+const clearBirthdayLinkGroup = `-- name: ClearBirthdayLinkGroup :execrows
+UPDATE birthdays SET link_group_id = NULL
+WHERE id = $1::bigint AND owner_id = $2::bigint AND link_group_id IS NOT NULL
+`
+
+type ClearBirthdayLinkGroupParams struct {
+	BirthdayID int64
+	OwnerID    int64
+}
+
+// Does not touch updated_at: leaving a group is not an edit (mirrors SetBirthdayLinkGroup).
+func (q *Queries) ClearBirthdayLinkGroup(ctx context.Context, arg ClearBirthdayLinkGroupParams) (int64, error) {
+	result, err := q.db.Exec(ctx, clearBirthdayLinkGroup, arg.BirthdayID, arg.OwnerID)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
 const countCustomKinds = `-- name: CountCustomKinds :one
 SELECT count(*)::bigint FROM kinds WHERE user_id = $1::bigint
 `
@@ -212,6 +231,25 @@ type DeleteKindRouteParams struct {
 func (q *Queries) DeleteKindRoute(ctx context.Context, arg DeleteKindRouteParams) error {
 	_, err := q.db.Exec(ctx, deleteKindRoute, arg.UserID, arg.KindID)
 	return err
+}
+
+const deleteLinkCut = `-- name: DeleteLinkCut :execrows
+DELETE FROM link_cuts
+WHERE group_id = $1::bigint AND cutter_id = $2::bigint AND target_id = $3::bigint
+`
+
+type DeleteLinkCutParams struct {
+	GroupID  int64
+	CutterID int64
+	TargetID int64
+}
+
+func (q *Queries) DeleteLinkCut(ctx context.Context, arg DeleteLinkCutParams) (int64, error) {
+	result, err := q.db.Exec(ctx, deleteLinkCut, arg.GroupID, arg.CutterID, arg.TargetID)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
 }
 
 const deleteOwnDestination = `-- name: DeleteOwnDestination :execrows
@@ -508,6 +546,25 @@ func (q *Queries) DeleteSharedPersonReminders(ctx context.Context, arg DeleteSha
 	return err
 }
 
+const deleteUserGroupCuts = `-- name: DeleteUserGroupCuts :execrows
+DELETE FROM link_cuts
+WHERE group_id = $1::bigint AND (cutter_id = $2::bigint OR target_id = $2::bigint)
+`
+
+type DeleteUserGroupCutsParams struct {
+	GroupID int64
+	UserID  int64
+}
+
+// Every cut in the group where the user is the cutter or the target (their last copy left the group).
+func (q *Queries) DeleteUserGroupCuts(ctx context.Context, arg DeleteUserGroupCutsParams) (int64, error) {
+	result, err := q.db.Exec(ctx, deleteUserGroupCuts, arg.GroupID, arg.UserID)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
 const deleteViewerReminder = `-- name: DeleteViewerReminder :execrows
 DELETE FROM reminder_settings rs
 USING birthdays b
@@ -732,6 +789,23 @@ func (q *Queries) GetOwnWebPushByFingerprint(ctx context.Context, arg GetOwnWebP
 		&i.Fingerprint,
 	)
 	return i, err
+}
+
+const getOwnedBirthdayLinkGroup = `-- name: GetOwnedBirthdayLinkGroup :one
+SELECT link_group_id FROM birthdays WHERE id = $1::bigint AND owner_id = $2::bigint
+`
+
+type GetOwnedBirthdayLinkGroupParams struct {
+	BirthdayID int64
+	OwnerID    int64
+}
+
+// No row lock: read under the owner's user lock, which every link_group_id writer also takes.
+func (q *Queries) GetOwnedBirthdayLinkGroup(ctx context.Context, arg GetOwnedBirthdayLinkGroupParams) (pgtype.Int8, error) {
+	row := q.db.QueryRow(ctx, getOwnedBirthdayLinkGroup, arg.BirthdayID, arg.OwnerID)
+	var link_group_id pgtype.Int8
+	err := row.Scan(&link_group_id)
+	return link_group_id, err
 }
 
 const getReminderContext = `-- name: GetReminderContext :one
@@ -1123,6 +1197,23 @@ func (q *Queries) InsertKind(ctx context.Context, arg InsertKindParams) (InsertK
 		&i.Notes,
 	)
 	return i, err
+}
+
+const insertLinkCut = `-- name: InsertLinkCut :exec
+INSERT INTO link_cuts (group_id, cutter_id, target_id)
+VALUES ($1::bigint, $2::bigint, $3::bigint)
+ON CONFLICT DO NOTHING
+`
+
+type InsertLinkCutParams struct {
+	GroupID  int64
+	CutterID int64
+	TargetID int64
+}
+
+func (q *Queries) InsertLinkCut(ctx context.Context, arg InsertLinkCutParams) error {
+	_, err := q.db.Exec(ctx, insertLinkCut, arg.GroupID, arg.CutterID, arg.TargetID)
+	return err
 }
 
 const insertLinkGroup = `-- name: InsertLinkGroup :one
@@ -2329,6 +2420,30 @@ func (q *Queries) LockOwnedBirthday(ctx context.Context, arg LockOwnedBirthdayPa
 	var id int64
 	err := row.Scan(&id)
 	return id, err
+}
+
+const lockOwnedBirthdayGroup = `-- name: LockOwnedBirthdayGroup :one
+
+SELECT id, link_group_id FROM birthdays WHERE id = $1::bigint AND owner_id = $2::bigint FOR UPDATE
+`
+
+type LockOwnedBirthdayGroupParams struct {
+	BirthdayID int64
+	OwnerID    int64
+}
+
+type LockOwnedBirthdayGroupRow struct {
+	ID          int64
+	LinkGroupID pgtype.Int8
+}
+
+// ---------------------------------------------------------------- link groups: cut, Unlink and last-copy cleanup (write paths)
+// The owner's date row FOR UPDATE with its group read under the lock (taken after LockUserNoKey).
+func (q *Queries) LockOwnedBirthdayGroup(ctx context.Context, arg LockOwnedBirthdayGroupParams) (LockOwnedBirthdayGroupRow, error) {
+	row := q.db.QueryRow(ctx, lockOwnedBirthdayGroup, arg.BirthdayID, arg.OwnerID)
+	var i LockOwnedBirthdayGroupRow
+	err := row.Scan(&i.ID, &i.LinkGroupID)
+	return i, err
 }
 
 const lockOwnedBirthdaysForSend = `-- name: LockOwnedBirthdaysForSend :many

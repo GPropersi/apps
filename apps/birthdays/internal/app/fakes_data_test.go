@@ -421,6 +421,9 @@ func (s *fakeStore) DeleteOwnedBirthday(_ context.Context, a db.DeleteOwnedBirth
 			s.sendItems[i].SourceBirthdayID = 0
 		}
 	}
+	if s.failLinked("DeleteOwnedBirthday") { // post-write: the tx rollback is what the failure test proves
+		return 1, errBoom
+	}
 	return 1, nil
 }
 

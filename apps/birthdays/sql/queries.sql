@@ -804,3 +804,32 @@ FROM send_batches sb
 JOIN users ru ON ru.id = sb.recipient_id
 JOIN users su ON su.id = sb.sender_id
 WHERE sb.id = sqlc.arg(batch_id)::bigint;
+
+-- ---------------------------------------------------------------- link groups: cut, Unlink and last-copy cleanup (write paths)
+
+-- name: LockOwnedBirthdayGroup :one
+-- The owner's date row FOR UPDATE with its group read under the lock (taken after LockUserNoKey).
+SELECT id, link_group_id FROM birthdays WHERE id = sqlc.arg(birthday_id)::bigint AND owner_id = sqlc.arg(owner_id)::bigint FOR UPDATE;
+
+-- name: GetOwnedBirthdayLinkGroup :one
+-- No row lock: read under the owner's user lock, which every link_group_id writer also takes.
+SELECT link_group_id FROM birthdays WHERE id = sqlc.arg(birthday_id)::bigint AND owner_id = sqlc.arg(owner_id)::bigint;
+
+-- name: ClearBirthdayLinkGroup :execrows
+-- Does not touch updated_at: leaving a group is not an edit (mirrors SetBirthdayLinkGroup).
+UPDATE birthdays SET link_group_id = NULL
+WHERE id = sqlc.arg(birthday_id)::bigint AND owner_id = sqlc.arg(owner_id)::bigint AND link_group_id IS NOT NULL;
+
+-- name: InsertLinkCut :exec
+INSERT INTO link_cuts (group_id, cutter_id, target_id)
+VALUES (sqlc.arg(group_id)::bigint, sqlc.arg(cutter_id)::bigint, sqlc.arg(target_id)::bigint)
+ON CONFLICT DO NOTHING;
+
+-- name: DeleteLinkCut :execrows
+DELETE FROM link_cuts
+WHERE group_id = sqlc.arg(group_id)::bigint AND cutter_id = sqlc.arg(cutter_id)::bigint AND target_id = sqlc.arg(target_id)::bigint;
+
+-- name: DeleteUserGroupCuts :execrows
+-- Every cut in the group where the user is the cutter or the target (their last copy left the group).
+DELETE FROM link_cuts
+WHERE group_id = sqlc.arg(group_id)::bigint AND (cutter_id = sqlc.arg(user_id)::bigint OR target_id = sqlc.arg(user_id)::bigint);

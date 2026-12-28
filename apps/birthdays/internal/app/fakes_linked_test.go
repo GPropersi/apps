@@ -4,7 +4,9 @@ import (
 	"cmp"
 	"context"
 	"slices"
+	"strconv"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgtype"
 
 	"github.com/gpropersi/apps/apps/birthdays/internal/app/db"
@@ -33,6 +35,76 @@ func (s *fakeStore) cutEitherWay(group, a, b int64) bool {
 }
 
 func (s *fakeStore) failLinked(name string) bool { return s.failLinkedQuery == name }
+
+// The write queries of fakeStore. When failLinkedQuery names one, it applies its mutation and then returns errBoom
+// (post-write), so the failure tests prove the transaction rollback restores the state.
+
+func (s *fakeStore) LockOwnedBirthdayGroup(_ context.Context, a db.LockOwnedBirthdayGroupParams) (db.LockOwnedBirthdayGroupRow, error) {
+	b, ok := s.birthdayByID(a.BirthdayID)
+	if !ok || b.OwnerID != a.OwnerID {
+		return db.LockOwnedBirthdayGroupRow{}, pgx.ErrNoRows
+	}
+	s.logLock("lock-owned:" + strconv.FormatInt(b.ID, 10))
+	return db.LockOwnedBirthdayGroupRow{ID: b.ID, LinkGroupID: pgtype.Int8{Int64: b.LinkGroupID, Valid: b.LinkGroupID != 0}}, nil
+}
+
+func (s *fakeStore) GetOwnedBirthdayLinkGroup(_ context.Context, a db.GetOwnedBirthdayLinkGroupParams) (pgtype.Int8, error) {
+	b, ok := s.birthdayByID(a.BirthdayID)
+	if !ok || b.OwnerID != a.OwnerID {
+		return pgtype.Int8{}, pgx.ErrNoRows
+	}
+	return pgtype.Int8{Int64: b.LinkGroupID, Valid: b.LinkGroupID != 0}, nil
+}
+
+func (s *fakeStore) ClearBirthdayLinkGroup(_ context.Context, a db.ClearBirthdayLinkGroupParams) (int64, error) {
+	var n int64
+	for i, b := range s.birthdays {
+		if b.ID == a.BirthdayID && b.OwnerID == a.OwnerID && b.LinkGroupID != 0 {
+			s.birthdays[i].LinkGroupID = 0
+			n++
+		}
+	}
+	if s.failLinked("ClearBirthdayLinkGroup") {
+		return n, errBoom
+	}
+	return n, nil
+}
+
+func (s *fakeStore) InsertLinkCut(_ context.Context, a db.InsertLinkCutParams) error {
+	c := fLinkCut{GroupID: a.GroupID, CutterID: a.CutterID, TargetID: a.TargetID}
+	if !slices.Contains(s.linkCuts, c) {
+		s.linkCuts = append(s.linkCuts, c)
+	}
+	if s.failLinked("InsertLinkCut") {
+		return errBoom
+	}
+	return nil
+}
+
+func (s *fakeStore) DeleteLinkCut(_ context.Context, a db.DeleteLinkCutParams) (int64, error) {
+	c := fLinkCut{GroupID: a.GroupID, CutterID: a.CutterID, TargetID: a.TargetID}
+	var n int64
+	if slices.Contains(s.linkCuts, c) {
+		s.linkCuts = slices.DeleteFunc(s.linkCuts, func(x fLinkCut) bool { return x == c })
+		n = 1
+	}
+	if s.failLinked("DeleteLinkCut") {
+		return n, errBoom
+	}
+	return n, nil
+}
+
+func (s *fakeStore) DeleteUserGroupCuts(_ context.Context, a db.DeleteUserGroupCutsParams) (int64, error) {
+	before := len(s.linkCuts)
+	s.linkCuts = slices.DeleteFunc(s.linkCuts, func(x fLinkCut) bool {
+		return x.GroupID == a.GroupID && (x.CutterID == a.UserID || x.TargetID == a.UserID)
+	})
+	n := int64(before - len(s.linkCuts))
+	if s.failLinked("DeleteUserGroupCuts") {
+		return n, errBoom
+	}
+	return n, nil
+}
 
 func (s *fakeStore) ListLinkedNotes(_ context.Context, a db.ListLinkedNotesParams) ([]db.ListLinkedNotesRow, error) {
 	if s.failLinked("ListLinkedNotes") {

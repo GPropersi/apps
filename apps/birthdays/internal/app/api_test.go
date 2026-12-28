@@ -141,6 +141,7 @@ var realWrites = []struct {
 	{"DELETE", "/api/birthdays/sent/1"},
 	{"POST", "/api/birthdays/incoming/1/decline"}, {"POST", "/api/birthdays/incoming/1/accept"},
 	{"POST", "/api/birthdays/send"},
+	{"PUT", "/api/birthdays/1/linked-with"}, {"DELETE", "/api/birthdays/1/link"},
 }
 
 // bodyCap is the repeat count of "p" that overflows a route's body cap: 4 KiB for most routes, 16 KiB for the bulk route.

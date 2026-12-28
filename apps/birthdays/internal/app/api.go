@@ -917,8 +917,7 @@ func (s *Server) handleDeleteBirthday(w http.ResponseWriter, r *http.Request) {
 	err := s.Tx.InTx(r.Context(), func(q db.Querier) error {
 		ctx := r.Context()
 		if b.IsMine {
-			_, err := q.DeleteOwnedBirthday(ctx, db.DeleteOwnedBirthdayParams{BirthdayID: id, OwnerID: v.user.ID})
-			return err
+			return s.deleteOwnedBirthday(ctx, q, v.user.ID, id)
 		}
 		// A recipient removes only their own share, reminders, gift ideas, re-file and date rule, in one transaction.
 		// Lock order user -> date (the global order), so a concurrent recipient write cannot re-create an

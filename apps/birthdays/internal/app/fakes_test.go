@@ -88,7 +88,7 @@ type fakeStore struct {
 	onLockUserNoKey          *userHook  // one-shot: runs in LockUserNoKey for its user, before the existence check
 	failInsertSendBatch      error      // InsertSendBatch returns this when set
 	failInsertSendItems      error      // InsertSendBatchItems inserts the items, then returns this when set
-	failLinkedQuery          string     // the named linked read (ListLinkedNotes, ListLinkedGifts, ListLinkedWith) returns errBoom when set
+	failLinkedQuery          string     // the named linked query (the ListLinked* reads; post-write for InsertLinkCut, DeleteLinkCut, ClearBirthdayLinkGroup, DeleteUserGroupCuts, DeleteOwnedBirthday) returns errBoom when set
 	existingNotesOrder       []string   // ListViewerNotes orders rows by the index of their AuthorEmail here (unlisted last) instead of own-first byte order
 	failLinkGroupShort       bool       // SetBirthdayLinkGroup reports one row fewer than it updated
 	failSendItemsShort       bool       // InsertSendBatchItems reports one row fewer than it inserted
