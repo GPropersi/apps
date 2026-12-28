@@ -131,6 +131,29 @@ func (q *Queries) DeleteDateRoute(ctx context.Context, arg DeleteDateRouteParams
 	return err
 }
 
+const deleteExpiredSendBatches = `-- name: DeleteExpiredSendBatches :execrows
+WITH expired AS MATERIALIZED (
+    SELECT id FROM send_batches
+    WHERE created_at <= $1::timestamptz
+    ORDER BY id
+    FOR UPDATE SKIP LOCKED
+)
+DELETE FROM send_batches
+WHERE id IN (SELECT id FROM expired)
+`
+
+// The expire-pending sweep: a batch still exists only while pending, and one created at or before the cutoff is expired
+// (exactly 30 days old goes, the cutoff is a parameter so the job clock controls it). Items cascade; link groups stay.
+// Postgres DELETE has no SKIP LOCKED, so the MATERIALIZED CTE (evaluated once) takes the row locks and skips any batch an
+// accept, decline or Cancel is holding; the next run removes it if that answer rolls back.
+func (q *Queries) DeleteExpiredSendBatches(ctx context.Context, cutoff pgtype.Timestamptz) (int64, error) {
+	result, err := q.db.Exec(ctx, deleteExpiredSendBatches, cutoff)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
 const deleteIncomingBatch = `-- name: DeleteIncomingBatch :execrows
 DELETE FROM send_batches WHERE id = $1::bigint AND recipient_id = $2::bigint
 `

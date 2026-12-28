@@ -323,6 +323,28 @@ func (s *fakeStore) DeleteSentBatch(_ context.Context, a db.DeleteSentBatchParam
 	return 0, nil
 }
 
+// DeleteExpiredSendBatches removes every batch created at or before the cutoff, with its items; link groups and
+// birthdays are never touched. The fake has no lock state, so the SKIP LOCKED behaviour is proven only in test_image.sh.
+func (s *fakeStore) DeleteExpiredSendBatches(_ context.Context, cutoff pgtype.Timestamptz) (int64, error) {
+	if !s.inTx {
+		s.mu.Lock()
+		defer s.mu.Unlock()
+	}
+	if s.failExpire != nil {
+		return 0, s.failExpire
+	}
+	var ids []int64
+	for _, b := range s.sendBatches {
+		if !b.CreatedAt.After(cutoff.Time) {
+			ids = append(ids, b.ID)
+		}
+	}
+	for _, id := range ids {
+		s.removeBatch(id)
+	}
+	return int64(len(ids)), nil
+}
+
 // SearchRecipientsByEmailPrefix mirrors the SQL: a byte-order prefix range over the users, only the viewer excluded.
 func (s *fakeStore) SearchRecipientsByEmailPrefix(_ context.Context, a db.SearchRecipientsByEmailPrefixParams) ([]string, error) {
 	if !s.inTx {

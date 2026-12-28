@@ -681,6 +681,20 @@ ORDER BY sb.created_at DESC, sb.id DESC;
 -- The DELETE takes the batch row lock; items cascade.
 DELETE FROM send_batches WHERE id = sqlc.arg(batch_id)::bigint AND sender_id = sqlc.arg(sender_id)::bigint;
 
+-- name: DeleteExpiredSendBatches :execrows
+-- The expire-pending sweep: a batch still exists only while pending, and one created at or before the cutoff is expired
+-- (exactly 30 days old goes, the cutoff is a parameter so the job clock controls it). Items cascade; link groups stay.
+-- Postgres DELETE has no SKIP LOCKED, so the MATERIALIZED CTE (evaluated once) takes the row locks and skips any batch an
+-- accept, decline or Cancel is holding; the next run removes it if that answer rolls back.
+WITH expired AS MATERIALIZED (
+    SELECT id FROM send_batches
+    WHERE created_at <= sqlc.arg(cutoff)::timestamptz
+    ORDER BY id
+    FOR UPDATE SKIP LOCKED
+)
+DELETE FROM send_batches
+WHERE id IN (SELECT id FROM expired);
+
 -- ---------------------------------------------------------------- send copies: recipient side
 
 -- name: ListIncomingBatches :many
