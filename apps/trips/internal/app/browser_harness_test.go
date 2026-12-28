@@ -1,0 +1,123 @@
+package app
+
+import (
+	"encoding/json"
+	"io"
+	"log/slog"
+	"net"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"testing"
+	"time"
+
+	"github.com/jackc/pgx/v5/pgtype"
+
+	"github.com/gpropersi/apps/apps/trips/internal/app/db"
+)
+
+// TestBrowserHarness is not a unit test: apps/trips/test_browser.sh starts it (TRIPS_HARNESS_READY set) to serve the real
+// handler, the real security headers and a built SPA over the in-memory fake store on a loopback TLS port, for the
+// Playwright suite. Identity comes from the X-Test-Email header. It writes the port and the seeded trip ids to the ready
+// file and runs until "<ready>.stop" appears.
+func TestBrowserHarness(t *testing.T) {
+	ready := os.Getenv("TRIPS_HARNESS_READY")
+	if ready == "" {
+		t.Skip("TRIPS_HARNESS_READY is not set; run apps/trips/test_browser.sh")
+	}
+	static := os.Getenv("TRIPS_HARNESS_STATIC")
+	if static == "" {
+		t.Fatal("TRIPS_HARNESS_STATIC is not set")
+	}
+	store := newFakeStore()
+	trip, empty, stays := seedBrowserTrips(store)
+	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
+	srv := &Server{Store: store, Queue: &fakeQueue{}, Jobs: http.NotFoundHandler(), Static: os.DirFS(static), Logger: logger,
+		Auth: fakeAuth.Middleware, EmailOf: fakeAuth.EmailOf, Tx: store,
+		Trips: newTripService(store, store, logger), Items: newItemService(store, store, logger)}
+	ts := httptest.NewUnstartedServer(srv.Handler())
+	ts.StartTLS()
+	defer ts.Close()
+
+	addr, ok := ts.Listener.Addr().(*net.TCPAddr)
+	if !ok {
+		t.Fatalf("listener address is %T, want *net.TCPAddr", ts.Listener.Addr())
+	}
+	body, err := json.Marshal(map[string]any{"port": addr.Port, "trip": trip, "empty": empty, "stays": stays})
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Write then rename so the script never reads a half-written file.
+	if err := os.WriteFile(ready+".tmp", body, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Rename(ready+".tmp", ready); err != nil {
+		t.Fatal(err)
+	}
+	deadline := time.Now().Add(24 * time.Minute)
+	for time.Now().Before(deadline) {
+		if _, err := os.Stat(ready + ".stop"); err == nil {
+			return
+		}
+		time.Sleep(200 * time.Millisecond)
+	}
+	t.Fatal("no stop file within 24 minutes")
+}
+
+func tmOf(hour, minute int64) pgtype.Time {
+	return pgtype.Time{Microseconds: (hour*60 + minute) * 60 * 1_000_000, Valid: true}
+}
+
+func textOf(s string) pgtype.Text { return pgtype.Text{String: s, Valid: true} }
+
+// seedTripWithMembers seeds an active Lisbon-zone trip owned by owner@x.y with viewer@x.y as a viewer.
+func seedTripWithMembers(st *fakeStore, name, start, end string) int64 {
+	id := st.seedTrip(db.Trip{Name: name, StartDate: dateOf(start), EndDate: dateOf(end), TimeZone: "Europe/Lisbon",
+		Status: "active", Version: 1})
+	st.seedTripMember(id, pOwner, "owner")
+	st.seedTripMember(id, pViewer, "viewer")
+	return id
+}
+
+// seedItemDefaults seeds an item at version 1, in the Lisbon zone unless it names one.
+func seedItemDefaults(st *fakeStore, it db.Item) {
+	it.Version = 1
+	if it.TimeZone == "" {
+		it.TimeZone = "Europe/Lisbon"
+	}
+	st.seedItem(it)
+}
+
+// seedBrowserTrips seeds the three trips the Playwright suite reads: the Portugal trip, an empty one and one with two
+// overlapping stays. owner@x.y owns each; viewer@x.y is a viewer of each.
+func seedBrowserTrips(st *fakeStore) (trip, empty, stays int64) {
+	trip = seedTripWithMembers(st, "Portugal", "2027-05-01", "2027-05-07")
+	empty = seedTripWithMembers(st, "Empty trip", "2027-07-01", "2027-07-03")
+	stays = seedTripWithMembers(st, "Two stays", "2027-06-01", "2027-06-05")
+
+	const lis = "Europe/Lisbon"
+	const ny = "America/New_York"
+	ctype := st.seedCustomType(db.CustomType{TripID: trip, Name: "Photo walk", Icon: "star", Tint: 2, Version: 1})
+
+	seedItemDefaults(st, db.Item{TripID: trip, Type: "travel", Title: "Flight to Lisbon", StartDate: dateOf("2027-05-01"), StartTime: tmOf(21, 30),
+		TimeZone: ny, EndDate: dateOf("2027-05-02"), EndTime: tmOf(9, 40), EndTimeZone: textOf(lis)})
+	seedItemDefaults(st, db.Item{TripID: trip, Type: "stay", Title: "Hotel Alfama", StartDate: dateOf("2027-05-02"), StartTime: tmOf(15, 0),
+		EndDate: dateOf("2027-05-04"), EndTime: tmOf(11, 0), Address: "Rua de Sao Tome 12, Lisbon"})
+	seedItemDefaults(st, db.Item{TripID: trip, Type: "activity", Title: "Castle tour", StartDate: dateOf("2027-05-03"), StartTime: tmOf(10, 0),
+		EndTime: tmOf(12, 0), Address: "Castelo de Sao Jorge, Lisbon"})
+	seedItemDefaults(st, db.Item{TripID: trip, Type: "explore", Title: "Tram 28 ride", StartDate: dateOf("2027-05-03"), StartTime: tmOf(11, 0),
+		EndTime: tmOf(12, 30)})
+	seedItemDefaults(st, db.Item{TripID: trip, Type: "food", Title: "Pasteis de nata", StartDate: dateOf("2027-05-03"), Slot: textOf("afternoon"),
+		Notes: "Queue early"})
+	seedItemDefaults(st, db.Item{TripID: trip, Type: "stay", Title: "Casa Sintra", StartDate: dateOf("2027-05-05"), EndDate: dateOf("2027-05-07"),
+		Address: "Rua Consiglieri Pedroso 3, Sintra"})
+	seedItemDefaults(st, db.Item{TripID: trip, Type: "custom", CustomTypeID: pgInt8(ctype), Title: "Sunset photo walk", StartDate: dateOf("2027-05-05"),
+		Slot: textOf("evening")})
+	seedItemDefaults(st, db.Item{TripID: trip, Type: "travel", Title: "Flight home", StartDate: dateOf("2027-05-07"), StartTime: tmOf(15, 0),
+		EndDate: dateOf("2027-05-07"), EndTime: tmOf(18, 0), EndTimeZone: textOf(ny)})
+	seedItemDefaults(st, db.Item{TripID: trip, Type: "food", Title: "Farewell dinner", StartDate: dateOf("2027-05-08"), Slot: textOf("evening")})
+
+	seedItemDefaults(st, db.Item{TripID: stays, Type: "stay", Title: "Hotel A", StartDate: dateOf("2027-06-01"), EndDate: dateOf("2027-06-04")})
+	seedItemDefaults(st, db.Item{TripID: stays, Type: "stay", Title: "Hotel B", StartDate: dateOf("2027-06-02"), EndDate: dateOf("2027-06-05")})
+	return trip, empty, stays
+}
