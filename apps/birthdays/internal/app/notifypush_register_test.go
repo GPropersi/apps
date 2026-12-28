@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/http/httptest"
 	"slices"
 	"strings"
 	"sync"
@@ -155,6 +156,23 @@ func TestRegisterWebPushNewRow(t *testing.T) {
 	if !strings.Contains(body, `"settings"`) {
 		t.Fatalf("no settings in %s", body)
 	}
+}
+
+// A service-worker style POST (same-origin Origin plus Sec-Fetch-Site) passes the state-changing guard on the real route,
+// and the same body with a foreign Origin is refused.
+func TestRegisterWebPushSameOriginGuard(t *testing.T) {
+	hn, _, fx := pushHarness(t)
+	body := registerBody(fx, fx.Fingerprint.Endpoint, "iPhone", 0)
+	send := func(origin string, site string) *httptest.ResponseRecorder {
+		h := map[string]string{"X-Test-Email": alice, "Origin": origin}
+		if site != "" {
+			h["Sec-Fetch-Site"] = site
+		}
+		return hn.do(req{method: "POST", path: "/api/notify/webpush", body: body, json: true, header: h})
+	}
+	hn.wantStatus(send("https://"+testHost, "same-origin"), 201, "")
+	// A foreign Origin alone (no Sec-Fetch-Site) is refused by the Origin test, not the fetch header.
+	hn.wantStatus(send("https://evil.example", ""), 403, "cross_site")
 }
 
 func TestRegisterWebPushHubFailures(t *testing.T) {

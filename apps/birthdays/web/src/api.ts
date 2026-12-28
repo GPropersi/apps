@@ -556,12 +556,18 @@ async function request<T>(path: string, init: RequestInit, validate: Validate<T>
 
 const JSON_HEADERS = { "Content-Type": "application/json" };
 
-function get<T>(path: string, validate: Validate<T>): Promise<ApiResult<T>> {
-  return request(path, { method: "GET" }, validate);
+function get<T>(path: string, validate: Validate<T>, signal?: AbortSignal): Promise<ApiResult<T>> {
+  return request(path, { method: "GET", signal }, validate);
 }
 
-function send<T>(method: string, path: string, body: unknown, validate: Validate<T>): Promise<ApiResult<T>> {
-  return request(path, { method, headers: JSON_HEADERS, body: JSON.stringify(body) }, validate);
+function send<T>(
+  method: string,
+  path: string,
+  body: unknown,
+  validate: Validate<T>,
+  signal?: AbortSignal,
+): Promise<ApiResult<T>> {
+  return request(path, { method, headers: JSON_HEADERS, body: JSON.stringify(body), signal }, validate);
 }
 
 const NO_BODY: Validate<undefined> = () => undefined;
@@ -742,8 +748,8 @@ export function postDestinationTest(id: number): Promise<ApiResult<{ settings: S
   return send("POST", `/api/notify/destinations/${id}/test`, {}, validateSettingsOnly);
 }
 
-export function getDestinations(): Promise<ApiResult<Destination[]>> {
-  return get("/api/notify/destinations", validateDestinations);
+export function getDestinations(signal?: AbortSignal): Promise<ApiResult<Destination[]>> {
+  return get("/api/notify/destinations", validateDestinations, signal);
 }
 
 export function postDestination(d: {
@@ -754,10 +760,39 @@ export function postDestination(d: {
   return send("POST", "/api/notify/destinations", d, validateDestinationCreated);
 }
 
+export type WebPushKey = { state: "enabled"; public_key: string } | { state: "disabled" } | { state: "unavailable" };
+const validateWebPushKey: Validate<WebPushKey> = (b) => {
+  if (!isRecord(b)) {
+    return null;
+  }
+  if (b.state === "enabled") {
+    return typeof b.public_key === "string" && b.public_key !== "" ? { state: "enabled", public_key: b.public_key } : null;
+  }
+  return b.state === "disabled" || b.state === "unavailable" ? { state: b.state } : null;
+};
+
+export function getWebPushKey(signal?: AbortSignal): Promise<ApiResult<WebPushKey>> {
+  return get("/api/notify/webpush-key", validateWebPushKey, signal);
+}
+
+export type WebPushRegistration = {
+  subscription: { endpoint: string; keys: { p256dh: string; auth: string } };
+  device: string;
+  replaces?: number;
+};
+const validateWebPushCreated: Validate<DestinationCreated> = (b) => {
+  const created = validateDestinationCreated(b);
+  return created !== null && created.destination.kind === "webpush" ? created : null;
+};
+
+export function postWebPush(b: WebPushRegistration, signal?: AbortSignal): Promise<ApiResult<DestinationCreated>> {
+  return send("POST", "/api/notify/webpush", b, validateWebPushCreated, signal);
+}
+
 export function checkDestination(id: number): Promise<ApiResult<DestinationChecked>> {
   return send("POST", `/api/notify/destinations/${id}/check`, {}, validateDestinationChecked);
 }
 
-export function deleteDestination(id: number): Promise<ApiResult<{ settings: Settings }>> {
-  return send("DELETE", `/api/notify/destinations/${id}`, {}, validateSettingsOnly);
+export function deleteDestination(id: number, signal?: AbortSignal): Promise<ApiResult<{ settings: Settings }>> {
+  return send("DELETE", `/api/notify/destinations/${id}`, {}, validateSettingsOnly, signal);
 }
