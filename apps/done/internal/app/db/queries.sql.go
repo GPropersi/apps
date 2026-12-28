@@ -35,6 +35,64 @@ func (q *Queries) CountViewerItems(ctx context.Context, viewerEmail string) (int
 	return column_1, err
 }
 
+const deleteItem = `-- name: DeleteItem :exec
+DELETE FROM items WHERE id = $1
+`
+
+// Deletes the item; logs, item_members and applied_ops rows go with it (ON DELETE CASCADE). Call it under the item lock.
+func (q *Queries) DeleteItem(ctx context.Context, id int64) error {
+	_, err := q.db.Exec(ctx, deleteItem, id)
+	return err
+}
+
+const deleteItemMember = `-- name: DeleteItemMember :execrows
+DELETE FROM item_members WHERE item_id = $1 AND email = $2
+`
+
+type DeleteItemMemberParams struct {
+	ItemID int64
+	Email  string
+}
+
+// Removes one person's membership row. Call it under the item lock (LockItem first).
+func (q *Queries) DeleteItemMember(ctx context.Context, arg DeleteItemMemberParams) (int64, error) {
+	result, err := q.db.Exec(ctx, deleteItemMember, arg.ItemID, arg.Email)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
+const deleteMemberAppliedOps = `-- name: DeleteMemberAppliedOps :exec
+DELETE FROM applied_ops WHERE item_id = $1 AND email = $2
+`
+
+type DeleteMemberAppliedOpsParams struct {
+	ItemID int64
+	Email  string
+}
+
+// Removes one person's applied-op rows on the item (no FK to item_members either).
+func (q *Queries) DeleteMemberAppliedOps(ctx context.Context, arg DeleteMemberAppliedOpsParams) error {
+	_, err := q.db.Exec(ctx, deleteMemberAppliedOps, arg.ItemID, arg.Email)
+	return err
+}
+
+const deleteMemberLogs = `-- name: DeleteMemberLogs :exec
+DELETE FROM logs WHERE item_id = $1 AND email = $2
+`
+
+type DeleteMemberLogsParams struct {
+	ItemID int64
+	Email  string
+}
+
+// Removes one person's logs on the item. logs has no FK to item_members, so a leave deletes them explicitly.
+func (q *Queries) DeleteMemberLogs(ctx context.Context, arg DeleteMemberLogsParams) error {
+	_, err := q.db.Exec(ctx, deleteMemberLogs, arg.ItemID, arg.Email)
+	return err
+}
+
 const ensureUserSettings = `-- name: EnsureUserSettings :exec
 INSERT INTO user_settings (email) VALUES ($1)
 ON CONFLICT (email) DO NOTHING
@@ -427,6 +485,24 @@ type SetItemArchivedParams struct {
 // Archives or restores the item for one member only. Re-archiving keeps the first archived_at; position is untouched.
 func (q *Queries) SetItemArchived(ctx context.Context, arg SetItemArchivedParams) (int64, error) {
 	result, err := q.db.Exec(ctx, setItemArchived, arg.Archived, arg.ItemID, arg.Email)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
+const setItemSharingMode = `-- name: SetItemSharingMode :execrows
+UPDATE items SET sharing_mode = $1, updated_at = now() WHERE id = $2
+`
+
+type SetItemSharingModeParams struct {
+	SharingMode string
+	ID          int64
+}
+
+// Switches how a shared item counts; logs are untouched. Call it under the item lock (LockItem first).
+func (q *Queries) SetItemSharingMode(ctx context.Context, arg SetItemSharingModeParams) (int64, error) {
+	result, err := q.db.Exec(ctx, setItemSharingMode, arg.SharingMode, arg.ID)
 	if err != nil {
 		return 0, err
 	}

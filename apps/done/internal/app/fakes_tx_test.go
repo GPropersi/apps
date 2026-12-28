@@ -100,6 +100,15 @@ func (t *txStore) InsertItemMember(_ context.Context, arg db.InsertItemMemberPar
 	return err
 }
 
+// SetItemSharingMode inside a transaction records its inverse.
+func (t *txStore) SetItemSharingMode(_ context.Context, arg db.SetItemSharingModeParams) (int64, error) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	n, u, err := t.setItemSharingModeLocked(arg)
+	t.record(u)
+	return n, err
+}
+
 // SetItemArchived inside a transaction records its inverse.
 func (t *txStore) SetItemArchived(_ context.Context, arg db.SetItemArchivedParams) (int64, error) {
 	t.mu.Lock()
@@ -114,6 +123,42 @@ func (t *txStore) SetViewerPositions(_ context.Context, arg db.SetViewerPosition
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	u, err := t.setViewerPositionsLocked(arg)
+	t.record(u)
+	return err
+}
+
+// DeleteItemMember inside a transaction records its inverse.
+func (t *txStore) DeleteItemMember(_ context.Context, arg db.DeleteItemMemberParams) (int64, error) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	n, u, err := t.deleteItemMemberLocked(arg)
+	t.record(u)
+	return n, err
+}
+
+// DeleteMemberLogs inside a transaction records its inverse.
+func (t *txStore) DeleteMemberLogs(_ context.Context, arg db.DeleteMemberLogsParams) error {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	u, err := t.deleteMemberLogsLocked(arg)
+	t.record(u)
+	return err
+}
+
+// DeleteMemberAppliedOps inside a transaction records its inverse.
+func (t *txStore) DeleteMemberAppliedOps(_ context.Context, arg db.DeleteMemberAppliedOpsParams) error {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	u, err := t.deleteMemberAppliedOpsLocked(arg)
+	t.record(u)
+	return err
+}
+
+// DeleteItem inside a transaction records its inverse.
+func (t *txStore) DeleteItem(_ context.Context, id int64) error {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	u, err := t.deleteItemLocked(id)
 	t.record(u)
 	return err
 }

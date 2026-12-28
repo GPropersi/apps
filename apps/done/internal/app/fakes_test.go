@@ -47,6 +47,7 @@ type fakeStore struct {
 	failGetViewerItem   error             // GetViewerItem returns this when set
 	failListViewerItems error             // ListViewerItems returns this when set
 
+	joinSeq              int64 // InsertItemMember counter behind a deterministic JoinedAt
 	lastItemID           int64 // id of the newest InsertItem row; seeded items keep their own ids
 	failCountViewerItems error // CountViewerItems returns this when set
 	failInsertItem       error // InsertItem returns this when set
@@ -58,11 +59,23 @@ type fakeStore struct {
 	storeCalls      int   // calls to every item query (items, item_members, logs); RecordMember and settings are not counted
 
 	failSetItemArchived     error // SetItemArchived returns this when set
+	failSetItemSharingMode  error // SetItemSharingMode returns this when set
+	failAfterSharing        error // after a successful SetItemSharingMode, GetViewerItem returns this (the re-read fails)
 	failLockViewerPositions error // LockViewerPositions returns this when set
 	failListViewerPositions error // ListViewerPositions returns this when set
 	failSetViewerPositions  error // SetViewerPositions returns this when set
 	lockPositionsCalls      int   // LockViewerPositions calls
 	listPositionsCalls      int   // ListViewerPositions calls
+
+	appliedOps           []db.AppliedOp // seeded applied_ops rows
+	failDeleteItemMember error          // DeleteItemMember returns this when set
+	failDeleteMemberLogs error          // DeleteMemberLogs returns this when set
+	failDeleteMemberOps  error          // DeleteMemberAppliedOps returns this when set
+	failDeleteItem       error          // DeleteItem returns this when set
+
+	failListItemMembers  error // ListItemMembers returns this when set
+	failCountItemMembers error // CountItemMembers returns this when set
+	failIsItemMember     error // IsItemMember returns this when set
 }
 
 func newFakeStore() *fakeStore {
@@ -201,11 +214,16 @@ type req struct {
 	json   bool // sets Content-Type: application/json
 	chunk  bool // the body has no known length (ContentLength -1), like a chunked upload
 	ctx    context.Context
+	reader io.Reader // when set, the body is read from it instead of body (e.g. one that fails)
 }
 
 func (hn *harness) do(r req) *httptest.ResponseRecorder {
 	hn.t.Helper()
-	hr := httptest.NewRequest(r.method, r.path, strings.NewReader(r.body))
+	var bodyIn io.Reader = strings.NewReader(r.body)
+	if r.reader != nil {
+		bodyIn = r.reader
+	}
+	hr := httptest.NewRequest(r.method, r.path, bodyIn)
 	hr.Host = testHost
 	if r.chunk {
 		hr.ContentLength = -1

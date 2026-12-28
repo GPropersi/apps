@@ -24,7 +24,7 @@ func newGuarded(t *testing.T) *guarded {
 	s := &Server{Logger: slog.New(slog.NewTextHandler(io.Discard, nil))}
 	g.h = s.securityHeaders(s.stateChanging(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		g.reached++
-		body, tooLarge := readBody(r)
+		body, tooLarge, _ := readBody(r)
 		if tooLarge {
 			writeError(w, http.StatusRequestEntityTooLarge, "too_large")
 			return

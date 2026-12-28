@@ -141,6 +141,28 @@ func waitForLockWaiter(t *testing.T, pool *pgxpool.Pool, excludePID int32) {
 	t.Fatalf("waitForLockWaiter: no backend waited on a lock within 10s (the statement under test never blocked)")
 }
 
+// waitForLockWaiters is waitForLockWaiter for n backends: it polls until at least n backends other than excludePID wait
+// on a lock in this database, bounded at 10 s. A timeout means a goroutine is waiting on the 2-connection app pool
+// rather than on a lock.
+func waitForLockWaiters(t *testing.T, pool *pgxpool.Pool, excludePID int32, n int) {
+	t.Helper()
+	ctx := context.Background()
+	deadline := time.Now().Add(10 * time.Second)
+	var got int
+	for time.Now().Before(deadline) {
+		err := pool.QueryRow(ctx, `SELECT count(*) FROM pg_stat_activity
+			WHERE datname = current_database() AND wait_event_type = 'Lock' AND pid <> $1`, excludePID).Scan(&got)
+		if err != nil {
+			t.Fatalf("waitForLockWaiters: poll pg_stat_activity: %v", err)
+		}
+		if got >= n {
+			return
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	t.Fatalf("waitForLockWaiters: %d backends waited on a lock within 10s, want %d (a goroutine is waiting on the pool, not a lock)", got, n)
+}
+
 // embeddedMigrationCount is the number of embedded .sql migrations, so no test hard-codes a count.
 func embeddedMigrationCount(t *testing.T) int {
 	t.Helper()

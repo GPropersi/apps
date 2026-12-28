@@ -130,15 +130,3 @@ func TestLockItemForMemberMembershipErrorPassesThrough(t *testing.T) {
 		t.Fatalf("calls = %v, want LockItem then IsItemMember", r.calls)
 	}
 }
-
-func TestFakeUnimplementedQueriesFailLoudly(t *testing.T) {
-	s := newFakeStore()
-	ctx := context.Background()
-	_, e1 := s.ListItemMembers(ctx, db.ListItemMembersParams{})
-	_, e2 := s.CountItemMembers(ctx, 1)
-	for i, err := range []error{e1, e2} {
-		if !errors.Is(err, errFakeUnimplemented) {
-			t.Fatalf("unimplemented query #%d err = %v", i, err)
-		}
-	}
-}

@@ -195,15 +195,18 @@ func (s *Server) now() time.Time {
 // errClass names an error's type for logs, which never carry the error text of a failure that may hold an identity.
 func errClass(err error) string { return fmt.Sprintf("%T", err) }
 
-// readBody reads the capped request body. tooLarge is true when the cap was hit; any other read error yields whatever
-// was read (the caller's JSON parse then rejects it).
-func readBody(r *http.Request) (body []byte, tooLarge bool) {
+// readBody reads the capped request body. tooLarge is true when the cap was hit; failed is true for any other read
+// error, which callers answer as 400 invalid.
+func readBody(r *http.Request) (body []byte, tooLarge, failed bool) {
 	body, err := io.ReadAll(r.Body)
 	var mbe *http.MaxBytesError
 	if errors.As(err, &mbe) {
-		return nil, true
+		return nil, true, false
 	}
-	return body, false
+	if err != nil {
+		return nil, false, true
+	}
+	return body, false, false
 }
 
 func writeJSON(w http.ResponseWriter, status int, v any) {
