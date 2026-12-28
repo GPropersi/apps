@@ -82,6 +82,7 @@ func (s *Server) Handler() http.Handler {
 		write.Put("/items/{id}", s.handleUpdateItem)
 		write.Put("/items/{id}/archive", s.handleArchiveItem)
 		write.Put("/items/{id}/position", s.handleMoveItem)
+		write.Put("/items/{id}/sharing", s.handleSetSharingMode)
 	})
 
 	r.Handle("/*", spaHandler{files: s.Static})
