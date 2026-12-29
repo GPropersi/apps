@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 
 import type { Failure } from "./api";
-import { failureText, MSG_GENERIC, MSG_TRIP_REFRESHED, strandText } from "./messages";
+import { failureText, MSG_GENERIC, MSG_TRIP_REFRESHED, strandText, typeInUseText } from "./messages";
 
 // Every notify code the server can answer; each must have its own message, not the generic fallback.
 const SPECIFIC_KINDS: Array<Failure["kind"]> = [
@@ -27,6 +27,21 @@ const SPECIFIC_KINDS: Array<Failure["kind"]> = [
   "version_conflict",
   "dates_strand_items",
   "trip_not_found",
+  "item_gone",
+  "type_in_use",
+  "invalid_type",
+  "invalid_title",
+  "invalid_time",
+  "invalid_slot",
+  "invalid_range",
+  "invalid_link",
+  "invalid_detail",
+  "invalid_icon",
+  "invalid_tint",
+  "outside_trip_dates",
+  "too_many_items",
+  "too_many_types",
+  "duplicate_type",
 ];
 
 describe("failureText", () => {
@@ -45,6 +60,11 @@ describe("failureText", () => {
     const tail = "Keep the old dates, or delete/move these plans once editing is available.";
     expect(strandText(1)).toBe(`1 plan falls outside the new dates. ${tail}`);
     expect(strandText(3)).toBe(`3 plans fall outside the new dates. ${tail}`);
+  });
+
+  it("typeInUseText counts the plans", () => {
+    expect(typeInUseText(1)).toBe("1 plan uses this type. Change its type or delete it first.");
+    expect(typeInUseText(4)).toBe("4 plans use this type. Change its type or delete it first.");
   });
 
   it("has a distinct trip-refreshed notice", () => {

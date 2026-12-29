@@ -1,9 +1,13 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   checkDestination,
+  createItem,
   createTrip,
+  createType,
   deleteDestination,
+  deleteItem,
   deleteTrip,
+  deleteType,
   getDestinations,
   getMe,
   getTrip,
@@ -16,9 +20,12 @@ import {
   saveSettings,
   searchMembers,
   tripFieldFor,
+  updateItem,
   updateTrip,
+  updateType,
   validateMembers,
 } from "./api";
+import type { ItemInput } from "./api";
 
 const HTML = { "Content-Type": "text/html; charset=utf-8" };
 const JSON_CT = { "Content-Type": "application/json" };
@@ -462,7 +469,6 @@ describe("trip calls", () => {
     [400, "invalid_dates"],
     [400, "invalid_zone"],
     [409, "too_many_trips"],
-    [409, "version_conflict"],
     [404, "trip_not_found"],
     [400, "invalid_setting"],
   ])("maps %i %s to its own kind", async (status, code) => {
@@ -599,5 +605,135 @@ describe("tripFieldFor", () => {
     expect(tripFieldFor("invalid_dates", { start_date: "", end_date: "" })).toBe("end");
     expect(tripFieldFor("too_many_trips", ok)).toBeNull();
     expect(tripFieldFor("generic", ok)).toBeNull();
+  });
+});
+
+const { id: _id, version: _v, updated_at: _u, ...ITEM_INPUT } = ITEM;
+const TYPE_INPUT = { name: "Spa", icon: "sparkle", tint: 3 };
+
+describe("item and type writes", () => {
+  it("createItem POSTs the input as JSON and unwraps {item}", async () => {
+    const f = respond(JSON.stringify({ item: ITEM }), 201, JSON_CT);
+    expect(await createItem(3, ITEM_INPUT as ItemInput)).toEqual({ kind: "ok", data: ITEM });
+    expect(f.mock.calls[0][0]).toBe("/api/trips/3/items");
+    const init = f.mock.calls[0][1] as RequestInit;
+    expect(init.method).toBe("POST");
+    expect(init.headers).toMatchObject({ "Content-Type": "application/json" });
+    expect(JSON.parse(init.body as string)).toEqual(ITEM_INPUT);
+  });
+
+  it("updateItem PUTs the input with the version, deleteItem DELETEs {version}", async () => {
+    const f = respond(JSON.stringify({ item: ITEM }), 200, JSON_CT);
+    expect(await updateItem(3, 11, ITEM_INPUT as ItemInput, 5)).toEqual({ kind: "ok", data: ITEM });
+    expect(f.mock.calls[0][0]).toBe("/api/trips/3/items/11");
+    const put = f.mock.calls[0][1] as RequestInit;
+    expect(put.method).toBe("PUT");
+    expect(JSON.parse(put.body as string)).toEqual({ ...ITEM_INPUT, version: 5 });
+    const g = respond(null, 204, {});
+    expect(await deleteItem(3, 11, 5)).toEqual({ kind: "ok", data: true });
+    expect(g.mock.calls[0][0]).toBe("/api/trips/3/items/11");
+    const del = g.mock.calls[0][1] as RequestInit;
+    expect(del.method).toBe("DELETE");
+    expect(del.headers).toMatchObject({ "Content-Type": "application/json" });
+    expect(del.body).toBe('{"version":5}');
+  });
+
+  it("type writes use the types routes and unwrap {type}", async () => {
+    const f = respond(JSON.stringify({ type: CTYPE }), 201, JSON_CT);
+    expect(await createType(3, TYPE_INPUT)).toEqual({ kind: "ok", data: CTYPE });
+    expect(f.mock.calls[0][0]).toBe("/api/trips/3/types");
+    expect((f.mock.calls[0][1] as RequestInit).method).toBe("POST");
+    const g = respond(JSON.stringify({ type: CTYPE }), 200, JSON_CT);
+    expect(await updateType(3, 4, TYPE_INPUT, 2)).toEqual({ kind: "ok", data: CTYPE });
+    expect(g.mock.calls[0][0]).toBe("/api/trips/3/types/4");
+    expect(JSON.parse((g.mock.calls[0][1] as RequestInit).body as string)).toEqual({ ...TYPE_INPUT, version: 2 });
+    const h = respond(null, 204, {});
+    expect(await deleteType(3, 4, 2)).toEqual({ kind: "ok", data: true });
+    expect((h.mock.calls[0][1] as RequestInit).body).toBe('{"version":2}');
+  });
+
+  it("a write whose body lacks the wrapper is generic", async () => {
+    respond(JSON.stringify(ITEM), 201, JSON_CT);
+    expect(await createItem(3, ITEM_INPUT as ItemInput)).toEqual({ kind: "generic" });
+    respond(JSON.stringify(CTYPE), 201, JSON_CT);
+    expect(await createType(3, TYPE_INPUT)).toEqual({ kind: "generic" });
+  });
+});
+
+describe("version_conflict carries the newer record", () => {
+  const newer = { ...ITEM, version: 2, title: "Palace" };
+
+  it("a valid current is parsed for items, types and trips", async () => {
+    respond(JSON.stringify({ error: "version_conflict", current: newer }), 409, JSON_CT);
+    expect(await updateItem(3, 11, ITEM_INPUT as ItemInput, 1)).toEqual({ kind: "version_conflict", current: newer });
+    respond(JSON.stringify({ error: "version_conflict", current: newer }), 409, JSON_CT);
+    expect(await deleteItem(3, 11, 1)).toEqual({ kind: "version_conflict", current: newer });
+    respond(JSON.stringify({ error: "version_conflict", current: { ...CTYPE, version: 2 } }), 409, JSON_CT);
+    expect(await updateType(3, 4, TYPE_INPUT, 1)).toEqual({ kind: "version_conflict", current: { ...CTYPE, version: 2 } });
+    respond(JSON.stringify({ error: "version_conflict", current: { ...T, version: 9 } }), 409, JSON_CT);
+    expect(await updateTrip(3, INPUT, 2)).toMatchObject({ kind: "version_conflict", current: { id: 3, version: 9 } });
+  });
+
+  it("an empty, missing or invalid current is null", async () => {
+    for (const body of [{ error: "version_conflict", current: {} }, { error: "version_conflict" }, { error: "version_conflict", current: "x" }]) {
+      respond(JSON.stringify(body), 409, JSON_CT);
+      expect(await updateItem(3, 11, ITEM_INPUT as ItemInput, 1)).toEqual({ kind: "version_conflict", current: null });
+    }
+  });
+
+  it("other 409s are not mistaken for a conflict", async () => {
+    for (const code of ["duplicate_type", "too_many_types", "too_many_items"]) {
+      respond(JSON.stringify({ error: code }), 409, JSON_CT);
+      expect(await createType(3, TYPE_INPUT)).toEqual({ kind: code });
+    }
+    respond(JSON.stringify({ error: "type_in_use", items: [] }), 409, JSON_CT);
+    expect((await deleteType(3, 4, 1)).kind).toBe("type_in_use");
+  });
+});
+
+describe("item and type failure kinds", () => {
+  it("410 item_gone is its own kind on item and type routes", async () => {
+    respond('{"error":"item_gone"}', 410, JSON_CT);
+    expect(await updateItem(3, 11, ITEM_INPUT as ItemInput, 1)).toEqual({ kind: "item_gone" });
+    respond('{"error":"item_gone"}', 410, JSON_CT);
+    expect(await updateType(3, 4, TYPE_INPUT, 1)).toEqual({ kind: "item_gone" });
+  });
+
+  it("type_in_use keeps the named plans in server order, and [] when malformed", async () => {
+    const a = { id: 9, title: "Castle", start_date: "2027-03-09", end_date: null };
+    const b = { id: 8, title: "Spa day", start_date: "2027-03-02", end_date: "2027-03-03" };
+    respond(JSON.stringify({ error: "type_in_use", items: [a, b] }), 409, JSON_CT);
+    expect(await deleteType(3, 4, 1)).toEqual({ kind: "type_in_use", items: [a, b] });
+    respond(JSON.stringify({ error: "type_in_use" }), 409, JSON_CT);
+    expect(await deleteType(3, 4, 1)).toEqual({ kind: "type_in_use", items: [] });
+    respond(JSON.stringify({ error: "type_in_use", items: [{ id: "x" }] }), 409, JSON_CT);
+    expect(await deleteType(3, 4, 1)).toEqual({ kind: "type_in_use", items: [] });
+  });
+
+  it.each([
+    "invalid_type",
+    "invalid_title",
+    "invalid_time",
+    "invalid_slot",
+    "invalid_range",
+    "invalid_link",
+    "invalid_detail",
+    "invalid_icon",
+    "invalid_tint",
+    "outside_trip_dates",
+    "too_many_items",
+    "too_many_types",
+    "duplicate_type",
+    "invalid_name",
+    "invalid_date",
+    "invalid_zone",
+  ])("%s maps to its own kind", async (code) => {
+    respond(JSON.stringify({ error: code }), 400, JSON_CT);
+    expect(await createItem(3, ITEM_INPUT as ItemInput)).toEqual({ kind: code });
+  });
+
+  it("role_denied stays generic", async () => {
+    respond('{"error":"role_denied"}', 403, JSON_CT);
+    expect(await createItem(3, ITEM_INPUT as ItemInput)).toEqual({ kind: "generic" });
   });
 });
