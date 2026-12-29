@@ -5,12 +5,15 @@
 # SPA into a work dir (never into internal/app/static), (3) start the Go harness (TestBrowserHarness in internal/app: the
 # real Server over the in-memory fake store, serving that build on a loopback TLS port; identity is the X-Test-Email
 # header), (4) install the pinned playwright-core from the lockfile, (5) one container per engine runs
-# browser/timeline.test.mjs.
+# every browser/*.test.mjs in turn (timeline.test.mjs, editor.test.mjs; kit.mjs is the shared helper, never run), each as
+# its own node run with its own watchdog (150 s and 180 s), so the two sum below the 360 s engine container timeout.
 #
 # Time budget against the 1800 s TEST_FILE_TIMEOUT, worst case: 2 x 300 pull (two images) + 240 web build + 240 harness
-# ready wait + 240 install + 240 engine = 1560 s (the harness itself runs under timeout 1500 in the background; the
-# 300 + 240 + 240 + 240 + 240 = 1260 s figure holds when one image is already pulled). Expected 2-3 minutes warm;
-# the cold image pull is the main cost on the deploy-gate runner.
+# ready wait + 240 install + 360 engine = 1680 s (the 360 s engine container covers both specs; the harness itself runs
+# under go test -timeout 1450s inside timeout -k 5 1500 in the background, and ends cleanly at its own 24 minute (1440 s)
+# deadline first; 240 + 240 + 360 = 840 s for one engine, 1200 s for two); the 300 + 240 + 240 + 240 + 360 = 1380 s
+# figure holds when one image is already pulled. Both figures assume one engine. Expected 3-4 minutes warm; the cold
+# image pull is the main cost on the deploy-gate runner.
 #
 # Containers: a memory cap and no swap, one CPU, dropped capabilities, no-new-privileges, a read-only root, --init plus
 # timeout -k and a removal on exit. Engine containers use host networking to reach the harness's loopback port.
@@ -120,7 +123,7 @@ fi
 # 3. The harness.
 say "phase harness: building and starting TestBrowserHarness"
 start=$SECONDS
-(cd "$here" && TRIPS_HARNESS_READY="$ready" TRIPS_HARNESS_STATIC="$work/static" exec timeout -k 5 1500 go test -run '^TestBrowserHarness$' -count=1 ./internal/app/) > "$work/harness.txt" 2>&1 &
+(cd "$here" && TRIPS_HARNESS_READY="$ready" TRIPS_HARNESS_STATIC="$work/static" exec timeout -k 5 1500 go test -timeout 1450s -run '^TestBrowserHarness$' -count=1 ./internal/app/) > "$work/harness.txt" 2>&1 &
 gopid=$!
 for _ in $(seq 1 240); do
   [ -s "$ready" ] && break
@@ -139,7 +142,7 @@ fi
 say "phase harness: ready in $((SECONDS - start))s ($(tr -d '\n' < "$ready"))"
 
 # 4. Install the pinned playwright-core from the lockfile (scripts off: it downloads no browsers).
-cp "$here/browser/package.json" "$here/browser/package-lock.json" "$here/browser/timeline.test.mjs" "$work/app/"
+cp "$here/browser/package.json" "$here/browser/package-lock.json" "$here"/browser/*.mjs "$work/app/"
 say "phase install: npm ci --ignore-scripts"
 start=$SECONDS
 rc=0
@@ -153,7 +156,17 @@ if [ "$rc" -ne 0 ]; then
   exit 1
 fi
 
-# 5. One container per engine, each with its own hard timeout.
+# 5. One container per engine, each with its own hard timeout; inside it every browser/*.test.mjs runs as its own node run
+# in sequence (kit.mjs is a helper, never run). Each spec ends with a SUMMARY line and the loop adds a SPECRC line with
+# the node exit code.
+specs=()
+for f in "$here"/browser/*.test.mjs; do specs+=("$(basename "$f")"); done
+if [ "${#specs[@]}" -eq 0 ]; then
+  echo "FAIL: test_browser: no browser/*.test.mjs spec found"
+  exit 1
+fi
+# shellcheck disable=SC2016 # the loop body runs in the container's sh, so it must not expand here
+run_specs='for f in "$@"; do SPEC="${f%.test.mjs}" node "$f"; echo "SPECRC ${f%.test.mjs} $?"; done'
 failed=0
 summary=""
 for engine in $engines; do
@@ -162,14 +175,19 @@ for engine in $engines; do
   rc=0
   name="trips-browser-$engine-$$"
   names+=("$name")
-  timeout -k 10 240 docker run --name "$name" "${common[@]}" -w "$work/app" --network host --shm-size 512m \
-    -e ENGINE="$engine" -e READY="$ready" "$image" node timeline.test.mjs > "$work/$engine.txt" 2>&1 || rc=$?
+  timeout -k 10 360 docker run --name "$name" "${common[@]}" -w "$work/app" --network host --shm-size 512m \
+    -e ENGINE="$engine" -e READY="$ready" "$image" sh -c "$run_specs" sh "${specs[@]}" > "$work/$engine.txt" 2>&1 || rc=$?
   say "phase $engine: rc=$rc in $((SECONDS - start))s"
   cat "$work/$engine.txt"
-  line="$(grep '^SUMMARY' "$work/$engine.txt" | tail -n 1)"
-  summary="$summary
-${line:-SUMMARY $engine no result (rc=$rc; 124 = timeout)}"
   [ "$rc" -eq 0 ] || failed=1
+  for s in "${specs[@]}"; do
+    spec="${s%.test.mjs}"
+    line="$(grep "^SUMMARY $engine $spec " "$work/$engine.txt" | tail -n 1)"
+    specrc="$(grep "^SPECRC $spec " "$work/$engine.txt" | tail -n 1 | cut -d' ' -f3)"
+    summary="$summary
+${line:-SUMMARY $engine $spec no result (rc=${specrc:-$rc}; 124 = timeout)}"
+    if [ -z "$line" ] || [ "${specrc:-1}" != 0 ]; then failed=1; fi
+  done
 done
 
 echo "== results =="
