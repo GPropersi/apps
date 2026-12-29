@@ -23,20 +23,42 @@ here="$(cd "$(dirname "$0")" && pwd)"
 . "$here/accept-lib.sh"
 # shellcheck source=accept-up.sh
 . "$here/accept-up.sh"
+# shellcheck source=accept-verbs.sh
+. "$here/accept-verbs.sh"
+# shellcheck source=accept-scenarios.sh
+. "$here/accept-scenarios.sh"
 
 usage() {
   echo "usage: accept-run.sh --app <app> [--scenario <name> | --trivial] | --app <app> up-only | verb <name> [args]" >&2
   exit 2
 }
 
+if [ "${1:-}" = verb ]; then
+  shift
+  verb_rc=0
+  accept_verb_main "$@" || verb_rc=$?
+  exit "$verb_rc"
+fi
+
 app=""
 mode=""
+scenario=""
+trivial=0
 while [ "$#" -gt 0 ]; do
   case "$1" in
     --app)
       [ "$#" -ge 2 ] || usage
       app="$2"
       shift 2
+      ;;
+    --scenario)
+      [ "$#" -ge 2 ] || usage
+      scenario="$2"
+      shift 2
+      ;;
+    --trivial)
+      trivial=1
+      shift
       ;;
     up-only)
       mode="$1"
@@ -46,7 +68,9 @@ while [ "$#" -gt 0 ]; do
   esac
 done
 [[ "$app" =~ ^[a-z][a-z0-9-]{1,30}$ ]] || usage
-[ "$mode" = up-only ] || usage
+[ -z "$scenario" ] || [[ "$scenario" =~ ^[a-z][a-z0-9-]{0,31}$ ]] || usage
+{ [ -z "$scenario" ] || [ "$trivial" = 0 ]; } || usage
+{ [ "$mode" != up-only ] || { [ -z "$scenario" ] && [ "$trivial" = 0 ]; }; } || usage
 
 yml="$ACCEPT_APPS_ROOT/apps/$app/app.yaml"
 [ -f "$yml" ] || { echo "accept-run: apps/$app/app.yaml not found" >&2; exit 2; }
@@ -65,5 +89,17 @@ accept_resolve_hub_repo
 accept_check_pin
 accept_hub_up "apps_$notifs_id"
 accept_up "$app"
-accept_log "up-only done; tearing down"
+if [ "$mode" = up-only ]; then
+  accept_log "up-only done; tearing down"
+  exit 0
+fi
+accept_save_verb_env
+
+args=()
+[ -z "$scenario" ] || args+=(--scenario "$scenario")
+[ "$trivial" = 0 ] || args+=(--trivial)
+run_rc=0
+accept_run_all "$app" "${args[@]+"${args[@]}"}" || run_rc=$?
+ACCEPT_FINAL_LINE="$(accept_summary_line)"
+[ "$run_rc" -eq 0 ] || exit 1
 exit 0

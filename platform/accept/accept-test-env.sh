@@ -161,7 +161,7 @@ vdrive() {
     ACCEPT_POLL=0.05 ACCEPT_SETTLE_DEADLINE="${VT_DEADLINE:-3}" bash -c '
       set -uo pipefail
       here="$1"; shift
-      . "$here/accept-lib.sh"; . "$here/accept-up.sh"; . "$here/accept-verbs.sh"
+      . "$here/accept-lib.sh"; . "$here/accept-up.sh"; . "$here/accept-verbs.sh"; . "$here/accept-scenarios.sh"
       if [ "${VT_KEEP:-0}" = 1 ]; then ACCEPT_STATE="$ACCEPT_STATE_DIR/vt"; ACCEPT_ID=vt; else accept_init; fi
       ACCEPT_APP=birthdays; ACCEPT_INST=birthdays-test; ACCEPT_NET=vt-net; ACCEPT_PG=vt-pg; ACCEPT_REDIS=vt-redis
       ACCEPT_TEAM=ti-x.cloudflareaccess.com; ACCEPT_AUD=aud; ACCEPT_CURL_IMAGE=curlfake:1; ACCEPT_APP_PORT=8080
