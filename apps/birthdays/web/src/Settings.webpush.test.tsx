@@ -589,10 +589,16 @@ describe("Settings: device ops, reconcile and focus", () => {
     render(<Harness webPush={wp} />);
     await settled();
     (trigger("webpush-test") as HTMLElement).focus();
+    expect(triggerName()).toBe("webpush-test");
+    const before = reconcileCalls(wp);
     state.v = NONE;
     await act(async () => {
       window.dispatchEvent(new Event("focus"));
     });
+    // Readiness: the focus reconcile ran, the Send test button unmounted and Turn on rendered; only then assert the rescued focus.
+    await waitFor(() => expect(reconcileCalls(wp)).toBeGreaterThan(before));
+    await waitFor(() => expect(trigger("webpush-test")).toBeNull());
+    await waitFor(() => expect(trigger("webpush-turn-on")).not.toBeNull());
     await waitFor(() => expect(triggerName()).toBe("webpush-turn-on"));
   });
 
