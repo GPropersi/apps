@@ -1,6 +1,6 @@
 // How an item's type looks: its name, icon and tint (0-5). Built-ins are fixed; a custom type brings its own. An item
 // whose custom type is not in the view's types shows as a generic "Custom" item, never an error.
-import type { CustomType, Item, ItemType } from "./api";
+import type { ColorScheme, CustomType, Item, ItemType } from "./api";
 
 export type TypeInfo = { name: string; icon: string; tint: number };
 
@@ -15,6 +15,13 @@ const BUILTIN: Record<Builtin, TypeInfo> = {
   activity: { name: "Activity", icon: "activity", tint: 0 },
   rest: { name: "Rest", icon: "rest", tint: 2 },
   explore: { name: "Explore", icon: "explore", tint: 5 },
+};
+
+// Tint names per colour scheme, in tint0 to tint5 order. The stored value is the index; only the name follows the scheme.
+export const TINT_NAMES: Record<ColorScheme, readonly string[]> = {
+  confetti: ["Peach", "Butter", "Mint", "Sky", "Lavender", "Pink"],
+  frosting: ["Lilac", "Rose", "Seafoam", "Periwinkle", "Cream", "Apricot"],
+  candle: ["Mist", "Wheat", "Sage", "Heather", "Clay", "Slate"],
 };
 
 const MISSING: TypeInfo = { name: "Custom", icon: "star", tint: 0 };

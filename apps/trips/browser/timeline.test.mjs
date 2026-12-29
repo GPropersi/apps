@@ -348,26 +348,26 @@ await step('keyboard', async () => {
   await openTrip(page, info.trip);
   await page.waitForFunction(() => document.querySelector('h2')?.textContent === 'Portugal');
   const stops = [];
-  // App bar (3), back link, Add item, Edit trip, then every card's Edit button and Open in maps link.
+  // App bar (3), back link, Add item, Types, Edit trip, then every card's Edit button and Open in maps link.
   const cardStops = (await page.locator('.cardedit').count()) + (await page.locator('a.maps').count());
-  for (let i = 0; i < 6 + cardStops; i++) {
+  for (let i = 0; i < 7 + cardStops; i++) {
     await page.keyboard.press('Tab');
     stops.push(await stop(page));
   }
-  const names = stops.slice(0, 6);
+  const names = stops.slice(0, 7);
   rec('Tab passes the app bar links first (Trips, Settings, Sign out)', names[0] === 'a|Trips' && names[1] === 'a|Settings' && names[2] === 'a|Sign out', names.slice(0, 3).join(' ; '));
   rec(
-    'then the back link, Add item and Edit trip',
-    names[3].startsWith('a|') && names[3].includes('All trips') && names[4].includes('Add item') && names[5] === 'button|Edit trip',
+    'then the back link, Add item, Types and Edit trip',
+    names[3].startsWith('a|') && names[3].includes('All trips') && names[4].includes('Add item') && names[5] === 'button|Types' && names[6] === 'button|Edit trip',
     names.slice(3).join(' ; '),
   );
-  const maps = stops.slice(6).filter((s) => s.includes('Open in maps'));
+  const maps = stops.slice(7).filter((s) => s.includes('Open in maps'));
   rec(
     'then the Open in maps links in order',
     maps.length === 3 && maps[0].includes('Hotel Alfama') && maps[1].includes('Castle tour') && maps[2].includes('Casa Sintra'),
     maps.join(' ; '),
   );
-  rec('every card has an Edit button in the tab order', stops.slice(6).filter((s) => s === 'button|Edit').length === cardStops - 3, stops.slice(6).join(' ; '));
+  rec('every card has an Edit button in the tab order', stops.slice(7).filter((s) => s === 'button|Edit').length === cardStops - 3, stops.slice(7).join(' ; '));
   rec('no day heading is a tab stop', !stops.some((s) => s.startsWith('h3|')));
   rec('day headings carry tabindex -1', await page.evaluate(() => [...document.querySelectorAll('.dayhead h3')].every((h) => h.getAttribute('tabindex') === '-1')));
   for (let i = 0; i < cardStops; i++) await page.keyboard.press('Shift+Tab');
