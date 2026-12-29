@@ -29,6 +29,8 @@ export type RoutingInfo = {
   replaceDest: (d: Destination) => void;
   isRemoved: (id: number) => boolean;
   refetch: () => Promise<void>;
+  // Reloads only the routing rules (not the destinations): for a caller that reloads the destinations itself.
+  reloadRouting: () => Promise<void>;
   beginWrite: (key: RuleKey) => WriteTicket;
   endWrite: (ticket: WriteTicket, outcome: WriteOutcome, failure?: Failure) => void;
   adopt: (view: Routing, ticket: WriteTicket) => void;
@@ -146,6 +148,10 @@ export function useRouting(enabled: boolean, onSessionFailure: SessionFail): Rou
     const r = loadRouting();
     await Promise.all([r.done, reloadDests()]);
   }, [loadRouting, reloadDests]);
+
+  const reloadRouting = useCallback(async (): Promise<void> => {
+    await loadRouting().done;
+  }, [loadRouting]);
 
   useEffect(() => {
     if (!enabled) {
@@ -312,6 +318,7 @@ export function useRouting(enabled: boolean, onSessionFailure: SessionFail): Rou
       replaceDest,
       isRemoved,
       refetch,
+      reloadRouting,
       beginWrite,
       endWrite,
       adopt,
@@ -332,6 +339,7 @@ export function useRouting(enabled: boolean, onSessionFailure: SessionFail): Rou
       replaceDest,
       isRemoved,
       refetch,
+      reloadRouting,
       beginWrite,
       endWrite,
       adopt,

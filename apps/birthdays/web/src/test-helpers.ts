@@ -1,6 +1,56 @@
 // Shared test-only helpers. Imported only by *.test.* files, so the production bundle (entered at main.tsx) never includes it.
+import { vi } from "vitest";
 import type { Destination } from "./api";
+import type { DeviceRowActions } from "./ThisDevice";
 import type { RoutingInfo } from "./useRouting";
+import type { PrepareResult, WebPush } from "./webpush";
+
+// A webpush Destination (32-hex fingerprint). `expired` mirrors `stale`, like the server.
+export function webpushDest(over: Partial<Destination> = {}): Destination {
+  const expired = over.expired === true || over.stale === true;
+  return {
+    id: 101,
+    kind: "webpush",
+    label: "Chrome on Android",
+    hint: "9a1c",
+    stale: expired,
+    fingerprint: "9a1c4e7f0b2d3a5c6e8f1a2b3c4d5e6f",
+    expired,
+    ...over,
+  };
+}
+
+// A fake WebPush: every method is a spy. `prepare` resolves ok unless the test sets it.
+export function fakeWebPush(over: Partial<WebPush> = {}): WebPush {
+  const prepared: PrepareResult = { ok: true };
+  return {
+    support: vi.fn(() => "supported" as const),
+    prepare: vi.fn(() => Promise.resolve(prepared)),
+    turnOn: vi.fn(() => Promise.resolve({ ok: true as const, rowId: 101 })),
+    turnOff: vi.fn(() => Promise.resolve({ ok: true as const })),
+    retryUnsubscribe: vi.fn(() => Promise.resolve({ ok: true as const })),
+    forgetRow: vi.fn(),
+    reconcile: vi.fn(() => Promise.resolve({ s: "none" as const })),
+    runOperation: vi.fn(),
+    snapshot: vi.fn(() => ({ s: "unknown" as const })),
+    ...over,
+  } as WebPush;
+}
+
+// A fake DeviceRowActions: every method is a spy that resolves ok unless the test sets it.
+export function fakeDeviceActions(over: Partial<DeviceRowActions> = {}): DeviceRowActions {
+  return {
+    testing: null,
+    testResult: null,
+    sendTest: vi.fn(),
+    checkAgain: vi.fn(),
+    remove: vi.fn(),
+    turnOn: vi.fn(() => Promise.resolve({ ok: true as const, rowId: 101 })),
+    turnOff: vi.fn(() => Promise.resolve({ ok: true as const })),
+    retryUnsubscribe: vi.fn(() => Promise.resolve({ ok: true as const })),
+    ...over,
+  };
+}
 
 // Like the server, a detail body for a Notes-on kind carries `notes` (here [] unless the test sets the key, even undefined).
 export function withNotes(body: unknown): unknown {
@@ -48,6 +98,7 @@ export function routingStub(dests: Destination[] | null = [], over: Partial<Rout
     },
     isRemoved: () => false,
     refetch: () => Promise.resolve(),
+    reloadRouting: () => Promise.resolve(),
     beginWrite: (key) => ({ key, seq: 1 }),
     endWrite: () => undefined,
     adopt: () => undefined,
