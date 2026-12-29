@@ -18,7 +18,7 @@ const (
 	// testCooldown is the minimum gap between two test sends to the same target for the same person.
 	testCooldown = 30 * time.Second
 
-	testTitle = "Birthdays test notification"
+	testTitle = "Dates test notification"
 	testBody  = "Reminders will reach you here."
 )
 
