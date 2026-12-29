@@ -12,6 +12,7 @@ import {
   itemChangedElsewhereRefreshFailedText,
   itemRefreshFailedText,
   MSG_ITEM_NOT_REFRESHED,
+  MSG_TYPE_NOT_REFRESHED,
   MSG_TRIP_CONFLICT_NOT_REFRESHED,
   MSG_TRIP_CONFLICT_REFRESH_FAILED,
   MSG_TRIP_DELETE_FAILED,
@@ -35,8 +36,12 @@ import { ItemDialog } from "./ItemDialog";
 import type { ItemResult } from "./ItemDialog";
 import { TripDialog } from "./TripDialog";
 import { TypeIcon } from "./TypeIcon";
+import { TypesDialog } from "./TypesDialog";
+import type { TypeChange, TypeNote } from "./TypesDialog";
 import { useItemWrites } from "./useItemWrites";
 import type { ItemPatch } from "./useItemWrites";
+import { useTypeWrites } from "./useTypeWrites";
+import type { TypePatch } from "./useTypeWrites";
 import { useTripWrites } from "./useTripWrites";
 import type { WriteResult } from "./useTripWrites";
 
@@ -273,6 +278,14 @@ function applyPatch(view: TripView, patch: ItemPatch): TripView {
   return { ...view, items: has ? view.items.map((i) => (i.id === patch.item.id ? patch.item : i)) : [...view.items, patch.item] };
 }
 
+function applyTypePatch(view: TripView, patch: TypePatch): TripView {
+  if (patch.kind === "deleted") {
+    return { ...view, types: view.types.filter((t) => t.id !== patch.id) };
+  }
+  const has = view.types.some((t) => t.id === patch.type.id);
+  return { ...view, types: has ? view.types.map((t) => (t.id === patch.type.id ? patch.type : t)) : [...view.types, patch.type] };
+}
+
 function dayHeading(day: string): HTMLElement | null {
   return document.querySelector<HTMLElement>(`h3[data-day="${day}"]`);
 }
@@ -291,12 +304,19 @@ export function TripTimeline({ id, onDialogOpenChange }: { id: number; onDialogO
   const [refreshFailed, setRefreshFailed] = useState(false);
   const [tripDialogOpen, setTripDialogOpen] = useState(false);
   const [itemDlg, setItemDlg] = useState<ItemDlg | null>(null);
+  const [typesOpen, setTypesOpen] = useState(false);
+  // A text for the open Types dialog's slot (its refetch failed); a higher seq is newer.
+  const [typeNote, setTypeNote] = useState<TypeNote | null>(null);
   const [today] = useState(() => localISO(new Date()));
   const seqRef = useRef(0);
   const mountedRef = useRef(true);
   const headingRef = useRef<HTMLHeadingElement>(null);
   const editRef = useRef<HTMLButtonElement>(null);
   const addRef = useRef<HTMLButtonElement>(null);
+  const typesRef = useRef<HTMLButtonElement>(null);
+  const typesOpenRef = useRef(false);
+  const typeNoteSeqRef = useRef(0);
+  const typePatchRef = useRef<TypePatch | null>(null);
   const tryAgainRef = useRef<HTMLButtonElement>(null);
   const fallbackRef = useRef<HTMLElement | null>(null);
   const dialogRef = useRef(false);
@@ -310,8 +330,9 @@ export function TripTimeline({ id, onDialogOpenChange }: { id: number; onDialogO
   const retryingRef = useRef(false);
   const onOpenChangeRef = useRef(onDialogOpenChange);
   // One flag for every trip-page dialog (trip, item): the focus steps and onDialogOpenChange read it.
-  const dialogOpen = tripDialogOpen || itemDlg !== null;
+  const dialogOpen = tripDialogOpen || itemDlg !== null || typesOpen;
   dialogRef.current = dialogOpen;
+  typesOpenRef.current = typesOpen;
   loadRef.current = load;
   itemDlgRef.current = itemDlg;
   onOpenChangeRef.current = onDialogOpenChange;
@@ -401,9 +422,11 @@ export function TripTimeline({ id, onDialogOpenChange }: { id: number; onDialogO
     // Invalidate any fetch still in flight so it cannot paint a timeline over the gone block.
     seqRef.current += 1;
     patchRef.current = null;
+    typePatchRef.current = null;
     flushSync(() => {
       setTripDialogOpen(false);
       setItemDlg(null);
+      setTypesOpen(false);
       setStatus("");
       setRefreshFailed(false);
       setLoad({ s: "gone" });
@@ -470,7 +493,9 @@ export function TripTimeline({ id, onDialogOpenChange }: { id: number; onDialogO
       slotRef.current = null;
       setStatus("");
       setRefreshFailed(false);
-      if (slot !== null) {
+      if (slot !== null && typesOpenRef.current) {
+        showTypeNote(slot.notRefreshed);
+      } else if (slot !== null) {
         announce(setNotice, slot.notRefreshed);
       }
       return;
@@ -478,10 +503,42 @@ export function TripTimeline({ id, onDialogOpenChange }: { id: number; onDialogO
     if (slot !== null) {
       setStatus(slot.refreshFailed);
       setRefreshFailed(true);
+      if (typesOpenRef.current) {
+        showTypeNote(slot.refreshFailed);
+      }
     }
     if (!fromRetry) {
       focusStep(false);
     }
+  }
+
+  function showTypeNote(text: string) {
+    typeNoteSeqRef.current += 1;
+    setTypeNote({ text, seq: typeNoteSeqRef.current });
+  }
+
+  // A Types dialog outcome that returned to its list: the held view takes the write's result, the outcome message is
+  // parked and a silent refetch follows; afterSilent posts the message into the dialog's slot (or the region once closed).
+  async function onTypesChanged(change: TypeChange) {
+    const held = loadRef.current;
+    if (held.s !== "ok") {
+      return;
+    }
+    const dialogKey = currentDialogKey();
+    const patch = typePatchRef.current;
+    typePatchRef.current = null;
+    if (patch !== null) {
+      flushSync(() => setLoad((prev) => (prev.s === "ok" ? { s: "ok", view: applyTypePatch(prev.view, patch) } : prev)));
+    }
+    slotRef.current = {
+      message: change.message,
+      dialogKey,
+      // A write that succeeded keeps its own text; an outcome that wrote nothing never claims a server state it did not see.
+      refreshFailed: patch === null ? itemChangedElsewhereRefreshFailedText(change.name) : itemRefreshFailedText(change.name),
+      notRefreshed: patch === null ? MSG_TYPE_NOT_REFRESHED : change.message,
+      focus: null,
+    };
+    afterSilent(await fetchView("silent"), false);
   }
 
   async function onChanged(result: WriteResult) {
@@ -551,6 +608,14 @@ export function TripTimeline({ id, onDialogOpenChange }: { id: number; onDialogO
     onGone: goneNow,
   });
 
+  const { submit: submitType } = useTypeWrites({
+    tripId: id,
+    onWritten: (patch) => {
+      typePatchRef.current = patch;
+    },
+    onGone: goneNow,
+  });
+
   async function refreshAgain() {
     if (retryingRef.current) {
       return;
@@ -592,6 +657,15 @@ export function TripTimeline({ id, onDialogOpenChange }: { id: number; onDialogO
     fallbackRef.current = addRef.current;
     itemSeqRef.current += 1;
     setItemDlg({ day: null, seq: itemSeqRef.current });
+  }
+
+  function openTypes() {
+    if (pageDown) {
+      return;
+    }
+    typePatchRef.current = null;
+    setTypeNote(null);
+    setTypesOpen(true);
   }
 
   function openItemEdit(item: Item) {
@@ -701,6 +775,9 @@ export function TripTimeline({ id, onDialogOpenChange }: { id: number; onDialogO
               <TypeIcon name="plus" />
               Add item
             </button>
+            <button className="secondary" type="button" ref={typesRef} aria-disabled={pageDown ? "true" : undefined} onClick={openTypes}>
+              Types
+            </button>
             <button
               className="secondary"
               type="button"
@@ -730,6 +807,17 @@ export function TripTimeline({ id, onDialogOpenChange }: { id: number; onDialogO
       )}
       {renderBody()}
       {tripDialogOpen && trip !== null && <TripDialog key={`edit-${trip.id}`} trip={trip} onSubmit={submit} onClose={() => setTripDialogOpen(false)} />}
+      {typesOpen && load.s === "ok" && (
+        <TypesDialog
+          types={load.view.types}
+          items={load.view.items}
+          note={typeNote}
+          fallbackFocus={typesRef}
+          onSubmit={submitType}
+          onChanged={(c) => void onTypesChanged(c)}
+          onClose={() => flushSync(() => setTypesOpen(false))}
+        />
+      )}
       {itemDlg !== null && load.s === "ok" && (
         <ItemDialog
           key={`item-${itemDlg.seq}`}
