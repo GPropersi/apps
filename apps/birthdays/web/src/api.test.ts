@@ -63,6 +63,7 @@ const SETTINGS = {
   color_scheme: "confetti",
   send_hour: 7,
   time_zone: "America/Los_Angeles",
+  default_ntfy: "main",
   ntfy: false,
   destinations: 0,
   stale_destinations: 0,
@@ -339,6 +340,18 @@ describe("api payloads", () => {
     respond(JSON.stringify({ email: "a@example.com", settings: { ...rest, send_hour: 21.5 } }), 200, JSON_CT);
     const c = await getMe();
     expect(c.kind === "ok" && c.data.settings.send_hour).toBe(7);
+  });
+
+  it("defaults a missing or unknown default_ntfy to main and keeps off", async () => {
+    const rest: Record<string, unknown> = { ...SETTINGS };
+    delete rest.default_ntfy;
+    const got: unknown[] = [];
+    for (const over of [{}, { default_ntfy: "own" }, { default_ntfy: "off" }]) {
+      respond(JSON.stringify({ email: "a@example.com", settings: { ...rest, ...over } }), 200, JSON_CT);
+      const res = await getMe();
+      got.push(res.kind === "ok" ? res.data.settings.default_ntfy : res.kind);
+    }
+    expect(got).toEqual(["main", "main", "off"]);
   });
 
   it("validates routing strictly and sends routing writes", async () => {
@@ -779,6 +792,7 @@ describe("validateDestinationChecked", () => {
     color_scheme: "confetti",
     send_hour: 7,
     time_zone: "America/Los_Angeles",
+    default_ntfy: "main",
     ntfy: false,
     destinations: 0,
     stale_destinations: 0,

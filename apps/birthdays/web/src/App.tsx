@@ -23,6 +23,7 @@ import { announce } from "./util";
 import { useCalendar } from "./useCalendar";
 import { useRouting } from "./useRouting";
 import { useSettingsSaver } from "./useSettingsSaver";
+import { datesWebPush } from "./webpush-dates";
 
 type Page = "normal" | "expired" | "noidentity";
 type MeState =
@@ -370,6 +371,8 @@ export function App() {
   // Drafts are stored under this tag (a hash of the email), never under the email itself.
   const email = me.s === "ok" ? me.email : null;
   const tag = useMemo(() => (email === null ? null : draftTag(email)), [email]);
+  // The web push module for this person, built once per email.
+  const webPush = useMemo(() => (email === null ? null : datesWebPush(email)), [email]);
   useEffect(() => {
     tagRef.current = tag;
   }, [tag]);
@@ -776,6 +779,8 @@ export function App() {
           routingInfo={routingInfo}
           addSecret={addSecret}
           hasNtfySecret={secrets.some((s) => s.key === "ntfy")}
+          webPush={webPush}
+          userTag={tag}
         />
       );
     }

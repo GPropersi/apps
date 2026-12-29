@@ -1,5 +1,5 @@
 import { deleteDateRouting, deleteKindRouting, putDateRouting, putKindRouting } from "./api";
-import type { ApiResult, Destination, Failure, Routing, Rule } from "./api";
+import type { ApiResult, DefaultNtfy, Destination, Failure, Routing, Rule } from "./api";
 import type { KindBusy } from "./kindBusy";
 import { failureText } from "./messages";
 import { defaultRule, inheritedDateRule, liveIds } from "./routing";
@@ -21,6 +21,10 @@ export type QueueCtx = {
   // True while the date is a past one-off (its card is gone): date announcements are skipped.
   passed: boolean;
   hasNtfy: boolean;
+  // The stored default route's ntfy part, read at decision time (never captured when a write was queued).
+  defaultNtfy: DefaultNtfy;
+  // True while a default_ntfy PATCH is in flight: blocked() is true for every id, so no rule write decides with the old default.
+  defaultWriting: boolean;
   hook: Pick<RoutingInfo, "beginWrite" | "endWrite" | "adopt" | "dropRule">;
   kindName: (kindId: number) => string;
   // The date queue's live saved kind (a re-file changes it while mounted). Unused by the kind scope.
@@ -60,8 +64,8 @@ export type ScopeAdapter = {
   failureShown: (c: QueueCtx) => boolean;
 };
 
-function dfltLive(dests: Destination[]): Rule {
-  const d = defaultRule(dests);
+function dfltLive(dests: Destination[], defaultNtfy: DefaultNtfy): Rule {
+  const d = defaultRule(dests, defaultNtfy);
   return { ntfy: d.ntfy, destination_ids: liveIds(d, dests) };
 }
 
@@ -73,7 +77,7 @@ export const kindAdapter: ScopeAdapter = {
     const r = routing?.kind_rules.find((x) => x.kind_id === id);
     return r === undefined ? null : { ntfy: r.ntfy, destination_ids: [...r.destination_ids] };
   },
-  inherited: (_id, _c, dests) => dfltLive(dests),
+  inherited: (_id, c, dests) => dfltLive(dests, c.defaultNtfy),
   busy: (id, c, own) => c.kindBusy.has(id) || (c.writingKinds.has(id) && !own),
   sendGated: (id, c) => c.kindBusy.has(id),
   said: (id, c, op) => {
@@ -103,9 +107,9 @@ export const dateAdapter: ScopeAdapter = {
   inherited: (_id, c, dests) => {
     const kind = c.dateKind;
     if (c.routing === null || kind === undefined) {
-      return dfltLive(dests);
+      return dfltLive(dests, c.defaultNtfy);
     }
-    return inheritedDateRule(kind.id, c.routing, dests);
+    return inheritedDateRule(kind.id, c.routing, dests, c.defaultNtfy);
   },
   busy: (id, c, own) => c.writingDates.has(id) && !own,
   sendGated: () => false,
@@ -179,7 +183,7 @@ export class RuleQueue {
   // a request this queue did not start (one from before a remount).
   blocked(id: number): boolean {
     const c = this.ctx();
-    return this.sessionDead || c.dests === null || c.disabled || this.adapter.busy(id, c, this.rules.get(id)?.inflight ?? false);
+    return this.sessionDead || c.defaultWriting || c.dests === null || c.disabled || this.adapter.busy(id, c, this.rules.get(id)?.inflight ?? false);
   }
 
   // The rule a change is applied to: the pending overlay, else the stored rule, else what the rule inherits.

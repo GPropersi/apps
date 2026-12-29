@@ -44,8 +44,9 @@ export function DateRouting({
   const focusCard = useRef(false);
   const focusOnOpen = useRef(false);
 
-  const latest = useRef({ routingInfo, disabled, hasNtfy, kind: b.kind, say, onGone, track });
-  latest.current = { routingInfo, disabled, hasNtfy, kind: b.kind, say, onGone, track };
+  const defaultNtfy = settings?.default_ntfy ?? "main";
+  const latest = useRef({ routingInfo, disabled, hasNtfy, defaultNtfy, kind: b.kind, say, onGone, track });
+  latest.current = { routingInfo, disabled, hasNtfy, defaultNtfy, kind: b.kind, say, onGone, track };
 
   const [queue] = useState(
     () =>
@@ -61,6 +62,9 @@ export function DateRouting({
             writingDates: l.routingInfo.writingDates,
             passed: false,
             hasNtfy: l.hasNtfy,
+            defaultNtfy: l.defaultNtfy,
+            // Date cards are not blocked by a default_ntfy PATCH (accepted window).
+            defaultWriting: false,
             hook: l.routingInfo,
             kindName: () => l.kind.name,
             // The live saved kind: a re-file changes it while this is mounted.
@@ -118,10 +122,10 @@ export function DateRouting({
   const shownRule = !ready
     ? null
     : overlay === null
-      ? effectiveDateRule(b.id, b.kind.id, routing, dests)
+      ? effectiveDateRule(b.id, b.kind.id, routing, dests, defaultNtfy)
       : overlay.t === "rule"
         ? { rule: { ntfy: overlay.rule.ntfy, destination_ids: [...overlay.rule.destination_ids] }, custom: true }
-        : { rule: inheritedDateRule(b.kind.id, routing, dests), custom: false };
+        : { rule: inheritedDateRule(b.kind.id, routing, dests, defaultNtfy), custom: false };
   // The panel never outlives its data: aria-expanded and the panel's presence stay in step.
   useEffect(() => {
     if (!ready) {

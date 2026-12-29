@@ -66,6 +66,8 @@ function setup(over: Partial<QueueCtx> = {}, putImpl?: (id: number, rule: Rule) 
       writingDates: new Set<number>(),
       passed: false,
       hasNtfy: true,
+      defaultNtfy: "main",
+      defaultWriting: false,
       hook,
       kindName: () => "Birthday",
       dateKind: { id: 1, name: "Birthday" },
@@ -237,6 +239,8 @@ describe("dateAdapter.inherited without routing or a kind", () => {
     writingDates: new Set<number>(),
     passed: false,
     hasNtfy: true,
+    defaultNtfy: "main",
+    defaultWriting: false,
     hook: { beginWrite: vi.fn(), endWrite: vi.fn(), adopt: vi.fn(), dropRule: vi.fn() },
     kindName: () => "Birthday",
     ...over,
@@ -263,15 +267,41 @@ describe("dateAdapter.inherited without routing or a kind", () => {
 describe("date card display", () => {
   it("a date with no date rule under a muted kind rule shows the mute note with the Default chip", () => {
     const routing: Routing = { kind_rules: [{ kind_id: 1, ntfy: "off", destination_ids: [] }], date_rules: [], setup_url: null };
-    const shown = describeCard(effectiveDateRule(7, 1, routing, [D_OK]), [D_OK], true, { t: "date" }, true);
+    const shown = describeCard(effectiveDateRule(7, 1, routing, [D_OK], "main"), [D_OK], true, { t: "date" }, true);
     expect(shown.custom).toBe(false);
     expect(shown.note?.startsWith("Reminders for this date are off")).toBe(true);
     expect(shown.rows.map((r) => r.ticked).join(",")).toBe("false");
   });
 
   it("with no kind rule the ticks come from live destinations only", () => {
-    const shown = describeCard(effectiveDateRule(7, 1, EMPTY, [D_OK, D_STALE]), [D_OK, D_STALE], true, { t: "date" }, true);
+    const shown = describeCard(effectiveDateRule(7, 1, EMPTY, [D_OK, D_STALE], "main"), [D_OK, D_STALE], true, { t: "date" }, true);
     expect(shown.rows.map((r) => `${r.id}:${r.ticked}`).join(",")).toBe("5:true,6:false");
     expect(shown.ntfy).toBe("main");
+  });
+
+  it("an inherited default under default_ntfy off shows No ntfy", () => {
+    const shown = describeCard(effectiveDateRule(7, 1, EMPTY, [D_OK], "off"), [D_OK], true, { t: "date" }, true);
+    expect(shown.ntfy).toBe("off");
+  });
+});
+
+describe("QueueCtx default_ntfy", () => {
+  it("the inherited rule reads defaultNtfy at decision time", () => {
+    const s = setup();
+    expect(s.queue.base(7)?.ntfy).toBe("main");
+    s.over.defaultNtfy = "off";
+    expect(s.queue.base(7)?.ntfy).toBe("off");
+  });
+
+  it("defaultWriting blocks every id and nothing is sent until it clears", async () => {
+    const s = setup({ defaultWriting: true });
+    expect(s.queue.blocked(7)).toBe(true);
+    s.queue.submitRule(7, (b) => own(b));
+    s.queue.submitReset(7);
+    await flush();
+    expect(s.put).not.toHaveBeenCalled();
+    expect(s.clear).not.toHaveBeenCalled();
+    s.over.defaultWriting = false;
+    expect(s.queue.blocked(7)).toBe(false);
   });
 });
