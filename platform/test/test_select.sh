@@ -22,7 +22,7 @@ dummy_test() { # path: a passing dummy test
   mkdir -p "$(dirname "$S/$1")"
   printf '#!/usr/bin/env bash\nexit 0\n' > "$S/$1"
 }
-for a in access host data jobs lint registry ingress backup deploy ci scaffold status testinstance; do dummy_test "platform/$a/test_$a.sh"; done
+for a in access host data jobs lint registry ingress backup deploy ci scaffold status testinstance accept; do dummy_test "platform/$a/test_$a.sh"; done
 dummy_test platform/test/test_t.sh
 mkdir -p "$S/platform/lib" "$S/docs"
 echo lib > "$S/platform/lib/l.sh"
@@ -41,7 +41,7 @@ g add -A
 g commit -q -m base
 
 APPS=(apps/foo-bar/test_b.sh apps/foo/test_a.sh)
-ALL=(platform/access/test_access.sh platform/backup/test_backup.sh platform/ci/test_ci.sh platform/data/test_data.sh platform/deploy/test_deploy.sh platform/host/test_host.sh platform/ingress/test_ingress.sh
+ALL=(platform/accept/test_accept.sh platform/access/test_access.sh platform/backup/test_backup.sh platform/ci/test_ci.sh platform/data/test_data.sh platform/deploy/test_deploy.sh platform/host/test_host.sh platform/ingress/test_ingress.sh
   platform/jobs/test_jobs.sh platform/scaffold/test_scaffold.sh platform/lint/test_lint.sh platform/registry/test_registry.sh platform/status/test_status.sh platform/test/test_t.sh platform/testinstance/test_testinstance.sh "${APPS[@]}" "$TPL")
 
 # want <files...>: the sorted list. Every area that lists scaffold also lists templates (the template tests read the same
@@ -88,11 +88,11 @@ case_sel ".github selects lint and ci" ".github/workflows/ci.yml" platform/lint/
 case_sel "platform/test/lib.sh selects all" "platform/test/lib.sh" "${ALL[@]}"
 case_sel "platform/test/prewarm.sh selects all (the all row beats platform/test/**)" "platform/test/prewarm.sh" "${ALL[@]}"
 case_sel "platform/test/run.sh selects all (the all row beats platform/test/**)" "platform/test/run.sh" "${ALL[@]}"
-case_sel "another platform/test file selects test, host, lint, scaffold and status" "platform/test/test_t.sh" platform/test/test_t.sh platform/status/test_status.sh \
-  platform/host/test_host.sh platform/lint/test_lint.sh platform/scaffold/test_scaffold.sh
+case_sel "another platform/test file selects test, host, lint, accept, scaffold and status" "platform/test/test_t.sh" platform/test/test_t.sh platform/status/test_status.sh \
+  platform/accept/test_accept.sh platform/host/test_host.sh platform/lint/test_lint.sh platform/scaffold/test_scaffold.sh
 case_sel "CLAUDE.md selects host" "CLAUDE.md" platform/host/test_host.sh
 case_sel "platform/lib row" "platform/lib/l.sh" platform/registry/test_registry.sh platform/data/test_data.sh platform/host/test_host.sh \
-  platform/backup/test_backup.sh platform/jobs/test_jobs.sh platform/scaffold/test_scaffold.sh platform/ingress/test_ingress.sh platform/deploy/test_deploy.sh platform/test/test_t.sh platform/ci/test_ci.sh platform/status/test_status.sh platform/access/test_access.sh "${APPS[@]}"
+  platform/backup/test_backup.sh platform/jobs/test_jobs.sh platform/scaffold/test_scaffold.sh platform/ingress/test_ingress.sh platform/deploy/test_deploy.sh platform/test/test_t.sh platform/ci/test_ci.sh platform/status/test_status.sh platform/access/test_access.sh platform/accept/test_accept.sh "${APPS[@]}"
 case_sel "platform/registry row" "platform/registry/r.txt" platform/registry/test_registry.sh platform/data/test_data.sh \
   platform/host/test_host.sh platform/backup/test_backup.sh platform/jobs/test_jobs.sh platform/scaffold/test_scaffold.sh platform/lint/test_lint.sh \
   platform/deploy/test_deploy.sh platform/status/test_status.sh platform/test/test_t.sh "${APPS[@]}"

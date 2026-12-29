@@ -58,16 +58,19 @@
 #   platform/host/README.md and platform/ingress/README.md -> ingress: test_ingress_stack.sh runs its no-secrets hostname scan
 #     over the host README and its content checks over the ingress README, so a change to either must rerun it. Above the
 #     README -> none row for the same reason as the status READMEs.
+#   accept (platform/accept/**) -> accept,lint: the local acceptance harness tests (mocked, scratch git repos); `lint` holds the
+#     shellcheck run over platform/accept. Its tests source platform/test/lib.sh, so the platform/test/** row lists accept by policy (not enforced by the
+#     area test, which ignores the ../test/ mention). platform/lib/** also lists accept: accept-up.sh sources platform/lib/yaml-subset.sh.
 #   A push to main still runs everything (CI runs `make test` there), which catches a wrong map.
 platform/registry/README.md platform/data/README.md	status
 platform/host/README.md platform/ingress/README.md	ingress
 README.md **/README.md docs/** .claude/**	none
 CLAUDE.md	host
 platform/test/lib.sh platform/test/prewarm.sh platform/test/run.sh platform/test/shard.sh	all
-platform/test/**	test,host,lint,scaffold,templates,status
+platform/test/**	test,host,lint,accept,scaffold,templates,status
 .github/**	lint,ci
 Makefile	test,host,lint,registry,scaffold,templates
-platform/lib/**	lib,registry,data,host,backup,jobs,scaffold,templates,ci,ingress,deploy,apps,test,status,access
+platform/lib/**	lib,registry,data,host,backup,jobs,scaffold,templates,ci,ingress,deploy,apps,accept,test,status,access
 platform/registry/**	registry,data,host,backup,jobs,status,scaffold,templates,lint,deploy,apps,test
 platform/data/**	data,host,backup,jobs,status,scaffold,templates,lint,deploy,apps,test
 platform/jobs/**	jobs,status,access,testinstance,host,lint,scaffold,templates,apps,test
@@ -83,4 +86,5 @@ platform/scaffold/**	scaffold,templates,lint
 templates/**	scaffold,templates,lint,registry,testinstance
 platform/ci/**	ci
 platform/notifs/**	ci,lint
+platform/accept/**	accept,lint
 **	all
