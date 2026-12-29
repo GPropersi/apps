@@ -21,6 +21,8 @@ import {
   MSG_TRIP_SAVED_REFRESH_FAILED,
 } from "./messages";
 import { mapsUrl } from "./maps";
+import { useMessages } from "./messageStore";
+import { Notices } from "./Notices";
 import { hrefFor } from "./route";
 import { bandsFor, buildTimeline, travelLine, zoneCity } from "./timeline";
 import type { Band, Day, Row } from "./timeline";
@@ -193,7 +195,7 @@ function refreshFailedText(r: WriteResult): string {
   if (r.outcome === "saved") {
     return MSG_TRIP_SAVED_REFRESH_FAILED;
   }
-  if (r.outcome === "conflict") {
+  if (r.outcome === "kept_theirs" || r.outcome === "kept") {
     return MSG_TRIP_CONFLICT_REFRESH_FAILED;
   }
   return r.action === "delete" ? MSG_TRIP_DELETE_FAILED_REFRESH_FAILED : MSG_TRIP_SAVE_FAILED_REFRESH_FAILED;
@@ -203,7 +205,7 @@ function notRefreshedText(r: WriteResult): string {
   if (r.outcome === "saved") {
     return r.message;
   }
-  if (r.outcome === "conflict") {
+  if (r.outcome === "kept_theirs" || r.outcome === "kept") {
     return MSG_TRIP_CONFLICT_NOT_REFRESHED;
   }
   return r.action === "delete" ? MSG_TRIP_DELETE_FAILED_NOT_REFRESHED : MSG_TRIP_SAVE_FAILED_NOT_REFRESHED;
@@ -211,6 +213,7 @@ function notRefreshedText(r: WriteResult): string {
 
 export function TripTimeline({ id, onDialogOpenChange }: { id: number; onDialogOpenChange: (open: boolean) => void }) {
   const { run, pageDown, setNotice } = useApi();
+  const { flushRegionScroll, say } = useMessages();
   const [load, setLoad] = useState<Load>({ s: "loading" });
   const [status, setStatus] = useState("");
   // True while a refresh-failure line (and its Try again button) is up.
@@ -335,9 +338,10 @@ export function TripTimeline({ id, onDialogOpenChange }: { id: number; onDialogO
     if (settled === "ok") {
       slotRef.current = null;
       if (slot !== null) {
-        announce(setNotice, slot.message);
+        say(slot.message, undefined, slot.dialogKey ?? undefined);
       }
       focusStep(false);
+      flushRegionScroll();
       return;
     }
     if (settled === "session") {
@@ -502,6 +506,7 @@ export function TripTimeline({ id, onDialogOpenChange }: { id: number; onDialogO
           </button>
         )}
       </div>
+      <Notices />
       <p className="loading" role="status">
         {status}
       </p>

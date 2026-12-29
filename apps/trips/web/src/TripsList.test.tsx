@@ -3,7 +3,7 @@ import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { ApiContext } from "./apiContext";
 import type { Api } from "./apiContext";
-import { failureText, MSG_TRIP_REFRESHED, MSG_UNAVAILABLE } from "./messages";
+import { failureText, MSG_TRIP_CONFLICT_NOT_REFRESHED, MSG_TRIP_CONFLICT_REFRESH_FAILED, MSG_TRIP_REFRESHED, MSG_UNAVAILABLE } from "./messages";
 import { TripsList } from "./TripsList";
 import {
   bodyOf,
@@ -21,6 +21,7 @@ import {
   notice,
   rec,
   trip,
+  viewJson,
 } from "./tripsTestKit";
 
 // Fixed "today": 2026-12-27 (local). Only Date is faked so waitFor and user-event keep working.
@@ -43,7 +44,9 @@ const SOON = trip({ id: 2, name: "Ski week", start_date: "2027-01-03", end_date:
 const FAR = trip({ id: 3, name: "Grandma's 90th", start_date: "2027-06-05", end_date: "2027-06-09", role: "viewer", time_zone: "America/Chicago" });
 const PAST = trip({ id: 4, name: "Yosemite camping", start_date: "2026-08-10", end_date: "2026-08-14", role: "editor" });
 
-const rowText = (name: string) => screen.getByText(name).closest("li")?.textContent ?? "";
+const region = () => Array.from(document.querySelectorAll(".notice p")).map((p) => p.textContent ?? "").join("|");
+
+const rowText =(name: string) => screen.getByText(name).closest("li")?.textContent ?? "";
 
 describe("states", () => {
   it("shows a Loading trips status with skeletons and no New trip, then the rows", async () => {
@@ -277,9 +280,9 @@ describe("writes and focus", () => {
 });
 
 describe("close and refetch", () => {
-  const conflict = () => json({ error: "version_conflict", current: {} }, 409);
+  const conflict = () => json({ error: "internal" }, 500);
 
-  it("version_conflict keeps the rows, refetches silently, then announces and focuses the row's Edit button", async () => {
+  it("a failed edit keeps the rows, refetches silently, then announces and focuses the row's Edit button", async () => {
     const gate = deferred();
     let reads = 0;
     const { user } = mountTrips({
@@ -295,7 +298,7 @@ describe("close and refetch", () => {
     expect(screen.queryByText("Loading trips…") === null).toBe(true);
     expect(notice()).toBe("");
     gate.resolve(json({ trips: [{ ...SOON, version: 2 }] }));
-    await waitFor(() => expect(notice()).toBe(failureText("version_conflict")));
+    await waitFor(() => expect(notice()).toBe(MSG_TRIP_REFRESHED));
     expect(focusName()).toBe("Edit Ski week");
   });
 
@@ -377,7 +380,7 @@ describe("close and refetch", () => {
     await screen.findByText("Ski week");
     await user.click(btn("Edit Ski week"));
     await user.click(btn("Save"));
-    await waitFor(() => expect(notice()).toBe(failureText("version_conflict")));
+    await waitFor(() => expect(notice()).toBe(MSG_TRIP_REFRESHED));
     expect(maybeBtn("Edit Ski week") !== null).toBe(true);
     expect(focusName()).toBe("Your trips");
   });
@@ -416,7 +419,7 @@ describe("close and refetch", () => {
     await screen.findByText("Fresh");
     expect(notice()).toBe("Trip created.");
     gate.resolve(json({ trips: [SOON] }));
-    await waitFor(() => expect(notice()).toBe(failureText("version_conflict")));
+    await waitFor(() => expect(notice()).toBe(MSG_TRIP_REFRESHED));
     expect(screen.queryByText("Fresh") !== null).toBe(true);
   });
 
@@ -459,7 +462,9 @@ describe("close and refetch", () => {
     await user.click(btn("New trip"));
     expect(focusName()).toBe("trip-name");
     gate.resolve(json({ trips: [SOON] }));
-    await waitFor(() => expect(notice()).toBe(failureText("version_conflict")));
+    // The new dialog is open, so the outcome goes to the page region only, unannounced.
+    await waitFor(() => expect(region()).toBe(MSG_TRIP_REFRESHED));
+    expect(notice()).toBe("");
     expect(focusName()).toBe("trip-name");
     expect(dialog() !== null).toBe(true);
   });
@@ -499,8 +504,293 @@ describe("close and refetch", () => {
     await user.click(screen.getByRole("link", { name: "Settings" }));
     const h2 = await screen.findByRole("heading", { level: 2, name: "Settings" });
     gate.resolve(json({ trips: [SOON] }));
-    await waitFor(() => expect(notice()).toBe(failureText("version_conflict")));
+    await waitFor(() => expect(notice()).toBe(MSG_TRIP_REFRESHED));
     expect(document.activeElement === h2).toBe(true);
+  });
+});
+
+describe("discard rule and conflict view", () => {
+  const NEWER = { ...SOON, name: "Ski week (tickets)", version: 2 };
+  const stale = (current: unknown = NEWER) => () => json({ error: "version_conflict", current }, 409);
+  const slot = () => screen.getByRole("dialog").querySelector('[role="alert"]')?.textContent ?? "";
+
+  async function openAndType(user: ReturnType<typeof mountTrips>["user"]) {
+    await screen.findByText("Ski week");
+    await user.click(btn("Edit Ski week"));
+    fillTrip({ name: "Ski week, extended" });
+  }
+
+  it("an untouched dialog closes at once on Cancel and Escape, returning focus to the opener", async () => {
+    const { user } = mountTrips({ "GET /api/trips": listOf([SOON]) });
+    await screen.findByText("Ski week");
+    await user.click(btn("Edit Ski week"));
+    await user.click(btn("Cancel"));
+    expect(dialog() === null).toBe(true);
+    expect(focusName()).toBe("Edit Ski week");
+    await user.click(btn("Edit Ski week"));
+    await user.keyboard("{Escape}");
+    expect(dialog() === null).toBe(true);
+  });
+
+  it("a typed dialog asks Discard changes? with focus on Keep editing; declining keeps the input and the asking element", async () => {
+    const { user } = mountTrips({ "GET /api/trips": listOf([SOON]) });
+    await openAndType(user);
+    await user.click(btn("Cancel"));
+    expect(screen.getByRole("group", { name: "Discard changes?" }) !== null).toBe(true);
+    expect(focusName()).toBe("Keep editing");
+    await user.click(btn("Keep editing"));
+    expect(screen.queryByRole("group", { name: "Discard changes?" }) === null).toBe(true);
+    expect((screen.getByLabelText("Name") as HTMLInputElement).value).toBe("Ski week, extended");
+    expect(focusName()).toBe("Cancel");
+    // Escape from a field comes back to that field, and Escape in the prompt is Keep editing.
+    screen.getByLabelText("Name").focus();
+    await user.keyboard("{Escape}");
+    expect(screen.getByRole("group", { name: "Discard changes?" }) !== null).toBe(true);
+    await user.keyboard("{Escape}");
+    expect(focusName()).toBe("trip-name");
+    // Returning the field to its original value makes the dialog clean again.
+    fillTrip({ name: "Ski week" });
+    await user.keyboard("{Escape}");
+    expect(dialog() === null).toBe(true);
+  });
+
+  it("Discard closes the dialog without a request", async () => {
+    const { user } = mountTrips({ "GET /api/trips": listOf([SOON]) });
+    await openAndType(user);
+    await user.keyboard("{Escape}");
+    await user.click(btn("Discard"));
+    expect(dialog() === null).toBe(true);
+    expect(count("PUT /api/trips/2")).toBe(0);
+  });
+
+  it("a stale save keeps the dialog and input, shows the newer values and both choices; Keep mine sends the newer version", async () => {
+    let puts = 0;
+    const { user } = mountTrips({
+      "GET /api/trips": listOf([SOON]),
+      "PUT /api/trips/2": () => (++puts === 1 ? stale()() : json({ trip: { ...NEWER, name: "Ski week, extended", version: 3 } })),
+    });
+    await openAndType(user);
+    await user.click(btn("Save"));
+    await screen.findByRole("heading", { level: 3, name: "Changed by someone else" });
+    expect(focusName()).toBe("Changed by someone else");
+    expect(slot()).toBe("Your changes are kept. Choose Keep mine to save them over theirs, or Use theirs to drop them.");
+    expect(screen.getByRole("table").textContent).toContain("Ski week (tickets)");
+    expect(screen.getByRole("table").textContent).toContain("Ski week, extended");
+    expect(maybeBtn("Use theirs") !== null).toBe(true);
+    await user.keyboard("{Escape}");
+    expect(dialog() !== null).toBe(true);
+    await user.click(btn("Keep mine"));
+    await waitFor(() => expect(dialog() === null).toBe(true));
+    expect(bodyOf("PUT /api/trips/2", 1)).toMatchObject({ name: "Ski week, extended", version: 2 });
+    expect(notice()).toBe("Trip saved.");
+  });
+
+  it("Use theirs sends nothing, closes, refetches and posts the kept-newer message in the region", async () => {
+    let reads = 0;
+    const { user } = mountTrips({
+      "GET /api/trips": () => json({ trips: [++reads === 1 ? SOON : NEWER] }),
+      "PUT /api/trips/2": stale(),
+    });
+    await openAndType(user);
+    await user.click(btn("Save"));
+    await user.click(await screen.findByRole("button", { name: "Use theirs" }));
+    await waitFor(() => expect(dialog() === null).toBe(true));
+    await screen.findByText("Ski week (tickets)");
+    expect(count("PUT /api/trips/2")).toBe(1);
+    expect(count("GET /api/trips")).toBe(2);
+    await waitFor(() => expect(region()).toBe("Kept the newer version of Ski week (tickets)."));
+    expect(notice()).toBe("Kept the newer version of Ski week (tickets).");
+  });
+
+  it("Use theirs whose refetch fails shows the refresh-failed text instead, and a session failure the not-refreshed text", async () => {
+    let reads = 0;
+    const first = mountTrips({
+      "GET /api/trips": () => (++reads === 1 ? json({ trips: [SOON] }) : html(503)),
+      "PUT /api/trips/2": stale(),
+    });
+    await openAndType(first.user);
+    await first.user.click(btn("Save"));
+    await first.user.click(await screen.findByRole("button", { name: "Use theirs" }));
+    await waitFor(() => expect(notice()).toBe(MSG_TRIP_CONFLICT_REFRESH_FAILED));
+    expect(region()).toBe("");
+  });
+
+  it("Use theirs whose refetch hits a session failure announces the not-refreshed text and no kept message", async () => {
+    let reads = 0;
+    const { user } = mountTrips({
+      "GET /api/trips": () => (++reads === 1 ? json({ trips: [SOON] }) : html(401)),
+      "PUT /api/trips/2": stale(),
+    });
+    await openAndType(user);
+    await user.click(btn("Save"));
+    await user.click(await screen.findByRole("button", { name: "Use theirs" }));
+    await screen.findByText("Your sign-in has expired.");
+    expect(notice()).toBe(MSG_TRIP_CONFLICT_NOT_REFRESHED);
+    expect(region()).toBe("");
+  });
+
+  it("an unreadable current still offers both choices without a table; Keep mine refetches the trip, then sends the typed input", async () => {
+    let puts = 0;
+    const { user } = mountTrips({
+      "GET /api/trips": listOf([SOON]),
+      "GET /api/trips/2/view": () => viewJson({ trip: NEWER, items: [], types: [] }),
+      "PUT /api/trips/2": () => (++puts === 1 ? stale(null)() : json({ trip: { ...NEWER, version: 3 } })),
+    });
+    await openAndType(user);
+    await user.click(btn("Save"));
+    await screen.findByRole("heading", { level: 3, name: "Changed by someone else" });
+    expect(screen.queryByRole("table") === null).toBe(true);
+    expect(maybeBtn("Use theirs") !== null).toBe(true);
+    await user.click(btn("Keep mine"));
+    await waitFor(() => expect(dialog() === null).toBe(true));
+    expect(count("GET /api/trips/2/view")).toBe(1);
+    expect(bodyOf("PUT /api/trips/2", 1)).toMatchObject({ name: "Ski week, extended", version: 2 });
+  });
+
+  it("a failed refetch on Keep mine keeps the conflict view and the input with the failure in the slot", async () => {
+    const { user } = mountTrips({
+      "GET /api/trips": listOf([SOON]),
+      "GET /api/trips/2/view": () => html(503),
+      "PUT /api/trips/2": stale(null),
+    });
+    await openAndType(user);
+    await user.click(btn("Save"));
+    await user.click(await screen.findByRole("button", { name: "Keep mine" }));
+    await waitFor(() => expect(slot()).toBe(failureText("unavailable")));
+    expect(maybeBtn("Keep mine") !== null).toBe(true);
+    expect(count("PUT /api/trips/2")).toBe(1);
+  });
+
+  it("a reload answering trip_not_found closes the dialog and refetches the list", async () => {
+    const { user } = mountTrips({
+      "GET /api/trips": listOf([SOON]),
+      "GET /api/trips/2/view": () => json({ error: "trip_not_found" }, 404),
+      "PUT /api/trips/2": stale(null),
+    });
+    await openAndType(user);
+    await user.click(btn("Save"));
+    await user.click(await screen.findByRole("button", { name: "Keep mine" }));
+    await waitFor(() => expect(dialog() === null).toBe(true));
+    await waitFor(() => expect(count("GET /api/trips")).toBe(2));
+    await waitFor(() => expect(notice()).toBe(MSG_TRIP_REFRESHED));
+  });
+
+  it("a failed Keep mine returns to the form with the error, and the next Save sends the newer version", async () => {
+    let puts = 0;
+    const { user } = mountTrips({
+      "GET /api/trips": listOf([SOON]),
+      "PUT /api/trips/2": () => (++puts === 1 ? stale()() : puts === 2 ? json({ error: "invalid_name" }, 400) : json({ trip: { ...NEWER, version: 3 } })),
+    });
+    await openAndType(user);
+    await user.click(btn("Save"));
+    await user.click(await screen.findByRole("button", { name: "Keep mine" }));
+    await waitFor(() => expect(screen.getByLabelText("Name").getAttribute("aria-invalid")).toBe("true"));
+    expect(maybeBtn("Save") !== null).toBe(true);
+    await user.click(btn("Save"));
+    await waitFor(() => expect(dialog() === null).toBe(true));
+    expect(bodyOf("PUT /api/trips/2", 2)).toMatchObject({ version: 2 });
+  });
+
+  it("a second conflict on Keep mine shows the conflict view again with the newest record", async () => {
+    let puts = 0;
+    const { user } = mountTrips({
+      "GET /api/trips": listOf([SOON]),
+      "PUT /api/trips/2": () => (++puts === 1 ? stale()() : stale({ ...NEWER, name: "Third", version: 3 })()),
+    });
+    await openAndType(user);
+    await user.click(btn("Save"));
+    await user.click(await screen.findByRole("button", { name: "Keep mine" }));
+    await waitFor(() => expect(screen.getByRole("table").textContent).toContain("Third"));
+    expect(focusName()).toBe("Changed by someone else");
+  });
+
+  it("a session failure outranks the conflict instruction in the slot, which returns after it clears", async () => {
+    const { user } = mountTrips({
+      "GET /api/trips": listOf([SOON]),
+      "GET /api/trips/2/view": () => html(401),
+      "PUT /api/trips/2": stale(null),
+    });
+    await openAndType(user);
+    await user.click(btn("Save"));
+    await user.click(await screen.findByRole("button", { name: "Keep mine" }));
+    await waitFor(() => expect(slot()).toBe(failureText("session_expired")));
+  });
+
+  it("a delete conflict offers Delete anyway and Keep it; Delete anyway sends the newer version", async () => {
+    let dels = 0;
+    const { user } = mountTrips({
+      "GET /api/trips": listOf([SOON]),
+      "DELETE /api/trips/2": () => (++dels === 1 ? stale()() : new Response(null, { status: 204 })),
+    });
+    await screen.findByText("Ski week");
+    await user.click(btn("Edit Ski week"));
+    await user.click(btn("Delete trip…"));
+    await user.click(btn("Delete trip"));
+    await screen.findByRole("heading", { level: 3, name: "Changed by someone else" });
+    expect(focusName()).toBe("Changed by someone else");
+    expect(slot()).toBe("Choose Delete anyway to delete the newer version, or Keep it.");
+    await user.keyboard("{Escape}");
+    expect(dialog() !== null).toBe(true);
+    await user.click(btn("Delete anyway"));
+    await waitFor(() => expect(dialog() === null).toBe(true));
+    expect(bodyOf("DELETE /api/trips/2", 1)).toMatchObject({ version: 2 });
+    expect(screen.queryByText("Ski week") === null).toBe(true);
+    expect(notice()).toBe("Trip deleted.");
+  });
+
+  it("Keep it closes, refetches and posts Kept <name>. once the refetch settled", async () => {
+    const { user } = mountTrips({ "GET /api/trips": listOf([SOON]), "DELETE /api/trips/2": stale() });
+    await screen.findByText("Ski week");
+    await user.click(btn("Edit Ski week"));
+    await user.click(btn("Delete trip…"));
+    await user.click(btn("Delete trip"));
+    await user.click(await screen.findByRole("button", { name: "Keep it" }));
+    await waitFor(() => expect(region()).toBe("Kept Ski week (tickets)."));
+    expect(count("DELETE /api/trips/2")).toBe(1);
+    expect(count("GET /api/trips")).toBe(2);
+    expect(dialog() === null).toBe(true);
+  });
+
+  it("a second conflict on Delete anyway re-shows the delete-conflict view; another failure returns to the confirm with the failure shown", async () => {
+    let dels = 0;
+    const { user } = mountTrips({
+      "GET /api/trips": listOf([SOON]),
+      "DELETE /api/trips/2": () => (++dels <= 2 ? stale({ ...NEWER, version: dels + 1 })() : json({ error: "rate_limited" }, 429)),
+    });
+    await screen.findByText("Ski week");
+    await user.click(btn("Edit Ski week"));
+    await user.click(btn("Delete trip…"));
+    await user.click(btn("Delete trip"));
+    await user.click(await screen.findByRole("button", { name: "Delete anyway" }));
+    await waitFor(() => expect(count("DELETE /api/trips/2")).toBe(2));
+    await screen.findByRole("heading", { level: 3, name: "Changed by someone else" });
+    await user.click(btn("Delete anyway"));
+    await waitFor(() => expect(slot()).toBe(failureText("rate_limited")));
+    expect(bodyOf("DELETE /api/trips/2", 2)).toMatchObject({ version: 3 });
+    expect(within(screen.getByRole("dialog")).queryByRole("heading", { level: 3 }) === null).toBe(true);
+    expect(focusName()).toBe("Cancel");
+  });
+
+  it("a delete conflict with an unreadable current reloads first; a failed reload keeps the view with the failure in the slot", async () => {
+    let views = 0;
+    const { user } = mountTrips({
+      "GET /api/trips": listOf([SOON]),
+      "GET /api/trips/2/view": () => (++views === 1 ? html(503) : viewJson({ trip: NEWER, items: [], types: [] })),
+      "DELETE /api/trips/2": (() => {
+        let n = 0;
+        return () => (++n === 1 ? stale(null)() : new Response(null, { status: 204 }));
+      })(),
+    });
+    await screen.findByText("Ski week");
+    await user.click(btn("Edit Ski week"));
+    await user.click(btn("Delete trip…"));
+    await user.click(btn("Delete trip"));
+    await user.click(await screen.findByRole("button", { name: "Delete anyway" }));
+    await waitFor(() => expect(slot()).toBe(failureText("unavailable")));
+    expect(maybeBtn("Delete anyway") !== null).toBe(true);
+    await user.click(btn("Delete anyway"));
+    await waitFor(() => expect(dialog() === null).toBe(true));
+    expect(bodyOf("DELETE /api/trips/2", 1)).toMatchObject({ version: 2 });
   });
 });
 
@@ -534,6 +824,7 @@ describe("page down with a loaded list", () => {
     await user.click(btn("Create trip"));
     await screen.findByText("Your sign-in has expired.", { selector: "strong" });
     await user.click(btn("Cancel"));
+    await user.click(btn("Discard"));
     expect(btn("Create a trip").getAttribute("aria-disabled")).toBe("true");
     await user.click(btn("Create a trip"));
     expect(dialog() === null).toBe(true);

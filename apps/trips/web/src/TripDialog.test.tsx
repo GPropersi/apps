@@ -4,6 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { ApiContext } from "./apiContext";
 import type { Api } from "./apiContext";
 import { failureText, MSG_UNAVAILABLE } from "./messages";
+import { MessageProvider } from "./messageStore";
 import { TripDialog } from "./TripDialog";
 import {
   alertLine,
@@ -299,7 +300,9 @@ describe("onSubmit rejection", () => {
     const api: Api = { run: (call) => call(), pageDown: false, pageFailure: null, setNotice: () => undefined };
     render(
       <ApiContext.Provider value={api}>
-        <TripDialog onSubmit={() => Promise.reject(new Error("boom"))} onClose={() => undefined} />
+        <MessageProvider setNotice={() => undefined} routeKey="r">
+          <TripDialog onSubmit={() => Promise.reject(new Error("boom"))} onClose={() => undefined} />
+        </MessageProvider>
       </ApiContext.Provider>,
     );
     fillTrip({ name: "X", start: "2027-02-01", end: "2027-02-02" });
