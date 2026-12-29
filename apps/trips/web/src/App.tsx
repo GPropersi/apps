@@ -1,10 +1,11 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { getMe, saveSettings } from "./api";
 import type { ApiResult, ColorScheme, Failure, Phone } from "./api";
-import { ApiContext } from "./apiContext";
+import { ApiContext, SchemeContext } from "./apiContext";
 import type { Api } from "./apiContext";
 import { APP_NAME } from "./appName";
 import { announce, failureText, isSessionFailure } from "./messages";
+import { MessageProvider } from "./messageStore";
 import { applyPalette, cachePalette, readCachedPalette } from "./palette";
 import { currentTab, hrefFor, readRoute, routeKey } from "./route";
 import type { Route } from "./route";
@@ -261,92 +262,96 @@ export function App() {
 
   return (
     <ApiContext.Provider value={api}>
-      <div className="app">
-        <header>
-          <div className="bar">
-            <h1>
-              <svg
-                viewBox="0 0 32 32"
-                aria-hidden="true"
-                fill="none"
-                stroke="currentColor"
-                strokeWidth="2.4"
-                strokeLinecap="round"
-                strokeLinejoin="round"
-              >
-                <rect x="4" y="10" width="24" height="17" rx="4" />
-                <path d="M12 10V7a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v3M4 17h24M11 17v3M21 17v3" />
-              </svg>
-              {APP_NAME}
-            </h1>
-            <nav className="tabs" aria-label="Main" data-kbd={keyboardOpen ? "open" : undefined}>
-              <a href={hrefFor({ name: "trips" })} aria-current={current === "trips" ? "page" : undefined}>
-                <span className="ico">
+      <SchemeContext.Provider value={scheme}>
+        <MessageProvider setNotice={setNotice} routeKey={key}>
+          <div className="app">
+            <header>
+              <div className="bar">
+                <h1>
                   <svg
-                    viewBox="0 0 24 24"
+                    viewBox="0 0 32 32"
                     aria-hidden="true"
                     fill="none"
                     stroke="currentColor"
-                    strokeWidth="2.2"
+                    strokeWidth="2.4"
                     strokeLinecap="round"
                     strokeLinejoin="round"
                   >
-                    <rect x="3" y="7" width="18" height="13" rx="3" />
-                    <path d="M9 7V5a1 1 0 0 1 1-1h4a1 1 0 0 1 1 1v2M3 13h18" />
+                    <rect x="4" y="10" width="24" height="17" rx="4" />
+                    <path d="M12 10V7a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v3M4 17h24M11 17v3M21 17v3" />
                   </svg>
-                </span>
-                Trips
-              </a>
-              <a href={hrefFor({ name: "settings" })} aria-current={current === "settings" ? "page" : undefined}>
-                <span className="ico">
-                  <svg
-                    viewBox="0 0 24 24"
-                    aria-hidden="true"
-                    fill="none"
-                    stroke="currentColor"
-                    strokeWidth="2.2"
-                    strokeLinecap="round"
-                    strokeLinejoin="round"
-                  >
-                    <path d="M4 7h10M18 7h2M4 17h4M12 17h8" />
-                    <circle cx="16" cy="7" r="2" />
-                    <circle cx="10" cy="17" r="2" />
-                  </svg>
-                </span>
-                Settings
-              </a>
-            </nav>
-            <div className="who" role="status">
-              {renderHeaderWho()}
-            </div>
-          </div>
-        </header>
-        <main ref={mainRef} data-route={route.name}>
-          <p className="sr-only" role="status" aria-live="polite" data-testid="app-notice">
-            {notice}
-          </p>
-          {pageDown && (
-            <div className="alert" role="alert">
-              <p>
-                {page === "expired" ? (
-                  <>
-                    <strong>Your sign-in has expired.</strong> Reload the page to sign in again.
-                  </>
-                ) : (
-                  <>
-                    <strong>We couldn't confirm your sign-in.</strong> Reload the page to try again.
-                  </>
-                )}
+                  {APP_NAME}
+                </h1>
+                <nav className="tabs" aria-label="Main" data-kbd={keyboardOpen ? "open" : undefined}>
+                  <a href={hrefFor({ name: "trips" })} aria-current={current === "trips" ? "page" : undefined}>
+                    <span className="ico">
+                      <svg
+                        viewBox="0 0 24 24"
+                        aria-hidden="true"
+                        fill="none"
+                        stroke="currentColor"
+                        strokeWidth="2.2"
+                        strokeLinecap="round"
+                        strokeLinejoin="round"
+                      >
+                        <rect x="3" y="7" width="18" height="13" rx="3" />
+                        <path d="M9 7V5a1 1 0 0 1 1-1h4a1 1 0 0 1 1 1v2M3 13h18" />
+                      </svg>
+                    </span>
+                    Trips
+                  </a>
+                  <a href={hrefFor({ name: "settings" })} aria-current={current === "settings" ? "page" : undefined}>
+                    <span className="ico">
+                      <svg
+                        viewBox="0 0 24 24"
+                        aria-hidden="true"
+                        fill="none"
+                        stroke="currentColor"
+                        strokeWidth="2.2"
+                        strokeLinecap="round"
+                        strokeLinejoin="round"
+                      >
+                        <path d="M4 7h10M18 7h2M4 17h4M12 17h8" />
+                        <circle cx="16" cy="7" r="2" />
+                        <circle cx="10" cy="17" r="2" />
+                      </svg>
+                    </span>
+                    Settings
+                  </a>
+                </nav>
+                <div className="who" role="status">
+                  {renderHeaderWho()}
+                </div>
+              </div>
+            </header>
+            <main ref={mainRef} data-route={route.name}>
+              <p className="sr-only" role="status" aria-live="polite" data-testid="app-notice">
+                {notice}
               </p>
-              <button className="primary" type="button" ref={reloadRef} onClick={() => window.location.reload()}>
-                Reload
-              </button>
-            </div>
-          )}
+              {pageDown && (
+                <div className="alert" role="alert">
+                  <p>
+                    {page === "expired" ? (
+                      <>
+                        <strong>Your sign-in has expired.</strong> Reload the page to sign in again.
+                      </>
+                    ) : (
+                      <>
+                        <strong>We couldn't confirm your sign-in.</strong> Reload the page to try again.
+                      </>
+                    )}
+                  </p>
+                  <button className="primary" type="button" ref={reloadRef} onClick={() => window.location.reload()}>
+                    Reload
+                  </button>
+                </div>
+              )}
 
-          {renderScreen()}
-        </main>
-      </div>
+              {renderScreen()}
+            </main>
+          </div>
+        </MessageProvider>
+      </SchemeContext.Provider>
     </ApiContext.Provider>
   );
 }

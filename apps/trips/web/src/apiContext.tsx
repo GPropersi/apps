@@ -1,6 +1,6 @@
 import { createContext, useContext } from "react";
 import type { Dispatch, SetStateAction } from "react";
-import type { ApiResult, Failure } from "./api";
+import type { ApiResult, ColorScheme, Failure } from "./api";
 
 export type Api = {
   // Awaits an api.ts call. A session failure (session_expired, unauthenticated) is reported to App, which raises the
@@ -16,6 +16,13 @@ export type Api = {
 };
 
 export const ApiContext = createContext<Api | null>(null);
+
+// The colour scheme the page is drawn in (App owns it). A dialog that names colours reads it here, not through a prop chain.
+export const SchemeContext = createContext<ColorScheme>("confetti");
+
+export function useScheme(): ColorScheme {
+  return useContext(SchemeContext);
+}
 
 export function useApi(): Api {
   const api = useContext(ApiContext);
