@@ -660,7 +660,7 @@ func (q *Queries) GetKind(ctx context.Context, arg GetKindParams) (GetKindRow, e
 }
 
 const getNotifyBatchContext = `-- name: GetNotifyBatchContext :one
-SELECT sb.recipient_id, ru.email AS recipient_email, ru.ntfy_user_id, su.email AS sender_email,
+SELECT sb.recipient_id, ru.email AS recipient_email, ru.ntfy_user_id, ru.default_ntfy, su.email AS sender_email,
        (SELECT count(*) FROM send_batch_items i WHERE i.batch_id = sb.id)::bigint AS item_count
 FROM send_batches sb
 JOIN users ru ON ru.id = sb.recipient_id
@@ -672,6 +672,7 @@ type GetNotifyBatchContextRow struct {
 	RecipientID    int64
 	RecipientEmail string
 	NtfyUserID     pgtype.Text
+	DefaultNtfy    string
 	SenderEmail    string
 	ItemCount      int64
 }
@@ -684,6 +685,7 @@ func (q *Queries) GetNotifyBatchContext(ctx context.Context, batchID int64) (Get
 		&i.RecipientID,
 		&i.RecipientEmail,
 		&i.NtfyUserID,
+		&i.DefaultNtfy,
 		&i.SenderEmail,
 		&i.ItemCount,
 	)
@@ -812,7 +814,7 @@ const getReminderContext = `-- name: GetReminderContext :one
 SELECT b.name, b.month, b.day, b.year, b.yearly, ek.id AS kind_id, ek.name AS kind_name, u.email, u.ntfy_user_id,
        COALESCE(rs.offsets, ARRAY[]::smallint[])::smallint[] AS offsets,
        (b.owner_id = u.id OR EXISTS (SELECT 1 FROM birthday_shares s WHERE s.birthday_id = b.id AND s.email = u.email))::boolean AS has_access,
-       u.time_zone, COALESCE(dh.send_hour, u.send_hour)::smallint AS send_hour
+       u.time_zone, COALESCE(dh.send_hour, u.send_hour)::smallint AS send_hour, u.default_ntfy
 FROM birthdays b
 JOIN users u ON u.id = $1
 JOIN kinds sk ON sk.id = b.kind_id
@@ -834,19 +836,20 @@ type GetReminderContextParams struct {
 }
 
 type GetReminderContextRow struct {
-	Name       string
-	Month      int16
-	Day        int16
-	Year       pgtype.Int2
-	Yearly     bool
-	KindID     int64
-	KindName   string
-	Email      string
-	NtfyUserID pgtype.Text
-	Offsets    []int16
-	HasAccess  bool
-	TimeZone   string
-	SendHour   int16
+	Name        string
+	Month       int16
+	Day         int16
+	Year        pgtype.Int2
+	Yearly      bool
+	KindID      int64
+	KindName    string
+	Email       string
+	NtfyUserID  pgtype.Text
+	Offsets     []int16
+	HasAccess   bool
+	TimeZone    string
+	SendHour    int16
+	DefaultNtfy string
 }
 
 // The send job's re-read: the birthday, the person, whether they still have access and their current offsets.
@@ -868,6 +871,7 @@ func (q *Queries) GetReminderContext(ctx context.Context, arg GetReminderContext
 		&i.HasAccess,
 		&i.TimeZone,
 		&i.SendHour,
+		&i.DefaultNtfy,
 	)
 	return i, err
 }
@@ -2913,9 +2917,10 @@ SET auto_remind     = COALESCE($1, auto_remind),
     calendar_zoom   = COALESCE($5, calendar_zoom),
     color_scheme    = COALESCE($6, color_scheme),
     send_hour       = COALESCE($7::smallint, send_hour),
-    time_zone       = COALESCE($8::text, time_zone)
-WHERE id = $9
-RETURNING id, email, auto_remind, default_offsets, ntfy_user_id, start_tab, list_view, calendar_zoom, color_scheme, created_at, send_hour, time_zone
+    time_zone       = COALESCE($8::text, time_zone),
+    default_ntfy    = COALESCE($9::text, default_ntfy)
+WHERE id = $10
+RETURNING id, email, auto_remind, default_offsets, ntfy_user_id, start_tab, list_view, calendar_zoom, color_scheme, created_at, send_hour, time_zone, default_ntfy
 `
 
 type UpdateSettingsParams struct {
@@ -2927,6 +2932,7 @@ type UpdateSettingsParams struct {
 	ColorScheme    pgtype.Text
 	SendHour       pgtype.Int2
 	TimeZone       pgtype.Text
+	DefaultNtfy    pgtype.Text
 	UserID         int64
 }
 
@@ -2940,6 +2946,7 @@ func (q *Queries) UpdateSettings(ctx context.Context, arg UpdateSettingsParams) 
 		arg.ColorScheme,
 		arg.SendHour,
 		arg.TimeZone,
+		arg.DefaultNtfy,
 		arg.UserID,
 	)
 	var i User
@@ -2956,6 +2963,7 @@ func (q *Queries) UpdateSettings(ctx context.Context, arg UpdateSettingsParams) 
 		&i.CreatedAt,
 		&i.SendHour,
 		&i.TimeZone,
+		&i.DefaultNtfy,
 	)
 	return i, err
 }
@@ -3060,7 +3068,7 @@ const upsertUser = `-- name: UpsertUser :one
 INSERT INTO users (email)
 VALUES ($1)
 ON CONFLICT (email) DO UPDATE SET email = EXCLUDED.email
-RETURNING id, email, auto_remind, default_offsets, ntfy_user_id, start_tab, list_view, calendar_zoom, color_scheme, created_at, send_hour, time_zone
+RETURNING id, email, auto_remind, default_offsets, ntfy_user_id, start_tab, list_view, calendar_zoom, color_scheme, created_at, send_hour, time_zone, default_ntfy
 `
 
 // Access rule, used by every viewer-scoped query: a viewer sees birthday B iff B.owner_id = viewer id, or a
@@ -3084,6 +3092,7 @@ func (q *Queries) UpsertUser(ctx context.Context, email string) (User, error) {
 		&i.CreatedAt,
 		&i.SendHour,
 		&i.TimeZone,
+		&i.DefaultNtfy,
 	)
 	return i, err
 }

@@ -171,4 +171,5 @@ type User struct {
 	CreatedAt      pgtype.Timestamptz
 	SendHour       int16
 	TimeZone       string
+	DefaultNtfy    string
 }

@@ -342,10 +342,10 @@ gen_query() {
   shopt -u patsub_replacement 2> /dev/null || true # bash 5.2: an & in a replacement would expand to the match (a% upper bound)
   sql="$(awk -v n="$n" '$0 ~ "^const " n " = `" { f = 1; next } f && /^`$/ { exit } f { print }' "$here/internal/app/db/queries.sql.go")"
   [ -n "$sql" ] || { echo "FAIL: cannot read $n from db/queries.sql.go"; exit 1; }
-  local i=1 v
-  for v in "$@"; do
-    sql="${sql//\$$i/$v}"
-    i=$((i + 1))
+  # Highest index first, so $10 is not clobbered by the replacement of $1.
+  local i
+  for ((i = $#; i >= 1; i--)); do
+    sql="${sql//\$$i/${!i}}"
   done
   printf '%s' "$sql"
 }
@@ -1064,29 +1064,41 @@ expect_eq "a birthday delete cascades to its notes" "$(dbq "SELECT count(*) FROM
 # Settings: a one-column UPDATE leaves the other columns unchanged; the enum CHECKs reject bad values.
 settings_row() { dbq "SELECT auto_remind::text || '|' || default_offsets::text || '|' || start_tab || '|' || list_view || '|' || calendar_zoom || '|' || color_scheme FROM users WHERE id = $o5"; }
 expect_eq "the settings defaults" "$(settings_row)" "false|{14,7,1}|auto|upcoming|month|confetti"
-dml "$(gen_query updateSettings NULL NULL NULL "'name'" NULL NULL NULL NULL "$o5")"
+dml "$(gen_query updateSettings NULL NULL NULL "'name'" NULL NULL NULL NULL NULL "$o5")"
 expect_eq "a one-column settings UPDATE leaves the other columns unchanged" "$(settings_row)" "false|{14,7,1}|auto|name|month|confetti"
-dml "$(gen_query updateSettings true "'{0}'" NULL NULL "'week'" "'candle'" NULL NULL "$o5")"
+dml "$(gen_query updateSettings true "'{0}'" NULL NULL "'week'" "'candle'" NULL NULL NULL "$o5")"
 expect_eq "a multi-column settings UPDATE sets just those columns" "$(settings_row)" "true|{0}|auto|name|week|candle"
-rejects "an unknown start_tab" users_start_tab_check "$(gen_query updateSettings NULL NULL "'bogus'" NULL NULL NULL NULL NULL "$o5")"
-rejects "an unknown list_view" users_list_view_check "$(gen_query updateSettings NULL NULL NULL "'bogus'" NULL NULL NULL NULL "$o5")"
-rejects "an unknown calendar_zoom" users_calendar_zoom_check "$(gen_query updateSettings NULL NULL NULL NULL "'bogus'" NULL NULL NULL "$o5")"
-rejects "an unknown color_scheme" users_color_scheme_check "$(gen_query updateSettings NULL NULL NULL NULL NULL "'bogus'" NULL NULL "$o5")"
+rejects "an unknown start_tab" users_start_tab_check "$(gen_query updateSettings NULL NULL "'bogus'" NULL NULL NULL NULL NULL NULL "$o5")"
+rejects "an unknown list_view" users_list_view_check "$(gen_query updateSettings NULL NULL NULL "'bogus'" NULL NULL NULL NULL NULL "$o5")"
+rejects "an unknown calendar_zoom" users_calendar_zoom_check "$(gen_query updateSettings NULL NULL NULL NULL "'bogus'" NULL NULL NULL NULL "$o5")"
+rejects "an unknown color_scheme" users_color_scheme_check "$(gen_query updateSettings NULL NULL NULL NULL NULL "'bogus'" NULL NULL NULL "$o5")"
 expect_eq "rejected settings UPDATEs changed nothing" "$(settings_row)" "true|{0}|auto|name|week|candle"
 # send_hour / time_zone (migration 00008): each narg changes only its own column; both NULL change neither.
 hz_row() { dbq "SELECT send_hour || '|' || time_zone FROM users WHERE id = $o5"; }
 expect_eq "the send hour and zone defaults" "$(hz_row)" "7|America/Los_Angeles"
-dml "$(gen_query updateSettings NULL NULL NULL NULL NULL NULL 21 NULL "$o5")"
+dml "$(gen_query updateSettings NULL NULL NULL NULL NULL NULL 21 NULL NULL "$o5")"
 expect_eq "UpdateSettings with only an hour changes only the hour" "$(hz_row)" "21|America/Los_Angeles"
-dml "$(gen_query updateSettings NULL NULL NULL NULL NULL NULL NULL "'Asia/Tokyo'" "$o5")"
+dml "$(gen_query updateSettings NULL NULL NULL NULL NULL NULL NULL "'Asia/Tokyo'" NULL "$o5")"
 expect_eq "UpdateSettings with only a zone changes only the zone" "$(hz_row)" "21|Asia/Tokyo"
-dml "$(gen_query updateSettings NULL NULL NULL NULL NULL NULL NULL NULL "$o5")"
+dml "$(gen_query updateSettings NULL NULL NULL NULL NULL NULL NULL NULL NULL "$o5")"
 expect_eq "UpdateSettings with both NULL leaves the hour and zone unchanged" "$(hz_row)" "21|Asia/Tokyo"
-dml "$(gen_query updateSettings NULL NULL NULL NULL NULL NULL 7 "'America/Los_Angeles'" "$o5")"
+dml "$(gen_query updateSettings NULL NULL NULL NULL NULL NULL 7 "'America/Los_Angeles'" NULL "$o5")"
 expect_eq "UpdateSettings with both set changes both" "$(hz_row)" "7|America/Los_Angeles"
-rejects "the shipped UpdateSettings with an hour of 24" users_send_hour_check "$(gen_query updateSettings NULL NULL NULL NULL NULL NULL 24 NULL "$o5")"
-rejects "the shipped UpdateSettings with an empty zone" users_time_zone_check "$(gen_query updateSettings NULL NULL NULL NULL NULL NULL NULL "''" "$o5")"
+rejects "the shipped UpdateSettings with an hour of 24" users_send_hour_check "$(gen_query updateSettings NULL NULL NULL NULL NULL NULL 24 NULL NULL "$o5")"
+rejects "the shipped UpdateSettings with an empty zone" users_time_zone_check "$(gen_query updateSettings NULL NULL NULL NULL NULL NULL NULL "''" NULL "$o5")"
 expect_eq "rejected hour and zone UPDATEs changed nothing" "$(hz_row)" "7|America/Los_Angeles"
+# default_ntfy (migration 00011): existing rows get 'main'; the CHECK rejects an unknown value; the narg changes only its column.
+dn_row() { dbq "SELECT default_ntfy || '|' || send_hour FROM users WHERE id = $o5"; }
+expect_eq "an existing user row has default_ntfy main with no backfill" "$(dbq "SELECT default_ntfy FROM users WHERE id = $owner_id")" "main"
+rejects "an unknown default_ntfy" users_default_ntfy_check "UPDATE users SET default_ntfy = 'own' WHERE id = $owner_id"
+expect_eq "the default_ntfy default" "$(dn_row)" "main|7"
+dml "$(gen_query updateSettings NULL NULL NULL NULL NULL NULL NULL NULL "'off'" "$o5")"
+expect_eq "UpdateSettings with only default_ntfy changes only that column" "$(dn_row)" "off|7"
+dml "$(gen_query updateSettings NULL NULL NULL NULL NULL NULL NULL NULL NULL "$o5")"
+expect_eq "UpdateSettings with default_ntfy NULL leaves it unchanged" "$(dn_row)" "off|7"
+rejects "the shipped UpdateSettings with default_ntfy own" users_default_ntfy_check "$(gen_query updateSettings NULL NULL NULL NULL NULL NULL NULL NULL "'own'" "$o5")"
+dml "$(gen_query updateSettings NULL NULL NULL NULL NULL NULL NULL NULL "'main'" "$o5")"
+expect_eq "UpdateSettings can turn default_ntfy back to main" "$(dn_row)" "main|7"
 rejects "reminder offsets with a value outside the allowed set" reminder_settings_offsets_check "$(gen_query upsertViewerReminder "$o5" "'{2}'" 201 "'s5owner@example.test'")"
 rejects "reminder offsets {8} (not a whole week)" reminder_settings_offsets_check "$(gen_query upsertViewerReminder "$o5" "'{8}'" 201 "'s5owner@example.test'")"
 rejects "reminder offsets {365} (past 52 weeks)" reminder_settings_offsets_check "$(gen_query upsertViewerReminder "$o5" "'{365}'" 201 "'s5owner@example.test'")"
@@ -1660,7 +1672,7 @@ expect_eq "InsertCopyReminders: the offsets were stored on every copy" \
 expect_eq "InsertCopyReminders: none for the other owner's date" "$(dbq "SELECT count(*) FROM reminder_settings WHERE birthday_id = $ac_d1")" 0
 
 expect_eq "GetNotifyBatchContext: recipient, emails, ntfy id and item count" \
-  "$(db -c "$(gen_query getNotifyBatchContext "$ab1")" < /dev/null)" "$ac2|acr2@t.test|nu-acr2|acr1@t.test|5"
+  "$(db -c "$(gen_query getNotifyBatchContext "$ab1")" < /dev/null)" "$ac2|acr2@t.test|nu-acr2|main|acr1@t.test|5"
 expect_eq "GetNotifyBatchContext: a missing batch gets no row" "$(db -c "$(gen_query getNotifyBatchContext 0)" < /dev/null)" ""
 
 # DeleteIncomingBatch: only its recipient; the items cascade.

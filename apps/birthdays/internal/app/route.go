@@ -18,8 +18,9 @@ type reminderRoute struct {
 	Explicit bool    // false only for the default
 }
 
-// resolveReminderRoute picks the date rule, else the kind rule, else the default (main topic plus every destination).
-func resolveReminderRoute(rules []db.ListReminderRulesRow) reminderRoute {
+// resolveReminderRoute picks the date rule, else the kind rule, else the stored default (defaultNtfy "main":
+// main topic plus every destination; "off": every destination only).
+func resolveReminderRoute(rules []db.ListReminderRulesRow, defaultNtfy string) reminderRoute {
 	var kind *db.ListReminderRulesRow
 	for i := range rules {
 		switch rules[i].Source {
@@ -35,7 +36,13 @@ func resolveReminderRoute(rules []db.ListReminderRulesRow) reminderRoute {
 	if kind != nil {
 		return reminderRoute{Source: "kind", Ntfy: kind.Ntfy, DestIDs: slices.Clone(kind.DestinationIds), Explicit: true}
 	}
-	return reminderRoute{Source: "default", Ntfy: "main"}
+	switch defaultNtfy {
+	case "main", "off":
+		return reminderRoute{Source: "default", Ntfy: defaultNtfy}
+	default:
+		// An unknown stored default fails closed (plans to no_route) rather than sending.
+		return reminderRoute{Source: "invalid", Explicit: true}
+	}
 }
 
 // routeTargets returns the notifs ids a rule reaches, in dests order, with the maps staleUndeliverable and

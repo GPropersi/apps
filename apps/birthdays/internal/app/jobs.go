@@ -343,7 +343,7 @@ func (j *Jobs) SendReminder(ctx context.Context, req platform.JobRequest) error 
 	if err != nil {
 		return fmt.Errorf("list reminder rules: %w", err)
 	}
-	rt := resolveReminderRoute(rules)
+	rt := resolveReminderRoute(rules, rc.DefaultNtfy)
 	baseLogf := logf
 	logf = func(outcome string, attrs ...any) {
 		baseLogf(outcome, append(attrs, "rule", rt.Source, "ntfy", rt.Ntfy)...)

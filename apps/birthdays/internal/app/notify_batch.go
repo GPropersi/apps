@@ -42,7 +42,7 @@ func (j *Jobs) NotifyBatch(ctx context.Context, req platform.JobRequest) error {
 		return fmt.Errorf("read notify batch context: %w", err)
 	}
 
-	rt := resolveReminderRoute(nil)
+	rt := resolveReminderRoute(nil, bc.DefaultNtfy)
 	dests, err := j.Store.ListDestinations(ctx, bc.RecipientID)
 	if err != nil {
 		return fmt.Errorf("list destinations: %w", err)

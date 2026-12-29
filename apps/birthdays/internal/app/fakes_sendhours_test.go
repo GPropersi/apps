@@ -20,7 +20,7 @@ type fSendHour struct {
 
 // testUser is a db.User with the real column defaults (send hour 7, Pacific zone) for fixtures that seed users directly.
 func testUser(id int64, email string) db.User {
-	return db.User{ID: id, Email: email, SendHour: 7, TimeZone: platform.ScheduleZoneName}
+	return db.User{ID: id, Email: email, SendHour: 7, TimeZone: platform.ScheduleZoneName, DefaultNtfy: "main"}
 }
 
 // testUserNtfy is testUser with a provisioned ntfy id ("" = valid but empty, as the prefilter tests need).

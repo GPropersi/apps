@@ -60,18 +60,25 @@ func TestResolveReminderRoutePrecedence(t *testing.T) {
 	for _, c := range []struct {
 		name  string
 		rules []db.ListReminderRulesRow
+		def   string
 		src   string
 		ntfy  string
 		expl  bool
 		ids   []int64
 	}{
-		{"date over kind", []db.ListReminderRulesRow{kind, date}, "date", "own", true, []int64{1}},
-		{"kind alone", []db.ListReminderRulesRow{kind}, "kind", "off", true, []int64{2}},
-		{"unknown source fails closed", []db.ListReminderRulesRow{{Source: "bogus", Ntfy: "main"}}, "invalid", "", true, nil},
-		{"neither is the default", nil, "default", "main", false, nil},
+		{"date over kind", []db.ListReminderRulesRow{kind, date}, "main", "date", "own", true, []int64{1}},
+		{"kind alone", []db.ListReminderRulesRow{kind}, "main", "kind", "off", true, []int64{2}},
+		{"unknown source fails closed", []db.ListReminderRulesRow{{Source: "bogus", Ntfy: "main"}}, "main", "invalid", "", true, nil},
+		{"neither is the default main", nil, "main", "default", "main", false, nil},
+		{"neither is the default off", nil, "off", "default", "off", false, nil},
+		{"invalid default fails closed", nil, "own", "invalid", "", true, nil},
+		{"empty default fails closed", nil, "", "invalid", "", true, nil},
+		{"date rule ignores default off", []db.ListReminderRulesRow{date}, "off", "date", "own", true, []int64{1}},
+		{"kind rule ignores default off", []db.ListReminderRulesRow{kind}, "off", "kind", "off", true, []int64{2}},
+		{"date rule ignores invalid default", []db.ListReminderRulesRow{date}, "bogus", "date", "own", true, []int64{1}},
 	} {
 		t.Run(c.name, func(t *testing.T) {
-			rt := resolveReminderRoute(c.rules)
+			rt := resolveReminderRoute(c.rules, c.def)
 			if rt.Source != c.src || rt.Ntfy != c.ntfy || rt.Explicit != c.expl || !slices.Equal(rt.DestIDs, c.ids) {
 				t.Fatalf("got %+v", rt)
 			}

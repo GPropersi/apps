@@ -31,7 +31,8 @@ SET auto_remind     = COALESCE(sqlc.narg(auto_remind), auto_remind),
     calendar_zoom   = COALESCE(sqlc.narg(calendar_zoom), calendar_zoom),
     color_scheme    = COALESCE(sqlc.narg(color_scheme), color_scheme),
     send_hour       = COALESCE(sqlc.narg(send_hour)::smallint, send_hour),
-    time_zone       = COALESCE(sqlc.narg(time_zone)::text, time_zone)
+    time_zone       = COALESCE(sqlc.narg(time_zone)::text, time_zone),
+    default_ntfy    = COALESCE(sqlc.narg(default_ntfy)::text, default_ntfy)
 WHERE id = sqlc.arg(user_id)
 RETURNING *;
 
@@ -594,7 +595,7 @@ WHERE occurrence >= sqlc.arg(since)::date;
 SELECT b.name, b.month, b.day, b.year, b.yearly, ek.id AS kind_id, ek.name AS kind_name, u.email, u.ntfy_user_id,
        COALESCE(rs.offsets, ARRAY[]::smallint[])::smallint[] AS offsets,
        (b.owner_id = u.id OR EXISTS (SELECT 1 FROM birthday_shares s WHERE s.birthday_id = b.id AND s.email = u.email))::boolean AS has_access,
-       u.time_zone, COALESCE(dh.send_hour, u.send_hour)::smallint AS send_hour
+       u.time_zone, COALESCE(dh.send_hour, u.send_hour)::smallint AS send_hour, u.default_ntfy
 FROM birthdays b
 JOIN users u ON u.id = sqlc.arg(user_id)
 JOIN kinds sk ON sk.id = b.kind_id
@@ -798,7 +799,7 @@ DELETE FROM send_batches WHERE id = sqlc.arg(batch_id)::bigint AND recipient_id 
 
 -- name: GetNotifyBatchContext :one
 -- What the notify-batch job needs; no row once the batch is answered or cancelled.
-SELECT sb.recipient_id, ru.email AS recipient_email, ru.ntfy_user_id, su.email AS sender_email,
+SELECT sb.recipient_id, ru.email AS recipient_email, ru.ntfy_user_id, ru.default_ntfy, su.email AS sender_email,
        (SELECT count(*) FROM send_batch_items i WHERE i.batch_id = sb.id)::bigint AS item_count
 FROM send_batches sb
 JOIN users ru ON ru.id = sb.recipient_id

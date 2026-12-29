@@ -139,7 +139,7 @@ func (s *fakeStore) UpsertUser(_ context.Context, email string) (db.User, error)
 	u := db.User{
 		ID: int64(len(s.users) + 1), Email: email, DefaultOffsets: []int16{14, 7, 1},
 		StartTab: "auto", ListView: "upcoming", CalendarZoom: "month", ColorScheme: "confetti",
-		SendHour: 7, TimeZone: platform.ScheduleZoneName,
+		SendHour: 7, TimeZone: platform.ScheduleZoneName, DefaultNtfy: "main",
 	}
 	s.users[email] = u
 	return u, nil
