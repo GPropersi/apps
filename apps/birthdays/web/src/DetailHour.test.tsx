@@ -6,7 +6,7 @@ import { App } from "./App";
 import type { Birthday, Settings } from "./api";
 import { DateHour } from "./DateHour";
 import { failureText } from "./messages";
-import { withNotes } from "./test-helpers";
+import { withEmptyShares, withNotes } from "./test-helpers";
 
 type Handler = (init?: RequestInit) => Response | Promise<Response>;
 type Routes = Record<string, Handler>;
@@ -59,6 +59,7 @@ function mount(over: Routes = {}, birthday: Birthday = bd(1, "Sam Rivera")) {
   calls = [];
   bodies = [];
   const table: Routes = {
+    ...withEmptyShares({}),
     "GET /api/me": () => json({ email: EMAIL, settings: SETTINGS }),
     "GET /api/birthdays": () => json({ birthdays: [birthday] }),
     "GET /api/kinds": () => json({ kinds: [{ ...KIND, date_count: 1 }] }),

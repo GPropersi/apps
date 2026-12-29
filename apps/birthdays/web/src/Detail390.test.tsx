@@ -3,7 +3,7 @@ import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { App } from "./App";
 import type { Birthday, Destination, Kind, Routing, Settings } from "./api";
-import { withNotes } from "./test-helpers";
+import { withEmptyShares, withNotes } from "./test-helpers";
 
 // Per-date overrides (routing, send hour, re-file) at a 390px viewport: a narrow matchMedia stub, every new control.
 
@@ -97,6 +97,7 @@ function mount(start: Birthday, over: Routes = {}) {
   server = EMPTY;
   const id = start.id;
   const table: Routes = {
+    ...withEmptyShares({}),
     "GET /api/me": () => json({ email: EMAIL, settings: SETTINGS }),
     "GET /api/birthdays": () => json({ birthdays: [date] }),
     "GET /api/kinds": () => json({ kinds: ALL_KINDS.map((k) => ({ ...k, date_count: 0 })) }),

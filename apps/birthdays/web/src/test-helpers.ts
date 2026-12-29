@@ -11,6 +11,16 @@ export function withNotes(body: unknown): unknown {
   return body;
 }
 
+type Route = (init?: RequestInit) => Response | Promise<Response>;
+
+// A route table with the Dates tab's two share lists answering empty (the caller's own routes win), so a test that
+// mounts the tab does not see failed GETs for them.
+export function withEmptyShares(routes: Record<string, Route>): Record<string, Route> {
+  const empty = () =>
+    new Response(JSON.stringify({ batches: [] }), { status: 200, headers: { "Content-Type": "application/json" } });
+  return { "GET /api/birthdays/incoming": empty, "GET /api/birthdays/sent": empty, ...routes };
+}
+
 // A RoutingInfo for tests that render a tab directly, not through <App/>. The destination mutators edit the held list
 // (the Settings destinations section reads it from here); the routing functions are no-ops.
 export function routingStub(dests: Destination[] | null = [], over: Partial<RoutingInfo> = {}): RoutingInfo {

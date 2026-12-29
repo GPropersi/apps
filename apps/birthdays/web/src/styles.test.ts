@@ -189,6 +189,14 @@ describe("kind badge, filter and Past styles", () => {
     expect(decl(bodyOf("details.past a.link"), "color")).toBe("var(--muted)");
   });
 
+  it("makes Sent, waiting look like Past and wraps long recipient emails", () => {
+    expect(decl(bodyOf("details.sent > summary"), "min-height")).toBe("2.75rem");
+    expect(decl(bodyOf("details.sent > summary"), "color")).toBe("var(--muted)");
+    expect(decl(bodyOf("details.sent li .name"), "overflow-wrap")).toBe("anywhere");
+    expect(decl(bodyOf("details.sent ul.items > li"), "flex-wrap")).toBe("wrap");
+    expect(decl(bodyOf("details.sent li > .alert.confirm"), "flex")).toBe("1 1 100%");
+  });
+
   it("never fades Past with opacity", () => {
     for (const sel of ["details.past", "details.past > summary", "details.past a.link"]) {
       expect(decl(bodyOf(sel), "opacity"), sel).toBeUndefined();
@@ -235,6 +243,78 @@ describe("select mode styles", () => {
       ["--muted", "--accent-soft"],
     ]) {
       expect(PAIRS.some(([fg, bg]) => fg === pair[0] && bg === pair[1]), pair.join(" on ")).toBe(true);
+    }
+  });
+});
+
+describe("incoming review styles", () => {
+  const NEW = [
+    ".incoming",
+    ".incoming .cardline",
+    "button.incoming-summary",
+    ".review",
+    ".review .reviewhead h3",
+    ".review .checkline",
+    ".reviewlist",
+    ".reviewbar",
+    ".reviewbar .btnline",
+    ".reviewbar .btnline button",
+  ];
+
+  it("scrolls the list inside a bounded box and pins the action row under it", () => {
+    expect(decl(bodyOf(".reviewlist"), "max-height")).toBe("min(55vh, 26rem)");
+    expect(decl(bodyOf(".reviewlist"), "overflow-y")).toBe("auto");
+    expect(decl(bodyOf(".reviewbar"), "position")).toBe("sticky");
+    expect(decl(bodyOf(".reviewbar"), "bottom")).toContain("safe-area-inset-bottom");
+  });
+
+  it("lays the two button rows out with equal-flex 2.75rem buttons that wrap their label under 24rem", () => {
+    expect(decl(bodyOf(".reviewbar .btnline button"), "flex")).toBe("1");
+    expect(decl(bodyOf(".reviewbar .btnline button"), "min-height")).toBe("2.75rem");
+    expect(decl(bodyOf(".reviewbar .btnline"), "align-items")).toBe("stretch");
+    expect(
+      /@media\s*\(max-width:\s*24rem\)\s*\{\s*\.reviewbar \.btnline button\s*\{[^{}]*white-space:\s*normal;[^{}]*padding:\s*0 0\.5rem/.test(strippedCss),
+    ).toBe(true);
+  });
+
+  it("wraps long names and sender emails", () => {
+    for (const sel of [".selrow .name", ".incoming .cardline", ".review .reviewhead h3"]) {
+      expect(decl(bodyOf(sel), "overflow-wrap"), sel).toBe("anywhere");
+    }
+  });
+
+  it("puts each card, summary and sent-row title and meta on its own line", () => {
+    for (const sel of [".incoming .pinfo > .name", "button.incoming-summary .pinfo > .name", "details.sent .pinfo > .name"]) {
+      expect(strippedCss, sel).toContain(sel);
+    }
+    expect(decl(bodyOf(".incoming .pinfo > .name"), "display")).toBe("block");
+    expect(decl(bodyOf(".incoming .pinfo > .meta"), "display")).toBe("block");
+  });
+
+  it("keeps the review's action bar flush with the tab bar (mobile) or the screen edge (desktop), so no row shows below it", () => {
+    expect(decl(bodyOf(".reviewbar"), "bottom")).toBe("calc(4.5rem + env(safe-area-inset-bottom))");
+    expect(/@media\s*\(min-width:\s*40rem\)\s*\{\s*\.reviewbar\s*\{\s*bottom:\s*0;\s*\}\s*\}/.test(strippedCss)).toBe(true);
+    expect(decl(bodyOf(".review"), "scroll-margin-top")).toBe("0.75rem");
+  });
+
+  it("keeps Check all and Uncheck all in one non-wrapping group", () => {
+    expect(decl(bodyOf(".review .checkbtns"), "display")).toBe("flex");
+    expect(decl(bodyOf(".review .checkbtns"), "flex")).toBe("none");
+    expect(decl(bodyOf(".review .checkbtns button"), "white-space")).toBe("nowrap");
+  });
+
+  it("draws the focus ring on the focused Sent, waiting button, not around the whole row", () => {
+    expect(decl(bodyOf("details.sent ul.items > li:focus-within"), "outline")).toBe("none");
+  });
+
+  it("keeps the summary button 2.75rem tall with its focus ring", () => {
+    expect(decl(bodyOf("button.incoming-summary"), "min-height")).toBe("2.75rem");
+    expect(strippedCss).not.toMatch(/button\.incoming-summary[^{}]*\{[^{}]*outline:\s*(none|0)\b/);
+  });
+
+  it("takes every colour from a token", () => {
+    for (const sel of NEW) {
+      expect(bodyOf(sel), sel).not.toMatch(/#[0-9a-fA-F]{3,8}\b|rgba?\(|hsla?\(/);
     }
   });
 });

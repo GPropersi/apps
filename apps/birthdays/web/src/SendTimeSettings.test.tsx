@@ -2,6 +2,7 @@ import { render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { App } from "./App";
+import { withEmptyShares } from "./test-helpers";
 import type { Birthday, Settings } from "./api";
 import { failureText } from "./messages";
 import { ALL_ZONE_IDS, TIME_ZONES } from "./SendTimeSettings";
@@ -50,6 +51,7 @@ let calls: { key: string; body: unknown }[] = [];
 function mount(routes: Routes = {}, s: Settings = BASE, list: Birthday[] = []) {
   calls = [];
   const table: Routes = {
+    ...withEmptyShares({}),
     "GET /api/me": () => json({ email: EMAIL, settings: s }),
     "GET /api/birthdays": () => json({ birthdays: list }),
     "GET /api/notify/destinations": () => json({ destinations: [] }),

@@ -4,7 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { App } from "./App";
 import type { Birthday, Settings } from "./api";
 import { draftTag } from "./draft";
-import { withNotes } from "./test-helpers";
+import { withEmptyShares, withNotes } from "./test-helpers";
 
 type Handler = (init?: RequestInit) => Response | Promise<Response>;
 type Routes = Record<string, Handler>;
@@ -55,6 +55,7 @@ let calls: { key: string; body: unknown }[] = [];
 function mount(over: Routes = {}, settings: Settings = SETTINGS) {
   calls = [];
   const table: Routes = {
+    ...withEmptyShares({}),
     "GET /api/me": () => json({ email: EMAIL, settings }),
     "GET /api/birthdays": () => json({ birthdays: [] }),
     "GET /api/kinds": () => json({ kinds: [{ ...KIND, date_count: 0 }] }),

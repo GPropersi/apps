@@ -6,7 +6,7 @@ import type { Birthday, Settings } from "./api";
 import { groupByLetter, groupByMonth, letterOf, shownIds } from "./BirthdaysTab";
 import { draftTag } from "./draft";
 import { sortUpcoming, splitPast, withDates } from "./format";
-import { withNotes } from "./test-helpers";
+import { withEmptyShares, withNotes } from "./test-helpers";
 
 type Handler = (init?: RequestInit) => Response | Promise<Response>;
 type Routes = Record<string, Handler>;
@@ -87,6 +87,7 @@ let calls: { key: string; body: unknown }[] = [];
 function mount(routes: Routes = {}) {
   calls = [];
   const table: Routes = {
+    ...withEmptyShares({}),
     "GET /api/me": ME(),
     "GET /api/birthdays": BIRTHDAYS(LIST),
     "GET /api/routing": () => json({ kind_rules: [], date_rules: [], setup_url: null }),

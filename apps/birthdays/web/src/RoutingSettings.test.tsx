@@ -7,7 +7,7 @@ import { failureText } from "./messages";
 import { RoutingSettings } from "./RoutingSettings";
 import { kindAdapter, RuleQueue } from "./ruleQueue";
 import type { QueueCtx } from "./ruleQueue";
-import { routingStub } from "./test-helpers";
+import { routingStub, withEmptyShares } from "./test-helpers";
 import type { RuleKey } from "./useRouting";
 
 type Handler = (init?: RequestInit) => Response | Promise<Response>;
@@ -58,6 +58,7 @@ let calls: string[] = [];
 function mount(routes: Routes = {}, s: Settings = BASE, kinds: KindWithCount[] = KINDS) {
   calls = [];
   const table: Routes = {
+    ...withEmptyShares({}),
     "GET /api/me": () => json({ email: EMAIL, settings: s }),
     "GET /api/birthdays": () => json({ birthdays: [] }),
     "GET /api/notify/destinations": () => json({ destinations: [] }),

@@ -1,9 +1,9 @@
 import { render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { ApiResult, Birthday, KindsInfo, ListView } from "./api";
 import { BirthdaysTab } from "./BirthdaysTab";
-import { routingStub } from "./test-helpers";
+import { routingStub, withEmptyShares } from "./test-helpers";
 import { useCalendar } from "./useCalendar";
 import type * as SelectMode from "./useSelectMode";
 
@@ -16,8 +16,19 @@ vi.mock("./useSelectMode", async (importOriginal) => {
     useSelectMode: (p: Parameters<typeof real.useSelectMode>[0]) => real.useSelectMode({ ...p, maxSelect: cap.value }),
   };
 });
+beforeEach(() => {
+  const table = withEmptyShares({});
+  vi.stubGlobal(
+    "fetch",
+    vi.fn((path: string, init?: RequestInit) => {
+      const h = table[`${init?.method ?? "GET"} ${path}`];
+      return Promise.resolve(h ? h() : new Response("<html>edge</html>", { status: 404, headers: { "Content-Type": "text/html" } }));
+    }),
+  );
+});
 afterEach(() => {
   cap.value = undefined;
+  vi.unstubAllGlobals();
 });
 
 const TODAY = "2026-11-16";
