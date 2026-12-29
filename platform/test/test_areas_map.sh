@@ -100,7 +100,7 @@ case "$violations" in
 esac
 
 # Dropping lib's ingress entry is caught (ingress tests source ../lib/).
-sed -E 's#,ingress,deploy,apps(,test)?(,status)?(,access)?$#,deploy,apps\1\2\3#' "$real_map" > "$mutant"
+sed -E 's#,ingress,deploy,apps(,accept)?(,test)?(,status)?(,access)?$#,deploy,apps\1\2\3\4#' "$real_map" > "$mutant"
 cmp -s "$real_map" "$mutant" && _fail "mutation 2 changed nothing" "sed did not match"
 violations="$(check_map "$mutant")"
 case "$violations" in
