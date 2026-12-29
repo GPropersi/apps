@@ -22,7 +22,31 @@ const PATHS: Record<string, string> = {
   overlap: "M8 6h11v11M5 9h11v11H5z",
   pin: "M12 21s7-6 7-11a7 7 0 0 0-14 0c0 5 7 11 7 11zM12 10h.01",
   gap: "M20 14A8 8 0 1 1 10 4a6 6 0 0 0 10 10zM4 20L20 4",
+  plus: "M12 5v14M5 12h14",
 };
+
+// The 18 icons a custom type may pick, in the server's allow-list order (not Object.keys(PATHS): that includes the
+// timeline's own marks).
+export const TYPE_ICONS: readonly string[] = [
+  "travel",
+  "stay",
+  "food",
+  "activity",
+  "rest",
+  "explore",
+  "star",
+  "heart",
+  "camera",
+  "music",
+  "bag",
+  "sun",
+  "mountain",
+  "car",
+  "boat",
+  "bike",
+  "gift",
+  "flag",
+];
 
 // An unknown name draws the star.
 function iconPath(name: string): string {

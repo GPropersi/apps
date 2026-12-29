@@ -2,13 +2,16 @@ import { useEffect, useRef, useState } from "react";
 import type { ReactNode } from "react";
 import { flushSync } from "react-dom";
 import { getTrip } from "./api";
-import type { CustomType, Failure, Trip, TripView } from "./api";
+import type { CustomType, Failure, Item, Trip, TripView } from "./api";
 import { useApi } from "./apiContext";
 import { dayCount, dayLabel, dayShortLabel, formatRange, localISO, plural } from "./dates";
 import {
   announce,
   failureText,
   isSessionFailure,
+  itemChangedElsewhereRefreshFailedText,
+  itemRefreshFailedText,
+  MSG_ITEM_NOT_REFRESHED,
   MSG_TRIP_CONFLICT_NOT_REFRESHED,
   MSG_TRIP_CONFLICT_REFRESH_FAILED,
   MSG_TRIP_DELETE_FAILED,
@@ -28,10 +31,23 @@ import { bandsFor, buildTimeline, travelLine, zoneCity } from "./timeline";
 import type { Band, Day, Row } from "./timeline";
 import { BUILTIN_ORDER, builtinInfo, customInfo, typeInfo } from "./typeInfo";
 import type { TypeInfo } from "./typeInfo";
+import { ItemDialog } from "./ItemDialog";
+import type { ItemResult } from "./ItemDialog";
 import { TripDialog } from "./TripDialog";
 import { TypeIcon } from "./TypeIcon";
+import { useItemWrites } from "./useItemWrites";
+import type { ItemPatch } from "./useItemWrites";
 import { useTripWrites } from "./useTripWrites";
 import type { WriteResult } from "./useTripWrites";
+
+// The item dialog that is open: `item` is absent for add; `day` is the heading the item sat under when it opened.
+type ItemDlg = { item?: Item; day: string | null; seq: number };
+
+// What the page does with focus after the refetch behind an item dialog settles ok.
+type ItemFocus = { day: string | null; itemId: number | null; moved: boolean };
+
+// The unannounced outcome of the last write, parked until its refetch settles (trip writes and item writes alike).
+type Parked = { message: string; dialogKey: number | null; refreshFailed: string; notRefreshed: string; focus: ItemFocus | null };
 
 type Load = { s: "loading" } | { s: "ok"; view: TripView } | { s: "gone" } | { s: "error"; failure: Failure };
 // How a fetch ended: dropped means a newer fetch superseded it (or the screen unmounted).
@@ -66,8 +82,20 @@ function rowDate(row: Row): string {
   return row.kind === "checkout" ? (row.item.end_date ?? row.item.start_date) : row.item.start_date;
 }
 
-function PlanCard({ row, types, outside }: { row: Row; types: CustomType[]; outside: boolean }) {
+// Edit controls for the cards: absent for viewers (`onEdit` undefined).
+type CardEdit = { onEdit: ((item: Item) => void) | undefined; disabled: boolean };
+
+function editName(row: Row): string {
+  if (row.kind === "checkin") {
+    return `Edit ${row.item.title}, check in`;
+  }
+  return row.kind === "checkout" ? `Edit ${row.item.title}, check out` : `Edit ${row.item.title}`;
+}
+
+function PlanCard({ row, types, outside, edit }: { row: Row; types: CustomType[]; outside: boolean; edit: CardEdit }) {
   const { item } = row;
+  const onEdit = edit.onEdit;
+  const hasMaps = row.kind !== "checkout" && item.address.trim() !== "";
   const info = typeInfo(item, types);
   const timeText = item.type === "travel" ? travelLine(item) : row.label;
   const title = row.kind === "checkin" ? `Check in: ${item.title}` : row.kind === "checkout" ? `Check out: ${item.title}` : item.title;
@@ -98,18 +126,35 @@ function PlanCard({ row, types, outside }: { row: Row; types: CustomType[]; outs
           Overlaps with {row.overlaps.join(", ")}
         </p>
       )}
-      {row.kind !== "checkout" && item.address.trim() !== "" && (
-        <a className="maps" href={mapsUrl(item.address)} target="_blank" rel="noopener noreferrer">
-          <TypeIcon name="pin" />
-          Open in maps
-          <span className="sr-only">: {item.title} (opens in a new tab)</span>
-        </a>
+      {(hasMaps || onEdit !== undefined) && (
+        <div className="cardactions">
+          {hasMaps && (
+            <a className="maps" href={mapsUrl(item.address)} target="_blank" rel="noopener noreferrer">
+              <TypeIcon name="pin" />
+              Open in maps
+              <span className="sr-only">: {item.title} (opens in a new tab)</span>
+            </a>
+          )}
+          {onEdit !== undefined && (
+            <button
+              className="secondary cardedit"
+              type="button"
+              aria-label={editName(row)}
+              aria-disabled={edit.disabled ? "true" : undefined}
+              data-edit-item={item.id}
+              data-edit-row={row.kind}
+              onClick={() => onEdit(item)}
+            >
+              Edit
+            </button>
+          )}
+        </div>
       )}
     </div>
   );
 }
 
-function PlanRow({ row, band, types, outside }: { row: Row; band: Band; types: CustomType[]; outside: boolean }) {
+function PlanRow({ row, band, types, outside, edit }: { row: Row; band: Band; types: CustomType[]; outside: boolean; edit: CardEdit }) {
   const info = typeInfo(row.item, types);
   return (
     <li className={row.item.type === "travel" ? "r travel" : "r"}>
@@ -122,7 +167,7 @@ function PlanRow({ row, band, types, outside }: { row: Row; band: Band; types: C
         </div>
       </div>
       <div className="main">
-        <PlanCard row={row} types={types} outside={outside} />
+        <PlanCard row={row} types={types} outside={outside} edit={edit} />
       </div>
     </li>
   );
@@ -138,7 +183,7 @@ function AuxRow({ kind, band, children }: { kind: "gap" | "clear"; band: Band; c
   );
 }
 
-function DayItem({ day, bands, types }: { day: Day; bands: { rows: Band[]; tail: Band }; types: CustomType[] }) {
+function DayItem({ day, bands, types, edit }: { day: Day; bands: { rows: Band[]; tail: Band }; types: CustomType[]; edit: CardEdit }) {
   return (
     <li className="day">
       <div className="dayhead">
@@ -159,7 +204,7 @@ function DayItem({ day, bands, types }: { day: Day; bands: { rows: Band[]; tail:
           </AuxRow>
         )}
         {day.rows.map((row, i) => (
-          <PlanRow key={`${row.kind}-${row.item.id}`} row={row} band={bands.rows[i] ?? bands.tail} types={types} outside={day.outside} />
+          <PlanRow key={`${row.kind}-${row.item.id}`} row={row} band={bands.rows[i] ?? bands.tail} types={types} outside={day.outside} edit={edit} />
         ))}
         {day.gapAfter && (
           <AuxRow kind="gap" band={bands.tail}>
@@ -174,14 +219,14 @@ function DayItem({ day, bands, types }: { day: Day; bands: { rows: Band[]; tail:
   );
 }
 
-function Days({ view }: { view: TripView }) {
+function Days({ view, edit }: { view: TripView; edit: CardEdit }) {
   const days = buildTimeline(view);
   const bands = bandsFor(days);
   return (
     <ol className="days">
       {days.map((day, i) => {
         const b = bands[i];
-        return b === undefined ? null : <DayItem key={day.outside ? "outside" : day.date} day={day} bands={b} types={view.types} />;
+        return b === undefined ? null : <DayItem key={day.outside ? "outside" : day.date} day={day} bands={b} types={view.types} edit={edit} />;
       })}
     </ol>
   );
@@ -211,27 +256,67 @@ function notRefreshedText(r: WriteResult): string {
   return r.action === "delete" ? MSG_TRIP_DELETE_FAILED_NOT_REFRESHED : MSG_TRIP_SAVE_FAILED_NOT_REFRESHED;
 }
 
+function parkTrip(r: WriteResult): Parked {
+  return { message: r.message, dialogKey: r.dialogKey, refreshFailed: refreshFailedText(r), notRefreshed: notRefreshedText(r), focus: null };
+}
+
+// The day heading an item sits under: its start date, or "outside" when that is not a day of the trip.
+function dayKey(item: Item, trip: Trip): string {
+  return item.start_date >= trip.start_date && item.start_date <= trip.end_date ? item.start_date : "outside";
+}
+
+function applyPatch(view: TripView, patch: ItemPatch): TripView {
+  if (patch.kind === "deleted") {
+    return { ...view, items: view.items.filter((i) => i.id !== patch.id) };
+  }
+  const has = view.items.some((i) => i.id === patch.item.id);
+  return { ...view, items: has ? view.items.map((i) => (i.id === patch.item.id ? patch.item : i)) : [...view.items, patch.item] };
+}
+
+function dayHeading(day: string): HTMLElement | null {
+  return document.querySelector<HTMLElement>(`h3[data-day="${day}"]`);
+}
+
+function moveFocus(el: HTMLElement) {
+  el.focus();
+  el.scrollIntoView?.({ block: "nearest" });
+}
+
 export function TripTimeline({ id, onDialogOpenChange }: { id: number; onDialogOpenChange: (open: boolean) => void }) {
   const { run, pageDown, setNotice } = useApi();
-  const { flushRegionScroll, say } = useMessages();
+  const { currentDialogKey, flushRegionScroll, say } = useMessages();
   const [load, setLoad] = useState<Load>({ s: "loading" });
   const [status, setStatus] = useState("");
   // True while a refresh-failure line (and its Try again button) is up.
   const [refreshFailed, setRefreshFailed] = useState(false);
-  const [dialogOpen, setDialogOpen] = useState(false);
+  const [tripDialogOpen, setTripDialogOpen] = useState(false);
+  const [itemDlg, setItemDlg] = useState<ItemDlg | null>(null);
   const [today] = useState(() => localISO(new Date()));
   const seqRef = useRef(0);
   const mountedRef = useRef(true);
   const headingRef = useRef<HTMLHeadingElement>(null);
   const editRef = useRef<HTMLButtonElement>(null);
+  const addRef = useRef<HTMLButtonElement>(null);
   const tryAgainRef = useRef<HTMLButtonElement>(null);
+  const fallbackRef = useRef<HTMLElement | null>(null);
   const dialogRef = useRef(false);
+  const loadRef = useRef(load);
+  const itemDlgRef = useRef(itemDlg);
+  const itemSeqRef = useRef(0);
+  // The record a successful item write returned (or the id it removed), applied to the held view when the dialog closes.
+  const patchRef = useRef<ItemPatch | null>(null);
   // The unannounced outcome of the last write; read only when a refetch settles.
-  const slotRef = useRef<WriteResult | null>(null);
+  const slotRef = useRef<Parked | null>(null);
   const retryingRef = useRef(false);
   const onOpenChangeRef = useRef(onDialogOpenChange);
+  // One flag for every trip-page dialog (trip, item): the focus steps and onDialogOpenChange read it.
+  const dialogOpen = tripDialogOpen || itemDlg !== null;
   dialogRef.current = dialogOpen;
+  loadRef.current = load;
+  itemDlgRef.current = itemDlg;
   onOpenChangeRef.current = onDialogOpenChange;
+  const closeItemRef = useRef(closeItem);
+  closeItemRef.current = closeItem;
 
   useEffect(() => {
     mountedRef.current = true;
@@ -315,13 +400,47 @@ export function TripTimeline({ id, onDialogOpenChange }: { id: number; onDialogO
     slotRef.current = null;
     // Invalidate any fetch still in flight so it cannot paint a timeline over the gone block.
     seqRef.current += 1;
+    patchRef.current = null;
     flushSync(() => {
-      setDialogOpen(false);
+      setTripDialogOpen(false);
+      setItemDlg(null);
       setStatus("");
       setRefreshFailed(false);
       setLoad({ s: "gone" });
     });
     focusStep(true);
+  }
+
+  // After an item dialog's refetch settled ok: put focus where the person's work went. Never touches focus while a
+  // dialog is open, nor after the person moved it into the page themselves.
+  function itemFocusStep(f: ItemFocus) {
+    if (!mountedRef.current || dialogRef.current) {
+      return;
+    }
+    const a = document.activeElement;
+    const lost = a === null || a === document.body || !a.isConnected;
+    if (f.moved && f.itemId !== null) {
+      const oldHeading = f.day === null ? null : dayHeading(f.day);
+      if (!lost && a !== oldHeading) {
+        return;
+      }
+      const edit = document.querySelector<HTMLElement>(`[data-edit-item="${f.itemId}"]:not([data-edit-row="checkout"])`);
+      if (edit !== null) {
+        moveFocus(edit);
+        return;
+      }
+    }
+    if (!lost) {
+      return;
+    }
+    const target =
+      (f.day === null ? null : dayHeading(f.day)) ??
+      document.querySelector<HTMLElement>("h3[data-day]") ??
+      document.querySelector<HTMLElement>("[data-empty-add]") ??
+      headingRef.current;
+    if (target !== null) {
+      moveFocus(target);
+    }
   }
 
   // The one place a silent refetch's result is acted on. `fromRetry` skips the focus step after a repeat failure
@@ -339,6 +458,9 @@ export function TripTimeline({ id, onDialogOpenChange }: { id: number; onDialogO
       slotRef.current = null;
       if (slot !== null) {
         say(slot.message, undefined, slot.dialogKey ?? undefined);
+        if (slot.focus !== null) {
+          itemFocusStep(slot.focus);
+        }
       }
       focusStep(false);
       flushRegionScroll();
@@ -349,12 +471,12 @@ export function TripTimeline({ id, onDialogOpenChange }: { id: number; onDialogO
       setStatus("");
       setRefreshFailed(false);
       if (slot !== null) {
-        announce(setNotice, notRefreshedText(slot));
+        announce(setNotice, slot.notRefreshed);
       }
       return;
     }
     if (slot !== null) {
-      setStatus(refreshFailedText(slot));
+      setStatus(slot.refreshFailed);
       setRefreshFailed(true);
     }
     if (!fromRetry) {
@@ -364,7 +486,7 @@ export function TripTimeline({ id, onDialogOpenChange }: { id: number; onDialogO
 
   async function onChanged(result: WriteResult) {
     if (result.action === "delete" && result.outcome === "saved") {
-      flushSync(() => setDialogOpen(false));
+      flushSync(() => setTripDialogOpen(false));
       announce(setNotice, result.message);
       window.location.hash = hrefFor({ name: "trips" });
       return;
@@ -373,12 +495,45 @@ export function TripTimeline({ id, onDialogOpenChange }: { id: number; onDialogO
       const saved = result.trip;
       flushSync(() => {
         setLoad((prev) => (prev.s === "ok" ? { s: "ok", view: { ...prev.view, trip: saved } } : prev));
-        setDialogOpen(false);
+        setTripDialogOpen(false);
       });
     } else {
-      flushSync(() => setDialogOpen(false));
+      flushSync(() => setTripDialogOpen(false));
     }
-    slotRef.current = result;
+    slotRef.current = parkTrip(result);
+    afterSilent(await fetchView("silent"), false);
+  }
+
+  // The item dialog closed. Undefined (Cancel, Discard, Escape) just closes it. Otherwise the outcome message is parked, the
+  // held view takes the write's result and a silent refetch follows; afterSilent posts the message and moves focus.
+  async function closeItem(result?: ItemResult) {
+    const dlg = itemDlgRef.current;
+    const held = loadRef.current;
+    if (result === undefined || !result.refresh || dlg === null || held.s !== "ok") {
+      flushSync(() => setItemDlg(null));
+      return;
+    }
+    // Read before the dialog unmounts: the key of the dialog that started the write.
+    const dialogKey = currentDialogKey();
+    const patch = patchRef.current;
+    patchRef.current = null;
+    const itemId = patch?.kind === "saved" ? patch.item.id : (dlg.item?.id ?? null);
+    const title = patch?.kind === "saved" ? patch.item.title : (dlg.item?.title ?? "This plan");
+    const moved = dlg.item !== undefined && patch?.kind === "saved" && dayKey(patch.item, held.view.trip) !== dlg.day;
+    flushSync(() => {
+      if (patch !== null) {
+        setLoad((prev) => (prev.s === "ok" ? { s: "ok", view: applyPatch(prev.view, patch) } : prev));
+      }
+      setItemDlg(null);
+    });
+    slotRef.current = {
+      message: result.message,
+      dialogKey,
+      // A write that succeeded keeps its own text; an outcome that wrote nothing never claims a server state it did not see.
+      refreshFailed: patch === null ? itemChangedElsewhereRefreshFailedText(title) : itemRefreshFailedText(title),
+      notRefreshed: patch === null ? MSG_ITEM_NOT_REFRESHED : result.message,
+      focus: { day: dlg.day, itemId, moved },
+    };
     afterSilent(await fetchView("silent"), false);
   }
 
@@ -386,6 +541,14 @@ export function TripTimeline({ id, onDialogOpenChange }: { id: number; onDialogO
     onChanged,
     onGone: goneNow,
     refreshedMessage: { edit: MSG_TRIP_SAVE_FAILED, delete: MSG_TRIP_DELETE_FAILED },
+  });
+
+  const { submit: submitItem } = useItemWrites({
+    tripId: id,
+    onWritten: (patch) => {
+      patchRef.current = patch;
+    },
+    onGone: goneNow,
   });
 
   async function refreshAgain() {
@@ -418,7 +581,29 @@ export function TripTimeline({ id, onDialogOpenChange }: { id: number; onDialogO
     if (pageDown) {
       return;
     }
-    setDialogOpen(true);
+    setTripDialogOpen(true);
+  }
+
+  function openAdd() {
+    if (pageDown) {
+      return;
+    }
+    patchRef.current = null;
+    fallbackRef.current = addRef.current;
+    itemSeqRef.current += 1;
+    setItemDlg({ day: null, seq: itemSeqRef.current });
+  }
+
+  function openItemEdit(item: Item) {
+    const held = loadRef.current;
+    if (pageDown || held.s !== "ok") {
+      return;
+    }
+    const day = dayKey(item, held.view.trip);
+    patchRef.current = null;
+    fallbackRef.current = dayHeading(day);
+    itemSeqRef.current += 1;
+    setItemDlg({ item, day, seq: itemSeqRef.current });
   }
 
   function renderBody() {
@@ -465,13 +650,29 @@ export function TripTimeline({ id, onDialogOpenChange }: { id: number; onDialogO
             <b>Nothing planned yet.</b>
           </p>
           <p className="hint">Plans added to this trip will show here, day by day.</p>
+          {canEdit(load.view.trip) && (
+            <p>
+              <button
+                className="primary"
+                type="button"
+                data-empty-add
+                aria-label="Add item (first plan)"
+                aria-disabled={pageDown ? "true" : undefined}
+                onClick={openAdd}
+              >
+                <TypeIcon name="plus" />
+                Add item
+              </button>
+            </p>
+          )}
         </div>
       );
     }
+    const edit: CardEdit = { onEdit: canEdit(load.view.trip) ? openItemEdit : undefined, disabled: pageDown };
     return (
       <>
         <Legend types={load.view.types} />
-        <Days view={load.view} />
+        <Days view={load.view} edit={edit} />
       </>
     );
   }
@@ -495,15 +696,21 @@ export function TripTimeline({ id, onDialogOpenChange }: { id: number; onDialogO
           )}
         </div>
         {trip !== null && canEdit(trip) && (
-          <button
-            className="secondary"
-            type="button"
-            ref={editRef}
-            aria-disabled={pageDown ? "true" : undefined}
-            onClick={openEdit}
-          >
-            Edit trip
-          </button>
+          <div className="tripactions">
+            <button className="primary" type="button" ref={addRef} aria-disabled={pageDown ? "true" : undefined} onClick={openAdd}>
+              <TypeIcon name="plus" />
+              Add item
+            </button>
+            <button
+              className="secondary"
+              type="button"
+              ref={editRef}
+              aria-disabled={pageDown ? "true" : undefined}
+              onClick={openEdit}
+            >
+              Edit trip
+            </button>
+          </div>
         )}
       </div>
       <Notices />
@@ -522,7 +729,18 @@ export function TripTimeline({ id, onDialogOpenChange }: { id: number; onDialogO
         </button>
       )}
       {renderBody()}
-      {dialogOpen && trip !== null && <TripDialog key={`edit-${trip.id}`} trip={trip} onSubmit={submit} onClose={() => setDialogOpen(false)} />}
+      {tripDialogOpen && trip !== null && <TripDialog key={`edit-${trip.id}`} trip={trip} onSubmit={submit} onClose={() => setTripDialogOpen(false)} />}
+      {itemDlg !== null && load.s === "ok" && (
+        <ItemDialog
+          key={`item-${itemDlg.seq}`}
+          trip={load.view.trip}
+          types={load.view.types}
+          item={itemDlg.item}
+          fallbackFocus={fallbackRef}
+          onSubmit={submitItem}
+          onClose={(r) => void closeItemRef.current(r)}
+        />
+      )}
     </>
   );
 }

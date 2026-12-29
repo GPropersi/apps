@@ -137,7 +137,8 @@ describe("populated timeline", () => {
     expect(train?.querySelector(".overlap")?.textContent).toBe("Overlaps with Lunch");
     expect(train?.className).toBe("r travel");
     const order = [...(train?.querySelectorAll(".card > *") ?? [])].map((n) => n.className || n.tagName);
-    expect(order).toEqual(["time", "H4", "overlap"]);
+    // The Edit button's row (the owner sees it) closes the card, after the overlap pill.
+    expect(order).toEqual(["time", "H4", "overlap", "cardactions"]);
     expect(train?.querySelector(".time")?.textContent).toBe("11:30 AM – 2:40 PM");
   });
 

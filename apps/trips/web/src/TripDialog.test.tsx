@@ -198,7 +198,7 @@ describe("server field errors", () => {
 
   it.each([
     ["too_many_trips", "You've reached the limit of 200 trips. Delete an old one to make room."],
-    ["dates_strand_items", "Some plans on this trip fall outside the new dates. Keep the old dates, or delete/move these plans once editing is available."],
+    ["dates_strand_items", "Some plans on this trip fall outside the new dates. Move or delete them first, or keep the old dates."],
   ])("%s shows in the alert line, keeps the dialog open and focus on the clicked button", async (code, text) => {
     const user = await openCreate({ "POST /api/trips": () => json({ error: code }, 409) });
     fillTrip({ name: "X", start: "2027-02-01", end: "2027-02-02" });

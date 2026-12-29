@@ -13,10 +13,9 @@ export function announce(set: Dispatch<SetStateAction<string>>, message: string)
 
 export const MSG_TRIP_GONE = "This trip isn't available. It may have been deleted, or it isn't shared with you.";
 
-// The strand refusal's headline once the named plans are known. Item editing restores "Move or delete them first,
-// or keep the old dates." when editing exists.
+// The strand refusal's headline once the named plans are known.
 export function strandText(n: number): string {
-  const tail = "Keep the old dates, or delete/move these plans once editing is available.";
+  const tail = "Move or delete them first, or keep the old dates.";
   return n === 1 ? `1 plan falls outside the new dates. ${tail}` : `${n} plans fall outside the new dates. ${tail}`;
 }
 
@@ -37,7 +36,7 @@ const BY_KIND: Record<Failure["kind"], string> = {
   invalid_zone: "Choose a time zone from the list.",
   invalid_setting: "That setting isn't available.",
   too_many_trips: "You've reached the limit of 200 trips. Delete an old one to make room.",
-  version_conflict: "This trip was changed somewhere else. It has been refreshed; try again.",
+  version_conflict: "This was changed by someone else.",
   item_gone: "This was already deleted.",
   type_in_use: "Plans still use this type. Change their type or delete them first.",
   invalid_type: "Choose a type from the list.",
@@ -53,8 +52,7 @@ const BY_KIND: Record<Failure["kind"], string> = {
   too_many_items: "This trip has reached its limit of plans. Delete one to make room.",
   too_many_types: "This trip has reached its limit of custom types. Delete one to make room.",
   duplicate_type: "This trip already has a type with that name.",
-  dates_strand_items:
-    "Some plans on this trip fall outside the new dates. Keep the old dates, or delete/move these plans once editing is available.",
+  dates_strand_items: "Some plans on this trip fall outside the new dates. Move or delete them first, or keep the old dates.",
   trip_not_found: MSG_TRIP_GONE,
   session_expired: "Your sign-in has expired. Reload the page to sign in again.",
   unauthenticated: "We couldn't confirm your sign-in. Reload the page to try again.",
