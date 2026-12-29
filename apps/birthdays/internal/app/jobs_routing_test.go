@@ -147,6 +147,59 @@ func TestSendRouteRows(t *testing.T) {
 	})
 }
 
+// setDefaultNtfy stores users.default_ntfy for the payload's user (as given, so a test can store an invalid one).
+func (f *sendFx) setDefaultNtfy(mode string) {
+	for email, u := range f.store.users {
+		if u.ID == f.p.UserID {
+			u.DefaultNtfy = mode
+			f.store.users[email] = u
+		}
+	}
+}
+
+// TestSendRouteDefaultOff: the stored default applies only when no date or kind rule does.
+func TestSendRouteDefaultOff(t *testing.T) {
+	t.Run("one live destination goes personal only", func(t *testing.T) {
+		f := newSendFx(t)
+		logs := f.captureLogs()
+		f.setNtfy(true)
+		f.setDefaultNtfy("off")
+		f.addDest(501, false)
+		f.mustRun()
+		f.wantCalls("send")
+		f.wantEnvelope(0, "personal", "all", []int64{501})
+		wantLog(t, logs, "rule=default", "ntfy=off")
+	})
+	t.Run("only a stale destination is routed_off", func(t *testing.T) {
+		f := newSendFx(t)
+		logs := f.captureLogs()
+		f.setNtfy(true)
+		f.setDefaultNtfy("off")
+		f.addDest(501, true)
+		f.mustRun()
+		f.wantCalls()
+		wantLog(t, logs, "rule=default", "ntfy=off", "reason=routed_off")
+	})
+	t.Run("an invalid default plans to no_route", func(t *testing.T) {
+		f := newSendFx(t)
+		logs := f.captureLogs()
+		f.setNtfy(true)
+		f.setDefaultNtfy("loud")
+		f.addDest(501, false)
+		f.mustRun()
+		f.wantCalls()
+		wantLog(t, logs, "rule=invalid", "reason=no_route")
+	})
+	t.Run("a date rule beats default off", func(t *testing.T) {
+		f := newSendFx(t)
+		f.setNtfy(true)
+		f.setDefaultNtfy("off")
+		f.setDateRoute("main", f.addDest(501, false))
+		f.mustRun()
+		f.wantEnvelope(0, "both", "all", []int64{501})
+	})
+}
+
 // TestSendRouteNoRulesIsTodaysEnvelope: a viewer with no rules gets via, channel all and every non-stale destination.
 func TestSendRouteNoRulesIsTodaysEnvelope(t *testing.T) {
 	f := newSendFx(t)

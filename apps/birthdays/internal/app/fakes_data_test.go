@@ -169,6 +169,9 @@ func (s *fakeStore) UpdateSettings(_ context.Context, a db.UpdateSettingsParams)
 		if a.TimeZone.Valid {
 			u.TimeZone = a.TimeZone.String
 		}
+		if a.DefaultNtfy.Valid {
+			u.DefaultNtfy = a.DefaultNtfy.String
+		}
 		s.users[email] = u
 		if s.failAfterUpdSettings != nil { // the update is applied, then the transaction step fails
 			return db.User{}, s.failAfterUpdSettings

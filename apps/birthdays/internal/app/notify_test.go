@@ -389,6 +389,43 @@ func TestSetupURLReturnParamThroughHandlers(t *testing.T) {
 	check("reset", reset.SetupURL)
 }
 
+// TestNtfyPathsKeepStoredDefaultOff: setup, re-link and reset never write users.default_ntfy.
+func TestNtfyPathsKeepStoredDefaultOff(t *testing.T) {
+	stored := func(hn *harness) string { return hn.store.users[alice].DefaultNtfy }
+	seedOff := func(hn *harness) {
+		hn.wantStatus(hn.as(alice, "GET", "/api/me", ""), 200, "")
+		u := hn.store.users[alice]
+		u.DefaultNtfy = "off"
+		hn.store.users[alice] = u
+	}
+	t.Run("setup", func(t *testing.T) {
+		hn := newHarness(t)
+		seedOff(hn)
+		hn.wantStatus(hn.as(alice, "POST", "/api/notify/ntfy", `{}`), 200, "")
+		if got := stored(hn); got != "off" {
+			t.Fatalf("default_ntfy after setup = %q", got)
+		}
+	})
+	t.Run("re-link", func(t *testing.T) {
+		hn := newHarness(t)
+		hn.wantStatus(hn.as(alice, "POST", "/api/notify/ntfy", `{}`), 200, "")
+		seedOff(hn)
+		hn.wantStatus(hn.as(alice, "POST", "/api/notify/ntfy", `{}`), 200, "")
+		if got := stored(hn); got != "off" {
+			t.Fatalf("default_ntfy after re-link = %q", got)
+		}
+	})
+	t.Run("reset", func(t *testing.T) {
+		hn := newHarness(t)
+		hn.wantStatus(hn.as(alice, "POST", "/api/notify/ntfy", `{}`), 200, "")
+		seedOff(hn)
+		hn.wantStatus(hn.as(alice, "POST", "/api/notify/ntfy/reset", `{}`), 200, "")
+		if got := stored(hn); got != "off" {
+			t.Fatalf("default_ntfy after reset = %q", got)
+		}
+	})
+}
+
 func TestNtfyReset(t *testing.T) {
 	hn := newHarness(t)
 	hn.wantStatus(hn.as(alice, "POST", "/api/notify/ntfy/reset", `{}`), 409, "ntfy_not_set_up")

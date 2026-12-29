@@ -60,6 +60,7 @@ type settingsJSON struct {
 	StaleDestinations int64   `json:"stale_destinations"`
 	SendHour          int     `json:"send_hour"`
 	TimeZone          string  `json:"time_zone"`
+	DefaultNtfy       string  `json:"default_ntfy"`
 }
 
 type birthdayJSON struct {
@@ -205,6 +206,7 @@ func (s *Server) settingsFor(ctx context.Context, u db.User) (settingsJSON, erro
 		AutoRemind: u.AutoRemind, DefaultOffsets: nonNil(u.DefaultOffsets), StartTab: u.StartTab, ListView: u.ListView,
 		CalendarZoom: u.CalendarZoom, ColorScheme: u.ColorScheme, Ntfy: u.NtfyUserID.Valid,
 		Destinations: counts.Total, StaleDestinations: counts.Stale, SendHour: int(u.SendHour), TimeZone: u.TimeZone,
+		DefaultNtfy: u.DefaultNtfy,
 	}, nil
 }
 
@@ -256,6 +258,7 @@ func (s *Server) handlePatchSettings(w http.ResponseWriter, r *http.Request) {
 		ColorScheme    *string `json:"color_scheme"`
 		SendHour       *int    `json:"send_hour"`
 		TimeZone       *string `json:"time_zone"`
+		DefaultNtfy    *string `json:"default_ntfy"`
 	}
 	raw, tooLarge := readBody(r)
 	if tooLarge {
@@ -278,7 +281,8 @@ func (s *Server) handlePatchSettings(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if body.AutoRemind == nil && body.DefaultOffsets == nil && body.StartTab == nil && body.ListView == nil &&
-		body.CalendarZoom == nil && body.ColorScheme == nil && body.SendHour == nil && body.TimeZone == nil {
+		body.CalendarZoom == nil && body.ColorScheme == nil && body.SendHour == nil && body.TimeZone == nil &&
+		body.DefaultNtfy == nil {
 		writeError(w, http.StatusBadRequest, "empty")
 		return
 	}
@@ -321,6 +325,10 @@ func (s *Server) handlePatchSettings(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		p.TimeZone = pgtype.Text{String: zone, Valid: true}
+	}
+	if !enum(&p.DefaultNtfy, body.DefaultNtfy, []string{"main", "off"}) {
+		writeError(w, http.StatusBadRequest, "invalid_setting")
+		return
 	}
 	if body.AutoRemind != nil {
 		p.AutoRemind = pgtype.Bool{Bool: *body.AutoRemind, Valid: true}

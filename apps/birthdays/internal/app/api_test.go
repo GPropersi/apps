@@ -584,6 +584,48 @@ func TestSettingsPatch(t *testing.T) {
 	}
 }
 
+func TestSettingsPatchDefaultNtfy(t *testing.T) {
+	hn := newHarness(t)
+	me := func() string {
+		var got struct {
+			Settings struct {
+				DefaultNtfy string `json:"default_ntfy"`
+			}
+		}
+		decode(t, hn.as(alice, "GET", "/api/me", "").Body.String(), &got)
+		return got.Settings.DefaultNtfy
+	}
+	patch := func(body string) *httptest.ResponseRecorder { return hn.as(alice, "PATCH", "/api/settings", body) }
+	if got := me(); got != "main" {
+		t.Fatalf("default = %q", got)
+	}
+	rec := patch(`{"default_ntfy":"off"}`)
+	hn.wantStatus(rec, 200, "")
+	if !strings.Contains(rec.Body.String(), `"default_ntfy":"off"`) {
+		t.Fatalf("patch = %s", rec.Body.String())
+	}
+	if got := me(); got != "off" {
+		t.Fatalf("after patch = %q", got)
+	}
+	// Another field alone, or with a null default_ntfy, leaves the stored value unchanged.
+	hn.wantStatus(patch(`{"list_view":"name"}`), 200, "")
+	hn.wantStatus(patch(`{"list_view":"calendar","default_ntfy":null}`), 200, "")
+	if got := me(); got != "off" {
+		t.Fatalf("unrelated patches changed default_ntfy: %q", got)
+	}
+	hn.wantStatus(patch(`{"default_ntfy":null}`), 400, "empty")
+	for _, body := range []string{`{"default_ntfy":"own"}`, `{"default_ntfy":1}`, `{"default_ntfy":""}`, `{"default_ntfy":"OFF"}`} {
+		hn.wantStatus(patch(body), 400, "invalid_setting")
+	}
+	if got := me(); got != "off" {
+		t.Fatalf("rejected patches changed default_ntfy: %q", got)
+	}
+	hn.wantStatus(patch(`{"default_ntfy":"main"}`), 200, "")
+	if got := me(); got != "main" {
+		t.Fatalf("after turning back on = %q", got)
+	}
+}
+
 func TestSettingsPatchSendHourAndZone(t *testing.T) {
 	hn := newHarness(t)
 	me := func() (int, string) {

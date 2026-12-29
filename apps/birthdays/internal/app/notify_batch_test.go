@@ -122,6 +122,41 @@ func TestNotifyBatchDropsBadInput(t *testing.T) {
 	})
 }
 
+func (f *notifyFx) setDefaultNtfy(mode string) {
+	u := f.store.users[nbRecipient]
+	u.DefaultNtfy = mode
+	f.store.users[nbRecipient] = u
+}
+
+func TestNotifyBatchDefaultOff(t *testing.T) {
+	t.Run("no destination is skipped routed_off", func(t *testing.T) {
+		f := newNotifyFx(t, 1)
+		f.setDefaultNtfy("off")
+		f.mustRun()
+		f.wantCalls()
+		f.wantLog("outcome=skipped")
+		f.wantLog("routed_off")
+	})
+	t.Run("an invalid default never sends", func(t *testing.T) {
+		f := newNotifyFx(t, 1)
+		f.setDefaultNtfy("loud")
+		f.addDest(501)
+		f.mustRun()
+		f.wantCalls()
+		f.wantLog("no_route")
+	})
+	t.Run("a live destination is sent personal only", func(t *testing.T) {
+		f := newNotifyFx(t, 1)
+		f.setDefaultNtfy("off")
+		f.addDest(501)
+		f.mustRun()
+		f.wantCalls("send")
+		if m := f.n.sent[0]; m.Via != "personal" || len(m.PersonalDestinationIDs) != 1 {
+			t.Fatalf("send = via %q ids %v", m.Via, m.PersonalDestinationIDs)
+		}
+	})
+}
+
 func TestNotifyBatchMessage(t *testing.T) {
 	for _, tc := range []struct {
 		name         string
