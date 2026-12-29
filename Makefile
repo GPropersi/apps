@@ -23,13 +23,14 @@ export BASE
 help: ## Show this help
 	@awk 'BEGIN {FS = ":.*## "} /^[a-zA-Z_-]+:.*## / {printf "  %-18s %s\n", $$1, $$2}' $(MAKEFILE_LIST)
 
-lint: ## Public-repo hygiene, embedded-payload drift check, app.yaml registry validation, per-app contract (tests, pinned Dockerfile, numeric USER, access scope for all five templates), go-react and go-htmx helper copies identical to the go-react template, Python exact pins + pinned uv/python images, Node exact pins + lockfiles + pinned node image, Go pin + builder digest + gofmt + vet, shellcheck (pinned version) on tracked *.sh
+lint: ## Public-repo hygiene, embedded-payload drift check, app.yaml registry validation, call-fixture and acceptance-manifest contracts, per-app contract (tests, pinned Dockerfile, numeric USER, access scope for all five templates), go-react and go-htmx helper copies identical to the go-react template, Python exact pins + pinned uv/python images, Node exact pins + lockfiles + pinned node image, Go pin + builder digest + gofmt + vet, shellcheck (pinned version) on tracked *.sh
 	@platform/lint/check-public-hygiene.sh
 	@platform/lint/embed-payloads.sh --check
 	@platform/registry/validate-tracked.sh
 	@platform/lint/check-apps.sh
 	@platform/lint/check-notifs-ids.sh
 	@platform/lint/check-call-fixtures.sh
+	@platform/lint/check-accept-manifest.sh
 	@platform/lint/check-test-classes.sh
 	@platform/lint/check-workflows.sh
 	@platform/lint/check-template-copies.sh
