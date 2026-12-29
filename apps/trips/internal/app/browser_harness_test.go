@@ -31,6 +31,7 @@ func TestBrowserHarness(t *testing.T) {
 	}
 	store := newFakeStore()
 	trip, empty, stays := seedBrowserTrips(store)
+	edit, editEmpty := seedEditingTrips(store)
 	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
 	srv := &Server{Store: store, Queue: &fakeQueue{}, Jobs: http.NotFoundHandler(), Static: os.DirFS(static), Logger: logger,
 		Auth: fakeAuth.Middleware, EmailOf: fakeAuth.EmailOf, Tx: store,
@@ -43,7 +44,8 @@ func TestBrowserHarness(t *testing.T) {
 	if !ok {
 		t.Fatalf("listener address is %T, want *net.TCPAddr", ts.Listener.Addr())
 	}
-	body, err := json.Marshal(map[string]any{"port": addr.Port, "trip": trip, "empty": empty, "stays": stays})
+	body, err := json.Marshal(map[string]any{"port": addr.Port, "trip": trip, "empty": empty, "stays": stays,
+		"edit": edit, "editEmpty": editEmpty})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -54,6 +56,7 @@ func TestBrowserHarness(t *testing.T) {
 	if err := os.Rename(ready+".tmp", ready); err != nil {
 		t.Fatal(err)
 	}
+	// Ends cleanly before `go test -timeout 1450s` and the script's `timeout -k 5 1500` can fire.
 	deadline := time.Now().Add(24 * time.Minute)
 	for time.Now().Before(deadline) {
 		if _, err := os.Stat(ready + ".stop"); err == nil {
@@ -120,4 +123,27 @@ func seedBrowserTrips(st *fakeStore) (trip, empty, stays int64) {
 	seedItemDefaults(st, db.Item{TripID: stays, Type: "stay", Title: "Hotel A", StartDate: dateOf("2027-06-01"), EndDate: dateOf("2027-06-04")})
 	seedItemDefaults(st, db.Item{TripID: stays, Type: "stay", Title: "Hotel B", StartDate: dateOf("2027-06-02"), EndDate: dateOf("2027-06-05")})
 	return trip, empty, stays
+}
+
+// seedEditingTrips seeds the two trips only the editor spec writes to: "Editing" (a few fixed items, one custom type used
+// by one item) and the empty "Editing empty". owner@x.y owns each, editor@x.y edits and viewer@x.y views. The spec never
+// relies on them beyond the fixed items it reads: every scenario creates its own records through a second session.
+func seedEditingTrips(st *fakeStore) (edit, editEmpty int64) {
+	edit = seedTripWithMembers(st, "Editing", "2027-05-01", "2027-05-07")
+	editEmpty = seedTripWithMembers(st, "Editing empty", "2027-07-01", "2027-07-03")
+	st.seedTripMember(edit, pEditor, "editor")
+	st.seedTripMember(editEmpty, pEditor, "editor")
+
+	const ny = "America/New_York"
+	ctype := st.seedCustomType(db.CustomType{TripID: edit, Name: "Photo walk", Icon: "star", Tint: 2, Version: 1})
+	seedItemDefaults(st, db.Item{TripID: edit, Type: "travel", Title: "Edit flight", StartDate: dateOf("2027-05-01"), StartTime: tmOf(21, 30),
+		TimeZone: ny, EndDate: dateOf("2027-05-02"), EndTime: tmOf(9, 40), EndTimeZone: textOf("Europe/Lisbon")})
+	seedItemDefaults(st, db.Item{TripID: edit, Type: "stay", Title: "Edit hotel", StartDate: dateOf("2027-05-02"), StartTime: tmOf(15, 0),
+		EndDate: dateOf("2027-05-05"), EndTime: tmOf(11, 0), Address: "Rua do Alecrim 1, Lisbon"})
+	seedItemDefaults(st, db.Item{TripID: edit, Type: "activity", Title: "Edit castle tour", StartDate: dateOf("2027-05-03"), StartTime: tmOf(10, 0),
+		EndTime: tmOf(12, 0)})
+	seedItemDefaults(st, db.Item{TripID: edit, Type: "food", Title: "Edit pasteis", StartDate: dateOf("2027-05-03"), Slot: textOf("afternoon")})
+	seedItemDefaults(st, db.Item{TripID: edit, Type: "custom", CustomTypeID: pgInt8(ctype), Title: "Edit sunset photo walk",
+		StartDate: dateOf("2027-05-04"), Slot: textOf("evening")})
+	return edit, editEmpty
 }

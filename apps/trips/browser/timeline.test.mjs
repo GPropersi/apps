@@ -2,119 +2,22 @@
 // Run by apps/trips/test_browser.sh inside the pinned Playwright image against the Go harness (TestBrowserHarness in
 // internal/app): the real handler and the real CSP over a fake store. Never the live site.
 //
-// Env: READY = the harness ready file ({"port":N,"trip":id,"empty":id,"stays":id}), ENGINE, STEP_TIMEOUT_MS (default
-// 20000), RUN_TIMEOUT_MS (default 150000, a hard watchdog that names the phase it died in).
+// Env: see kit.mjs (RUN_TIMEOUT_MS defaults to 150000 here). The ready file carries {"port":N,"trip":id,"empty":id,
+// "stays":id,...}.
 //
 // Never asserts on DOM nodes or node lists: only short strings, counts and booleans leave the page.
-import { readFileSync } from 'node:fs';
-import { chromium, firefox, webkit } from 'playwright-core';
-
-const engines = { chromium, firefox, webkit };
-const engine = process.env.ENGINE || 'chromium';
-const stepTimeout = Number(process.env.STEP_TIMEOUT_MS || 20000);
-const runTimeout = Number(process.env.RUN_TIMEOUT_MS || 150000);
-const info = JSON.parse(readFileSync(process.env.READY, 'utf8'));
-// The exact origin the harness reports, so a write's Origin matches its Host (a different spelling is a 403 cross_site).
-const BASE = `https://127.0.0.1:${info.port}`;
-const tripUrl = (id) => `${BASE}/#/trips/${id}`;
+import { createKit } from './kit.mjs';
 
 // The count of distinct checks of a full run; raise it when checks are added, so a silently dropped one fails the run.
 const EXPECTED_MIN_CHECKS = 96;
-const out = [];
-let phase = 'start';
-const t0 = Date.now();
-const log = (msg) => console.log(`[${((Date.now() - t0) / 1000).toFixed(1)}s] ${engine}: ${msg}`);
-const rec = (name, ok, detail = '') => {
-  out.push(ok);
-  log(`${ok ? 'PASS' : 'FAIL'} ${name}${detail ? ' :: ' + detail : ''}`);
-};
-
-const watchdog = setTimeout(() => {
-  log(`FAIL watchdog: still in phase "${phase}" after ${runTimeout}ms`);
-  process.exit(3);
-}, runTimeout);
-
-async function step(name, fn) {
-  phase = name;
-  const s = Date.now();
-  log(`phase ${name}: start`);
-  try {
-    await fn();
-    log(`phase ${name}: end in ${Date.now() - s}ms`);
-  } catch (e) {
-    rec(name, false, 'threw ' + String(e.message).split('\n')[0].slice(0, 200));
-  }
-}
-
-phase = 'launch';
-log(`launching ${engine}`);
-const browser = await engines[engine].launch({ timeout: stepTimeout });
-const version = browser.version();
-log(`version ${version}`);
+const { info, rec, step, newCtx, openTrip, setWidth, noHScroll, styleAttrs, stop, finish } = await createKit({
+  runTimeoutMs: 150000,
+  expectedMinChecks: EXPECTED_MIN_CHECKS,
+});
 
 // The light run's body background, read by the dark run.
 let lightBg = '';
 
-const networkBlipRe =/ERR_NETWORK_CHANGED|interrupted by another navigation to "chrome-error:/;
-
-// Records CSP violations the page logs to its console into ctx.cspHits.
-function watchPageForCsp(ctx, page) {
-  page.on('console', (m) => {
-    const t = m.text();
-    if (/CSPV|Content Security Policy|Refused to/.test(t)) ctx.cspHits.push(t.slice(0, 160));
-  });
-}
-
-// Chromium aborts a navigation with ERR_NETWORK_CHANGED when a host interface comes or goes (other Docker tests do
-// that); nothing reached the server then, so a GET retry is safe. Any other error still fails the step.
-async function retryingGoto(page, goto, args) {
-  for (let attempt = 1; ; attempt++) {
-    try {
-      return await goto(...args);
-    } catch (e) {
-      if (!networkBlipRe.test(String(e.message)) || attempt === 3) throw e;
-      log(`retrying goto (attempt ${attempt + 1}) after a network change`);
-      await page.waitForURL(/^chrome-error:/, { timeout: 2000 }).catch(() => {});
-      await page.waitForLoadState('load').catch(() => {});
-    }
-  }
-}
-
-// A context for one persona. Every page reports CSP violations (the event and the console) into ctx.cspHits.
-async function newCtx(email, opts = {}) {
-  const ctx = await browser.newContext({ ignoreHTTPSErrors: true, locale: 'en-US', extraHTTPHeaders: { 'X-Test-Email': email }, ...opts });
-  ctx.setDefaultTimeout(stepTimeout);
-  ctx.setDefaultNavigationTimeout(stepTimeout);
-  ctx.cspHits = [];
-  await ctx.addInitScript(() => {
-    document.addEventListener('securitypolicyviolation', (e) => console.error('CSPV ' + e.violatedDirective + ' ' + e.blockedURI));
-  });
-  const newPage = ctx.newPage.bind(ctx);
-  ctx.newPage = async () => {
-    const page = await newPage();
-    watchPageForCsp(ctx, page);
-    const goto = page.goto.bind(page);
-    page.goto = (...args) => retryingGoto(page, goto, args);
-    return page;
-  };
-  return ctx;
-}
-
-// Opens a trip and waits for its body (the day list or the empty state); returns the document response.
-async function openTrip(page, id) {
-  const resp = await page.goto(tripUrl(id));
-  await page.waitForSelector('ol.days, .emptystate');
-  return resp;
-}
-
-async function setWidth(page, w, h = 900) {
-  await page.setViewportSize({ width: w, height: h });
-  await page.waitForFunction((w) => window.innerWidth === w, w);
-  await page.evaluate(() => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r))));
-}
-
-const noHScroll = (page) => page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth);
-const styleAttrs = (page) => page.evaluate(() => document.querySelectorAll('[style]').length);
 const bodyBg = (page) => page.evaluate(() => getComputedStyle(document.body).backgroundColor);
 
 // All pairwise bounding-box intersections between plan cards and rail nodes.
@@ -334,14 +237,8 @@ await step('strand-mouse', async () => {
   await ctx.close();
 });
 
-// 6. Owner, keyboard only, from a direct navigation with no prior focus.
-const stop = (page) =>
-  page.evaluate(() => {
-    const e = document.activeElement;
-    if (!e || e === document.body) return 'body';
-    return e.tagName.toLowerCase() + '|' + (e.textContent || '').replace(/\s+/g, ' ').trim().slice(0, 60);
-  });
 
+// 6. Owner, keyboard only, from a direct navigation with no prior focus.
 await step('keyboard', async () => {
   const ctx = await newCtx('owner@x.y', { viewport: { width: 1280, height: 900 } });
   const page = await ctx.newPage();
@@ -428,14 +325,5 @@ await step('keyboard', async () => {
   await ctx.close();
 });
 
-phase = 'close';
-await browser.close();
-clearTimeout(watchdog);
-const pass = out.filter(Boolean).length;
-const fail = out.length - pass;
-console.log(`SUMMARY ${engine} ${version} ${pass} pass, ${fail} fail in ${((Date.now() - t0) / 1000).toFixed(1)}s`);
-if (pass + fail < EXPECTED_MIN_CHECKS) {
-  console.log(`FAIL ${engine}: only ${pass + fail} checks ran, expected at least ${EXPECTED_MIN_CHECKS} (a step died early or checks were dropped)`);
-  process.exit(1);
-}
-process.exit(fail === 0 && pass > 0 ? 0 : 1);
+await finish();
+
