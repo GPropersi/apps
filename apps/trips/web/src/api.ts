@@ -18,17 +18,29 @@ const NOTIFY_CODES = [
 ] as const;
 export type NotifyCode = (typeof NOTIFY_CODES)[number];
 
-// Trip and settings codes the UI shows by name. role_denied stays generic until role handling is added; version_conflict
-// carries no body yet (item editing adds it). dates_strand_items is not here: it carries the named plans, parsed in request().
+// Trip, item, type and settings codes the UI shows by name. role_denied stays generic until role handling is added.
+// version_conflict, item_gone, type_in_use and dates_strand_items are not here: they carry a body, parsed in request().
 const TRIP_CODES = [
   "invalid_name",
   "invalid_date",
   "invalid_dates",
   "invalid_zone",
   "too_many_trips",
-  "version_conflict",
   "invalid_setting",
   "trip_not_found",
+  "invalid_type",
+  "invalid_title",
+  "invalid_time",
+  "invalid_slot",
+  "invalid_range",
+  "invalid_link",
+  "invalid_detail",
+  "invalid_icon",
+  "invalid_tint",
+  "outside_trip_dates",
+  "too_many_items",
+  "too_many_types",
+  "duplicate_type",
 ] as const;
 export type TripCode = (typeof TRIP_CODES)[number];
 
@@ -43,7 +55,10 @@ export type Failure =
   | { kind: "generic" }
   | { kind: NotifyCode }
   | { kind: TripCode }
-  | { kind: "dates_strand_items"; items: ItemRef[] };
+  | { kind: "dates_strand_items"; items: ItemRef[] }
+  | { kind: "version_conflict"; current: Trip | Item | CustomType | null }
+  | { kind: "item_gone" }
+  | { kind: "type_in_use"; items: ItemRef[] };
 
 export const ITEM_TYPES = ["travel", "stay", "food", "activity", "rest", "explore", "custom"] as const;
 export type ItemType = (typeof ITEM_TYPES)[number];
@@ -90,6 +105,40 @@ export type Trip = {
   role: TripRole;
   updated_at: string;
 };
+
+// A conflict's `current` narrowed to a Trip (a trip write can only be answered with a trip), else null.
+export function asTrip(current: Trip | Item | CustomType | null): Trip | null {
+  return current !== null && "time_zone" in current && "role" in current ? current : null;
+}
+
+// A conflict's `current` narrowed to an Item (an item write can only be answered with an item), else null.
+export function asItem(current: Trip | Item | CustomType | null): Item | null {
+  return current !== null && "title" in current && "start_date" in current && "type" in current ? current : null;
+}
+
+// A conflict's `current` narrowed to a CustomType (a type write can only be answered with a type), else null.
+export function asType(current: Trip | Item | CustomType | null): CustomType | null {
+  return current !== null && "icon" in current && "tint" in current ? current : null;
+}
+
+export type ItemInput = {
+  type: ItemType;
+  custom_type_id: number | null;
+  title: string;
+  start_date: string;
+  start_time: string | null;
+  slot: Slot | null;
+  time_zone: string;
+  end_date: string | null;
+  end_time: string | null;
+  end_time_zone: string | null;
+  confirmation_number: string;
+  address: string;
+  link: string;
+  cost: string;
+  notes: string;
+};
+export type TypeInput = { name: string; icon: string; tint: number };
 export type TripInput = { name: string; start_date: string; end_date: string; time_zone: string };
 
 // Phone state counters from /api/me and every notify write route.
@@ -370,18 +419,26 @@ function toItemRef(v: unknown): ItemRef | null {
   return { id: v.id, title: v.title, start_date: v.start_date, end_date: (v.end_date as string | null | undefined) ?? null };
 }
 
-// A body without a valid items array still yields the kind, with no items.
-function strandFailure(body: unknown): Failure {
+// A body without a valid items array, or with a bad entry, gives an empty list.
+function namedItems(body: unknown): ItemRef[] {
   const raw = isRecord(body) && Array.isArray(body.items) ? body.items : [];
   const items: ItemRef[] = [];
   for (const r of raw) {
     const ref = toItemRef(r);
     if (ref === null) {
-      return { kind: "dates_strand_items", items: [] };
+      return [];
     }
     items.push(ref);
   }
-  return { kind: "dates_strand_items", items };
+  return items;
+}
+
+// The newer record of a version_conflict, or null when it is missing, invalid, or the route supplies no validator.
+function conflictCurrent(body: unknown, conflict?: Validate<Trip | Item | CustomType>): Trip | Item | CustomType | null {
+  if (conflict === undefined || !isRecord(body)) {
+    return null;
+  }
+  return conflict(body.current);
 }
 
 async function request<T>(
@@ -389,6 +446,7 @@ async function request<T>(
   init: RequestInit,
   validate: Validate<T>,
   okCheck?: (res: Response) => boolean,
+  conflict?: Validate<Trip | Item | CustomType>,
 ): Promise<ApiResult<T>> {
   let res: Response;
   try {
@@ -443,7 +501,16 @@ async function request<T>(
     return { kind: "invalid_text" };
   }
   if (code === "dates_strand_items") {
-    return strandFailure(body);
+    return { kind: "dates_strand_items", items: namedItems(body) };
+  }
+  if (code === "type_in_use") {
+    return { kind: "type_in_use", items: namedItems(body) };
+  }
+  if (code === "item_gone") {
+    return { kind: "item_gone" };
+  }
+  if (code === "version_conflict") {
+    return { kind: "version_conflict", current: conflictCurrent(body, conflict) };
   }
   const notify = NOTIFY_CODES.find((c) => c === code);
   if (notify !== undefined) {
@@ -470,8 +537,14 @@ export function searchMembers(q: string): Promise<ApiResult<string[]>> {
 
 // Every write route (POST, PUT, PATCH and DELETE) goes through the server's stateChanging wrapper, which answers 415
 // unless the request is JSON, so each write sends a JSON Content-Type and a body.
-function write<T>(method: "POST" | "PUT" | "PATCH" | "DELETE", path: string, body: unknown, validate: Validate<T>): Promise<ApiResult<T>> {
-  return request(path, { method, headers: JSON_HEADERS, body: JSON.stringify(body) }, validate);
+function write<T>(
+  method: "POST" | "PUT" | "PATCH" | "DELETE",
+  path: string,
+  body: unknown,
+  validate: Validate<T>,
+  conflict?: Validate<Trip | Item | CustomType>,
+): Promise<ApiResult<T>> {
+  return request(path, { method, headers: JSON_HEADERS, body: JSON.stringify(body) }, validate, undefined, conflict);
 }
 
 export function postNtfy(): Promise<ApiResult<NtfyResult>> {
@@ -519,11 +592,38 @@ export function createTrip(input: TripInput): Promise<ApiResult<Trip>> {
 }
 
 export function updateTrip(id: number, input: TripInput, version: number): Promise<ApiResult<Trip>> {
-  return write("PUT", `/api/trips/${id}`, { ...input, version }, validateTripBody);
+  return write("PUT", `/api/trips/${id}`, { ...input, version }, validateTripBody, toTrip);
 }
 
 export function deleteTrip(id: number, version: number): Promise<ApiResult<true>> {
-  return write("DELETE", `/api/trips/${id}`, { version }, NO_BODY);
+  return write("DELETE", `/api/trips/${id}`, { version }, NO_BODY, toTrip);
+}
+
+const validateItemBody: Validate<Item> = (b) => (isRecord(b) ? toItem(b.item) : null);
+const validateTypeBody: Validate<CustomType> = (b) => (isRecord(b) ? toCustomType(b.type) : null);
+
+export function createItem(tripId: number, input: ItemInput): Promise<ApiResult<Item>> {
+  return write("POST", `/api/trips/${tripId}/items`, input, validateItemBody);
+}
+
+export function updateItem(tripId: number, itemId: number, input: ItemInput, version: number): Promise<ApiResult<Item>> {
+  return write("PUT", `/api/trips/${tripId}/items/${itemId}`, { ...input, version }, validateItemBody, toItem);
+}
+
+export function deleteItem(tripId: number, itemId: number, version: number): Promise<ApiResult<true>> {
+  return write("DELETE", `/api/trips/${tripId}/items/${itemId}`, { version }, NO_BODY, toItem);
+}
+
+export function createType(tripId: number, input: TypeInput): Promise<ApiResult<CustomType>> {
+  return write("POST", `/api/trips/${tripId}/types`, input, validateTypeBody);
+}
+
+export function updateType(tripId: number, typeId: number, input: TypeInput, version: number): Promise<ApiResult<CustomType>> {
+  return write("PUT", `/api/trips/${tripId}/types/${typeId}`, { ...input, version }, validateTypeBody, toCustomType);
+}
+
+export function deleteType(tripId: number, typeId: number, version: number): Promise<ApiResult<true>> {
+  return write("DELETE", `/api/trips/${tripId}/types/${typeId}`, { version }, NO_BODY, toCustomType);
 }
 
 export function saveSettings(s: Settings): Promise<ApiResult<Settings>> {
