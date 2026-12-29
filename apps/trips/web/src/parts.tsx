@@ -103,6 +103,7 @@ export function ConfirmPrompt({
   question,
   note,
   confirmLabel,
+  cancelLabel = "Cancel",
   busy,
   onConfirm,
   onCancel,
@@ -110,6 +111,7 @@ export function ConfirmPrompt({
   question: string;
   note?: string;
   confirmLabel: string;
+  cancelLabel?: string;
   busy: boolean;
   onConfirm: () => void;
   onCancel: () => void;
@@ -134,7 +136,7 @@ export function ConfirmPrompt({
       {note !== undefined && <span>{note}</span>}
       <div className="row">
         <button className="secondary" type="button" ref={cancelRef} onClick={onCancel}>
-          Cancel
+          {cancelLabel}
         </button>
         <button className="danger" type="button" aria-disabled={busy ? "true" : undefined} onClick={onConfirm}>
           {confirmLabel}
