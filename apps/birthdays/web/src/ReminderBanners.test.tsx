@@ -30,6 +30,7 @@ const BASE: Settings = {
   color_scheme: "confetti",
   send_hour: 7,
   time_zone: "America/Los_Angeles",
+  default_ntfy: "main",
   ntfy: false,
   destinations: 0,
   stale_destinations: 0,
@@ -220,6 +221,25 @@ describe("aggregated banner", () => {
 
   it("shows nothing when something can receive the reminders", async () => {
     mount({ "GET /api/me": () => json({ email: EMAIL, settings: settings({ ntfy: true }) }) });
+    await screen.findByText("1 date");
+    await act(async () => {});
+    expect(routeBanner()).toBeNull();
+  });
+
+  it("lists the affected kind when ntfy is set up but default_ntfy is off and only a stale destination remains", async () => {
+    mount({
+      "GET /api/me": () => json({ email: EMAIL, settings: settings({ ntfy: true, default_ntfy: "off" }) }),
+      "GET /api/notify/destinations": () => json({ destinations: [D_STALE] }),
+    });
+    const banner = await screen.findByTestId("route-banner");
+    expect(within(banner).getByText("Birthday: 1 date, next Dec 25")).toBeInTheDocument();
+  });
+
+  it("shows no banner with the same stale-only destination when default_ntfy is main", async () => {
+    mount({
+      "GET /api/me": () => json({ email: EMAIL, settings: settings({ ntfy: true, default_ntfy: "main" }) }),
+      "GET /api/notify/destinations": () => json({ destinations: [D_STALE] }),
+    });
     await screen.findByText("1 date");
     await act(async () => {});
     expect(routeBanner()).toBeNull();

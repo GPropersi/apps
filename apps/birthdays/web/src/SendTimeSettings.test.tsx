@@ -36,6 +36,7 @@ const BASE: Settings = {
   color_scheme: "confetti",
   send_hour: 7,
   time_zone: "America/Los_Angeles",
+  default_ntfy: "main",
   ntfy: true,
   destinations: 0,
   stale_destinations: 0,

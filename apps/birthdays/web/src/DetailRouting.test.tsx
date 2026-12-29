@@ -27,6 +27,7 @@ const SETTINGS: Settings = {
   color_scheme: "confetti",
   send_hour: 7,
   time_zone: "America/Los_Angeles",
+  default_ntfy: "main",
   ntfy: true,
   destinations: 2,
   stale_destinations: 0,
@@ -167,6 +168,13 @@ describe("the Kind goes to summary", () => {
     await waitFor(() => expect(summary(g)).toBe("Main topic, Discord: family-server, Webhook: hooks"));
     expect(chipText(g)).toBe("Default");
     expect(trigger()).toHaveAttribute("aria-expanded", "false");
+  });
+
+  it("a Default date inherits an off default_ntfy: no Main topic in the summary", async () => {
+    mount("#/b/2", {}, {}, { ...SETTINGS, default_ntfy: "off" });
+    const g = await block("Anniversary goes to");
+    await waitFor(() => expect(summary(g)).toBe("Discord: family-server, Webhook: hooks"));
+    expect(chipText(g)).toBe("Default");
   });
 
   it("shows a Custom kind rule as the inherited summary", async () => {

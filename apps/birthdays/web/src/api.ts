@@ -22,7 +22,12 @@ export type Prefs = {
   color_scheme: ColorScheme;
   send_hour: number;
   time_zone: string;
+  default_ntfy: DefaultNtfy;
 };
+
+// Whether the default route also sends to the main ntfy topic.
+export type DefaultNtfy = "main" | "off";
+const DEFAULT_NTFY_VALUES: readonly DefaultNtfy[] = ["main", "off"];
 
 export const DEFAULT_SEND_HOUR = 7;
 export const DEFAULT_TIME_ZONE = "America/Los_Angeles";
@@ -187,6 +192,7 @@ export function toSettings(v: unknown): Settings | null {
         ? v.send_hour
         : DEFAULT_SEND_HOUR,
     time_zone: typeof v.time_zone === "string" && v.time_zone.trim() !== "" ? v.time_zone : DEFAULT_TIME_ZONE,
+    default_ntfy: oneOf(DEFAULT_NTFY_VALUES, v.default_ntfy, "main"),
     ntfy: v.ntfy,
     destinations: v.destinations,
     stale_destinations: v.stale_destinations,

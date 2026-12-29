@@ -4,6 +4,7 @@ import {
   checkDestination,
   deleteDestination,
   getMe,
+  patchSettings,
   postDestination,
   postDestinationTest,
   postNtfy,
@@ -13,6 +14,7 @@ import {
 import type {
   CalendarZoom,
   ColorScheme,
+  DefaultNtfy,
   Destination,
   KindsInfo,
   KindWithCount,
@@ -25,14 +27,31 @@ import { destLabel } from "./format";
 import type { KindBusy } from "./kindBusy";
 import { KindsSettings } from "./KindsSettings";
 import { failureText, goneText } from "./messages";
+import { clearPromptFlag, NtfyPrompt, promptFlagSet, setPromptFlag } from "./NtfyPrompt";
 import { ConfirmPrompt } from "./parts";
+import { defaultRule, deliverable } from "./routing";
 import { RoutingSettings } from "./RoutingSettings";
+import type { DefaultWrite } from "./RoutingSettings";
 import type { NewSecret } from "./Secrets";
 import { SendTimeSettings } from "./SendTimeSettings";
+import { relayFrom, ThisDevice } from "./ThisDevice";
+import type { DeviceRowActions, Relay } from "./ThisDevice";
 import { TimingPicker } from "./TimingPicker";
 import type { RoutingInfo } from "./useRouting";
 import type { SettingsSaver } from "./useSettingsSaver";
 import { announce, safeHref } from "./util";
+import { watchReconcile } from "./webpush";
+import type { DeviceState, PrepareResult, TurnOffResult, TurnOnResult, WebPush } from "./webpush";
+import {
+  noDeliveryText,
+  WP_DEFAULT_NTFY_OFF,
+  WP_EXPIRED_AFTER_TEST,
+  WP_OTHER_EXPIRED_HINT,
+  WP_RECONNECTED,
+  WP_REPLACED,
+  WP_TEST_OTHER,
+  WP_TEST_OWN,
+} from "./webpushCopy";
 
 const SCHEMES: { value: ColorScheme; label: string; swatch: [string, string, string] }[] = [
   { value: "confetti", label: "Confetti", swatch: ["#fff8f1", "#c8402a", "#ffefbf"] },
@@ -77,9 +96,27 @@ const ADD_TRIGGER = '[data-trigger="add-destination"]';
 const GENERATE_TRIGGER = '[data-trigger="ntfy-generate"]';
 const LABEL_FIELD = "#dest-label";
 const URL_FIELD = "#dest-url";
+const TURN_ON_TRIGGER = '[data-trigger="webpush-turn-on"]';
+const SEND_TEST_TRIGGER = '[data-trigger="webpush-test"]';
+const PROMPT_HEADING = "#ntfyprompt-h";
+const DEFAULT_CHECKBOX = ".defntfy input";
 const removeSel = (id: number) => `[data-remove="${id}"]`;
 const checkSel = (id: number) => `[data-check="${id}"]`;
 const find = (sel: string) => document.querySelector<HTMLElement>(sel);
+
+// The post-operation marker: what a Turn on / Turn off success should do once the reconcile that follows it has
+// settled. `armed` is the epoch that op bumped (null until the reload has returned and bumped).
+type PostOp = { kind: "turn_on" | "turn_off"; armed: number | null };
+type DeviceOp = "on" | "off" | "unsub";
+type OpResult = TurnOnResult | TurnOffResult;
+
+// Does this op result change the server row (so the destinations are reloaded before the reconcile)?
+function changesRow(op: DeviceOp, res: OpResult): boolean {
+  if (res.ok) {
+    return true;
+  }
+  return res.kind === "destination_changed" || (op === "off" && res.kind === "unsubscribe_failed");
+}
 
 // The Settings tab. Preference changes all go through the shared settings saver; notify responses only ever update the
 // app-level counters (applyCounters), never the preference fields.
@@ -98,8 +135,14 @@ export function SettingsTab({
   onKindDeleted,
   onNotice,
   routingInfo,
+  webPush,
+  userTag,
 }: {
   routingInfo: RoutingInfo;
+  // The web push module for the signed-in person; null (no email yet) renders no This device row and calls nothing.
+  webPush: WebPush | null;
+  // The per-account tag (null without an email); the ntfy prompt flag key uses it.
+  userTag: string | null;
   settings: Settings | null;
   disabled: boolean;
   saver: SettingsSaver;
@@ -128,6 +171,7 @@ export function SettingsTab({
     replaceDest,
     isRemoved,
     refetch: refetchRouting,
+    reloadRouting,
   } = routingInfo;
   // The latest destinations list, readable from async callbacks without a stale closure.
   const destsRef = useRef(dests);
@@ -175,10 +219,435 @@ export function SettingsTab({
     live.current = true;
     return () => {
       live.current = false;
+      postOpRef.current = null;
     };
   }, []);
 
   const say = useCallback((message: string) => announce(setStatus, message), []);
+
+  // ---- This device: relay, derived device state, the single op wrapper and the post-operation marker ----
+  const [relay, setRelay] = useState<Relay>("pending");
+  const [deviceState, setDeviceState] = useState<DeviceState | null>(null);
+  const [reconcileEpoch, setReconcileEpoch] = useState(0);
+  // True after a reconcile rejected and no result has arrived since.
+  const [checkFailed, setCheckFailed] = useState(false);
+  const epochRef = useRef(0);
+  const reconcileSeq = useRef(0);
+  const [postOp, setPostOp] = useState<PostOp | null>(null);
+  const postOpRef = useRef<PostOp | null>(null);
+  // Selectors to try in order (then destH) once the next applied reconcile result has rendered.
+  const focusAfter = useRef<string[] | null>(null);
+  // The control that had focus inside the own row when a result arrived: if the result unmounted it, focus is rescued.
+  const lostFocus = useRef<HTMLElement | null>(null);
+  // Set by a Send test that found the own row expired: the epoch whose result moves focus to Turn on (null: none pending).
+  const staleOwnArmed = useRef<number | null>(null);
+  const [resultTick, setResultTick] = useState(0);
+  const prepareAgain = useRef(false);
+  const destsStatusRef = useRef(destsStatus);
+  destsStatusRef.current = destsStatus;
+  const confirmOpenRef = useRef(false);
+  confirmOpenRef.current = confirm !== null;
+  const ownIdRef = useRef<number | null>(null);
+  ownIdRef.current = deviceState !== null && "rowId" in deviceState ? deviceState.rowId : null;
+
+  // ---- The ntfy prompt: opened by the post-operation marker, then derived state until closed ----
+  const [promptOpen, setPromptOpen] = useState(false);
+  const [promptErr, setPromptErr] = useState("");
+  const [promptStopping, setPromptStopping] = useState(false);
+  // True while the Stop PATCH is pending (also read by the derived-close effect and the async result handler).
+  const stopRef = useRef(false);
+  // Set when a derived close happened while Stop was pending: the outcome then goes to the status region.
+  const derivedClosedRef = useRef(false);
+  const prevDefaultRef = useRef<DefaultNtfy | null>(null);
+  // Latest values for the async reconcile callback (a stale closure would read old settings).
+  const settingsRef = useRef(settings);
+  settingsRef.current = settings;
+  const userTagRef = useRef(userTag);
+  userTagRef.current = userTag;
+  const hasNtfy = settings?.ntfy === true;
+  const defaultNtfy: DefaultNtfy = settings?.default_ntfy ?? "main";
+  const ownOn = deviceState !== null && (deviceState.s === "on" || deviceState.s === "reconnected");
+  const promptShould = hasNtfy && defaultNtfy === "main" && ownOn;
+
+  // The prompt closes itself the moment its condition is false (never setting the flag); focus moves only if it was
+  // inside the prompt or on body, to the control that caused the change.
+  useEffect(() => {
+    const was = prevDefaultRef.current;
+    prevDefaultRef.current = defaultNtfy;
+    if (!promptOpen || promptShould) {
+      return;
+    }
+    if (stopRef.current && hasNtfy && ownOn) {
+      // Only the Stop's own default_ntfy write made the condition false: its handler closes the prompt.
+      return;
+    }
+    if (stopRef.current) {
+      derivedClosedRef.current = true;
+    }
+    const active = document.activeElement;
+    const inside = active === null || active === document.body || active.closest('[data-testid="ntfy-prompt"]') !== null;
+    setPromptOpen(false);
+    setPromptErr("");
+    if (!inside) {
+      return;
+    }
+    if (was === "main" && defaultNtfy === "off") {
+      (find(DEFAULT_CHECKBOX) ?? destH.current)?.focus();
+    } else {
+      // Turn off, a reconcile, or ntfy going away: Turn on, else the heading. (Remove of the own row is unreachable
+      // while the prompt is open: the own row only has Remove when expired or needing attention.)
+      (find(TURN_ON_TRIGGER) ?? destH.current)?.focus();
+    }
+  }, [promptOpen, promptShould, defaultNtfy, hasNtfy, ownOn]);
+
+  // Stop, Keep both and Escape are explicit closes: they set the flag and land on the own row's Send test.
+  function closePromptExplicitly() {
+    setPromptFlag(userTagRef.current);
+    setPromptOpen(false);
+    setPromptErr("");
+    (find(SEND_TEST_TRIGGER) ?? destH.current)?.focus();
+  }
+
+  function onKeepBoth() {
+    if (stopRef.current) {
+      return;
+    }
+    closePromptExplicitly();
+  }
+
+  async function onStopSending() {
+    if (stopRef.current || defaultRef.current) {
+      return;
+    }
+    stopRef.current = true;
+    derivedClosedRef.current = false;
+    setPromptStopping(true);
+    setPromptErr("");
+    const res = await writeDefaultNtfy("off");
+    const derived = derivedClosedRef.current;
+    stopRef.current = false;
+    derivedClosedRef.current = false;
+    if (!live.current) {
+      return;
+    }
+    setPromptStopping(false);
+    if (res.kind === "busy" || res.kind === "session") {
+      return;
+    }
+    if (res.kind === "ok") {
+      if (!derived) {
+        closePromptExplicitly();
+      }
+      say(WP_DEFAULT_NTFY_OFF);
+      return;
+    }
+    const cur = settingsRef.current;
+    if (derived) {
+      say(res.text);
+    } else if (cur === null || cur.ntfy !== true || cur.default_ntfy !== "main") {
+      // The condition went false while Stop was pending and the effect deferred to this handler: close without the flag.
+      setPromptOpen(false);
+      setPromptErr("");
+      say(res.text);
+    } else {
+      announce(setPromptErr, res.text);
+    }
+  }
+
+  function setMarker(next: PostOp | null) {
+    postOpRef.current = next;
+    setPostOp(next);
+  }
+
+  function bumpEpoch(): number {
+    epochRef.current += 1;
+    setReconcileEpoch(epochRef.current);
+    return epochRef.current;
+  }
+
+  async function runPrepare(wp: WebPush) {
+    let res: PrepareResult;
+    try {
+      res = await wp.prepare();
+    } catch {
+      res = { ok: false, kind: "webpush_unavailable" };
+    }
+    if (!live.current) {
+      return;
+    }
+    if (!res.ok && res.kind === "session_ended") {
+      onSessionFailure({ kind: "session_expired" });
+      return;
+    }
+    if (!res.ok && res.kind === "busy") {
+      prepareAgain.current = true;
+      return;
+    }
+    const next = relayFrom(res);
+    if (next !== null) {
+      setRelay(next);
+    }
+  }
+
+  useEffect(() => {
+    if (webPush === null) {
+      return;
+    }
+    setRelay("pending");
+    setDeviceState(null);
+    setCheckFailed(false);
+    setMarker(null);
+    staleOwnArmed.current = null;
+    focusAfter.current = null;
+    lostFocus.current = null;
+    void runPrepare(webPush);
+    // runPrepare only reads refs and stable setters; the module instance is the one dependency.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [webPush]);
+
+  // Applies one reconcile result: settles the post-operation marker, resolves any pending focus request, keeps the
+  // previous state until now (no flash), and handles `reconnected`.
+  function applyDeviceState(st: DeviceState, runEpoch: number) {
+    const marker = postOpRef.current;
+    let targets: string[] | null = null;
+    if (marker !== null && marker.armed !== null && runEpoch >= marker.armed) {
+      setMarker(null);
+      const hit = marker.kind === "turn_on" ? st.s === "on" || st.s === "reconnected" : st.s === "none";
+      const cur = settingsRef.current;
+      const prompt =
+        hit &&
+        marker.kind === "turn_on" &&
+        cur !== null &&
+        cur.ntfy === true &&
+        cur.default_ntfy === "main" &&
+        !promptFlagSet(userTagRef.current);
+      if (prompt) {
+        derivedClosedRef.current = false;
+        setPromptErr("");
+        setPromptOpen(true);
+      }
+      if (hit && !confirmOpenRef.current) {
+        targets = [prompt ? PROMPT_HEADING : marker.kind === "turn_on" ? SEND_TEST_TRIGGER : TURN_ON_TRIGGER];
+      }
+    }
+    if (staleOwnArmed.current !== null && runEpoch >= staleOwnArmed.current) {
+      staleOwnArmed.current = null;
+      if (!confirmOpenRef.current) {
+        targets ??= [TURN_ON_TRIGGER];
+      }
+    }
+    setCheckFailed(false);
+    focusAfter.current = targets;
+    const active = document.activeElement;
+    lostFocus.current = active instanceof HTMLElement && active.closest('[data-testid="this-device"]') !== null ? active : null;
+    setDeviceState(st);
+    setResultTick((t) => t + 1);
+    if (st.s === "reconnected") {
+      say(WP_RECONNECTED);
+      void loadDests();
+    }
+  }
+
+  async function runReconcile(wp: WebPush, rows: Destination[], runEpoch: number) {
+    reconcileSeq.current += 1;
+    const seq = reconcileSeq.current;
+    let st: DeviceState;
+    try {
+      st = await wp.reconcile(rows.filter((d) => d.kind === "webpush"));
+    } catch {
+      // A rejected reconcile settles the marker without a target and shows the neutral "could not be checked" line.
+      if (live.current && seq === reconcileSeq.current) {
+        if (postOpRef.current?.armed != null) {
+          setMarker(null);
+        }
+        setCheckFailed(true);
+      }
+      return;
+    }
+    if (!live.current || seq !== reconcileSeq.current) {
+      return;
+    }
+    applyDeviceState(st, runEpoch);
+  }
+
+  // Reconcile on every change of the list or the epoch, only while the list is loaded (a reconcile with an empty list
+  // would delete the module's device record).
+  useEffect(() => {
+    if (webPush === null || dests === null || destsStatus !== "ok") {
+      return;
+    }
+    void runReconcile(webPush, dests, reconcileEpoch);
+    // runReconcile reads only refs and stable setters.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [webPush, dests, destsStatus, reconcileEpoch]);
+
+  useEffect(() => {
+    if (webPush === null) {
+      return;
+    }
+    return watchReconcile(window, () => {
+      const rows = destsRef.current;
+      if (rows !== null && destsStatusRef.current === "ok") {
+        void runReconcile(webPush, rows, epochRef.current);
+      }
+    });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [webPush]);
+
+  // Focus requests that need the rendered result: the marker's target, then the rescue when a result unmounted the
+  // focused control (Turn on, else Remove, else destH).
+  useEffect(() => {
+    const wanted = focusAfter.current;
+    focusAfter.current = null;
+    if (wanted !== null) {
+      lostFocus.current = null;
+      for (const sel of wanted) {
+        const el = find(sel);
+        if (el !== null) {
+          el.focus();
+          return;
+        }
+      }
+      destH.current?.focus();
+      return;
+    }
+    const lost = lostFocus.current;
+    lostFocus.current = null;
+    if (lost !== null && !lost.isConnected) {
+      const ownId = ownIdRef.current;
+      (find(TURN_ON_TRIGGER) ?? (ownId === null ? null : find(removeSel(ownId))) ?? destH.current)?.focus();
+    }
+  }, [deviceState, resultTick]);
+
+  async function reloadAfterOp(res: OpResult, mine: PostOp | null) {
+    const applied = await loadDests();
+    void reloadRouting();
+    void refreshCounters();
+    if (!live.current) {
+      return;
+    }
+    if (applied) {
+      const armed = bumpEpoch();
+      if (mine !== null && postOpRef.current === mine) {
+        setMarker({ kind: mine.kind, armed });
+      }
+    } else if (mine !== null && postOpRef.current === mine) {
+      setMarker(null);
+    }
+    if (!res.ok && res.kind === "destination_changed") {
+      say(WP_REPLACED);
+      destH.current?.focus();
+    }
+  }
+
+  // The marker and the epoch for one op result (epoch and post-operation marker). `busy` is a no-op.
+  function noteOpResult(op: DeviceOp, res: OpResult) {
+    if (!res.ok && res.kind === "busy") {
+      return;
+    }
+    staleOwnArmed.current = null;
+    if (res.ok && op !== "on") {
+      // A finished Turn off: the next Turn on prompts again.
+      clearPromptFlag(userTagRef.current);
+    }
+    if (!changesRow(op, res)) {
+      setMarker(null);
+      bumpEpoch();
+      return;
+    }
+    let mine: PostOp | null = null;
+    if (res.ok) {
+      mine = { kind: op === "on" ? "turn_on" : "turn_off", armed: null };
+    }
+    setMarker(mine);
+    void reloadAfterOp(res, mine);
+  }
+
+  async function finishDeviceOp<R extends OpResult>(op: DeviceOp, pending: Promise<R>): Promise<R> {
+    let res: R;
+    try {
+      res = await pending;
+    } catch {
+      res = { ok: false, kind: "generic" } as R;
+    }
+    if (live.current) {
+      noteOpResult(op, res);
+      if (prepareAgain.current && webPush !== null) {
+        prepareAgain.current = false;
+        void runPrepare(webPush);
+      }
+    }
+    return res;
+  }
+
+  // The one wrapper around every device op. The module call is the first statement, before any await, so the click's
+  // user gesture is kept.
+  function runDeviceOp<R extends OpResult>(op: DeviceOp, call: () => Promise<R>): Promise<R> {
+    const pending = call();
+    return finishDeviceOp(op, pending);
+  }
+
+  async function onCheckOp(d: Destination) {
+    await onCheck(d);
+    if (live.current) {
+      setMarker(null);
+      staleOwnArmed.current = null;
+      bumpEpoch();
+    }
+  }
+
+  // A 409 destination_changed from any caller: reload, announce, focus the heading, never retry the write.
+  async function onReplaced() {
+    await loadDests();
+    void reloadRouting();
+    if (!live.current) {
+      return;
+    }
+    say(WP_REPLACED);
+    destH.current?.focus();
+  }
+
+  function deviceActions(): DeviceRowActions {
+    const failed = Promise.resolve({ ok: false as const, kind: "generic" });
+    return {
+      testing,
+      testResult: typeof testTarget === "number" && testText !== "" ? { id: testTarget, text: testText, err: !testOk } : null,
+      sendTest: (d) => void onTest(d),
+      checkAgain: (d) => void onCheckOp(d),
+      remove: (d) => openConfirm({ k: "remove", id: d.id, label: d.label }),
+      turnOn: (rows) => (webPush === null ? failed : runDeviceOp("on", () => webPush.turnOn(rows))),
+      turnOff: () => (webPush === null ? failed : runDeviceOp("off", () => webPush.turnOff())),
+      retryUnsubscribe: () => (webPush === null ? failed : runDeviceOp("unsub", () => webPush.retryUnsubscribe())),
+    };
+  }
+
+  // The one default_ntfy write path (the "Where each kind goes" checkbox, and the ntfy prompt): single-flight, never
+  // through saver.save (which is optimistic and never reverts); adopts the returned value only on success.
+  const defaultRef = useRef(false);
+  const [defaultWriting, setDefaultWriting] = useState(false);
+  async function writeDefaultNtfy(next: DefaultNtfy): Promise<DefaultWrite> {
+    if (defaultRef.current) {
+      return { kind: "busy" };
+    }
+    defaultRef.current = true;
+    setDefaultWriting(true);
+    try {
+      const res = await patchSettings({ default_ntfy: next });
+      if (res.kind === "ok") {
+        saver.adopt({ default_ntfy: res.data.default_ntfy });
+        return { kind: "ok" };
+      }
+      if (onSessionFailure(res)) {
+        return { kind: "session" };
+      }
+      return { kind: "failed", text: failureText(res.kind) };
+    } finally {
+      defaultRef.current = false;
+      if (live.current) {
+        setDefaultWriting(false);
+      }
+    }
+  }
 
   const sayTest = useCallback((target: TestTarget, message: string, kind: "ok" | "err") => {
     setTestTarget(target);
@@ -254,6 +723,14 @@ export function SettingsTab({
       applyCounters(res.data.settings);
     }
     if (res.kind === "ok" || res.kind === "not_found") {
+      if (destsRef.current?.find((x) => x.id === c.id)?.kind === "webpush") {
+        // The module only clears its record when it names this row.
+        webPush?.forgetRow(c.id);
+      }
+      if (c.id === ownIdRef.current) {
+        setMarker(null);
+        staleOwnArmed.current = null;
+      }
       removeDest(c.id);
       void refetchRouting();
     }
@@ -262,6 +739,10 @@ export function SettingsTab({
     }
     setConfirmBusy(false);
     setConfirm(null);
+    if (res.kind === "destination_changed") {
+      await onReplaced();
+      return;
+    }
     if (res.kind === "ok" || res.kind === "not_found") {
       setTestText("");
       say(`Removed ${c.label}`);
@@ -434,7 +915,15 @@ export function SettingsTab({
       return;
     }
     if (res.kind === "ok") {
+      if (target !== "ntfy" && target.kind === "webpush") {
+        sayTest(rowKey, target.id === ownIdRef.current ? WP_TEST_OWN : WP_TEST_OTHER, "ok");
+        return;
+      }
       sayTest(rowKey, `Test sent to ${name}. It can take a few seconds to arrive.`, "ok");
+      return;
+    }
+    if (id !== null && res.kind === "destination_changed") {
+      await onReplaced();
       return;
     }
     if (id !== null && res.kind === "not_found") {
@@ -445,7 +934,9 @@ export function SettingsTab({
       return;
     }
     if (id !== null && res.kind === "destination_stale") {
-      sayTest(rowKey, failureText("destination_stale"), "err");
+      const web = target !== "ntfy" && target.kind === "webpush";
+      const own = web && id === ownIdRef.current;
+      sayTest(rowKey, web ? WP_EXPIRED_AFTER_TEST : failureText("destination_stale"), "err");
       const me = await getMe();
       if (!live.current) {
         return;
@@ -455,10 +946,20 @@ export function SettingsTab({
       } else if (onSessionFailure(me)) {
         return;
       }
-      pendingCheckFocus.current = id;
+      // A webpush row expires into Turn on (own) or Remove (other); a webhook row into Check again.
+      if (web && !own) {
+        pendingFocus.current = id;
+      } else if (!web) {
+        pendingCheckFocus.current = id;
+      }
       const applied = await loadDests();
       if (!applied || !live.current) {
         pendingCheckFocus.current = null;
+        pendingFocus.current = null;
+        return;
+      }
+      if (own) {
+        staleOwnArmed.current = bumpEpoch();
       }
       return;
     }
@@ -487,6 +988,10 @@ export function SettingsTab({
     if (res.kind === "not_found") {
       reportGoneRow(d.id, d.label);
       await refreshCounters();
+      return;
+    }
+    if (res.kind === "destination_changed") {
+      await onReplaced();
       return;
     }
     if (res.kind !== "ok") {
@@ -578,6 +1083,22 @@ export function SettingsTab({
   }
 
   const setupHref = ntfySetup === null ? null : safeHref(ntfySetup);
+  const webpushRows = (dests ?? []).filter((d) => d.kind === "webpush");
+  // The own row is rendered by ThisDevice, never twice; before the first reconcile result no webpush row is listed, so
+  // the own row cannot show as an ordinary row first.
+  const ownRowId = deviceState !== null && "rowId" in deviceState ? deviceState.rowId : null;
+  const hideWebpush = webPush !== null && deviceState === null && !checkFailed;
+  const listedDests = (dests ?? []).filter((d) => d.id !== ownRowId && !(hideWebpush && d.kind === "webpush"));
+
+  // The no-delivery warning: mounted once settings and the destinations have loaded (its first text is static),
+  // then only its text changes. Scoped to the default route.
+  const warningMounted = settings !== null && dests !== null && destsStatus === "ok" && loadErr === "";
+  let warningText = "";
+  if (warningMounted && !deliverable(defaultRule(dests, defaultNtfy), dests, hasNtfy)) {
+    const expiredRows = dests.filter((d) => d.kind === "webpush" && d.stale);
+    const expired = expiredRows.length === 0 ? null : expiredRows.some((d) => d.id === ownRowId) ? "own" : "other";
+    warningText = noDeliveryText(expired);
+  }
 
   return (
     <>
@@ -707,7 +1228,27 @@ export function SettingsTab({
         <h2 id="dst-h" tabIndex={-1} ref={destH}>
           Where reminders go
         </h2>
+        {warningMounted && (
+          <p className="offnote devwarn" role="status" data-testid="webpush-warning">
+            {warningText}
+          </p>
+        )}
         <ul className="items dests" aria-label="Reminder destinations">
+          {webPush !== null && (
+            <ThisDevice
+              webPush={webPush}
+              actions={deviceActions()}
+              rows={webpushRows}
+              relay={relay}
+              state={deviceState}
+              loadFailed={destsStatus === "failed" || checkFailed}
+              postOpPending={postOp !== null}
+              locked={locked}
+              confirmOpen={confirm !== null}
+              onRelay={setRelay}
+              onSessionEnded={() => void onSessionFailure({ kind: "session_expired" })}
+            />
+          )}
           <li>
             <div className="pinfo">
               <strong>Phone notifications (ntfy)</strong>
@@ -775,13 +1316,13 @@ export function SettingsTab({
               </div>
             )}
           </li>
-          {(dests ?? []).map((d) => (
+          {listedDests.map((d) => (
             <li key={d.id}>
               <div className="pinfo">
                 <strong>{destLabel(d)}</strong>
                 <div className="meta">
                   {d.hint}
-                  {d.stale ? " · stale, not used for reminders" : ""}
+                  {d.stale ? (d.kind === "webpush" ? " · expired, not used for reminders" : " · stale, not used for reminders") : ""}
                 </div>
               </div>
               <div className="actions">
@@ -792,7 +1333,7 @@ export function SettingsTab({
                     data-check={d.id}
                     aria-disabled={checking === d.id ? "true" : undefined}
                     aria-label={`${checking === d.id ? "Checking…" : "Check again"}: ${d.label}`}
-                    onClick={() => void onCheck(d)}
+                    onClick={() => void (d.kind === "webpush" ? onCheckOp(d) : onCheck(d))}
                   >
                     {checking === d.id ? "Checking…" : "Check again"}
                   </button>
@@ -817,6 +1358,7 @@ export function SettingsTab({
                   Remove
                 </button>
               </div>
+              {d.kind === "webpush" && d.stale && <p className="hint">{WP_OTHER_EXPIRED_HINT}</p>}
               {testStatus(d.id)}
             </li>
           ))}
@@ -833,6 +1375,7 @@ export function SettingsTab({
             </button>
           </div>
         )}
+        {promptOpen && <NtfyPrompt busy={promptStopping} err={promptErr} onStop={() => void onStopSending()} onKeep={onKeepBoth} />}
         {confirm !== null && confirm.k === "remove" && (
           <ConfirmPrompt
             key={`remove:${confirm.id}:${confirm.n}`}
@@ -912,7 +1455,10 @@ export function SettingsTab({
       <RoutingSettings
         kinds={kindsInfo.kinds}
         routingInfo={routingInfo}
-        hasNtfy={settings?.ntfy === true}
+        hasNtfy={hasNtfy}
+        defaultNtfy={defaultNtfy}
+        defaultWriting={defaultWriting}
+        onDefaultNtfy={writeDefaultNtfy}
         loaded={settings !== null && (kindsInfo.status === "ok" || kindsInfo.kinds.length > 0)}
         kindBusy={kindBusy}
         disabled={disabled}

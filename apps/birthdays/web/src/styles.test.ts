@@ -558,3 +558,20 @@ describe("dialog and tint picker styles", () => {
     }
   });
 });
+
+describe("ntfy prompt and no-delivery warning styles", () => {
+  it("keeps the empty warning visually hidden but in the accessibility tree", () => {
+    const empty = bodyOf(".devwarn:empty");
+    expect(decl(empty, "position")).toBe("absolute");
+    expect(decl(empty, "width")).toBe("1px");
+    expect(decl(empty, "height")).toBe("1px");
+    expect(decl(empty, "clip-path")).toBe("inset(50%)");
+    expect(decl(empty, "display")).not.toBe("none");
+    expect(decl(bodyOf(".devwarn"), "display")).not.toBe("none");
+  });
+
+  it("overrides the danger border of .alert with the neutral accent on the prompt", () => {
+    expect(decl(bodyOf(".alert"), "border")).toContain("var(--error)");
+    expect(decl(bodyOf(".alert.ntfyprompt"), "border-color")).toBe("var(--accent)");
+  });
+});

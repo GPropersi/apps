@@ -38,6 +38,7 @@ const BASE: Settings = {
   color_scheme: "confetti",
   send_hour: 7,
   time_zone: "America/Los_Angeles",
+  default_ntfy: "main",
   ntfy: true,
   destinations: 0,
   stale_destinations: 0,
@@ -315,6 +316,148 @@ describe("routing cards through App", () => {
   });
 });
 
+describe("default ntfy checkbox", () => {
+  const box = () => within(section()).getByRole("checkbox", { name: /Default also sends to the main ntfy topic/ });
+  const status = () => within(section()).getByTestId("routing-status");
+  const echo: Handler = (init) => json(settings(JSON.parse(String(init?.body)) as Partial<Settings>));
+  const ready = () => screen.findByRole("radiogroup", { name: "Birthday on ntfy" });
+
+  it("is checked for main, and a stored off shows No ntfy on a non-custom card and drops the topic from the meta line", async () => {
+    mount({}, settings({ default_ntfy: "off" }));
+    await ready();
+    expect(box()).not.toBeChecked();
+    expect(within(radios("Birthday")).getByRole("radio", { name: "No ntfy" })).toBeChecked();
+    expect(section().querySelector("p.meta")?.textContent?.includes("main ntfy topic")).toBe(false);
+  });
+
+  it("a settings response without default_ntfy, or with an unknown value, loads as main", async () => {
+    const { default_ntfy: _d, ...rest } = BASE;
+    const first = mount({}, rest as Settings);
+    await ready();
+    expect(box()).toBeChecked();
+    expect(section().querySelector("p.meta")?.textContent?.includes("and the main ntfy topic")).toBe(true);
+    first.unmount();
+    mount({}, { ...BASE, default_ntfy: "own" } as unknown as Settings);
+    await ready();
+    expect(box()).toBeChecked();
+  });
+
+  it("unchecking sends one PATCH, adopts the value and announces", async () => {
+    const { user } = mount({ "PATCH /api/settings": echo });
+    await ready();
+    await user.click(box());
+    await waitFor(() => expect(count("PATCH /api/settings")).toBe(1));
+    await waitFor(() => expect(box()).not.toBeChecked());
+    expect(status().textContent).toBe("Default no longer sends to ntfy.");
+    expect(within(radios("Birthday")).getByRole("radio", { name: "No ntfy" })).toBeChecked();
+    await user.click(box());
+    await waitFor(() => expect(box()).toBeChecked());
+    expect(status().textContent).toBe("Default sends to ntfy again.");
+  });
+
+  it("a failed save leaves the stored value shown and announces the failure", async () => {
+    const { user } = mount({ "PATCH /api/settings": () => json({ error: "internal" }, 500) });
+    await ready();
+    await user.click(box());
+    await waitFor(() => expect(status().textContent).not.toBe(""));
+    expect(box()).toBeChecked();
+  });
+
+  it("a second activation while saving sends one PATCH, and the cards are inert with aria-busy on the box", async () => {
+    const held = deferred();
+    const { user } = mount({ "PATCH /api/settings": () => held.promise });
+    await ready();
+    await user.click(box());
+    await waitFor(() => expect(box()).toHaveAttribute("aria-busy", "true"));
+    await user.click(box());
+    expect(count("PATCH /api/settings")).toBe(1);
+    await user.click(within(radios("Birthday")).getByRole("radio", { name: "Own topic" }));
+    expect(calls.filter((c) => c.startsWith("PUT /api/routing")).length).toBe(0);
+    held.resolve(json(settings({ default_ntfy: "off" })));
+    await waitFor(() => expect(box()).not.toHaveAttribute("aria-busy"));
+    expect(box()).not.toBeChecked();
+  });
+
+  it("is disabled with the hint when ntfy is not set up", async () => {
+    mount({}, settings({ ntfy: false }));
+    await ready();
+    expect(box()).toBeDisabled();
+    expect(within(section()).getByText("Set up ntfy to use this.")).toBeInTheDocument();
+  });
+
+  it("is disabled while the settings are not loaded", () => {
+    mount({ "GET /api/me": () => new Promise<Response>(() => undefined) });
+    expect(box()).toBeDisabled();
+  });
+
+  it("is disabled while the screen is disabled", () => {
+    render(
+      <RoutingSettings
+        kinds={KINDS}
+        routingInfo={routingStub([D_OK])}
+        hasNtfy
+        defaultNtfy="main"
+        defaultWriting={false}
+        onDefaultNtfy={() => Promise.resolve({ kind: "ok" })}
+        loaded
+        kindBusy={{ ids: new Set(), has: () => false, begin: () => undefined, end: () => undefined }}
+        disabled
+        refetchKinds={() => Promise.resolve()}
+      />,
+    );
+    expect(box()).toBeDisabled();
+  });
+
+  it("is disabled while a kind rule write is in flight and enabled again once it settles", async () => {
+    const g = gate();
+    const { user } = mountW();
+    await ready();
+    gates = [g.p];
+    await user.click(within(radios("Birthday")).getByRole("radio", { name: "Own topic" }));
+    await waitFor(() => expect(box()).toBeDisabled());
+    g.open();
+    await waitFor(() => expect(box()).toBeEnabled());
+  });
+
+  it("while the PATCH is in flight no kind DELETE is sent, and a Reset after it settles decides with the new default", async () => {
+    const held = deferred();
+    const { user } = mountW([{ kind_id: 2, ntfy: "own", destination_ids: [5] }], { "PATCH /api/settings": () => held.promise });
+    await ready();
+    await user.click(box());
+    await waitFor(() => expect(box()).toHaveAttribute("aria-busy", "true"));
+    await user.click(within(card("Anniversary")).getByRole("button", { name: "Reset to default" }));
+    expect(sent.length).toBe(0);
+    held.resolve(json(settings({ default_ntfy: "off", destinations: 2 })));
+    await waitFor(() => expect(box()).not.toBeChecked());
+    expect(sent.length).toBe(0);
+    await user.click(within(card("Anniversary")).getByRole("button", { name: "Reset to default" }));
+    await waitFor(() => expect(sent.map((s) => s.m)).toEqual(["DELETE"]));
+    expect(radio("Anniversary", "No ntfy")).toBeChecked();
+    expect(chip("Anniversary")).toBe("Default");
+  });
+
+  it("a session_expired failure announces no sentence and re-enables the box", async () => {
+    const { user } = mount({
+      "PATCH /api/settings": () => new Response("<html>edge</html>", { status: 200, headers: { "Content-Type": "text/html" } }),
+    });
+    await ready();
+    await user.click(box());
+    await waitFor(() => expect(count("PATCH /api/settings")).toBe(1));
+    await waitFor(() => expect(box()).not.toHaveAttribute("aria-busy"));
+    expect(box()).toBeChecked();
+    expect(status().textContent).toBe("");
+  });
+
+  it("a session failure announces no sentence and leaves the box as it was", async () => {
+    const { user } = mount({ "PATCH /api/settings": () => json({ error: "unauthenticated" }, 401) });
+    await ready();
+    await user.click(box());
+    await waitFor(() => expect(count("PATCH /api/settings")).toBe(1));
+    expect(box()).toBeChecked();
+    expect(status().textContent).toBe("");
+  });
+});
+
 describe("RoutingSettings rendered directly", () => {
   function renderCards(kinds: KindWithCount[], over = {}) {
     return render(
@@ -322,6 +465,9 @@ describe("RoutingSettings rendered directly", () => {
         kinds={kinds}
         routingInfo={routingStub([D_OK], over)}
         hasNtfy
+        defaultNtfy="main"
+        defaultWriting={false}
+        onDefaultNtfy={() => Promise.resolve({ kind: "ok" })}
         loaded
         kindBusy={{ ids: new Set(), has: () => false, begin: () => undefined, end: () => undefined }}
         disabled={false}
@@ -947,6 +1093,8 @@ describe("routing write gate", () => {
         writingDates: new Set<number>(),
         passed: false,
         hasNtfy: true,
+        defaultNtfy: "main",
+        defaultWriting: false,
         hook,
         kindName: () => "Birthday",
         ...over,
@@ -966,6 +1114,7 @@ describe("routing write gate", () => {
     queue({ disabled: true }).submitRule(1, change);
     queue({ kindBusy: { ...notBusy, has: (id: number) => id === 1 } }).submitRule(1, change);
     queue({ writingKinds: new Set([1]) }).submitRule(1, change);
+    queue({ defaultWriting: true }).submitRule(1, change);
     queue({ dests: null }).submitReset(1);
     expect(hook.beginWrite).not.toHaveBeenCalled();
     expect(vi.mocked(fetch)).not.toHaveBeenCalled();
@@ -983,6 +1132,9 @@ describe("routing write gate", () => {
         kinds={KINDS}
         routingInfo={routingStub([D_OK])}
         hasNtfy
+        defaultNtfy="main"
+        defaultWriting={false}
+        onDefaultNtfy={() => Promise.resolve({ kind: "ok" })}
         loaded
         kindBusy={{ ...notBusy, has: (id: number) => over.busy === true && id === 1 }}
         disabled={over.disabled === true}

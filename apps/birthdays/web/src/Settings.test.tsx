@@ -40,6 +40,7 @@ const BASE: Settings = {
   color_scheme: "confetti",
   send_hour: 7,
   time_zone: "America/Los_Angeles",
+  default_ntfy: "main",
   ntfy: true,
   destinations: 0,
   stale_destinations: 0,
@@ -1279,6 +1280,8 @@ describe("send test buttons", () => {
         onKindDeleted={() => undefined}
         onNotice={() => undefined}
         routingInfo={routingStub([D_OK])}
+        webPush={null}
+        userTag={null}
       />,
     );
     await user.click(await screen.findByRole("button", { name: "Send test to family-server" }));

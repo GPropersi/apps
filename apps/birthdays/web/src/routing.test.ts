@@ -3,6 +3,7 @@ import type { Birthday, Destination, Routing, Rule } from "./api";
 import {
   affectedKinds,
   dateRule as findDateRule,
+  defaultRule,
   deliverable,
   effectiveRule,
   isMute,
@@ -91,10 +92,35 @@ describe("ruleSummary", () => {
 describe("effectiveRule", () => {
   it("uses the stored kind rule and marks it custom", () => {
     const r = routing({ kind_rules: [kindRule(2, rule("own", [5]))] });
-    expect(effectiveRule(2, r, DESTS)).toEqual({ rule: rule("own", [5]), custom: true });
+    expect(effectiveRule(2, r, DESTS, "main")).toEqual({ rule: rule("own", [5]), custom: true });
   });
   it("falls back to the default: ntfy main plus every destination, not custom", () => {
-    expect(effectiveRule(2, EMPTY, DESTS)).toEqual({ rule: rule("main", [5, 6, 7]), custom: false });
+    expect(effectiveRule(2, EMPTY, DESTS, "main")).toEqual({ rule: rule("main", [5, 6, 7]), custom: false });
+  });
+  it("the default reads default_ntfy: off keeps every destination but drops the ntfy topic", () => {
+    expect(effectiveRule(2, EMPTY, DESTS, "off")).toEqual({ rule: rule("off", [5, 6, 7]), custom: false });
+    expect(defaultRule(DESTS, "main")).toEqual(rule("main", [5, 6, 7]));
+    expect(defaultRule(DESTS, "off")).toEqual(rule("off", [5, 6, 7]));
+  });
+  it("a stored kind rule ignores default_ntfy", () => {
+    const r = routing({ kind_rules: [kindRule(2, rule("own", [5]))] });
+    expect(effectiveRule(2, r, DESTS, "off").rule).toEqual(rule("own", [5]));
+  });
+});
+
+describe("default_ntfy off and deliverable", () => {
+  it("is not deliverable with no destination, and is with a live one", () => {
+    expect(deliverable(defaultRule([], "off"), [], true)).toBe(false);
+    expect(deliverable(defaultRule([OK], "off"), [OK], true)).toBe(true);
+  });
+  it("a date with the default off and no live destination is affected, even with ntfy set up", () => {
+    // Only a stale destination: the default is off plus [stale], so it is not a deliberate mute and nothing can deliver.
+    const out = affectedKinds([bd(1)], EMPTY, [STALE], true, TODAY, "off");
+    expect(out).toHaveLength(1);
+    expect(affectedKinds([bd(1)], EMPTY, [STALE], true, TODAY, "main")).toEqual([]);
+  });
+  it("resolveDate with default off returns the off default", () => {
+    expect(resolveDate(bd(14), EMPTY, DESTS, "off")).toEqual(rule("off", [5, 6, 7]));
   });
 });
 
@@ -123,9 +149,9 @@ describe("isMute and deliverable (the server's envelope cases)", () => {
     expect(deliverable(rule("own", [5]), DESTS, false)).toBe(true);
   });
   it("the default rule counts every non-stale destination", () => {
-    const def = effectiveRule(1, EMPTY, [STALE]).rule;
+    const def = effectiveRule(1, EMPTY, [STALE], "main").rule;
     expect(deliverable(def, [STALE], false)).toBe(false);
-    expect(deliverable(effectiveRule(1, EMPTY, DESTS).rule, DESTS, false)).toBe(true);
+    expect(deliverable(effectiveRule(1, EMPTY, DESTS, "main").rule, DESTS, false)).toBe(true);
   });
 });
 
@@ -135,54 +161,54 @@ describe("resolveDate precedence", () => {
     date_rules: [dateRule(10, rule("main", [7]))],
   });
   it("a per-date rule beats the kind rule", () => {
-    expect(resolveDate(bd(10), r, DESTS)).toEqual(rule("main", [7]));
+    expect(resolveDate(bd(10), r, DESTS, "main")).toEqual(rule("main", [7]));
   });
   it("the kind rule beats the default", () => {
-    expect(resolveDate(bd(11), r, DESTS)).toEqual(rule("own", [5]));
+    expect(resolveDate(bd(11), r, DESTS, "main")).toEqual(rule("own", [5]));
   });
   it("Other kinds' rule applies only to dates whose effective kind is Other kinds", () => {
-    expect(resolveDate(bd(12, { kind: kind(3, "Other kinds") }), r, DESTS)).toEqual(rule("off", []));
-    expect(resolveDate(bd(13, { kind: kind(1, "Birthday") }), r, DESTS)).toEqual(rule("own", [5]));
+    expect(resolveDate(bd(12, { kind: kind(3, "Other kinds") }), r, DESTS, "main")).toEqual(rule("off", []));
+    expect(resolveDate(bd(13, { kind: kind(1, "Birthday") }), r, DESTS, "main")).toEqual(rule("own", [5]));
   });
   it("a Birthday with no rule uses the default, not the Other kinds rule", () => {
     const only = routing({ kind_rules: [kindRule(3, rule("off", []))] });
-    expect(resolveDate(bd(14), only, DESTS)).toEqual(rule("main", [5, 6, 7]));
+    expect(resolveDate(bd(14), only, DESTS, "main")).toEqual(rule("main", [5, 6, 7]));
   });
 });
 
 describe("affectedKinds", () => {
   const NO_ROUTE_DESTS: Destination[] = [];
   it("counts a date with nowhere to go (default rule, no ntfy, no destinations)", () => {
-    const out = affectedKinds([bd(1)], EMPTY, NO_ROUTE_DESTS, false, TODAY);
+    const out = affectedKinds([bd(1)], EMPTY, NO_ROUTE_DESTS, false, TODAY, "main");
     expect(out).toEqual([{ kindId: 1, name: "Birthday", count: 1, next: "2026-12-01", stale: false }]);
   });
   it("counts nothing when a destination or ntfy can deliver", () => {
-    expect(affectedKinds([bd(1)], EMPTY, [OK], false, TODAY)).toEqual([]);
-    expect(affectedKinds([bd(1)], EMPTY, [], true, TODAY)).toEqual([]);
+    expect(affectedKinds([bd(1)], EMPTY, [OK], false, TODAY, "main")).toEqual([]);
+    expect(affectedKinds([bd(1)], EMPTY, [], true, TODAY, "main")).toEqual([]);
   });
   it("never counts a date with reminders off", () => {
-    expect(affectedKinds([bd(1, { reminder_offsets: [] })], EMPTY, [], false, TODAY)).toEqual([]);
+    expect(affectedKinds([bd(1, { reminder_offsets: [] })], EMPTY, [], false, TODAY, "main")).toEqual([]);
   });
   it("never counts a passed one-off, but counts a future one-off", () => {
     const passed = bd(1, { year: 2026, month: 3, day: 1, yearly: false });
     const future = bd(2, { year: 2027, month: 3, day: 1, yearly: false });
-    expect(affectedKinds([passed], EMPTY, [], false, TODAY)).toEqual([]);
-    expect(affectedKinds([future], EMPTY, [], false, TODAY).map((a) => a.next)).toEqual(["2027-03-01"]);
+    expect(affectedKinds([passed], EMPTY, [], false, TODAY, "main")).toEqual([]);
+    expect(affectedKinds([future], EMPTY, [], false, TODAY, "main").map((a) => a.next)).toEqual(["2027-03-01"]);
   });
   it("a deliberate mute (per date or per kind) is never affected", () => {
     const perDate = routing({ date_rules: [dateRule(1, rule("off", []))] });
     const perKind = routing({ kind_rules: [kindRule(1, rule("off", []))] });
-    expect(affectedKinds([bd(1)], perDate, [], false, TODAY)).toEqual([]);
-    expect(affectedKinds([bd(1)], perKind, [], false, TODAY)).toEqual([]);
+    expect(affectedKinds([bd(1)], perDate, [], false, TODAY, "main")).toEqual([]);
+    expect(affectedKinds([bd(1)], perKind, [], false, TODAY, "main")).toEqual([]);
   });
   it("a per-date mute excludes only that date", () => {
     const r = routing({ date_rules: [dateRule(1, rule("off", []))] });
-    const out = affectedKinds([bd(1), bd(2)], r, [], false, TODAY);
+    const out = affectedKinds([bd(1), bd(2)], r, [], false, TODAY, "main");
     expect(out.map((a) => a.count)).toEqual([1]);
   });
   it("a rule whose only picks are removed ids is affected without ntfy", () => {
     const r = routing({ kind_rules: [kindRule(1, rule("off", [99]))] });
-    expect(affectedKinds([bd(1)], r, [OK], true, TODAY)).toHaveLength(1);
+    expect(affectedKinds([bd(1)], r, [OK], true, TODAY, "main")).toHaveLength(1);
   });
   it("groups by kind with count, earliest next and sorted by next then name", () => {
     const list = [
@@ -192,7 +218,7 @@ describe("affectedKinds", () => {
       bd(4, { month: 12, day: 5, kind: kind(10, "Zebra day") }),
       bd(5, { month: 1, day: 10, kind: kind(11, "Alpha") }),
     ];
-    const out = affectedKinds(list, EMPTY, [], false, TODAY);
+    const out = affectedKinds(list, EMPTY, [], false, TODAY, "main");
     expect(out.map((a) => [a.name, a.count, a.next])).toEqual([
       ["Anniversary", 1, "2026-12-05"],
       ["Birthday", 2, "2026-12-05"],
@@ -202,15 +228,15 @@ describe("affectedKinds", () => {
   });
   it("stale is true when a counted date's rule picks a stale destination", () => {
     const r = routing({ kind_rules: [kindRule(1, rule("off", [6]))] });
-    expect(affectedKinds([bd(1)], r, DESTS, false, TODAY)[0]?.stale).toBe(true);
+    expect(affectedKinds([bd(1)], r, DESTS, false, TODAY, "main")[0]?.stale).toBe(true);
   });
   it("stale is true for the default rule when a stale destination exists and nothing is deliverable", () => {
-    expect(affectedKinds([bd(1)], EMPTY, [STALE], false, TODAY)[0]?.stale).toBe(true);
+    expect(affectedKinds([bd(1)], EMPTY, [STALE], false, TODAY, "main")[0]?.stale).toBe(true);
   });
   it("stale is false when the picks are only removed ids or empty", () => {
     const removed = routing({ kind_rules: [kindRule(1, rule("off", [99]))] });
     const empty = routing({ kind_rules: [kindRule(1, rule("main", []))] });
-    expect(affectedKinds([bd(1)], removed, [STALE], false, TODAY)[0]?.stale).toBe(false);
-    expect(affectedKinds([bd(1)], empty, [STALE], false, TODAY)[0]?.stale).toBe(false);
+    expect(affectedKinds([bd(1)], removed, [STALE], false, TODAY, "main")[0]?.stale).toBe(false);
+    expect(affectedKinds([bd(1)], empty, [STALE], false, TODAY, "main")[0]?.stale).toBe(false);
   });
 });

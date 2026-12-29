@@ -84,6 +84,7 @@ describe("sentAtText", () => {
       color_scheme: "confetti",
       send_hour,
       time_zone,
+      default_ntfy: "main",
       ntfy: false,
       destinations: 0,
       stale_destinations: 0,

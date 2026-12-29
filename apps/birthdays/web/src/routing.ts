@@ -1,4 +1,4 @@
-import type { Birthday, Destination, Routing, Rule } from "./api";
+import type { Birthday, DefaultNtfy, Destination, Routing, Rule } from "./api";
 import { nextOccurrence } from "./dates";
 import { destLabel } from "./format";
 
@@ -10,9 +10,9 @@ export function liveIds(rule: Rule, dests: Destination[]): number[] {
   return rule.destination_ids.filter((id) => working.has(id));
 }
 
-// The viewer's default rule: phone via the shared topic plus every destination.
-export function defaultRule(dests: Destination[]): Rule {
-  return { ntfy: "main", destination_ids: dests.map((d) => d.id) };
+// The viewer's default rule: the shared topic only when default_ntfy is "main", plus every destination.
+export function defaultRule(dests: Destination[], defaultNtfy: DefaultNtfy): Rule {
+  return { ntfy: defaultNtfy, destination_ids: dests.map((d) => d.id) };
 }
 
 // The stored rule for a kind, else the default (custom false). The default lists every destination id.
@@ -20,12 +20,13 @@ export function effectiveRule(
   kindId: number,
   routing: Routing,
   dests: Destination[],
+  defaultNtfy: DefaultNtfy,
 ): { rule: Rule; custom: boolean } {
   const stored = routing.kind_rules.find((r) => r.kind_id === kindId);
   if (stored !== undefined) {
     return { rule: { ntfy: stored.ntfy, destination_ids: [...stored.destination_ids] }, custom: true };
   }
-  return { rule: defaultRule(dests), custom: false };
+  return { rule: defaultRule(dests, defaultNtfy), custom: false };
 }
 
 // The stored per-date rule for a date, else null.
@@ -35,12 +36,12 @@ export function dateRule(id: number, routing: Routing): Rule | null {
 }
 
 // What a date with no rule of its own inherits: its kind's stored rule as stored, else the default with live ids only.
-export function inheritedDateRule(kindId: number, routing: Routing, dests: Destination[]): Rule {
+export function inheritedDateRule(kindId: number, routing: Routing, dests: Destination[], defaultNtfy: DefaultNtfy): Rule {
   const stored = routing.kind_rules.find((r) => r.kind_id === kindId);
   if (stored !== undefined) {
     return { ntfy: stored.ntfy, destination_ids: [...stored.destination_ids] };
   }
-  const d = defaultRule(dests);
+  const d = defaultRule(dests, defaultNtfy);
   return { ntfy: d.ntfy, destination_ids: liveIds(d, dests) };
 }
 
@@ -50,9 +51,10 @@ export function effectiveDateRule(
   kindId: number,
   routing: Routing,
   dests: Destination[],
+  defaultNtfy: DefaultNtfy,
 ): { rule: Rule; custom: boolean } {
   const own = dateRule(id, routing);
-  return own === null ? { rule: inheritedDateRule(kindId, routing, dests), custom: false } : { rule: own, custom: true };
+  return own === null ? { rule: inheritedDateRule(kindId, routing, dests, defaultNtfy), custom: false } : { rule: own, custom: true };
 }
 
 // "Main topic, Discord: x" for a rule: the ntfy part (only with ntfy), then each picked live destination in list order.
@@ -87,7 +89,7 @@ export function deliverable(rule: Rule, dests: Destination[], hasNtfy: boolean):
 
 // The rule the server applies to one date: per-date rule, else the rule of the date's viewer-effective kind, else the
 // default. The Other kinds rule is stored under OTHER_KINDS_ID, so it only matches dates whose kind is Other kinds.
-export function resolveDate(b: Birthday, routing: Routing, dests: Destination[]): Rule {
+export function resolveDate(b: Birthday, routing: Routing, dests: Destination[], defaultNtfy: DefaultNtfy): Rule {
   const own = routing.date_rules.find((r) => r.birthday_id === b.id);
   if (own !== undefined) {
     return { ntfy: own.ntfy, destination_ids: [...own.destination_ids] };
@@ -96,7 +98,7 @@ export function resolveDate(b: Birthday, routing: Routing, dests: Destination[])
   if (kind !== undefined) {
     return { ntfy: kind.ntfy, destination_ids: [...kind.destination_ids] };
   }
-  return defaultRule(dests);
+  return defaultRule(dests, defaultNtfy);
 }
 
 // The kinds that have dates whose reminders have nowhere to go (a deliberate mute never counts).
@@ -106,6 +108,7 @@ export function affectedKinds(
   dests: Destination[],
   hasNtfy: boolean,
   today: string,
+  defaultNtfy: DefaultNtfy,
 ): AffectedKind[] {
   const staleIds = new Set(dests.filter((d) => d.stale).map((d) => d.id));
   const byKind = new Map<number, AffectedKind>();
@@ -117,7 +120,7 @@ export function affectedKinds(
     if (next === null) {
       continue;
     }
-    const rule = resolveDate(b, routing, dests);
+    const rule = resolveDate(b, routing, dests, defaultNtfy);
     if (isMute(rule) || deliverable(rule, dests, hasNtfy)) {
       continue;
     }

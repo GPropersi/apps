@@ -1,7 +1,7 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import type { KeyboardEvent } from "react";
 import { OTHER_KINDS_ID } from "./api";
-import type { Destination, KindWithCount, NtfyMode, Routing } from "./api";
+import type { DefaultNtfy, Destination, KindWithCount, NtfyMode, Routing } from "./api";
 import type { KindBusy } from "./kindBusy";
 import { failureText } from "./messages";
 import { defaultRule, effectiveRule } from "./routing";
@@ -18,16 +18,26 @@ const DIRECT_CARDS = 3;
 
 type Card = { id: number; name: string; tint: number | null };
 
+// How a default_ntfy write ended (SettingsTab owns the write): busy = another default write is in flight.
+export type DefaultWrite = { kind: "ok" } | { kind: "busy" } | { kind: "session" } | { kind: "failed"; text: string };
+
 type CardShown = { card: Card; s: Shown };
 
 // The rule a kind's card shows: the pending overlay, else the stored rule, else the default.
-function kindShown(card: Card, routing: Routing, dests: Destination[], hasNtfy: boolean, overlay: Overlay | undefined): CardShown {
+function kindShown(
+  card: Card,
+  routing: Routing,
+  dests: Destination[],
+  hasNtfy: boolean,
+  overlay: Overlay | undefined,
+  defaultNtfy: DefaultNtfy,
+): CardShown {
   const base =
     overlay === undefined
-      ? effectiveRule(card.id, routing, dests)
+      ? effectiveRule(card.id, routing, dests, defaultNtfy)
       : overlay.t === "rule"
         ? { rule: { ntfy: overlay.rule.ntfy, destination_ids: [...overlay.rule.destination_ids] }, custom: true }
-        : { rule: defaultRule(dests), custom: false };
+        : { rule: defaultRule(dests, defaultNtfy), custom: false };
   return { card, s: describe(base, dests, hasNtfy, { t: "kind", name: card.name }, false) };
 }
 
@@ -36,6 +46,9 @@ export function RoutingSettings({
   kinds,
   routingInfo,
   hasNtfy,
+  defaultNtfy,
+  defaultWriting,
+  onDefaultNtfy,
   loaded,
   kindBusy,
   disabled,
@@ -44,6 +57,10 @@ export function RoutingSettings({
   kinds: KindWithCount[];
   routingInfo: RoutingInfo;
   hasNtfy: boolean;
+  // The stored default route's ntfy part, and whether a write of it is in flight (state owned by SettingsTab).
+  defaultNtfy: DefaultNtfy;
+  defaultWriting: boolean;
+  onDefaultNtfy: (next: DefaultNtfy) => Promise<DefaultWrite>;
   // False while the settings or the kinds are not loaded: no card renders from a guessed ntfy flag or a missing kind list.
   loaded: boolean;
   kindBusy: KindBusy;
@@ -62,8 +79,8 @@ export function RoutingSettings({
   const [statusText, setStatusText] = useState("");
   const rootRef = useRef<HTMLElement>(null);
   const focusKind = useRef<number | null>(null);
-  const latest = useRef({ routingInfo, cards, kindBusy, disabled, hasNtfy, refetchKinds });
-  latest.current = { routingInfo, cards, kindBusy, disabled, hasNtfy, refetchKinds };
+  const latest = useRef({ routingInfo, cards, kindBusy, disabled, hasNtfy, defaultNtfy, defaultWriting, refetchKinds });
+  latest.current = { routingInfo, cards, kindBusy, disabled, hasNtfy, defaultNtfy, defaultWriting, refetchKinds };
 
   const [queue] = useState(
     () =>
@@ -79,6 +96,8 @@ export function RoutingSettings({
             writingDates: l.routingInfo.writingDates,
             passed: false,
             hasNtfy: l.hasNtfy,
+            defaultNtfy: l.defaultNtfy,
+            defaultWriting: l.defaultWriting,
             hook: l.routingInfo,
             kindName: (id) => l.cards.find((c) => c.id === id)?.name ?? "This kind",
           };
@@ -132,8 +151,28 @@ export function RoutingSettings({
         : [...b.destination_ids, destId],
     }));
 
+  // The default checkbox: never optimistic. The shown value is the stored one, so a failed write leaves it as it was.
+  const ruleWriting = writingKinds.size > 0 || routingInfo.writingDates.size > 0 || overlays.size > 0;
+  const defaultOff = !loaded || disabled || ruleWriting || !hasNtfy;
+  const onDefault = async () => {
+    if (defaultOff || defaultWriting) {
+      return;
+    }
+    const next: DefaultNtfy = defaultNtfy === "main" ? "off" : "main";
+    const res = await onDefaultNtfy(next);
+    if (res.kind === "busy") {
+      return;
+    }
+    setStatusText("");
+    if (res.kind === "ok") {
+      announce(setStatusText, next === "main" ? "Default sends to ntfy again." : "Default no longer sends to ntfy.");
+    } else if (res.kind === "failed") {
+      announce(setStatusText, res.text);
+    }
+  };
+
   const ready = loaded && status === "ok" && routing !== null && dests !== null;
-  const shown = ready ? cards.map((c) => kindShown(c, routing, dests, hasNtfy, overlays.get(c.id))) : [];
+  const shown = ready ? cards.map((c) => kindShown(c, routing, dests, hasNtfy, overlays.get(c.id), defaultNtfy)) : [];
   const split = shown.length > MAX_DIRECT;
   const direct = split ? shown.slice(0, DIRECT_CARDS) : shown;
   const more = split ? shown.slice(DIRECT_CARDS) : [];
@@ -188,9 +227,28 @@ export function RoutingSettings({
         Where each kind goes
       </h2>
       <p className="meta">
-        Default sends to every place above and the main ntfy topic. Change a kind to make it Custom. Dates shared with you in
-        someone else's own kind use “Other kinds”.
+        Default sends to every place above{defaultNtfy === "main" ? " and the main ntfy topic" : ""}. Change a kind to make
+        it Custom. Dates shared with you in someone else's own kind use “Other kinds”.
       </p>
+      <div className="defntfy">
+        <label>
+          <input
+            type="checkbox"
+            checked={defaultNtfy === "main"}
+            disabled={defaultOff}
+            aria-disabled={defaultWriting ? "true" : undefined}
+            aria-busy={defaultWriting ? "true" : undefined}
+            aria-describedby={loaded && !hasNtfy ? "defntfy-hint" : undefined}
+            onChange={() => void onDefault()}
+          />
+          Default also sends to the main ntfy topic
+        </label>
+        {loaded && !hasNtfy && (
+          <p className="meta" id="defntfy-hint">
+            Set up ntfy to use this.
+          </p>
+        )}
+      </div>
       {loaded && !hasNtfy && (
         <p className="offnote">You haven't set up ntfy, so ntfy options send nothing yet. Use Set up phone above.</p>
       )}

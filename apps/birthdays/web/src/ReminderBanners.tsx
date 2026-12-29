@@ -38,7 +38,7 @@ function RouteBanner({
   if (routingInfo.status !== "ok" || routing === null || dests === null || settings === null) {
     return null;
   }
-  const affected = affectedKinds(list, routing, dests, settings.ntfy, today);
+  const affected = affectedKinds(list, routing, dests, settings.ntfy, today, settings.default_ntfy);
   if (affected.length === 0) {
     return null;
   }

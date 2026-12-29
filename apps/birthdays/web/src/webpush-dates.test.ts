@@ -9,6 +9,7 @@ const SETTINGS = {
   default_offsets: [7],
   send_hour: 7,
   time_zone: "America/Los_Angeles",
+  default_ntfy: "main",
   ntfy: false,
   destinations: 1,
   stale_destinations: 0,
