@@ -484,4 +484,24 @@ expect_eq "a fake make target at a line start is reported" "$(undocumented_targe
 printf 'Run `make app-templ` and `make lint`.\n' > "$mutant"
 expect_eq "real make targets are not reported" "$(undocumented_targets "$mutant")" ""
 
+# make accept: the argument checks refuse before anything starts (a valid call would start the real stack, so only refusals run;
+# make -n shows what a valid call hands to accept-run.sh).
+accept_refused() {
+  run_cmd env -u APP -u SCENARIO -u TRIVIAL "$@" make -s -C "$root" accept
+}
+accept_refused APP=
+expect_rc "make accept without APP is refused" 2
+expect_out_has "make accept without APP prints usage" "usage: make accept APP=<name>"
+accept_refused APP=Bad_App
+expect_rc "make accept with a bad APP is refused" 2
+accept_refused APP=birthdays SCENARIO=a TRIVIAL=1
+expect_rc "make accept with SCENARIO and TRIVIAL together is refused" 2
+accept_refused APP=birthdays TRIVIAL=2
+expect_rc "make accept with TRIVIAL=2 is refused" 2
+accept_refused APP=birthdays SCENARIO=Bad
+expect_rc "make accept with a bad SCENARIO is refused" 2
+run_cmd env -u SCENARIO APP=birthdays TRIVIAL=1 make -n -s -C "$root" accept
+expect_rc "make -n accept with APP and TRIVIAL=1 works" 0
+expect_out_has "a valid accept call hands --trivial to accept-run.sh" 'set -- "$@" --trivial'
+
 t_finish

@@ -9,3 +9,5 @@ install scripts. `platform/ingress/` is the tunnel, Traefik and down-page stack 
 `platform/jobs/` is the shared jobs runner (scheduled and queued jobs, Go), built on the host and installed by
 `platform/host/install-jobs.sh` (`make host-jobs`; see its README).
 `platform/lint/` holds this repo's own checks (public-repo hygiene).
+`platform/accept/` is the dev-only local acceptance harness (`make accept APP=<name>`): an app against a real notifications hub
+with fake receivers, a chosen clock and test people (see its README; never part of CI).
