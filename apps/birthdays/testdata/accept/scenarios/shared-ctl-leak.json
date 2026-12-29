@@ -1,0 +1,36 @@
+{
+  "name": "shared-ctl-leak",
+  "description": "Control of shared: bob has ntfy set up and ntfy main on kind 2 while alice is unchanged, so bob's set gains the ntfy recipient and shared-bob-own-set must mismatch.",
+  "expect_mismatch": "shared-bob-own-set",
+  "steps": [
+    { "op": "ntfy_setup", "as": "alice" },
+    { "op": "ntfy_setup", "as": "bob" },
+    { "op": "destination", "as": "alice", "kind": "discord", "label": "A1", "save": "da" },
+    { "op": "destination", "as": "bob", "kind": "discord", "label": "B1", "save": "db" },
+    { "op": "call", "as": "alice", "method": "POST", "path": "/api/birthdays", "body": { "name": "Shared Date", "month": 3, "day": 10, "year": 1990, "kind_id": 2 }, "status": 201, "save": { "bid": "id" } },
+    { "op": "call", "as": "alice", "method": "POST", "path": "/api/birthdays/{{bid}}/shares", "body": { "email": "{{email:bob}}" }, "status": 201 },
+    { "op": "call", "as": "alice", "method": "PUT", "path": "/api/birthdays/{{bid}}/reminders", "body": { "offsets": [0] } },
+    { "op": "call", "as": "bob", "method": "PUT", "path": "/api/birthdays/{{bid}}/reminders", "body": { "offsets": [0] } },
+    { "op": "call", "as": "alice", "method": "PUT", "path": "/api/birthdays/{{bid}}/send-hour", "body": { "send_hour": 15 } },
+    { "op": "call", "as": "bob", "method": "PUT", "path": "/api/birthdays/{{bid}}/send-hour", "body": { "send_hour": 15 } },
+    { "op": "call", "as": "alice", "method": "PUT", "path": "/api/kinds/2/routing", "body": { "ntfy": "main", "destination_ids": ["{{dest:da}}"] } },
+    { "op": "call", "as": "bob", "method": "PUT", "path": "/api/kinds/2/routing", "body": { "ntfy": "main", "destination_ids": ["{{dest:db}}"] } },
+    { "op": "run_job", "job": "reminder-scan", "at": "{{at:America/Los_Angeles:2027-03-10:15}}" },
+    {
+      "op": "expect",
+      "id": "shared-alice-own-set",
+      "key": "rem-{{bid}}-{{uid:alice}}-2027-03-10-0",
+      "channel": "all",
+      "deliveries": [
+        { "destination": "@recipient", "state": "delivered" },
+        { "destination": "@personal_{{hub:da}}", "state": "delivered" }
+      ]
+    },
+    {
+      "op": "expect",
+      "id": "shared-bob-own-set",
+      "key": "rem-{{bid}}-{{uid:bob}}-2027-03-10-0",
+      "deliveries": [{ "destination": "@personal_{{hub:db}}", "state": "delivered" }]
+    }
+  ]
+}

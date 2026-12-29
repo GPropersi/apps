@@ -1,5 +1,5 @@
 .DEFAULT_GOAL := help
-.PHONY: help lint test test-changed test-app embed app-ls app-which app-sqlc app-lock app-templ app-new app-rehost app-rename host-app-ls host-deploy-user host-claude-access host-verify-egress host-ingress host-access-env host-access-user host-data host-jobs host-status host-admin host-backup host-restore host-app-rm host-verify-ingress host-test host-converge host-drift
+.PHONY: help lint test test-changed test-app accept embed app-ls app-which app-sqlc app-lock app-templ app-new app-rehost app-rename host-app-ls host-deploy-user host-claude-access host-verify-egress host-ingress host-access-env host-access-user host-data host-jobs host-status host-admin host-backup host-restore host-app-rm host-verify-ingress host-test host-converge host-drift
 
 # Live-host targets (host-*) stream a script to the app host over SSH. HOST (an ssh alias) is required, with no
 # default alias; ARGS is passed to the script. They are for you to run, never inside a worktree.
@@ -57,6 +57,21 @@ test-app: ## Run one app's apps/<name>/test_*.sh (APP=<name>; an invalid name or
 	files=$$(find "apps/$$APP" -maxdepth 1 -name 'test_*.sh' 2>/dev/null | LC_ALL=C sort); \
 	[ -n "$$files" ] || { echo "test-app: no apps/$$APP/test_*.sh found" >&2; exit 1; }; \
 	printf '%s\n' "$$files" | xargs -d '\n' platform/test/run.sh
+
+accept: ## Dev only: run an app's local acceptance scenarios against a real hub (APP=<name> [SCENARIO=<name>] [TRIVIAL=1]; needs docker, node and the sibling 4irl-notifs clone)
+	@bad() { echo 'usage: make accept APP=<name> [SCENARIO=<name>] [TRIVIAL=1] (APP: lowercase letters, digits, hyphens; 2-31 characters, starting with a letter)' >&2; exit 2; }; \
+	case "$$APP" in [a-z]*) ;; *) bad ;; esac; \
+	case "$$APP" in *[!a-z0-9-]*) bad ;; esac; \
+	[ "$${#APP}" -ge 2 ] && [ "$${#APP}" -le 31 ] || bad; \
+	case "$$SCENARIO" in "" | [a-z]*) ;; *) bad ;; esac; \
+	case "$$SCENARIO" in *[!a-z0-9-]*) bad ;; esac; \
+	[ "$${#SCENARIO}" -le 32 ] || bad; \
+	case "$$TRIVIAL" in "" | 1) ;; *) bad ;; esac; \
+	[ -z "$$SCENARIO" ] || [ -z "$$TRIVIAL" ] || bad; \
+	set -- --app "$$APP"; \
+	[ -z "$$SCENARIO" ] || set -- "$$@" --scenario "$$SCENARIO"; \
+	[ -z "$$TRIVIAL" ] || set -- "$$@" --trivial; \
+	exec platform/accept/accept-run.sh "$$@"
 
 embed: ## Regenerate the payloads embedded in platform/host/install-*.sh from their tracked sources
 	@platform/lint/embed-payloads.sh

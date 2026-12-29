@@ -1,0 +1,24 @@
+{
+  "name": "own-topic",
+  "description": "A kind-1 rule of ntfy own plus one Discord destination: the reminder goes out on the kind's own channel to the ntfy recipient and that destination.",
+  "expect_mismatch": null,
+  "steps": [
+    { "op": "ntfy_setup", "as": "alice" },
+    { "op": "destination", "as": "alice", "kind": "discord", "label": "D1", "save": "d1" },
+    { "op": "call", "as": "alice", "method": "POST", "path": "/api/birthdays", "body": { "name": "Own Probe", "month": 3, "day": 10, "year": 1990 }, "status": 201, "save": { "bid": "id" } },
+    { "op": "call", "as": "alice", "method": "PUT", "path": "/api/birthdays/{{bid}}/send-hour", "body": { "send_hour": 15 } },
+    { "op": "call", "as": "alice", "method": "PUT", "path": "/api/birthdays/{{bid}}/reminders", "body": { "offsets": [0] } },
+    { "op": "call", "as": "alice", "method": "PUT", "path": "/api/kinds/1/routing", "body": { "ntfy": "own", "destination_ids": ["{{dest:d1}}"] } },
+    { "op": "run_job", "job": "reminder-scan", "at": "{{at:America/Los_Angeles:2027-03-10:15}}" },
+    {
+      "op": "expect",
+      "id": "own-topic",
+      "key": "rem-{{bid}}-{{uid:alice}}-2027-03-10-0",
+      "channel": "k1",
+      "deliveries": [
+        { "destination": "@recipient", "state": "delivered" },
+        { "destination": "@personal_{{hub:d1}}", "state": "delivered" }
+      ]
+    }
+  ]
+}

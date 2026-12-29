@@ -1,0 +1,22 @@
+{
+  "name": "date-override",
+  "description": "A per-date rule (ntfy off, second Discord destination) overrides the kind-1 rule (ntfy main, first destination): only the date rule's destination gets the reminder.",
+  "expect_mismatch": null,
+  "steps": [
+    { "op": "ntfy_setup", "as": "alice" },
+    { "op": "destination", "as": "alice", "kind": "discord", "label": "D1", "save": "d1" },
+    { "op": "destination", "as": "alice", "kind": "discord", "label": "D2", "save": "d2" },
+    { "op": "call", "as": "alice", "method": "POST", "path": "/api/birthdays", "body": { "name": "Override Probe", "month": 3, "day": 10, "year": 1990 }, "status": 201, "save": { "bid": "id" } },
+    { "op": "call", "as": "alice", "method": "PUT", "path": "/api/birthdays/{{bid}}/send-hour", "body": { "send_hour": 15 } },
+    { "op": "call", "as": "alice", "method": "PUT", "path": "/api/birthdays/{{bid}}/reminders", "body": { "offsets": [0] } },
+    { "op": "call", "as": "alice", "method": "PUT", "path": "/api/kinds/1/routing", "body": { "ntfy": "main", "destination_ids": ["{{dest:d1}}"] } },
+    { "op": "call", "as": "alice", "method": "PUT", "path": "/api/birthdays/{{bid}}/routing", "body": { "ntfy": "off", "destination_ids": ["{{dest:d2}}"] } },
+    { "op": "run_job", "job": "reminder-scan", "at": "{{at:America/Los_Angeles:2027-03-10:15}}" },
+    {
+      "op": "expect",
+      "id": "date-override",
+      "key": "rem-{{bid}}-{{uid:alice}}-2027-03-10-0",
+      "deliveries": [{ "destination": "@personal_{{hub:d2}}", "state": "delivered" }]
+    }
+  ]
+}

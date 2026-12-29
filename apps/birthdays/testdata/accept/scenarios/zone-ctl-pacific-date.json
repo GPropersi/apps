@@ -1,0 +1,23 @@
+{
+  "name": "zone-ctl-pacific-date",
+  "description": "Control of zone: a Los Angeles person with a 2027-03-09 date at hour 15 is sent the 2027-03-09 occurrence at the 08:00 Tokyo instant, so tokyo-occurrence-date must mismatch.",
+  "expect_mismatch": "tokyo-occurrence-date",
+  "steps": [
+    { "op": "destination", "as": "bob", "kind": "discord", "label": "B1", "save": "db" },
+    { "op": "call", "as": "bob", "method": "POST", "path": "/api/birthdays", "body": { "name": "Zone Date", "month": 3, "day": 9, "year": 1990 }, "status": 201, "save": { "bid": "id" } },
+    { "op": "call", "as": "bob", "method": "PUT", "path": "/api/birthdays/{{bid}}/send-hour", "body": { "send_hour": 15 } },
+    { "op": "call", "as": "bob", "method": "PUT", "path": "/api/birthdays/{{bid}}/reminders", "body": { "offsets": [0] } },
+    { "op": "run_job", "job": "reminder-scan", "at": "{{at:Asia/Tokyo:2027-03-10:07}}" },
+    { "op": "expect", "id": "no-send-at-h-1", "absent": "rem-{{bid}}-{{uid:bob}}-2027-03-10-0" },
+    { "op": "run_job", "job": "reminder-scan", "at": "{{at:Asia/Tokyo:2027-03-10:08}}" },
+    { "op": "expect", "id": "tokyo-occurrence-date", "absent": "rem-{{bid}}-{{uid:bob}}-2027-03-09-0" },
+    {
+      "op": "expect",
+      "id": "exactly-one-at-h",
+      "key": "rem-{{bid}}-{{uid:bob}}-2027-03-10-0",
+      "deliveries": [{ "destination": "@personal_{{hub:db}}", "state": "delivered" }]
+    },
+    { "op": "run_job", "job": "reminder-scan", "at": "{{at:Asia/Tokyo:2027-03-10:09}}" },
+    { "op": "expect", "id": "no-resend", "runs": { "job": "send-reminder", "count": 1 } }
+  ]
+}

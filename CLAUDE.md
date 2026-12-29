@@ -87,6 +87,7 @@ Design and phases live in the stronghold: `~/code/plans/stronghold/open/app-host
   | Tests (every `platform/**/test_*.sh`, `apps/<name>/test_*.sh` and `templates/<name>/test_*.sh`; knobs `TEST_JOBS`, `TEST_DOCKER_JOBS`, `TEST_VERBOSE`, `TEST_FILE_TIMEOUT`, `TEST_SHARD=<i>/<n>` (run only shard i, as CI's four `test` jobs do: `platform/test/shard.sh` places the Docker-class cache groups first, balanced by their own seconds, then packs the rest by per-file seconds: in CI a moving average of main runs' timings (30% newest run, 70% previous) kept in the Actions cache, otherwise the cold-cache fallback `platform/test/weights.txt`, refreshed rarely with `shard.sh --weights-from <log>`; renaming or deleting a test file still means removing its line from `weights.txt`, since `test_shard.sh` fails on a stale path; `TEST_SHARD_WEIGHTS=<file>` splits by that file instead, read only when `TEST_SHARD` is set); `TEST_JOBS` and `TEST_DOCKER_JOBS` default to `auto`: sized from CPUs and memory, a hostq job takes `nproc / HOSTQ_SLOTS` CPUs (`HOSTQ_SLOTS` defaults to 2, mirroring hostq's configured slot count; update the default in `platform/test/run.sh` if hostq's changes), new files are held while memory is low, and the first output line names the decision) | `make test` |
   | Tests the change since `BASE` needs, per `platform/test/areas.map` (default `BASE=origin/main`; same `TEST_*` knobs as `make test`; a `.github/**`-only change runs just the lint and ci tests, and the selected files' images, Go toolchain and Go modules (retried) are prewarmed once before the run) | `make test-changed` |
   | One app's tests | `make test-app APP=<name>` |
+  | Dev only (never CI, not part of `test` or `lint`): run an app's local acceptance scenarios and mutation controls against a real notifications hub built from the pinned sibling `4irl-notifs` commit; needs docker, node and that clone; runs from a worktree. Run it memory-capped (the orchestrator caps every container itself; cap the driver with the operator's own wrapper) with output redirected to a file; `platform/accept/README.md` | `make accept APP=<name> [SCENARIO=<name>] [TRIVIAL=1]` |
   | Regenerate embedded installer payloads | `make embed` |
   | List registered apps with display name and hub `app_id` (registry only, offline) | `make app-ls` |
   | Find the app behind an id, ntfy topic, name, old name, display name, hostname, container or database name, offline (exit 0 one match, 1 none, 2 ambiguous) | `make app-which Q=<text>` |
@@ -118,7 +119,7 @@ Design and phases live in the stronghold: `~/code/plans/stronghold/open/app-host
 - **Issue labels:** n/a
 - **PR reviewer:** `GPropersi`
 - **Worktree policy:** `build-only`
-- **Worktree allowed targets:** `help, lint, test, test-changed, test-app, embed, app-ls, app-which, app-new, app-rehost, app-rename, app-sqlc, app-templ, host-app-ls, host-deploy-user, host-jobs, host-test, app-lock`
+- **Worktree allowed targets:** `help, lint, test, test-changed, test-app, accept, embed, app-ls, app-which, app-new, app-rehost, app-rename, app-sqlc, app-templ, host-app-ls, host-deploy-user, host-jobs, host-test, app-lock`
 - **Worktree link:** `n/a`
 - **Worktree setup:** `n/a`
 - **Worktree teardown:** `n/a`

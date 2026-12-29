@@ -1,0 +1,7 @@
+{
+  "version": 1,
+  "identities": ["alice", "bob"],
+  "jobs": { "reminder-scan": { "settle_ignore_scheduled": false } },
+  "trivial": "default",
+  "reset_tables": ["reminders_sent", "users"]
+}
