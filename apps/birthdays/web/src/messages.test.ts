@@ -44,6 +44,8 @@ describe("failureText", () => {
     ["webpush_limit", "You have reached the limit of browser devices. Remove one to add another."],
     ["webpush_unavailable", "Could not reach the notification service. Try again."],
     ["destination_changed", "That device was just replaced. Reload the page to see the current list."],
+    ["batch_not_found", "That send is no longer available."],
+    ["gone", "This action is no longer available. Refresh the app."],
   ] as const)("has the copy for %s", (kind, text) => {
     expect(failureText(kind)).toBe(text);
   });

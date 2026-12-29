@@ -5,7 +5,7 @@ import { App } from "./App";
 import type { Birthday, Gift, Note, Settings } from "./api";
 import { draftTag } from "./draft";
 import { MSG_GENERIC } from "./messages";
-import { withNotes } from "./test-helpers";
+import { withEmptyShares, withNotes } from "./test-helpers";
 
 type Handler = (init?: RequestInit) => Response | Promise<Response>;
 type Routes = Record<string, Handler>;
@@ -100,6 +100,7 @@ let calls: { key: string; body: unknown }[] = [];
 function mount(routes: Routes = {}, settings: Settings = SETTINGS) {
   calls = [];
   const table: Routes = {
+    ...withEmptyShares({}),
     "GET /api/me": () => json({ email: EMAIL, settings }),
     "GET /api/birthdays": () => json({ birthdays: LIST }),
     "GET /api/routing": () => json({ kind_rules: [], date_rules: [], setup_url: null }),

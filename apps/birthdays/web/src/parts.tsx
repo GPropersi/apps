@@ -190,12 +190,14 @@ export function TabIcon({ tab }: { tab: "add" | "birthdays" | "settings" }) {
 }
 
 // The in-page confirm for a destructive action (Delete, Remove from my list, Stop sharing; Settings reuses it). It
-// focuses Cancel when it mounts (so a stray Enter cancels) and Escape cancels. The owner keeps one confirm state, so
-// mounting a new prompt replaces the old one; give each prompt a distinct `key` so focus follows the new Cancel.
+// focuses the dismiss button (Cancel, or `cancelLabel`) when it mounts (so a stray Enter cancels) and Escape cancels.
+// The owner keeps one confirm state, so mounting a new prompt replaces the old one; give each prompt a distinct `key`
+// so focus follows the new dismiss button.
 export function ConfirmPrompt({
   question,
   note,
   confirmLabel,
+  cancelLabel = "Cancel",
   busy,
   onConfirm,
   onCancel,
@@ -204,6 +206,8 @@ export function ConfirmPrompt({
   question: string;
   note?: string;
   confirmLabel: string;
+  // The dismiss button's text; "Cancel" unless the question makes that ambiguous (e.g. "Keep it").
+  cancelLabel?: string;
   busy: boolean;
   // Opt-in: while busy the confirm is aria-disabled (still focusable) instead of disabled, and Cancel and Escape do nothing.
   gateBusy?: boolean;
@@ -241,7 +245,7 @@ export function ConfirmPrompt({
             }
           }}
         >
-          Cancel
+          {cancelLabel}
         </button>
         <button
           className="danger"

@@ -127,6 +127,8 @@ const SERVER_CODES = [
   "webpush_limit",
   "webpush_unavailable",
   "destination_changed",
+  "batch_not_found",
+  "gone",
 ] as const;
 export type ServerCode = (typeof SERVER_CODES)[number];
 
@@ -135,7 +137,8 @@ export type Failure =
   | { kind: "session_expired" }
   | { kind: "unauthenticated" }
   | { kind: "generic" }
-  | { kind: ServerCode };
+  // `room` (a 409 on accept: how many more dates fit) and `retryAfter` (seconds, from Retry-After) are set only when valid.
+  | { kind: ServerCode; room?: number; retryAfter?: number };
 
 export type ApiResult<T> = { kind: "ok"; data: T } | Failure;
 
@@ -492,6 +495,106 @@ export const validateSettingsOnly: Validate<{ settings: Settings }> = (b) => {
   return settings === null ? null : { settings };
 };
 
+export type IncomingItem = {
+  id: number;
+  name: string;
+  month: number;
+  day: number;
+  year: number | null;
+  yearly: boolean;
+  kind_name: string;
+};
+export type IncomingBatch = {
+  id: number;
+  sender_email: string;
+  link: boolean;
+  created_at: string;
+  items: IncomingItem[];
+};
+export type SentBatch = { id: number; email: string; link: boolean; created_at: string; count: number };
+export type AcceptResult = { created: number; unlinked: number };
+
+function toIncomingItem(v: unknown): IncomingItem | null {
+  if (
+    !isRecord(v) ||
+    typeof v.id !== "number" ||
+    !Number.isInteger(v.id) ||
+    typeof v.name !== "string" ||
+    typeof v.month !== "number" ||
+    typeof v.day !== "number" ||
+    !(v.year === null || typeof v.year === "number") ||
+    typeof v.yearly !== "boolean" ||
+    typeof v.kind_name !== "string"
+  ) {
+    return null;
+  }
+  return { id: v.id, name: v.name, month: v.month, day: v.day, year: v.year, yearly: v.yearly, kind_name: v.kind_name };
+}
+
+function toIncomingBatch(v: unknown): IncomingBatch | null {
+  if (
+    !isRecord(v) ||
+    typeof v.id !== "number" ||
+    !Number.isInteger(v.id) ||
+    typeof v.sender_email !== "string" ||
+    typeof v.link !== "boolean" ||
+    typeof v.created_at !== "string" ||
+    !Array.isArray(v.items)
+  ) {
+    return null;
+  }
+  const items: IncomingItem[] = [];
+  for (const raw of v.items) {
+    const item = toIncomingItem(raw);
+    if (item === null) {
+      return null;
+    }
+    items.push(item);
+  }
+  return { id: v.id, sender_email: v.sender_email, link: v.link, created_at: v.created_at, items };
+}
+
+function toSentBatch(v: unknown): SentBatch | null {
+  if (
+    !isRecord(v) ||
+    typeof v.id !== "number" ||
+    !Number.isInteger(v.id) ||
+    typeof v.email !== "string" ||
+    typeof v.link !== "boolean" ||
+    typeof v.created_at !== "string" ||
+    typeof v.count !== "number"
+  ) {
+    return null;
+  }
+  return { id: v.id, email: v.email, link: v.link, created_at: v.created_at, count: v.count };
+}
+
+function toList<T>(raw: unknown, convert: (v: unknown) => T | null): T[] | null {
+  if (!Array.isArray(raw)) {
+    return null;
+  }
+  const out: T[] = [];
+  for (const item of raw) {
+    const ok = convert(item);
+    if (ok === null) {
+      return null;
+    }
+    out.push(ok);
+  }
+  return out;
+}
+
+export const validateIncoming: Validate<IncomingBatch[]> = (b) => (isRecord(b) ? toList(b.batches, toIncomingBatch) : null);
+export const validateSent: Validate<SentBatch[]> = (b) => (isRecord(b) ? toList(b.batches, toSentBatch) : null);
+export const validateAccept: Validate<AcceptResult> = (b) =>
+  isRecord(b) &&
+  typeof b.created === "number" &&
+  Number.isInteger(b.created) &&
+  typeof b.unlinked === "number" &&
+  Number.isInteger(b.unlinked)
+    ? { created: b.created, unlinked: b.unlinked }
+    : null;
+
 function isJSON(res: Response): boolean {
   return (res.headers.get("Content-Type") ?? "").toLowerCase().startsWith("application/json");
 }
@@ -549,7 +652,15 @@ async function request<T>(path: string, init: RequestInit, validate: Validate<T>
 
   // 5. A known field or limit error keeps its code; every other JSON error is generic. The code is never shown.
   if (isServerCode(code)) {
-    return { kind: code };
+    const failure: Failure = { kind: code };
+    if (isRecord(body) && typeof body.room === "number" && Number.isInteger(body.room) && body.room >= 0) {
+      failure.room = body.room;
+    }
+    const retry = res.headers.get("Retry-After");
+    if (retry !== null && /^\d+$/.test(retry.trim())) {
+      failure.retryAfter = Number(retry.trim());
+    }
+    return failure;
   }
   return GENERIC;
 }
@@ -622,6 +733,26 @@ export function deleteBirthdayKind(id: number): Promise<ApiResult<undefined>> {
 
 export function getBirthdays(): Promise<ApiResult<Birthday[]>> {
   return get("/api/birthdays", validateBirthdays);
+}
+
+export function getIncoming(signal?: AbortSignal): Promise<ApiResult<IncomingBatch[]>> {
+  return get("/api/birthdays/incoming", validateIncoming, signal);
+}
+
+export function getSent(signal?: AbortSignal): Promise<ApiResult<SentBatch[]>> {
+  return get("/api/birthdays/sent", validateSent, signal);
+}
+
+export function postAcceptIncoming(batchId: number, itemIds: number[]): Promise<ApiResult<AcceptResult>> {
+  return send("POST", `/api/birthdays/incoming/${batchId}/accept`, { item_ids: itemIds }, validateAccept);
+}
+
+export function postDeclineIncoming(batchId: number): Promise<ApiResult<undefined>> {
+  return send("POST", `/api/birthdays/incoming/${batchId}/decline`, {}, NO_BODY);
+}
+
+export function deleteSentBatch(batchId: number): Promise<ApiResult<undefined>> {
+  return send("DELETE", `/api/birthdays/sent/${batchId}`, {}, NO_BODY);
 }
 
 export function getKinds(): Promise<ApiResult<KindWithCount[]>> {
