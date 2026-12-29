@@ -1,6 +1,6 @@
 // Shared helpers for the trips list and dialog tests (not a test file itself). They render the real App against a
 // fetch route table keyed "METHOD /path", and never expose DOM nodes to assertions: only strings, booleans, lengths.
-import { fireEvent, render, screen } from "@testing-library/react";
+import { fireEvent, render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import type { UserEvent } from "@testing-library/user-event";
 import { vi } from "vitest";
@@ -146,6 +146,27 @@ export function fillTrip(f: { name?: string; start?: string; end?: string; zone?
     setField("Time zone", f.zone);
   }
 }
+
+// Item write routes (trip 1 unless given) and the responses the backend sends for them.
+export const ITEMS_POST = (tripId = 1) => `POST /api/trips/${tripId}/items`;
+export const ITEM_PUT = (id: number, tripId = 1) => `PUT /api/trips/${tripId}/items/${id}`;
+export const ITEM_DELETE = (id: number, tripId = 1) => `DELETE /api/trips/${tripId}/items/${id}`;
+export const itemBody = (item: Item, status = 200) => json({ item }, status);
+export const noContent = () => new Response(null, { status: 204 });
+export const itemConflict = (current: Item | null) => json({ error: "version_conflict", current }, 409);
+export const itemGone = () => json({ error: "item_gone" }, 410);
+
+export function fillItem(f: { title?: string; date?: string }) {
+  if (f.title !== undefined) {
+    setField("Title", f.title);
+  }
+  if (f.date !== undefined) {
+    setField("Date", f.date);
+  }
+}
+
+// A button inside the open dialog (the page behind it is inert but still in the document, so a bare name can be ambiguous).
+export const dlgBtn = (name: string) => within(screen.getByRole("dialog")).getByRole("button", { name });
 
 export const alertLine = () => {
   const d = screen.getByRole("dialog");

@@ -57,14 +57,20 @@ describe("failureText", () => {
   });
 
   it("strandText counts the plans", () => {
-    const tail = "Keep the old dates, or delete/move these plans once editing is available.";
+    const tail = "Move or delete them first, or keep the old dates.";
     expect(strandText(1)).toBe(`1 plan falls outside the new dates. ${tail}`);
     expect(strandText(3)).toBe(`3 plans fall outside the new dates. ${tail}`);
+    expect(failureText("dates_strand_items").endsWith(tail)).toBe(true);
   });
 
   it("typeInUseText counts the plans", () => {
     expect(typeInUseText(1)).toBe("1 plan uses this type. Change its type or delete it first.");
     expect(typeInUseText(4)).toBe("4 plans use this type. Change its type or delete it first.");
+  });
+
+  it("uses record-neutral conflict and gone wording", () => {
+    expect(failureText("version_conflict")).toBe("This was changed by someone else.");
+    expect(failureText("item_gone")).toBe("This was already deleted.");
   });
 
   it("has a distinct trip-refreshed notice", () => {

@@ -310,6 +310,7 @@ await step('empty-and-viewer', async () => {
   await vp.waitForFunction(() => document.querySelector('h2')?.textContent === 'Portugal');
   rec('viewer sees the timeline', (await vp.locator('.day').count()) === 8);
   rec('viewer has no Edit trip button', (await vp.getByRole('button', { name: 'Edit trip' }).count()) === 0);
+  rec('viewer has no Add item or card Edit buttons', (await vp.getByRole('button', { name: 'Add item' }).count()) === 0 && (await vp.locator('.cardedit').count()) === 0);
   await vctx.close();
 });
 
@@ -347,22 +348,29 @@ await step('keyboard', async () => {
   await openTrip(page, info.trip);
   await page.waitForFunction(() => document.querySelector('h2')?.textContent === 'Portugal');
   const stops = [];
-  for (let i = 0; i < 8; i++) {
+  // App bar (3), back link, Add item, Edit trip, then every card's Edit button and Open in maps link.
+  const cardStops = (await page.locator('.cardedit').count()) + (await page.locator('a.maps').count());
+  for (let i = 0; i < 6 + cardStops; i++) {
     await page.keyboard.press('Tab');
     stops.push(await stop(page));
   }
-  const names = stops.slice(0, 5);
+  const names = stops.slice(0, 6);
   rec('Tab passes the app bar links first (Trips, Settings, Sign out)', names[0] === 'a|Trips' && names[1] === 'a|Settings' && names[2] === 'a|Sign out', names.slice(0, 3).join(' ; '));
-  rec('then the back link and Edit trip', names[3].startsWith('a|') && names[3].includes('All trips') && names[4] === 'button|Edit trip', names.slice(3).join(' ; '));
-  const maps = stops.slice(5);
+  rec(
+    'then the back link, Add item and Edit trip',
+    names[3].startsWith('a|') && names[3].includes('All trips') && names[4].includes('Add item') && names[5] === 'button|Edit trip',
+    names.slice(3).join(' ; '),
+  );
+  const maps = stops.slice(6).filter((s) => s.includes('Open in maps'));
   rec(
     'then the Open in maps links in order',
-    maps.length === 3 && maps[0].includes('Open in maps') && maps[0].includes('Hotel Alfama') && maps[1].includes('Castle tour') && maps[2].includes('Casa Sintra'),
+    maps.length === 3 && maps[0].includes('Hotel Alfama') && maps[1].includes('Castle tour') && maps[2].includes('Casa Sintra'),
     maps.join(' ; '),
   );
+  rec('every card has an Edit button in the tab order', stops.slice(6).filter((s) => s === 'button|Edit').length === cardStops - 3, stops.slice(6).join(' ; '));
   rec('no day heading is a tab stop', !stops.some((s) => s.startsWith('h3|')));
   rec('day headings carry tabindex -1', await page.evaluate(() => [...document.querySelectorAll('.dayhead h3')].every((h) => h.getAttribute('tabindex') === '-1')));
-  for (let i = 0; i < 3; i++) await page.keyboard.press('Shift+Tab');
+  for (let i = 0; i < cardStops; i++) await page.keyboard.press('Shift+Tab');
   rec('Shift+Tab returns to Edit trip', (await stop(page)) === 'button|Edit trip');
   await page.keyboard.press('Enter');
   await page.waitForSelector('.dialog');
