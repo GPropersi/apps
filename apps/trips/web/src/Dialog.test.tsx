@@ -11,7 +11,7 @@ function Harness() {
     <div>
       <button onClick={() => setOpen(true)}>Opener</button>
       {open && (
-        <Dialog labelledBy="t" describedBy="d" initialFocus={first} onClose={() => setOpen(false)}>
+        <Dialog labelledBy="t" describedBy="d" initialFocus={first} onClose={() => setOpen(false)} alertId="a">
           <h2 id="t">Title</h2>
           <p id="d">Body</p>
           <button ref={first}>One</button>
@@ -70,7 +70,7 @@ describe("Dialog", () => {
     function WithRadios() {
       const first = useRef<HTMLButtonElement>(null);
       return (
-        <Dialog labelledBy="t" initialFocus={first} onClose={() => undefined}>
+        <Dialog labelledBy="t" initialFocus={first} onClose={() => undefined} alertId="a">
           <h2 id="t">Title</h2>
           <button ref={first}>One</button>
           <fieldset>
@@ -108,7 +108,7 @@ describe("Dialog", () => {
     function Empty() {
       const first = useRef<HTMLElement>(null);
       return (
-        <Dialog labelledBy="t" initialFocus={first} onClose={() => undefined}>
+        <Dialog labelledBy="t" initialFocus={first} onClose={() => undefined} alertId="a">
           <h2 id="t">Title</h2>
         </Dialog>
       );
@@ -147,6 +147,97 @@ describe("Dialog", () => {
     const stillInert = pre.hasAttribute("inert");
     pre.remove();
     expect(stillInert).toBe(true);
+  });
+
+  it("renders exactly one role=alert slot after its children, without a store provider", () => {
+    render(<Harness />);
+    fireEvent.click(screen.getByRole("button", { name: "Opener" }));
+    const dlg = screen.getByRole("dialog");
+    expect(dlg.querySelectorAll('[role="alert"]').length).toBe(1);
+    expect(dlg.lastElementChild?.getAttribute("id")).toBe("a");
+  });
+
+  it("puts the slot sr-only when alertHidden and adds the choice-view class for alertUnderHeading", () => {
+    function Choice() {
+      const first = useRef<HTMLButtonElement>(null);
+      return (
+        <Dialog labelledBy="t" initialFocus={first} onClose={() => undefined} alertId="a" alertHidden alertUnderHeading>
+          <h2 id="t">Title</h2>
+          <button ref={first}>One</button>
+        </Dialog>
+      );
+    }
+    render(<Choice />);
+    expect(screen.getByRole("dialog").className).toBe("dialog alertfirst");
+    expect(screen.getByRole("dialog").querySelector('[role="alert"]')?.className).toBe("sr-only");
+  });
+
+  it("focuses fallbackFocus on close when the opener is gone, else document.body", () => {
+    function Gone({ withFallback }: { withFallback: boolean }) {
+      const [open, setOpen] = useState(false);
+      const [showOpener, setShowOpener] = useState(true);
+      const first = useRef<HTMLButtonElement>(null);
+      const fallback = useRef<HTMLButtonElement>(null);
+      return (
+        <div>
+          {showOpener && <button onClick={() => setOpen(true)}>Opener</button>}
+          <button ref={fallback}>Fallback</button>
+          {open && (
+            <Dialog
+              labelledBy="t"
+              initialFocus={first}
+              onClose={() => setOpen(false)}
+              alertId="a"
+              fallbackFocus={withFallback ? fallback : undefined}
+            >
+              <h2 id="t">Title</h2>
+              <button ref={first} onClick={() => setShowOpener(false)}>
+                Remove opener
+              </button>
+              <button onClick={() => setOpen(false)}>Close</button>
+            </Dialog>
+          )}
+        </div>
+      );
+    }
+    const a = render(<Gone withFallback />);
+    screen.getByRole("button", { name: "Opener" }).focus();
+    fireEvent.click(screen.getByRole("button", { name: "Opener" }));
+    fireEvent.click(screen.getByRole("button", { name: "Remove opener" }));
+    fireEvent.click(screen.getByRole("button", { name: "Close" }));
+    expect(document.activeElement === screen.getByRole("button", { name: "Fallback" })).toBe(true);
+    a.unmount();
+    render(<Gone withFallback={false} />);
+    screen.getByRole("button", { name: "Opener" }).focus();
+    fireEvent.click(screen.getByRole("button", { name: "Opener" }));
+    fireEvent.click(screen.getByRole("button", { name: "Remove opener" }));
+    fireEvent.click(screen.getByRole("button", { name: "Close" }));
+    expect(document.activeElement === document.body).toBe(true);
+  });
+
+  it("wraps Shift+Tab from a tabindex=-1 element inside the dialog and leaves plain Tab natural", () => {
+    function WithHeading() {
+      const first = useRef<HTMLButtonElement>(null);
+      return (
+        <Dialog labelledBy="t" initialFocus={first} onClose={() => undefined} alertId="a">
+          <h2 id="t" tabIndex={-1}>
+            Title
+          </h2>
+          <button ref={first}>One</button>
+          <button>Two</button>
+        </Dialog>
+      );
+    }
+    render(<WithHeading />);
+    const dlg = screen.getByRole("dialog");
+    screen.getByRole("heading", { name: "Title" }).focus();
+    expect(fireEvent.keyDown(dlg, { key: "Tab", shiftKey: true })).toBe(false);
+    expect(document.activeElement === screen.getByRole("button", { name: "Two" })).toBe(true);
+    screen.getByRole("heading", { name: "Title" }).focus();
+    expect(fireEvent.keyDown(dlg, { key: "Tab" })).toBe(true);
+    dlg.focus();
+    expect(fireEvent.keyDown(dlg, { key: "Tab", shiftKey: true })).toBe(false);
+    expect(document.activeElement === screen.getByRole("button", { name: "Two" })).toBe(true);
   });
 
   it("ignores a backdrop click", async () => {

@@ -4,7 +4,15 @@ import { listTrips } from "./api";
 import type { Failure, Trip } from "./api";
 import { useApi } from "./apiContext";
 import { dayCount, dayLabel, formatRange, localISO, relativeChip, tripCount, tripPhase, zoneLabel } from "./dates";
-import { announce, failureText, isSessionFailure } from "./messages";
+import {
+  announce,
+  failureText,
+  isSessionFailure,
+  MSG_TRIP_CONFLICT_NOT_REFRESHED,
+  MSG_TRIP_CONFLICT_REFRESH_FAILED,
+} from "./messages";
+import { useMessages } from "./messageStore";
+import { Notices } from "./Notices";
 import { hrefFor } from "./route";
 import { TripDialog } from "./TripDialog";
 import { useTripWrites } from "./useTripWrites";
@@ -44,6 +52,7 @@ function TripIcon() {
 
 export function TripsList({ onDialogOpenChange }: { onDialogOpenChange: (open: boolean) => void }) {
   const { run, pageDown, setNotice } = useApi();
+  const { flushRegionScroll, say } = useMessages();
   const [load, setLoad] = useState<Load>({ s: "loading" });
   const [dialog, setDialog] = useState<DialogState>(null);
   const [pastOpen, setPastOpen] = useState(false);
@@ -142,25 +151,39 @@ export function TripsList({ onDialogOpenChange }: { onDialogOpenChange: (open: b
 
   // Close the dialog, refetch silently, then announce and focus once it settles. A session failure in the refetch
   // leaves the notice and focus to App's banner (a "list has been refreshed" notice would be false).
-  async function closeAndRefresh(trip: Trip | null, message: string) {
+  async function closeAndRefresh(result: WriteResult) {
+    const trip = result.trip;
+    const conflict = result.outcome === "kept" || result.outcome === "kept_theirs";
     flushSync(() => setDialog(null));
     const settled = await fetchList("silent");
-    if (settled !== "session") {
-      announce(setNotice, message);
-    }
-    if (settled === "session" || !mountedRef.current || dialogRef.current !== null || !focusUnmoved()) {
+    if (settled === "session") {
+      // A conflict choice never claims a refresh it did not get.
+      if (conflict) {
+        announce(setNotice, MSG_TRIP_CONFLICT_NOT_REFRESHED);
+      }
       return;
     }
-    if (settled === "failed" || trip === null) {
-      focusHeading();
+    if (conflict && settled === "failed") {
+      announce(setNotice, MSG_TRIP_CONFLICT_REFRESH_FAILED);
     } else {
-      focusRowOrHeading(trip.id);
+      say(result.message, undefined, result.dialogKey ?? undefined);
     }
+    if (!mountedRef.current) {
+      return;
+    }
+    if (dialogRef.current === null && focusUnmoved()) {
+      if (settled === "failed" || trip === null) {
+        focusHeading();
+      } else {
+        focusRowOrHeading(trip.id);
+      }
+    }
+    flushRegionScroll();
   }
 
   async function onChanged(result: WriteResult) {
     if (result.outcome !== "saved") {
-      await closeAndRefresh(result.trip, result.message);
+      await closeAndRefresh(result);
       return;
     }
     // A local write supersedes any fetch still in flight.
@@ -182,7 +205,7 @@ export function TripsList({ onDialogOpenChange }: { onDialogOpenChange: (open: b
       });
       setDialog(null);
     });
-    announce(setNotice, result.message);
+    say(result.message, undefined, result.dialogKey ?? undefined);
     if (mountedRef.current && dialogRef.current === null) {
       if (result.action === "delete" || saved === null) {
         focusHeading();
@@ -190,6 +213,7 @@ export function TripsList({ onDialogOpenChange }: { onDialogOpenChange: (open: b
         focusRowOrHeading(saved.id);
       }
     }
+    flushRegionScroll();
   }
 
   const { submit } = useTripWrites({ onChanged });
@@ -339,6 +363,7 @@ export function TripsList({ onDialogOpenChange }: { onDialogOpenChange: (open: b
           </button>
         )}
       </div>
+      <Notices />
       {renderBody()}
       {dialog !== null && (
         <TripDialog

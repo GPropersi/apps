@@ -15,6 +15,7 @@ import {
   MSG_TRIP_SAVED_REFRESH_FAILED,
 } from "./messages";
 import {
+  bodyOf,
   btn,
   count,
   deferred,
@@ -89,6 +90,18 @@ async function openAndSave(user: Awaited<ReturnType<typeof mountTimeline>>["user
   }
   await user.click(btn("Save"));
 }
+
+// A stale save, then "Use theirs" in the conflict view (the dialog stays open until the choice).
+async function saveThenUseTheirs(user: Awaited<ReturnType<typeof mountTimeline>>["user"]) {
+  await openAndSave(user);
+  await user.click(await screen.findByRole("button", { name: "Use theirs" }));
+}
+
+const region = () =>
+  Array.from(document.querySelectorAll(".notice p"))
+    .map((p) => p.textContent ?? "")
+    .join("|");
+const slot = () => screen.getByRole("dialog").querySelector('[role="alert"]')?.textContent ?? "";
 
 describe("strand list", () => {
   const strand = (items: unknown[]) => () => json({ error: "dates_strand_items", items }, 409);
@@ -180,16 +193,24 @@ describe("close rule", () => {
 
   it.each([
     ["500", failed],
-    ["conflict", conflict],
     ["trip_not_found", gone],
-  ] as const)("a %s on the list's edit closes the dialog and announces the list wording", async (n, put) => {
+  ] as const)("a %s on the list's edit closes the dialog and announces the list wording", async (_n, put) => {
     const list = trip({ id: 2, name: "Porto", version: 1 });
     const { user } = mountTrips({ "GET /api/trips": listOf([list]), "PUT /api/trips/2": put });
     await user.click(await screen.findByRole("button", { name: "Edit Porto" }));
     await user.click(btn("Save"));
-    const want = n === "conflict" ? failureText("version_conflict") : MSG_TRIP_REFRESHED;
-    await waitFor(() => expect(notice()).toBe(want));
+    await waitFor(() => expect(notice()).toBe(MSG_TRIP_REFRESHED));
     expect(dialog() === null).toBe(true);
+  });
+
+  it("a conflict on the list's edit keeps the dialog open on the conflict view", async () => {
+    const list = trip({ id: 2, name: "Porto", version: 1 });
+    const { user } = mountTrips({ "GET /api/trips": listOf([list]), "PUT /api/trips/2": conflict });
+    await user.click(await screen.findByRole("button", { name: "Edit Porto" }));
+    await user.click(btn("Save"));
+    await screen.findByRole("heading", { level: 3, name: "Changed by someone else" });
+    expect(dialog() !== null).toBe(true);
+    expect(notice()).toBe("");
   });
 });
 
@@ -300,7 +321,7 @@ describe("saved", () => {
 });
 
 describe("conflict and failed", () => {
-  it("a conflict keeps the old view while the refetch is pending, then announces the neutral text once", async () => {
+  it("a conflict keeps the dialog open; Use theirs closes it, keeps the old view while the refetch is pending, then posts the kept-newer message once", async () => {
     const gate = deferred();
     let n = 0;
     const { user } = await mountTimeline({
@@ -309,14 +330,97 @@ describe("conflict and failed", () => {
     });
     const seen = watchNotices();
     await openAndSave(user);
+    await screen.findByRole("heading", { level: 3, name: "Changed by someone else" });
+    expect(count(VIEW)).toBe(1);
+    expect(dialog() !== null).toBe(true);
+    expect(focusName()).toBe("Changed by someone else");
+    expect(slot()).toBe("Your changes are kept. Choose Keep mine to save them over theirs, or Use theirs to drop them.");
+    await user.keyboard("{Escape}");
+    expect(dialog() !== null).toBe(true);
+    await user.click(btn("Use theirs"));
     await waitFor(() => expect(count(VIEW)).toBe(2));
+    expect(count(PUT)).toBe(1);
     expect(dialog() === null).toBe(true);
     expect(h2Text()).toBe("Lisbon");
     expect(notice()).toBe("");
     gate.resolve(viewJson({ trip: { ...LISBON, version: 5 }, items: [], types: [] }));
-    await waitFor(() => expect(notice()).toBe(failureText("version_conflict")));
-    expect(seen.join("|")).toBe(failureText("version_conflict"));
-    expect(failureText("version_conflict")).toBe("This trip was changed somewhere else. It has been refreshed; try again.");
+    await waitFor(() => expect(notice()).toBe("Kept the newer version of Lisbon."));
+    expect(seen.join("|")).toBe("Kept the newer version of Lisbon.");
+    expect(region()).toBe("Kept the newer version of Lisbon.");
+  });
+
+  it("Keep mine with a readable current sends the newer version; a null current reloads the trip first", async () => {
+    let puts = 0;
+    const newer = { ...LISBON, name: "Lisbon (new)", version: 7 };
+    const { user } = await mountTimeline({
+      [PUT]: () => (++puts === 1 ? json({ error: "version_conflict", current: newer }, 409) : puts === 2 ? conflict() : json({ trip: { ...LISBON, version: 9 } })),
+    });
+    await openAndSave(user, "Lisbon, extended");
+    await screen.findByRole("table");
+    await user.click(btn("Keep mine"));
+    await waitFor(() => expect(count(PUT)).toBe(2));
+    expect(bodyOf(PUT, 1)).toMatchObject({ name: "Lisbon, extended", version: 7 });
+    // The second conflict has no readable current: the table goes and Keep mine refetches the trip first.
+    await waitFor(() => expect(screen.queryByRole("table") === null).toBe(true));
+    const views = count(VIEW);
+    await user.click(btn("Keep mine"));
+    await waitFor(() => expect(count(PUT)).toBe(3));
+    expect(count(VIEW)).toBeGreaterThan(views);
+    expect(bodyOf(PUT, 2)).toMatchObject({ name: "Lisbon, extended", version: 3 });
+  });
+
+  it("a reload answering trip_not_found on Keep mine takes the gone path", async () => {
+    let n = 0;
+    const { user } = await mountTimeline({ [PUT]: conflict, [VIEW]: () => (++n === 1 ? view()() : gone()) });
+    await openAndSave(user);
+    await user.click(await screen.findByRole("button", { name: "Keep mine" }));
+    await waitFor(() => expect(goneBlock()).toContain(MSG_TRIP_GONE));
+    expect(dialog() === null).toBe(true);
+  });
+
+  it("Keep it after a delete conflict closes and posts Kept <name>. after the refetch", async () => {
+    const newer = { ...LISBON, version: 8 };
+    const { user } = await mountTimeline({ [DEL]: () => json({ error: "version_conflict", current: newer }, 409) });
+    await user.click(btn("Edit trip"));
+    await user.click(btn("Delete trip…"));
+    await user.click(btn("Delete trip"));
+    await screen.findByRole("heading", { level: 3, name: "Changed by someone else" });
+    expect(slot()).toBe("Choose Delete anyway to delete the newer version, or Keep it.");
+    await user.click(btn("Keep it"));
+    await waitFor(() => expect(notice()).toBe("Kept Lisbon."));
+    expect(count(DEL)).toBe(1);
+    expect(dialog() === null).toBe(true);
+    expect(region()).toBe("Kept Lisbon.");
+  });
+
+  it("Delete anyway sends the newer version and navigates to the list", async () => {
+    const newer = { ...LISBON, version: 8 };
+    let dels = 0;
+    const { user } = await mountTimeline({
+      [DEL]: () => (++dels === 1 ? json({ error: "version_conflict", current: newer }, 409) : new Response(null, { status: 204 })),
+      "GET /api/trips": listOf([]),
+    });
+    await user.click(btn("Edit trip"));
+    await user.click(btn("Delete trip…"));
+    await user.click(btn("Delete trip"));
+    await user.click(await screen.findByRole("button", { name: "Delete anyway" }));
+    await screen.findByRole("heading", { level: 2, name: "Your trips" });
+    expect(bodyOf(DEL, 1)).toMatchObject({ version: 8 });
+    expect(notice()).toBe("Trip deleted.");
+  });
+
+  it("a typed edit asks Discard changes? on Cancel and Escape, and Discard returns focus to Edit trip", async () => {
+    const { user } = await mountTimeline();
+    await user.click(btn("Edit trip"));
+    fillTrip({ name: "Lisbon!" });
+    await user.keyboard("{Escape}");
+    expect(focusName()).toBe("Keep editing");
+    await user.click(btn("Keep editing"));
+    expect((screen.getByLabelText("Name") as HTMLInputElement).value).toBe("Lisbon!");
+    await user.click(btn("Cancel"));
+    await user.click(btn("Discard"));
+    expect(dialog() === null).toBe(true);
+    expect(focusName()).toBe("Edit trip");
   });
 
   it("a 500 PUT announces MSG_TRIP_SAVE_FAILED once", async () => {
@@ -337,31 +441,36 @@ describe("conflict and failed", () => {
     expect(seen.join("|")).toBe(MSG_TRIP_DELETE_FAILED);
   });
 
-  it("a DELETE version_conflict recovers through Try again and announces the conflict text once", async () => {
+  it("Keep it after a delete conflict recovers through Try again and posts the kept message once", async () => {
     let n = 0;
     const { user } = await mountTimeline({ [DEL]: conflict, [VIEW]: () => (++n === 2 ? html(503) : view()()) });
     const seen = watchNotices();
     await user.click(btn("Edit trip"));
     await user.click(btn("Delete trip…"));
     await user.click(btn("Delete trip"));
+    await user.click(await screen.findByRole("button", { name: "Keep it" }));
     await waitFor(() => expect(statusText()).toBe(MSG_TRIP_CONFLICT_REFRESH_FAILED));
     await user.click(btn("Try again"));
-    await waitFor(() => expect(notice()).toBe(failureText("version_conflict")));
-    expect(seen.join("|")).toBe(failureText("version_conflict"));
+    await waitFor(() => expect(notice()).toBe("Kept Lisbon."));
+    expect(seen.join("|")).toBe("Kept Lisbon.");
   });
 });
 
 describe("refresh failure and Try again", () => {
   const CASES = [
     ["saved edit", MSG_TRIP_SAVED_REFRESH_FAILED, "Trip saved.", () => json({ trip: { ...LISBON, version: 4 } }), "edit"],
-    ["conflict", MSG_TRIP_CONFLICT_REFRESH_FAILED, failureText("version_conflict"), conflict, "edit"],
+    ["use theirs", MSG_TRIP_CONFLICT_REFRESH_FAILED, "Kept the newer version of Lisbon.", conflict, "theirs"],
     ["failed edit", MSG_TRIP_SAVE_FAILED_REFRESH_FAILED, MSG_TRIP_SAVE_FAILED, failed, "edit"],
     ["failed delete", MSG_TRIP_DELETE_FAILED_REFRESH_FAILED, MSG_TRIP_DELETE_FAILED, failed, "delete"],
   ] as const;
 
-  async function write(user: Awaited<ReturnType<typeof mountTimeline>>["user"], kind: "edit" | "delete") {
+  async function write(user: Awaited<ReturnType<typeof mountTimeline>>["user"], kind: "edit" | "delete" | "theirs") {
     if (kind === "edit") {
       await openAndSave(user);
+      return;
+    }
+    if (kind === "theirs") {
+      await saveThenUseTheirs(user);
       return;
     }
     await user.click(btn("Edit trip"));
@@ -444,7 +553,7 @@ describe("refresh failure and Try again", () => {
 describe("session failure in the silent refetch", () => {
   it.each([
     ["saved edit", () => json({ trip: { ...LISBON, version: 4 } }), "Trip saved.", "edit"],
-    ["conflict", conflict, MSG_TRIP_CONFLICT_NOT_REFRESHED, "edit"],
+    ["use theirs", conflict, MSG_TRIP_CONFLICT_NOT_REFRESHED, "theirs"],
     ["failed edit", failed, MSG_TRIP_SAVE_FAILED_NOT_REFRESHED, "edit"],
     ["failed delete", failed, MSG_TRIP_DELETE_FAILED_NOT_REFRESHED, "delete"],
   ] as const)("%s keeps the view, shows no status and announces only the no-refresh text", async (_n, put, msg, kind) => {
@@ -453,6 +562,8 @@ describe("session failure in the silent refetch", () => {
     const seen = watchNotices();
     if (kind === "edit") {
       await openAndSave(user);
+    } else if (kind === "theirs") {
+      await saveThenUseTheirs(user);
     } else {
       await user.click(btn("Edit trip"));
       await user.click(btn("Delete trip…"));
@@ -491,13 +602,13 @@ describe("viewer downgrade and stale fetches", () => {
     await waitFor(() => expect(focusName()).toBe("Lisbon"));
   });
 
-  it("a conflict whose refetch returns role viewer removes Edit trip and focuses the h2", async () => {
+  it("a Use theirs whose refetch returns role viewer removes Edit trip and focuses the h2", async () => {
     let n = 0;
     const { user } = await mountTimeline({
       [PUT]: conflict,
       [VIEW]: () => (++n === 1 ? view()() : view({ ...LISBON, version: 4, role: "viewer" })()),
     });
-    await openAndSave(user);
+    await saveThenUseTheirs(user);
     await waitFor(() => expect(maybeBtn("Edit trip") === null).toBe(true));
     await waitFor(() => expect(focusName()).toBe("Lisbon"));
   });
@@ -607,7 +718,9 @@ describe("viewer downgrade and stale fetches", () => {
     await user.click(btn("Edit trip"));
     const before = focusName();
     gate.resolve(viewJson({ trip: { ...LISBON, version: 4 }, items: [], types: [] }));
-    await waitFor(() => expect(notice()).toBe("Trip saved."));
+    // The reopened dialog is not the one that started the write: the message goes to the region only, unannounced.
+    await waitFor(() => expect(region()).toBe("Trip saved."));
+    expect(notice()).toBe("");
     expect(dialog() !== null).toBe(true);
     expect(focusName()).toBe(before);
   });

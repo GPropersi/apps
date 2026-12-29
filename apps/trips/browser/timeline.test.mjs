@@ -399,8 +399,21 @@ await step('keyboard', async () => {
   rec('the stranded-plans list is reachable by keyboard and becomes the active element', onList);
   rec('the list is labelled by the alert line', await page.evaluate(() => document.querySelector('ul.strand')?.getAttribute('aria-labelledby') === 'trip-alert'));
   await page.keyboard.press('Escape');
+  await page.waitForSelector('.dialog [role="group"][aria-label="Discard changes?"]');
+  rec('Escape after typing shows the discard prompt with focus on Keep editing', (await stop(page)) === 'button|Keep editing');
+  await page.keyboard.press('Enter');
+  await page.waitForSelector('.dialog [role="group"]', { state: 'detached' });
+  rec(
+    'Keep editing returns to the form with the typed date and focus on the list that asked to close',
+    (await page.inputValue('#trip-start')) === '2027-05-05' && (await page.evaluate(() => document.activeElement === document.querySelector('ul.strand'))),
+  );
+  await page.keyboard.press('Escape');
+  await page.waitForSelector('.dialog [role="group"][aria-label="Discard changes?"]');
+  await page.keyboard.press('Tab');
+  rec('Tab from Keep editing reaches Discard', (await stop(page)) === 'button|Discard');
+  await page.keyboard.press('Enter');
   await page.waitForSelector('.dialog', { state: 'detached' });
-  rec('Escape closes the dialog', (await page.locator('.dialog').count()) === 0);
+  rec('Discard closes the dialog', (await page.locator('.dialog').count()) === 0);
   rec('focus returns to Edit trip', (await stop(page)) === 'button|Edit trip');
   rec('keyboard run: zero [style] elements', (await styleAttrs(page)) === 0);
   rec('keyboard run: no CSP violation', ctx.cspHits.length === 0, ctx.cspHits.join(' | '));

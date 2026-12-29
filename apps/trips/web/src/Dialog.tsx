@@ -1,6 +1,7 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import type { KeyboardEvent, ReactNode, RefObject } from "react";
 import { createPortal } from "react-dom";
+import { useMessages } from "./messageStore";
 
 const FOCUSABLE =
   'a[href], button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])';
@@ -12,20 +13,50 @@ interface Props {
   initialFocus: RefObject<HTMLElement | null>;
   // Called for Escape, unconditionally; a caller with a request in flight passes a function that ignores it.
   onClose: () => void;
+  // The id of the one role="alert" slot rendered after the children.
+  alertId: string;
+  // Render the slot sr-only (a field error already shows the same text).
+  alertHidden?: boolean;
+  // Choice views: the slot sits visually directly under the view's heading.
+  alertUnderHeading?: boolean;
+  // The wider dialog (a comparison table is shown).
+  wide?: boolean;
+  // Where focus goes on close when the opener is gone (before document.body).
+  fallbackFocus?: RefObject<HTMLElement | null>;
   children: ReactNode;
 }
 
 // The app's modal dialog: traps Tab, closes on Escape (without letting it reach page-level handlers), makes the rest of
 // the page inert while open and restores focus to the opener on unmount. The backdrop click does nothing.
-export function Dialog({ labelledBy, describedBy, initialFocus, onClose, children }: Props) {
+export function Dialog({
+  labelledBy,
+  describedBy,
+  initialFocus,
+  onClose,
+  alertId,
+  alertHidden,
+  alertUnderHeading,
+  wide,
+  fallbackFocus,
+  children,
+}: Props) {
+  const { slotText, registerDialog, unregisterDialog } = useMessages();
   const [host] = useState(() => document.createElement("div"));
   const dialogRef = useRef<HTMLDivElement>(null);
   const onCloseRef = useRef(onClose);
   const initialRef = useRef(initialFocus);
+  const fallbackRef = useRef(fallbackFocus);
   useEffect(() => {
     onCloseRef.current = onClose;
     initialRef.current = initialFocus;
+    fallbackRef.current = fallbackFocus;
   });
+
+  // Registered in a layout effect so that once the commit that removes the dialog has run, a say() sees no dialog open.
+  useLayoutEffect(() => {
+    const key = registerDialog(alertId);
+    return () => unregisterDialog(key);
+  }, [alertId, registerDialog, unregisterDialog]);
 
   useEffect(() => {
     const opener = document.activeElement instanceof HTMLElement ? document.activeElement : null;
@@ -46,7 +77,12 @@ export function Dialog({ labelledBy, describedBy, initialFocus, onClose, childre
       if (opener !== null && opener.isConnected) {
         opener.focus();
       } else {
-        document.body.focus();
+        const fallback = fallbackRef.current?.current;
+        if (fallback !== undefined && fallback !== null && fallback.isConnected) {
+          fallback.focus();
+        } else {
+          document.body.focus();
+        }
       }
     };
   }, [host]);
@@ -83,7 +119,9 @@ export function Dialog({ labelledBy, describedBy, initialFocus, onClose, childre
       return;
     }
     const active = document.activeElement;
-    if (e.shiftKey && (active === first || !dialogRef.current?.contains(active))) {
+    // Shift+Tab also wraps from an element inside the dialog that is not a tab stop (a tabindex=-1 heading, the container).
+    const notStop = active instanceof HTMLElement && !items.includes(active);
+    if (e.shiftKey && (active === first || !dialogRef.current?.contains(active) || notStop)) {
       e.preventDefault();
       last.focus();
     } else if (!e.shiftKey && (active === last || !dialogRef.current?.contains(active))) {
@@ -95,7 +133,7 @@ export function Dialog({ labelledBy, describedBy, initialFocus, onClose, childre
   return createPortal(
     <div className="backdrop" onMouseDown={(e) => e.target === e.currentTarget && e.preventDefault()}>
       <div
-        className="dialog"
+        className={["dialog", wide === true ? "wide" : "", alertUnderHeading === true ? "alertfirst" : ""].filter((c) => c !== "").join(" ")}
         role="dialog"
         aria-modal="true"
         tabIndex={-1}
@@ -105,6 +143,9 @@ export function Dialog({ labelledBy, describedBy, initialFocus, onClose, childre
         onKeyDown={onKeyDown}
       >
         {children}
+        <p id={alertId} className={alertHidden === true ? "sr-only" : "fielderr"} role="alert">
+          {slotText}
+        </p>
       </div>
     </div>,
     host,
