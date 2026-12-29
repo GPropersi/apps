@@ -206,6 +206,12 @@ export function useSelectMode({
     }
   }
 
+  // Leaving select mode because something else (an incoming review) is taking over the screen, and saying so.
+  function leaveSelect() {
+    exitSelect();
+    setSelectMsg("Selection cleared.", "");
+  }
+
   // Clearing rules: a user-driven change empties the message first, then announces what it removed.
   const filterKey = Array.from(filter).sort((a, b) => a - b).join(",");
   const prevFilterKey = useRef(filterKey);
@@ -299,6 +305,7 @@ export function useSelectMode({
     selected,
     tick,
     toggleSelect,
+    leaveSelect,
     toggleRef,
     statusRef,
     selectMsg,

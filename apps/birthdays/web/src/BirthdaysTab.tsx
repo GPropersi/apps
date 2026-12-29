@@ -14,11 +14,13 @@ import {
   withDates,
 } from "./format";
 import type { Dated } from "./format";
+import { IncomingSection } from "./IncomingCard";
 import { MSG_GENERIC, MSG_UNAVAILABLE } from "./messages";
 import { Avatar, BirthdayRow, Chevron, Phrases } from "./parts";
 import type { OpenDetail } from "./parts";
 import { ReminderBanners } from "./ReminderBanners";
 import { SelectBar } from "./SelectBar";
+import { SentWaiting } from "./SentWaiting";
 import type { Calendar } from "./useCalendar";
 import type { RoutingInfo } from "./useRouting";
 import { useSelectMode } from "./useSelectMode";
@@ -220,8 +222,10 @@ export function BirthdaysTab({
   onBulkKind,
   onNotice,
   routingInfo,
+  onDatesAdded,
 }: {
   routingInfo: RoutingInfo;
+  onDatesAdded?: () => void;
   onBulkKind: (ids: number[], kindId: number) => Promise<ApiResult<undefined>>;
   onNotice: (message: string) => void;
   kinds: KindsInfo;
@@ -254,6 +258,7 @@ export function BirthdaysTab({
   const allRef = useRef<HTMLButtonElement>(null);
   const headingRef = useRef<HTMLHeadingElement>(null);
   const [showAllTick, setShowAllTick] = useState(0);
+  const [reviewOpen, setReviewOpen] = useState(false);
 
   const pastIds = past.map((d) => d.b.id);
   const shown = shownIds(view, upcoming, past, pastOpen);
@@ -262,6 +267,7 @@ export function BirthdaysTab({
     selected,
     tick,
     toggleSelect,
+    leaveSelect,
     toggleRef,
     statusRef,
     selectMsg,
@@ -270,6 +276,21 @@ export function BirthdaysTab({
     bar,
   } = useSelectMode({ list, view, pastOpen, pastIds, shown, kinds, filter, headingRef, onBulkKind, onNotice });
   const selectCtl: SelectCtl | undefined = selecting ? { selected, toggle: tick } : undefined;
+
+  function beforeReview() {
+    if (selecting) {
+      leaveSelect();
+    }
+  }
+
+  function datesAdded() {
+    onDatesAdded?.();
+    void kinds.refetch();
+  }
+
+  const selDescribedBy = [view === "calendar" ? "sel-hint" : null, reviewOpen ? "review-sel-hint" : null]
+    .filter((id) => id !== null)
+    .join(" ");
 
   // "Show all dates": the filter is already cleared when this runs; focus must land on a focusable control.
   useEffect(() => {
@@ -417,9 +438,9 @@ export function BirthdaysTab({
             ref={toggleRef}
             type="button"
             className="secondary seltoggle"
-            aria-disabled={view === "calendar" ? "true" : undefined}
-            aria-describedby={view === "calendar" ? "sel-hint" : undefined}
-            onClick={toggleSelect}
+            aria-disabled={view === "calendar" || reviewOpen ? "true" : undefined}
+            aria-describedby={selDescribedBy === "" ? undefined : selDescribedBy}
+            onClick={reviewOpen ? undefined : toggleSelect}
           >
             {selecting ? "Done" : "Select"}
           </button>
@@ -428,6 +449,11 @@ export function BirthdaysTab({
       {list !== null && list.length > 0 && view === "calendar" && (
         <p className="hint" id="sel-hint">
           Switch to a list view to select dates.
+        </p>
+      )}
+      {list !== null && list.length > 0 && reviewOpen && (
+        <p className="hint" id="review-sel-hint">
+          Close the review to select dates.
         </p>
       )}
       <ReminderBanners list={list} settings={settings} routingInfo={routingInfo} today={today} />
@@ -510,9 +536,17 @@ export function BirthdaysTab({
           </button>
         </div>
       )}
+      <IncomingSection
+        headingRef={headingRef}
+        onDatesAdded={datesAdded}
+        onBeforeReview={beforeReview}
+        onReviewOpenChange={setReviewOpen}
+        onNotice={onNotice}
+      />
       <div className="viewout" aria-busy={loading ? "true" : undefined}>
         {body()}
       </div>
+      <SentWaiting onNotice={onNotice} />
       {selecting && view !== "calendar" && <SelectBar {...bar} />}
     </section>
   );
