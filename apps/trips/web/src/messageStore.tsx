@@ -16,6 +16,8 @@ export type MessageStore = {
   slotText: string;
   // Posts an outcome message. `from` is the key of the dialog that started the write (currentDialogKey()).
   say: (text: string, action?: MessageAction, from?: number) => void;
+  // Queues a message that is published once, right after the next route change (which clears the others), then dropped.
+  sayAfterRoute: (text: string) => void;
   currentDialogKey: () => number | null;
   dismiss: (id: number) => void;
   // Dialog-local failure/validation text: fills only the open dialog's slot, never queued or moved.
@@ -38,6 +40,7 @@ const DEFAULT_STORE: MessageStore = {
   messages: [],
   slotText: "",
   say: () => undefined,
+  sayAfterRoute: () => undefined,
   currentDialogKey: () => null,
   dismiss: () => undefined,
   setAlert: () => undefined,
@@ -81,15 +84,8 @@ export function MessageProvider({
   const setNoticeRef = useRef(setNotice);
   setNoticeRef.current = setNotice;
 
+  const afterRouteRef = useRef<string[]>([]);
   const firstRoute = useRef(true);
-  useEffect(() => {
-    if (firstRoute.current) {
-      firstRoute.current = false;
-      return;
-    }
-    setMessages([]);
-    needsScroll.current = false;
-  }, [routeKey]);
 
   const queue = useCallback((text: string, action?: MessageAction) => {
     idRef.current += 1;
@@ -108,6 +104,26 @@ export function MessageProvider({
       return out;
     });
     needsScroll.current = true;
+  }, []);
+
+  // A route change clears every message, then publishes what sayAfterRoute queued (once: the queue is emptied).
+  useEffect(() => {
+    if (firstRoute.current) {
+      firstRoute.current = false;
+      return;
+    }
+    setMessages([]);
+    needsScroll.current = false;
+    const waiting = afterRouteRef.current;
+    afterRouteRef.current = [];
+    for (const text of waiting) {
+      announce(setNoticeRef.current, text);
+      queue(text);
+    }
+  }, [routeKey, queue]);
+
+  const sayAfterRoute = useCallback((text: string) => {
+    afterRouteRef.current.push(text);
   }, []);
 
   const say = useCallback(
@@ -213,6 +229,7 @@ export function MessageProvider({
       messages,
       slotText,
       say,
+      sayAfterRoute,
       currentDialogKey,
       dismiss,
       setAlert,
@@ -222,7 +239,7 @@ export function MessageProvider({
       unregisterDialog,
       regionRef,
     }),
-    [messages, slotText, say, currentDialogKey, dismiss, setAlert, clearSay, flushRegionScroll, registerDialog, unregisterDialog],
+    [messages, slotText, say, sayAfterRoute, currentDialogKey, dismiss, setAlert, clearSay, flushRegionScroll, registerDialog, unregisterDialog],
   );
   return <MessageContext.Provider value={value}>{children}</MessageContext.Provider>;
 }

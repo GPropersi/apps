@@ -248,10 +248,10 @@ describe("states", () => {
     expect(count(VIEW)).toBe(2);
   });
 
-  it("role_denied lands in the generic error state", async () => {
+  it("role_denied on the page read lands in the error state with the neutral text", async () => {
     mountTrips({ [VIEW]: () => json({ error: "role_denied" }, 403) }, "#/trips/1");
     const alert = await screen.findByRole("alert");
-    expect(alert.textContent?.startsWith("Couldn't load this trip.")).toBe(true);
+    expect(alert.textContent).toBe("Couldn't load this trip. You can't do that on this trip.Try again");
   });
 
   it("a session failure with no trip loaded shows the placeholder and no Try again", async () => {

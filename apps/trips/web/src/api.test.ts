@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
+  addMember,
   checkDestination,
   createItem,
   createTrip,
@@ -17,7 +18,9 @@ import {
   postNtfy,
   postNtfyReset,
   postNtfyTest,
+  removeMember,
   saveSettings,
+  setMemberRole,
   searchMembers,
   tripFieldFor,
   updateItem,
@@ -476,11 +479,15 @@ describe("trip calls", () => {
     expect(await updateTrip(3, INPUT, 2)).toEqual({ kind: code });
   });
 
-  it("maps invalid_text to its own result and role_denied to generic", async () => {
+  it("maps invalid_text and a JSON role_denied to their own results; an HTML 403 stays session_expired and cross_site generic", async () => {
     respond('{"error":"invalid_text"}', 400, JSON_CT);
     expect(await createTrip(INPUT)).toEqual({ kind: "invalid_text" });
     respond('{"error":"role_denied"}', 403, JSON_CT);
+    expect(await updateTrip(3, INPUT, 2)).toEqual({ kind: "role_denied" });
+    respond('{"error":"cross_site"}', 403, JSON_CT);
     expect(await updateTrip(3, INPUT, 2)).toEqual({ kind: "generic" });
+    respond("<html>edge</html>", 403, { "Content-Type": "text/html" });
+    expect(await updateTrip(3, INPUT, 2)).toEqual({ kind: "session_expired" });
   });
 
   it("dates_strand_items keeps the named plans, and [] when the items are missing or malformed", async () => {
@@ -518,7 +525,59 @@ const ITEM = {
   updated_at: "2026-12-27T10:00:00Z",
 };
 const CTYPE = { id: 4, name: "Spa", icon: "sparkle", tint: 3, version: 1, updated_at: "2026-12-27T10:00:00Z" };
-const VIEW = { trip: T, items: [ITEM], types: [CTYPE] };
+const MEMBERS = [
+  { email: "owner@example.com", role: "owner" },
+  { email: "ana@example.com", role: "editor" },
+];
+const VIEW = { trip: T, items: [ITEM], types: [CTYPE], members: MEMBERS };
+
+describe("members", () => {
+  it("getTrip validates members, maps an unknown role to viewer and treats an absent list as empty", async () => {
+    respond(JSON.stringify({ ...VIEW, members: [...MEMBERS, { email: "x@example.com", role: "boss" }] }), 200, VIEW_CT);
+    expect(await getTrip(3)).toMatchObject({ kind: "ok", data: { members: [...MEMBERS, { email: "x@example.com", role: "viewer" }] } });
+    respond(JSON.stringify({ trip: T, items: [], types: [] }), 200, VIEW_CT);
+    expect(await getTrip(3)).toMatchObject({ kind: "ok", data: { members: [] } });
+    respond(JSON.stringify({ ...VIEW, members: [{ email: 5, role: "viewer" }] }), 200, VIEW_CT);
+    expect(await getTrip(3)).toEqual({ kind: "generic" });
+    respond(JSON.stringify({ ...VIEW, members: "no" }), 200, VIEW_CT);
+    expect(await getTrip(3)).toEqual({ kind: "generic" });
+  });
+
+  it("addMember, setMemberRole and removeMember send JSON and return the list", async () => {
+    const f = respond(JSON.stringify({ members: MEMBERS }), 201, JSON_CT);
+    expect(await addMember(3, { email: "ana@example.com", role: "editor" })).toEqual({ kind: "ok", data: MEMBERS });
+    expect([f.mock.calls[0][0], f.mock.calls[0][1].method, f.mock.calls[0][1].body]).toEqual([
+      "/api/trips/3/members",
+      "POST",
+      '{"email":"ana@example.com","role":"editor"}',
+    ]);
+    const g = respond(JSON.stringify({ members: MEMBERS }), 200, JSON_CT);
+    expect((await setMemberRole(3, { email: "ana@example.com", role: "viewer" })).kind).toBe("ok");
+    expect(g.mock.calls[0][1].method).toBe("PUT");
+    const h = respond(JSON.stringify({ members: MEMBERS }), 200, JSON_CT);
+    expect((await removeMember(3, "ana@example.com")).kind).toBe("ok");
+    expect([h.mock.calls[0][1].method, h.mock.calls[0][1].body]).toEqual(["DELETE", '{"email":"ana@example.com"}']);
+  });
+
+  it.each([
+    ["invalid_email", 400],
+    ["invalid_role", 400],
+    ["self_share", 400],
+    ["member_not_found", 404],
+    ["already_member", 409],
+    ["draft_not_shareable", 409],
+    ["too_many_members", 409],
+    ["owner_fixed", 409],
+  ])("%s maps to its own kind", async (code, status) => {
+    respond(JSON.stringify({ error: code }), status, JSON_CT);
+    expect(await addMember(3, { email: "a@b.c", role: "viewer" })).toEqual({ kind: code });
+  });
+
+  it("invalid_body stays generic", async () => {
+    respond('{"error":"invalid_body"}', 400, JSON_CT);
+    expect(await addMember(3, { email: "a@b.c", role: "viewer" })).toEqual({ kind: "generic" });
+  });
+});
 
 describe("getTrip", () => {
   it("returns the trip, items and types and calls the view route", async () => {
@@ -732,8 +791,8 @@ describe("item and type failure kinds", () => {
     expect(await createItem(3, ITEM_INPUT as ItemInput)).toEqual({ kind: code });
   });
 
-  it("role_denied stays generic", async () => {
+  it("role_denied is its own kind", async () => {
     respond('{"error":"role_denied"}', 403, JSON_CT);
-    expect(await createItem(3, ITEM_INPUT as ItemInput)).toEqual({ kind: "generic" });
+    expect(await createItem(3, ITEM_INPUT as ItemInput)).toEqual({ kind: "role_denied" });
   });
 });

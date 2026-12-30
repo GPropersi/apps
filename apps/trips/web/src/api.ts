@@ -18,7 +18,21 @@ const NOTIFY_CODES = [
 ] as const;
 export type NotifyCode = (typeof NOTIFY_CODES)[number];
 
-// Trip, item, type and settings codes the UI shows by name. role_denied stays generic until role handling is added.
+// Member-sharing codes the UI shows by name (invalid_body stays generic: the web never sends a malformed body).
+const MEMBER_CODES = [
+  "invalid_email",
+  "invalid_role",
+  "self_share",
+  "member_not_found",
+  "already_member",
+  "draft_not_shareable",
+  "too_many_members",
+  "owner_fixed",
+] as const;
+export type MemberCode = (typeof MEMBER_CODES)[number];
+
+// Trip, item, type and settings codes the UI shows by name. role_denied is its own Failure kind, dispatched on the JSON
+// code (never on a 403 alone, which is an edge session answer when the body is not JSON).
 // version_conflict, item_gone, type_in_use and dates_strand_items are not here: they carry a body, parsed in request().
 const TRIP_CODES = [
   "invalid_name",
@@ -55,6 +69,8 @@ export type Failure =
   | { kind: "generic" }
   | { kind: NotifyCode }
   | { kind: TripCode }
+  | { kind: MemberCode }
+  | { kind: "role_denied" }
   | { kind: "dates_strand_items"; items: ItemRef[] }
   | { kind: "version_conflict"; current: Trip | Item | CustomType | null }
   | { kind: "item_gone" }
@@ -86,7 +102,8 @@ export type Item = {
   updated_at: string;
 };
 export type CustomType = { id: number; name: string; icon: string; tint: number; version: number; updated_at: string };
-export type TripView = { trip: Trip; items: Item[]; types: CustomType[] };
+export type TripMember = { email: string; role: TripRole };
+export type TripView = { trip: Trip; items: Item[]; types: CustomType[]; members: TripMember[] };
 
 export const COLOR_SCHEMES = ["confetti", "frosting", "candle"] as const;
 export type ColorScheme = (typeof COLOR_SCHEMES)[number];
@@ -337,8 +354,20 @@ export const validateTripView: Validate<TripView> = (b) => {
   const trip = toTrip(b.trip);
   const items = mapAll(b.items, toItem);
   const types = mapAll(b.types, toCustomType);
-  return trip === null || items === null || types === null ? null : { trip, items, types };
+  // An absent list is an empty one (an older server); a present one must be valid.
+  const members = b.members === undefined ? [] : mapAll(b.members, toMember);
+  return trip === null || items === null || types === null || members === null ? null : { trip, items, types, members };
 };
+
+function toMember(v: unknown): TripMember | null {
+  if (!isRecord(v) || typeof v.email !== "string" || v.email === "") {
+    return null;
+  }
+  return { email: v.email, role: roleOf(v.role) };
+}
+
+// The members write answer: the full people list, owner first.
+export const validateMemberList: Validate<TripMember[]> = (b) => (isRecord(b) ? mapAll(b.members, toMember) : null);
 
 // Bare {color_scheme}, not wrapped. An unknown scheme is a failure here (the server rejects those with invalid_setting).
 export const validateSettings: Validate<Settings> = (b) => {
@@ -512,6 +541,13 @@ async function request<T>(
   if (code === "version_conflict") {
     return { kind: "version_conflict", current: conflictCurrent(body, conflict) };
   }
+  if (code === "role_denied") {
+    return { kind: "role_denied" };
+  }
+  const member = MEMBER_CODES.find((c) => c === code);
+  if (member !== undefined) {
+    return { kind: member };
+  }
   const notify = NOTIFY_CODES.find((c) => c === code);
   if (notify !== undefined) {
     return { kind: notify };
@@ -597,6 +633,18 @@ export function updateTrip(id: number, input: TripInput, version: number): Promi
 
 export function deleteTrip(id: number, version: number): Promise<ApiResult<true>> {
   return write("DELETE", `/api/trips/${id}`, { version }, NO_BODY, toTrip);
+}
+
+export function addMember(tripId: number, input: { email: string; role: TripRole }): Promise<ApiResult<TripMember[]>> {
+  return write("POST", `/api/trips/${tripId}/members`, input, validateMemberList);
+}
+
+export function setMemberRole(tripId: number, input: { email: string; role: TripRole }): Promise<ApiResult<TripMember[]>> {
+  return write("PUT", `/api/trips/${tripId}/members`, input, validateMemberList);
+}
+
+export function removeMember(tripId: number, email: string): Promise<ApiResult<TripMember[]>> {
+  return write("DELETE", `/api/trips/${tripId}/members`, { email }, validateMemberList);
 }
 
 const validateItemBody: Validate<Item> = (b) => (isRecord(b) ? toItem(b.item) : null);
