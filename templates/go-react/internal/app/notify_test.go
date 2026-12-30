@@ -76,7 +76,7 @@ func TestMeReadsThePhoneStateByNormalisedEmail(t *testing.T) {
 	for i := 0; i < 2; i++ {
 		_, _ = hn.store.InsertDestination(ctx, db.InsertDestinationParams{Email: "user@example.test", NotifsID: int64(i + 1), Kind: "discord", Label: "d", Hint: "abc"})
 	}
-	_, _ = hn.store.SetOwnDestinationStale(ctx, db.SetOwnDestinationStaleParams{Stale: true, DestinationID: 1, Email: "user@example.test"})
+	_, _ = hn.store.SetOwnDestinationStale(ctx, db.SetOwnDestinationStaleParams{Stale: true, DestinationID: 1, Email: "user@example.test", NotifsID: 1})
 	_, _ = hn.store.InsertDestination(ctx, db.InsertDestinationParams{Email: "other@example.test", NotifsID: 9, Kind: "webhook", Label: "o", Hint: "xyz"})
 
 	rec := hn.do(req{method: "GET", path: "/api/me", header: map[string]string{"X-Test-Email": "  User@Example.TEST "}})
@@ -302,10 +302,10 @@ func TestFakeDestinationsAreScopedByEmail(t *testing.T) {
 	if _, err := s.GetOwnDestination(ctx, db.GetOwnDestinationParams{DestinationID: row.ID, Email: "b@x.y"}); !errors.Is(err, pgx.ErrNoRows) {
 		t.Fatalf("another person's id = %v, want missing", err)
 	}
-	if n, _ := s.SetOwnDestinationStale(ctx, db.SetOwnDestinationStaleParams{Stale: true, DestinationID: row.ID, Email: "b@x.y"}); n != 0 {
+	if n, _ := s.SetOwnDestinationStale(ctx, db.SetOwnDestinationStaleParams{Stale: true, DestinationID: row.ID, Email: "b@x.y", NotifsID: 5}); n != 0 {
 		t.Fatal("another person's destination was staled")
 	}
-	if n, _ := s.DeleteOwnDestination(ctx, db.DeleteOwnDestinationParams{DestinationID: row.ID, Email: "b@x.y"}); n != 0 {
+	if n, _ := s.DeleteOwnDestination(ctx, db.DeleteOwnDestinationParams{DestinationID: row.ID, Email: "b@x.y", NotifsID: 5}); n != 0 {
 		t.Fatal("another person's destination was deleted")
 	}
 	if n, _ := s.CountDestinations(ctx, "a@x.y"); n != 1 {
@@ -320,10 +320,10 @@ func TestFakeInTxRollsBackEveryWriteOnError(t *testing.T) {
 	err := s.InTx(ctx, func(q db.Querier) error {
 		_ = q.SetNtfyUserID(ctx, db.SetNtfyUserIDParams{Email: "a@x.y", NtfyUserID: "u"})
 		_, _ = q.InsertDestination(ctx, db.InsertDestinationParams{Email: "a@x.y", NotifsID: 2, Kind: "webhook", Label: "new", Hint: "h"})
-		_, _ = q.SetOwnDestinationStale(ctx, db.SetOwnDestinationStaleParams{Stale: true, DestinationID: keep.ID, Email: "a@x.y"})
+		_, _ = q.SetOwnDestinationStale(ctx, db.SetOwnDestinationStaleParams{Stale: true, DestinationID: keep.ID, Email: "a@x.y", NotifsID: 1})
 		_, _ = q.CreateItem(ctx, db.CreateItemParams{Text: "t", CreatedBy: "c", Source: "task"})
 		_, _ = q.InsertJobRun(ctx, db.InsertJobRunParams{IdempotencyKey: "k", Job: "j"})
-		if n, _ := q.DeleteOwnDestination(ctx, db.DeleteOwnDestinationParams{DestinationID: keep.ID, Email: "a@x.y"}); n != 1 {
+		if n, _ := q.DeleteOwnDestination(ctx, db.DeleteOwnDestinationParams{DestinationID: keep.ID, Email: "a@x.y", NotifsID: 1}); n != 1 {
 			t.Fatal("delete inside the transaction did not see the live row")
 		}
 		return errBoom

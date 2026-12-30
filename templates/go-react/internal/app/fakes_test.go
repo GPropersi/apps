@@ -10,6 +10,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"testing/fstest"
 	"time"
@@ -40,11 +41,13 @@ type fakeStore struct {
 	nextDestID  int64
 	failItems   error // CreateItem returns this when set
 	failList    error
-	failPhone   error // GetNtfyUserID and GetDestinationCounts return this when set
-	failCounts  error // only GetDestinationCounts returns this (a phone read that fails after the mutation)
-	failDelete  error // DeleteOwnDestination returns this when set (a local delete failing after the remote one)
-	failInsert  error // InsertDestination returns this when set (a local insert failing after the remote create)
-	failSetNtfy error // the next SetNtfyUserID in a transaction returns this once (a local write failing after a remote provision)
+	failPhone   error           // GetNtfyUserID and GetDestinationCounts return this when set
+	failCounts  error           // only GetDestinationCounts returns this (a phone read that fails after the mutation)
+	failDelete  error           // DeleteOwnDestination returns this when set (a local delete failing after the remote one)
+	failInsert  error           // InsertDestination returns this when set (a local insert failing after the remote create)
+	sameIDZero  *sameIDZeroKnob // set/delete compare-and-set report 0 rows with the row unchanged
+	getDestErr  *oneShot        // GetOwnDestination returns errDestReread once, after sameIDZero reported zero rows
+	failSetNtfy error           // the next SetNtfyUserID in a transaction returns this once (a local write failing after a remote provision)
 
 	members           map[string]bool // stored members rows (fakes_members_test.go)
 	recordMemberCalls int
@@ -54,6 +57,15 @@ type fakeStore struct {
 
 	lockMu sync.Mutex
 	locks  map[string]chan struct{} // per-email transaction locks (LockNotifsEmail)
+
+	// Web push knobs (fakes_webpush_test.go). Pointers are shared by every view of the store.
+	calls            *callLog     // when set, InTx records tx-begin and tx-end
+	fpLookups        atomic.Int64 // calls to the live store's GetOwnWebPushByFingerprint (a request's unlocked pre-hub lookup)
+	onLockEmail      *emailLockHook
+	fpMiss           *oneShot // the transaction's fingerprint lookup finds no row once
+	updateNoRows     *oneShot // the transaction's webpush update finds no row once
+	insert23505NoRow *oneShot // the transaction's insert answers a unique violation once, with no row present
+	rereadErr        *oneShot // the live store's fingerprint lookup fails once, but only after insert23505NoRow fired
 }
 
 // destRow is one destinations row.
@@ -62,7 +74,11 @@ type destRow struct {
 	email, kind  string
 	label, hint  string
 	stale        bool
+	fingerprint  string // "" is NULL
 }
+
+// fingerprintText is the nullable fingerprint column as the generated rows carry it.
+func fingerprintText(s string) pgtype.Text { return pgtype.Text{String: s, Valid: s != ""} }
 
 func newFakeStore() *fakeStore {
 	return &fakeStore{jobRuns: map[string]string{}, ntfyUsers: map[string]string{}, locks: map[string]chan struct{}{}, members: map[string]bool{}}

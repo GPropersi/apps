@@ -25,7 +25,7 @@ VALUES (sqlc.arg(email), sqlc.arg(ntfy_user_id))
 ON CONFLICT DO NOTHING;
 
 -- name: ListDestinations :many
-SELECT id, notifs_id, kind, label, hint, stale
+SELECT id, notifs_id, kind, label, hint, stale, fingerprint
 FROM destinations
 WHERE email = sqlc.arg(email)
 ORDER BY id;
@@ -39,21 +39,37 @@ FROM destinations
 WHERE email = sqlc.arg(email);
 
 -- name: InsertDestination :one
-INSERT INTO destinations (email, notifs_id, kind, label, hint)
-VALUES (sqlc.arg(email), sqlc.arg(notifs_id), sqlc.arg(kind), sqlc.arg(label), sqlc.arg(hint))
-RETURNING id, notifs_id, kind, label, hint, stale;
+INSERT INTO destinations (email, notifs_id, kind, label, hint, fingerprint)
+VALUES (sqlc.arg(email), sqlc.arg(notifs_id), sqlc.arg(kind), sqlc.arg(label), sqlc.arg(hint), sqlc.narg(fingerprint))
+RETURNING id, notifs_id, kind, label, hint, stale, fingerprint;
 
 -- name: GetOwnDestination :one
-SELECT id, notifs_id, kind, label, hint, stale
+SELECT id, notifs_id, kind, label, hint, stale, fingerprint
 FROM destinations
 WHERE id = sqlc.arg(destination_id) AND email = sqlc.arg(email);
 
+-- name: GetOwnWebPushByFingerprint :one
+SELECT id, notifs_id, kind, label, hint, stale, fingerprint
+FROM destinations
+WHERE email = sqlc.arg(email) AND kind = 'webpush' AND fingerprint = sqlc.arg(fingerprint)::text;
+
+-- name: UpdateOwnWebPushDestination :one
+-- Replace a device in place: only the caller's own webpush row (another email's id or a non-webpush row matches nothing).
+UPDATE destinations
+SET notifs_id = sqlc.arg(notifs_id), label = sqlc.arg(label), fingerprint = sqlc.arg(fingerprint)::text,
+    hint = sqlc.arg(hint), stale = false
+WHERE id = sqlc.arg(destination_id) AND email = sqlc.arg(email) AND kind = 'webpush'
+RETURNING id, notifs_id, kind, label, hint, stale, fingerprint;
+
 -- name: SetOwnDestinationStale :execrows
+-- Compare-and-set on notifs_id: a replace that committed since the caller read the row changes nothing.
 UPDATE destinations SET stale = sqlc.arg(stale)
-WHERE id = sqlc.arg(destination_id) AND email = sqlc.arg(email);
+WHERE id = sqlc.arg(destination_id) AND email = sqlc.arg(email) AND notifs_id = sqlc.arg(notifs_id);
 
 -- name: DeleteOwnDestination :execrows
-DELETE FROM destinations WHERE id = sqlc.arg(destination_id) AND email = sqlc.arg(email);
+-- Compare-and-set on notifs_id, like SetOwnDestinationStale.
+DELETE FROM destinations
+WHERE id = sqlc.arg(destination_id) AND email = sqlc.arg(email) AND notifs_id = sqlc.arg(notifs_id);
 
 -- name: InsertJobRun :execrows
 INSERT INTO job_runs (idempotency_key, job)

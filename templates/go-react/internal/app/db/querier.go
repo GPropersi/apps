@@ -11,10 +11,12 @@ import (
 type Querier interface {
 	CountDestinations(ctx context.Context, email string) (int64, error)
 	CreateItem(ctx context.Context, arg CreateItemParams) (Item, error)
+	// Compare-and-set on notifs_id, like SetOwnDestinationStale.
 	DeleteOwnDestination(ctx context.Context, arg DeleteOwnDestinationParams) (int64, error)
 	GetDestinationCounts(ctx context.Context, email string) (GetDestinationCountsRow, error)
 	GetNtfyUserID(ctx context.Context, email string) (string, error)
 	GetOwnDestination(ctx context.Context, arg GetOwnDestinationParams) (GetOwnDestinationRow, error)
+	GetOwnWebPushByFingerprint(ctx context.Context, arg GetOwnWebPushByFingerprintParams) (GetOwnWebPushByFingerprintRow, error)
 	InsertDestination(ctx context.Context, arg InsertDestinationParams) (InsertDestinationRow, error)
 	InsertJobRun(ctx context.Context, arg InsertJobRunParams) (int64, error)
 	ListDestinations(ctx context.Context, email string) ([]ListDestinationsRow, error)
@@ -29,7 +31,10 @@ type Querier interface {
 	// LIKE, so no escaping). COLLATE "C" keeps that index in the plan and gives byte order.
 	SearchMembers(ctx context.Context, arg SearchMembersParams) ([]string, error)
 	SetNtfyUserID(ctx context.Context, arg SetNtfyUserIDParams) error
+	// Compare-and-set on notifs_id: a replace that committed since the caller read the row changes nothing.
 	SetOwnDestinationStale(ctx context.Context, arg SetOwnDestinationStaleParams) (int64, error)
+	// Replace a device in place: only the caller's own webpush row (another email's id or a non-webpush row matches nothing).
+	UpdateOwnWebPushDestination(ctx context.Context, arg UpdateOwnWebPushDestinationParams) (UpdateOwnWebPushDestinationRow, error)
 }
 
 var _ Querier = (*Queries)(nil)

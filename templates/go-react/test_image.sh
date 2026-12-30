@@ -370,6 +370,93 @@ expect_eq "the capped rows are the first eight in order" "$(search_members cap c
 plan="$(prepare_explain searchMembers 'text, text, text, int' "'ab', 'ac', 'nobody@t.test', 8")"
 if grep -q members_email_prefix_idx <<< "$plan"; then _pass; else _fail "the prepared SearchMembers (generic plan) uses members_email_prefix_idx" "$plan"; fi
 
+# ---- web push destinations (migration 00004): staged migration over existing rows, then every constraint and the
+# compare-and-set queries against the real Postgres ----
+
+# goose_up <migration file>: the file's Up section (between "-- +goose Up" and "-- +goose Down") on stdout.
+goose_up() { awk '/^-- \+goose Up/ { f = 1; next } /^-- \+goose Down/ { f = 0 } f { print }' "$1"; }
+
+# Staged: a scratch database at the 00003 schema holding a discord and a webhook row, then 00004's Up on top.
+stage="${pgrole}_stage"
+out="$(pgsql <<< "CREATE DATABASE \"$stage\";")"
+expect_out_has_text "$out" "CREATE DATABASE" "the scratch database for the staged migration was created"
+for f in 00001_init 00002_phone_notifications 00003_members; do
+  out="$(goose_up "$here/migrations/$f.sql" | pgsql -d "$stage")"
+  case "$out" in *ERROR*) _fail "staged $f applied in the scratch database" "$out" ;; *) _pass ;; esac
+done
+pgsql -d "$stage" -c "INSERT INTO destinations (email, notifs_id, kind, label, hint) VALUES ('old@t.test', 11, 'discord', 'd', 'abc'), ('old@t.test', 12, 'webhook', 'w', 'xyz')" < /dev/null > /dev/null
+out="$(goose_up "$here/migrations/00004_webpush_destinations.sql" | pgsql -d "$stage")"
+case "$out" in *ERROR*) _fail "00004 Up applied over existing destination rows" "$out" ;; *) _pass ;; esac
+expect_eq "both pre-existing rows survive 00004 with a NULL fingerprint" \
+  "$(pgsql -d "$stage" -c "select count(*) from destinations where fingerprint is null and kind in ('discord', 'webhook')" < /dev/null)" 2
+expect_eq "00004 Up leaves the data of the pre-existing rows unchanged" \
+  "$(pgsql -d "$stage" -c "select string_agg(kind || ':' || notifs_id || ':' || label || ':' || hint, ',' order by id) from destinations" < /dev/null)" \
+  "discord:11:d:abc,webhook:12:w:xyz"
+pgsql -c "DROP DATABASE \"$stage\"" < /dev/null > /dev/null
+
+# The app's own migrated database.
+expect_eq "the destinations kind CHECK keeps its name destinations_kind_check" \
+  "$(mdb -c "select count(*) from pg_constraint where conrelid = 'destinations'::regclass and conname = 'destinations_kind_check'")" 1
+fp_a="$(printf 'a%.0s' $(seq 1 32))"
+fp_b="$(printf 'b%.0s' $(seq 1 32))"
+dest_ins() { # <email> <notifs_id> <kind> <label> <fingerprint or NULL>: the INSERT's psql output
+  mdb -c "INSERT INTO destinations (email, notifs_id, kind, label, hint, fingerprint) VALUES ('$1', $2, '$3', '$4', 'h', $5)"
+}
+out="$(mdb -c "INSERT INTO destinations (email, notifs_id, kind, label, hint) VALUES ('old@t.test', 1, 'discord', 'd', 'abc')")"
+expect_out_has_text "$out" "INSERT 0 1" "the previous binary's 5-column discord insert succeeds"
+expect_eq "the 5-column insert stored a NULL fingerprint" "$(mdb -c "select count(*) from destinations where notifs_id = 1 and fingerprint is null")" 1
+out="$(dest_ins wp@t.test 2 webpush iPhone "'$fp_a'")"
+expect_out_has_text "$out" "INSERT 0 1" "a webpush row with a 32-hex fingerprint is accepted"
+out="$(dest_ins wp@t.test 3 sms x NULL)"
+expect_out_has_text "$out" 'violates check constraint "destinations_kind_check"' "kind sms is rejected"
+out="$(dest_ins wp@t.test 3 webpush x NULL)"
+expect_out_has_text "$out" 'violates check constraint "destinations_webpush_fingerprint_check"' "a webpush row without a fingerprint is rejected"
+out="$(dest_ins wp@t.test 3 discord x "'$fp_b'")"
+expect_out_has_text "$out" 'violates check constraint "destinations_webpush_fingerprint_check"' "a discord row with a fingerprint is rejected"
+out="$(dest_ins wp@t.test 3 webpush x "'${fp_b^^}'")"
+expect_out_has_text "$out" 'violates check constraint "destinations_fingerprint_check"' "an uppercase fingerprint is rejected"
+out="$(dest_ins wp@t.test 3 webpush x "'${fp_b:1}'")"
+expect_out_has_text "$out" 'violates check constraint "destinations_fingerprint_check"' "a 31-char fingerprint is rejected"
+out="$(dest_ins wp@t.test 3 webpush x "'$fp_a'")"
+expect_out_has_text "$out" 'duplicate key value violates unique constraint "destinations_email_fingerprint_idx"' "a duplicate (email, fingerprint) webpush row is rejected"
+out="$(dest_ins other@t.test 4 webpush iPhone "'$fp_a'")"
+expect_out_has_text "$out" "INSERT 0 1" "the same fingerprint for another email is accepted"
+expect_eq "only the two accepted webpush rows exist" "$(mdb -c "select count(*) from destinations where kind = 'webpush'")" 2
+
+# The shipped compare-and-set and replace queries (text read from the generated code, ids looked up, never retyped).
+d_old="$(mdb -c "select id from destinations where notifs_id = 1")"
+d_wp="$(mdb -c "select id from destinations where notifs_id = 2")"
+cas_stale() { mdb -c "$(gen_query setOwnDestinationStale "$1" "$2" "'$3'" "$4")"; } # <stale> <id> <email> <notifs_id>
+cas_delete() { mdb -c "$(gen_query deleteOwnDestination "$1" "'$2'" "$3")"; }       # <id> <email> <notifs_id>
+expect_out_has_text "$(cas_stale true "$d_old" old@t.test 999)" "UPDATE 0" "SetOwnDestinationStale with a wrong notifs_id changes 0 rows"
+expect_out_has_text "$(cas_stale true "$d_old" other@t.test 1)" "UPDATE 0" "SetOwnDestinationStale for another email changes 0 rows"
+expect_eq "the row is still not stale after the refused writes" "$(mdb -c "select stale from destinations where id = $d_old")" f
+expect_out_has_text "$(cas_stale true "$d_old" old@t.test 1)" "UPDATE 1" "SetOwnDestinationStale with the right notifs_id and email changes 1 row"
+expect_eq "the row is stale after the accepted write" "$(mdb -c "select stale from destinations where id = $d_old")" t
+expect_out_has_text "$(cas_delete "$d_old" old@t.test 999)" "DELETE 0" "DeleteOwnDestination with a wrong notifs_id deletes 0 rows"
+expect_out_has_text "$(cas_delete "$d_old" other@t.test 1)" "DELETE 0" "DeleteOwnDestination for another email deletes 0 rows"
+expect_out_has_text "$(cas_delete "$d_old" old@t.test 1)" "DELETE 1" "DeleteOwnDestination with the right notifs_id and email deletes 1 row"
+
+upd_wp() { mdb -c "$(gen_query updateOwnWebPushDestination "$1" "'$2'" "'$3'" "'h2'" "$4" "'$5'")"; } # <notifs_id> <label> <fp> <id> <email>
+mdb -c "INSERT INTO destinations (email, notifs_id, kind, label, hint) VALUES ('old@t.test', 5, 'discord', 'd', 'h')" > /dev/null
+d_discord="$(mdb -c "select id from destinations where notifs_id = 5")"
+out="$(upd_wp 50 renamed "$fp_b" "$d_discord" old@t.test)"
+if grep -q "$fp_b" <<< "$out"; then _fail "UpdateOwnWebPushDestination on a discord row returned a row" "$out"; else _pass; fi
+out="$(upd_wp 50 renamed "$fp_b" "$d_wp" other@t.test)"
+if grep -q "$fp_b" <<< "$out"; then _fail "UpdateOwnWebPushDestination for another email's row returned a row" "$out"; else _pass; fi
+expect_eq "the refused updates changed nothing" "$(mdb -c "select notifs_id || ':' || label from destinations where id = $d_wp")" "2:iPhone"
+cas_stale true "$d_wp" wp@t.test 2 > /dev/null
+expect_eq "the webpush row is stale (expired) before its replace" "$(mdb -c "select stale from destinations where id = $d_wp")" t
+out="$(upd_wp 50 renamed "$fp_b" "$d_wp" wp@t.test)"
+if grep -q "$fp_b" <<< "$out"; then _pass; else _fail "UpdateOwnWebPushDestination on the caller's own webpush row returned the row" "$out"; fi
+expect_eq "the replace set notifs_id, label and fingerprint and cleared stale" \
+  "$(mdb -c "select notifs_id || ':' || label || ':' || (fingerprint = '$fp_b')::text || ':' || stale::text from destinations where id = $d_wp")" "50:renamed:true:false"
+
+fp_get() { mdb -c "$(gen_query getOwnWebPushByFingerprint "'$1'" "'$2'")"; } # <email> <fingerprint>
+if grep -q "$d_wp|50|webpush" <<< "$(fp_get wp@t.test "$fp_b")"; then _pass; else _fail "GetOwnWebPushByFingerprint finds the caller's row" "$(fp_get wp@t.test "$fp_b")"; fi
+expect_eq "GetOwnWebPushByFingerprint finds nothing for another email" "$(fp_get nobody@t.test "$fp_b")" ""
+expect_eq "GetOwnWebPushByFingerprint finds nothing for an unknown fingerprint" "$(fp_get wp@t.test "$fp_a")" ""
+
 conns="$(pgsql -c "select count(*) from pg_stat_activity where usename = '$pgrole'" < /dev/null)"
 if [[ "$conns" =~ ^[0-9]+$ ]] && [ "$conns" -ge 1 ] && [ "$conns" -le 2 ]; then _pass; else _fail "the app role holds 1 or 2 connections (at most 2)" "got '$conns'"; fi
 

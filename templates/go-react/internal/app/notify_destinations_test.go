@@ -62,7 +62,12 @@ func (e *notifsEnv) addDest(t *testing.T, kind string) int64 {
 }
 
 func (e *notifsEnv) setStale(id int64, stale bool) {
-	_, _ = e.store.SetOwnDestinationStale(context.Background(), db.SetOwnDestinationStaleParams{Stale: stale, DestinationID: id, Email: testEmail})
+	_, _ = e.store.SetOwnDestinationStale(context.Background(), db.SetOwnDestinationStaleParams{Stale: stale, DestinationID: id, Email: testEmail, NotifsID: e.store.notifsIDOf(id)})
+}
+
+// deleteRow removes a row the way a concurrent request would, with the notifs id it currently has.
+func (e *notifsEnv) deleteRow(id int64) {
+	_, _ = e.store.DeleteOwnDestination(context.Background(), db.DeleteOwnDestinationParams{DestinationID: id, Email: testEmail, NotifsID: e.store.notifsIDOf(id)})
 }
 
 func destPath(id int64, suffix string) string {
@@ -446,7 +451,7 @@ func TestCheckLookupErrorIsNotifyUnavailableAndConcurrentDeleteIs404(t *testing.
 	e.n.lookupErr = nil
 	e.n.lookups = map[int64]bool{101: true}
 	e.n.onLookup = func() {
-		_, _ = e.store.DeleteOwnDestination(context.Background(), db.DeleteOwnDestinationParams{DestinationID: id, Email: testEmail})
+		e.deleteRow(id)
 	}
 	rec = e.do(ntfyPost(destPath(id, "/check")))
 	wantError(t, rec.Code, rec.Body.String(), "not_found", rec)
@@ -480,7 +485,7 @@ func TestCheckOfAGoneDestinationDeletedConcurrentlyIs404(t *testing.T) {
 	e.setStale(id, true)
 	e.n.gone = map[int64]bool{101: true}
 	e.n.onLookup = func() {
-		_, _ = e.store.DeleteOwnDestination(context.Background(), db.DeleteOwnDestinationParams{DestinationID: id, Email: testEmail})
+		e.deleteRow(id)
 	}
 	rec := e.do(ntfyPost(destPath(id, "/check")))
 	wantError(t, rec.Code, rec.Body.String(), "not_found", rec)
@@ -716,7 +721,7 @@ func TestDestinationTestUpstream429Is429AndDeletedMidFlightIs404(t *testing.T) {
 	id = e.addDest(t, "discord")
 	e.n.sendErrs = []error{&platform.NotifsError{Status: 422, Message: platform.MsgNoPersonalDst}}
 	e.n.onLookup = func() {
-		_, _ = e.store.DeleteOwnDestination(context.Background(), db.DeleteOwnDestinationParams{DestinationID: id, Email: testEmail})
+		e.deleteRow(id)
 	}
 	rec = e.do(ntfyPost(destPath(id, "/test")))
 	wantError(t, rec.Code, rec.Body.String(), "not_found", rec)
