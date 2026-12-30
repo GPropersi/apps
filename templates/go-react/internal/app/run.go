@@ -9,6 +9,7 @@ import (
 	"log/slog"
 	"net"
 	"net/http"
+	"os"
 	"time"
 
 	tmplgoreact "github.com/gpropersi/apps/apps/tmplgoreact"
@@ -44,8 +45,12 @@ type Deps struct {
 
 	// Notifs is the 4irl-notifs client behind the phone-notification routes. Optional: nil means every notify call
 	// answers notify_unavailable. ProductionDeps sets it only when app.yaml says `notifs: true`.
-	Notifs      platform.Notifier
+	Notifs      Notifier
 	NotifsAppID string
+	// NotifsReturnURL is the app's absolute https link, sent as the click link of the Send test ("" omits it);
+	// NotifsReturnURLReason says why it is empty.
+	NotifsReturnURL       string
+	NotifsReturnURLReason string
 }
 
 // ProductionDeps wires the real config, Postgres, Cloudflare Access, Redis and embedded files.
@@ -55,16 +60,19 @@ func ProductionDeps(version string, logger *slog.Logger) (Deps, error) {
 		return Deps{}, fmt.Errorf("static files: %w", err)
 	}
 	notifs, notifsAppID := productionNotifs(tmplgoreact.AppYAML, logger)
+	returnURL, returnReason := returnURLFromEnv(os.Getenv)
 	return Deps{
-		Version:     version,
-		Logger:      logger,
-		AppYAML:     tmplgoreact.AppYAML,
-		Static:      static,
-		Addr:        ListenAddr,
-		LoadConfig:  platform.LoadConfig,
-		Connect:     ConnectPostgres,
-		Notifs:      notifs,
-		NotifsAppID: notifsAppID,
+		Version:               version,
+		Logger:                logger,
+		AppYAML:               tmplgoreact.AppYAML,
+		Static:                static,
+		Addr:                  ListenAddr,
+		LoadConfig:            platform.LoadConfig,
+		Connect:               ConnectPostgres,
+		Notifs:                notifs,
+		NotifsAppID:           notifsAppID,
+		NotifsReturnURL:       returnURL,
+		NotifsReturnURLReason: returnReason,
 		NewAuth: func(ctx context.Context, cfg platform.Config) (Auth, error) {
 			v, err := platform.NewAccessVerifier(ctx, cfg.AccessTeamDomain, cfg.AccessAud)
 			if err != nil {
@@ -95,7 +103,7 @@ func ProductionDeps(version string, logger *slog.Logger) (Deps, error) {
 // productionNotifs builds the notifs client when app.yaml opts in (`notifs: true`). Every failure fails closed: it is
 // logged (step and error text only) and leaves the client nil, so the app still starts and notify calls answer
 // notify_unavailable. The client reads its secret files lazily, so absent secrets are not a startup error.
-func productionNotifs(appYAML []byte, logger *slog.Logger) (platform.Notifier, string) {
+func productionNotifs(appYAML []byte, logger *slog.Logger) (Notifier, string) {
 	app, err := platform.DeclaredApp(appYAML)
 	if err != nil {
 		logger.Error("notifs disabled", "step", "declared_app", "error", err)
@@ -184,7 +192,8 @@ func Run(ctx context.Context, d Deps) error {
 	jobs.Queue = queue
 
 	srv := &Server{Store: backend, Queue: queue, Jobs: jobsHandler, Static: d.Static, Logger: log,
-		Auth: auth.Middleware, EmailOf: auth.EmailOf, Tx: backend, Notifs: d.Notifs, NotifsAppID: d.NotifsAppID}
+		Auth: auth.Middleware, EmailOf: auth.EmailOf, Tx: backend, Notifs: d.Notifs, NotifsAppID: d.NotifsAppID,
+		NotifsReturnURL: d.NotifsReturnURL}
 	appName, logAppID := "-", "-"
 	if app, err := platform.DeclaredApp(d.AppYAML); err != nil {
 		log.Error("notifs disabled", "step", "declared_app", "error", err) // fail closed: routes stay off
@@ -194,6 +203,10 @@ func Run(ctx context.Context, d Deps) error {
 	}
 	if d.NotifsAppID != "" {
 		logAppID = d.NotifsAppID
+	}
+	returnLog := d.NotifsReturnURL
+	if returnLog == "" {
+		returnLog = "unset"
 	}
 	httpSrv := &http.Server{
 		Handler:           srv.Handler(),
@@ -208,7 +221,7 @@ func Run(ctx context.Context, d Deps) error {
 	}
 
 	log.Info("server starting", "app", appName, "notifs_app_id", logAppID, "version", d.Version, "addr", d.Addr,
-		"migrations_applied", applied, "startup_ms", time.Since(started).Milliseconds())
+		"migrations_applied", applied, "startup_ms", time.Since(started).Milliseconds(), "return_url", returnLog, "return_url_reason", d.NotifsReturnURLReason)
 	serveErr := make(chan error, 1)
 	go func() { serveErr <- httpSrv.Serve(ln) }()
 
