@@ -1,4 +1,4 @@
-// Shared helpers of the Trips real-browser specs (timeline.test.mjs, editor.test.mjs). A helper, never run on its own.
+// Shared helpers of the Trips real-browser specs (timeline.test.mjs, editor.test.mjs, sharing.test.mjs). A helper, never run on its own.
 // Run by apps/trips/test_browser.sh inside the pinned Playwright image against the Go harness (TestBrowserHarness in
 // internal/app): the real handler and the real CSP over a fake store. Never the live site.
 //
@@ -124,6 +124,27 @@ export async function createKit({ runTimeoutMs, expectedMinChecks }) {
       return e.tagName.toLowerCase() + '|' + (e.textContent || '').replace(/\s+/g, ' ').trim().slice(0, 60);
     });
 
+  // One API call as a context's identity. Never retried: a write that reached the server must not be sent twice.
+  async function api(ctx, method, path, data) {
+    const res = await ctx.request.fetch(BASE + path, {
+      method,
+      headers: { Origin: BASE, 'X-Test-Email': ctx.email, 'Content-Type': 'application/json' },
+      data: data === undefined ? undefined : JSON.stringify(data),
+    });
+    const text = await res.text();
+    return { status: res.status(), json: text === '' ? null : JSON.parse(text) };
+  }
+
+  // True once the page region holds a message containing `text`.
+  async function hasNotice(page, text) {
+    try {
+      await page.locator('section.notices', { hasText: text }).waitFor({ timeout: 8000 });
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
   // Prints the summary line the script reads, closes the browser and exits with the run's result.
   async function finish() {
     phase = 'close';
@@ -139,5 +160,5 @@ export async function createKit({ runTimeoutMs, expectedMinChecks }) {
     process.exit(fail === 0 && pass > 0 ? 0 : 1);
   }
 
-  return { engine, info, BASE, tripUrl, log, rec, step, newCtx, openTrip, setWidth, noHScroll, styleAttrs, stop, finish, browser };
+  return { engine, info, BASE, tripUrl, log, rec, step, newCtx, openTrip, setWidth, noHScroll, styleAttrs, stop, api, hasNotice, finish, browser };
 }
