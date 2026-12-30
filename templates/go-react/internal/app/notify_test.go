@@ -16,7 +16,7 @@ import (
 	"github.com/gpropersi/apps/apps/tmplgoreact/internal/app/db"
 )
 
-// notifyRoutes is the one table of the eight notify routes (id 1 where a route has one). wired is flipped by the step
+// notifyRoutes is the one table of the ten notify routes (id 1 where a route has one). wired is flipped by the step
 // that lands each handler; every route-list guard test builds its list from the wired entries so the lists cannot drift.
 var notifyRoutes = []struct {
 	method, path string
@@ -30,6 +30,8 @@ var notifyRoutes = []struct {
 	{"POST", "/api/notify/destinations/1/check", true},
 	{"POST", "/api/notify/destinations/1/test", true},
 	{"DELETE", "/api/notify/destinations/1", true},
+	{"GET", "/api/notify/webpush-key", true},
+	{"POST", "/api/notify/webpush", true},
 }
 
 func notifsOn(s *Server) { s.NotifsEnabled, s.NotifsName = true, "demo" }

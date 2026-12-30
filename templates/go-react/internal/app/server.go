@@ -53,11 +53,14 @@ type Server struct {
 	// Phone notifications. The notify routes exist only when NotifsEnabled (app.yaml `notifs: true`); Notifs nil means
 	// every notify call answers notify_unavailable.
 	Tx            Transactor
-	Notifs        platform.Notifier
+	Notifs        Notifier
 	NotifsAppID   string
 	NotifsEnabled bool
 	NotifsName    string           // the app name from app.yaml, shown on the setup page
 	Now           func() time.Time // nil means time.Now; read only through now()
+
+	// NotifsReturnURL is the app's absolute https link, the click link of the destination Send test; empty omits it.
+	NotifsReturnURL string
 
 	limiterOnce sync.Once
 	limiter     *platform.TestLimiter
@@ -100,6 +103,8 @@ func (s *Server) Handler() http.Handler {
 			api.With(s.stateChanging).Post("/notify/destinations/{id}/check", s.handleDestinationCheck)
 			api.With(s.stateChanging).Post("/notify/destinations/{id}/test", s.handleDestinationTest)
 			api.With(s.stateChanging).Delete("/notify/destinations/{id}", s.handleDestinationDelete)
+			api.Get("/notify/webpush-key", s.handleWebPushKey)
+			api.With(s.stateChanging).Post("/notify/webpush", s.handleRegisterWebPush)
 			api.With(s.stateChanging).Post("/notify/ntfy", s.handleNtfy)
 			api.With(s.stateChanging).Post("/notify/ntfy/reset", s.handleNtfyReset)
 			api.With(s.stateChanging).Post("/notify/ntfy/test", s.handleNtfyTest)
