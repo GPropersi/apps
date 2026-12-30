@@ -1,5 +1,8 @@
-import { useEffect, useId, useRef, useState } from "react";
+import { useEffect, useId, useMemo, useRef, useState } from "react";
 import type { Destination } from "./api";
+import { TapTrail } from "./TapTrail";
+import { clearTrail, defaultTrail } from "./taptrail";
+import type { TrailAccess } from "./taptrail";
 import type { DeviceState, NeedsAttentionReason, PrepareResult, TurnOffResult, TurnOnResult, WebPush } from "./webpush";
 import {
   WP_CHECKING,
@@ -166,11 +169,19 @@ type Props = {
   // A successful relay retry reports the new relay value here (the parent keeps its own copy in step).
   onRelay?: (relay: Relay) => void;
   onSessionEnded?: () => void;
+  // The tap trail (reader + clear), an interface, never a callback; the real Cache Storage one when omitted.
+  trail?: TrailAccess;
 };
 
 export function ThisDevice(props: Props) {
   const { webPush, actions, rows, relay: relayProp, state, loadFailed, postOpPending, locked, confirmOpen } = props;
   const { onRelay, onSessionEnded } = props;
+  // Diagnostic for the iPhone tap investigation, reviewed in the follow-up fix plan (see TapTrail.tsx). Turn on, Turn
+  // off and the unsubscribe retry clear it; Remove of the own row clears it in Settings.
+  const defaultTrailAccess = useMemo(() => defaultTrail(), []);
+  const trail: TrailAccess = props.trail ?? defaultTrailAccess;
+  // Bumped after a clear so a mounted panel re-reads (a clear can land after the panel's first read).
+  const [trailEpoch, setTrailEpoch] = useState(0);
   const statusId = useId();
   const hintId = useId();
 
@@ -285,6 +296,10 @@ export function ThisDevice(props: Props) {
     if (!res.ok && res.kind === "session_ended") {
       onSessionEnded?.();
       return;
+    }
+    if (res.ok) {
+      // Not awaited: a slow cache never holds up the result.
+      void clearTrail(trail).then(() => setTrailEpoch((n) => n + 1));
     }
     if (op === "on") {
       showTurnOn(res);
@@ -510,6 +525,9 @@ export function ThisDevice(props: Props) {
           </button>
         )}
       </div>
+      {(base.tier === "on" || base.tier === "expired" || base.tier === "needs_attention") && (
+        <TapTrail key={trailEpoch} reader={trail} />
+      )}
       {hintText !== "" && (
         <p className="hint" id={hintId}>
           {hintText}

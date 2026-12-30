@@ -9,18 +9,62 @@ function str(v) {
   return typeof v === "string" && v.trim() !== "" ? v : undefined;
 }
 
+// Tap trail: a diagnostic for the iPhone tap investigation (reviewed in the follow-up fix plan). The worker keeps two
+// small records on this device only (never sent anywhere): `arrived` (push handler) and `tapped` (notificationclick
+// handler); the page writes a third, `opened`. Each record is its own Cache Storage entry with exactly one writer, so
+// there is no shared read-modify-write. A record holds a time, a path+hash and the payload kind: no host, title, body
+// or endpoint. Every failure (and a cache that never answers) is swallowed and never sits in front of showNotification,
+// openWindow or focus.
+var TRAIL_CACHE = "dates-taptrail";
+var TRAIL_KEY_PREFIX = "/__taptrail/";
+var TRAIL_TIMEOUT_MS = 4000;
+
+function linkOf(url) {
+  if (!url) return "";
+  try {
+    var u = new URL(url, self.location.origin);
+    return u.pathname + u.hash;
+  } catch (e) {
+    return "";
+  }
+}
+
+function trailWrite(name, record) {
+  try {
+    var store = self.caches;
+    if (!store) return Promise.resolve();
+    var write = Promise.resolve(store.open(TRAIL_CACHE)).then(function (cache) {
+      var body = JSON.stringify(record);
+      return cache.put(TRAIL_KEY_PREFIX + name, new Response(body, { headers: { "Content-Type": "application/json" } }));
+    });
+    var done = write.then(
+      function () {},
+      function () {},
+    );
+    if (typeof self.setTimeout !== "function") return done;
+    return Promise.race([
+      done,
+      new Promise(function (resolve) {
+        self.setTimeout(resolve, TRAIL_TIMEOUT_MS);
+      }),
+    ]);
+  } catch (e) {
+    return Promise.resolve();
+  }
+}
+
 function parsePayload(event) {
   try {
-    if (!event.data) return {};
+    if (!event.data) return { kind: "none" };
     var j = event.data.json();
-    if (j === null || typeof j !== "object" || Array.isArray(j)) return {};
+    if (j === null || typeof j !== "object" || Array.isArray(j)) return { kind: "none" };
     var n = j.notification;
     if (j.web_push === 8030 && n !== null && typeof n === "object" && !Array.isArray(n)) {
-      return { title: str(n.title), body: str(n.body), url: str(n.navigate), tag: str(n.tag) };
+      return { kind: "declarative", title: str(n.title), body: str(n.body), url: str(n.navigate), tag: str(n.tag) };
     }
-    return { title: str(j.title), body: str(j.body), url: str(j.url), tag: str(j.tag) };
+    return { kind: "classic", title: str(j.title), body: str(j.body), url: str(j.url), tag: str(j.tag) };
   } catch (e) {
-    return {};
+    return { kind: "none" };
   }
 }
 
@@ -29,7 +73,9 @@ self.addEventListener("push", function (event) {
   var options = { icon: ICON, badge: BADGE, data: { url: p.url || "/" } };
   if (p.body !== undefined) options.body = p.body;
   if (p.tag !== undefined) options.tag = p.tag;
-  event.waitUntil(self.registration.showNotification(p.title || FALLBACK_TITLE, options));
+  var shown = self.registration.showNotification(p.title || FALLBACK_TITLE, options);
+  var trail = trailWrite("arrived", { at: new Date().toISOString(), kind: p.kind, link: linkOf(p.url) });
+  event.waitUntil(Promise.all([shown, trail]));
 });
 
 function targetUrl(url) {
@@ -76,7 +122,10 @@ self.addEventListener("notificationclick", function (event) {
   event.notification.close();
   var data = event.notification.data;
   var url = data && typeof data.url === "string" ? data.url : "/";
-  event.waitUntil(openTarget(targetUrl(url)));
+  var target = targetUrl(url);
+  var opening = openTarget(target);
+  var trail = trailWrite("tapped", { at: new Date().toISOString(), link: linkOf(target) });
+  event.waitUntil(Promise.all([opening, trail]));
 });
 
 async function fingerprint(endpoint) {
