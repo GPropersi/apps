@@ -117,7 +117,11 @@ has not signed in; suggestions are only an aid.
 - Privacy: a suggestion reveals that an email has signed in to this app. Mitigations: authenticated only, owner-only,
   2-character minimum, 8-row cap, per-viewer rate limit, and the term is never logged.
 
-### Send-copies routes (backend only)
+### Send-copies routes
+
+The web detail of a date you own shows a **Linked with** section: one row per person in the copy's link group with a
+per-person Sharing switch (`PUT /api/birthdays/{id}/linked-with`), and an "Unlink from everyone" button (set apart below the rows, with a line saying it stops sharing with everyone at once) behind an inline confirm
+(`DELETE /api/birthdays/{id}/link`). The send flow itself is not in the web yet.
 
 - `GET /api/members/recipients?q=<prefix>`: the recipient picker's search, not tied to one date. Same answer shape,
   `q` rules, 8-row byte-order cap, literal matching and logging as above, but it leaves out only the viewer (people

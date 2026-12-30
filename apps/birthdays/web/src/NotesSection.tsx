@@ -224,9 +224,17 @@ export function NotesSection({
           <ul className="items">
             {others.map((n) => (
               <li key={n.author_email}>
-                <div className="pinfo">
-                  <strong className="meta">{n.author_email}</strong>
-                  <p className="notetext">{n.text}</p>
+                <div
+                  className="pinfo"
+                  role="group"
+                  aria-labelledby={`note-a-${n.author_email} note-t-${n.author_email}`}
+                >
+                  <strong className="meta" id={`note-a-${n.author_email}`}>
+                    {n.author_email}
+                  </strong>
+                  <p className="notetext" id={`note-t-${n.author_email}`}>
+                    {n.text}
+                  </p>
                 </div>
               </li>
             ))}

@@ -23,6 +23,7 @@ import { DateRouting } from "./DateRouting";
 import { DateTest } from "./DateTest";
 import { MyGifts, OthersGifts, Reminders } from "./DetailSections";
 import type { Track } from "./DetailSections";
+import { LinkedWith, UNLINK_QUESTION_AND_NOTE, applyMemberCut } from "./LinkedWith";
 import { NotesSection, noteState } from "./NotesSection";
 import { Refile } from "./Refile";
 import type { NoteDraft, NoteResult } from "./NotesSection";
@@ -59,7 +60,11 @@ function mergeKept(cur: Birthday, ans: Birthday, keep: (keyof Birthday)[]): Birt
 
 // Only one confirm is open at a time: opening another replaces the first.
 // `n` is a nonce so re-opening the same confirm remounts the prompt and refocuses Cancel.
-type Confirm = { k: "delete"; n: number } | { k: "stop"; email: string; n: number } | { k: "note"; n: number };
+type Confirm =
+  | { k: "delete"; n: number }
+  | { k: "stop"; email: string; n: number }
+  | { k: "note"; n: number }
+  | { k: "unlink"; n: number };
 
 export function Detail({
   id,
@@ -277,6 +282,7 @@ export function Detail({
                       gifts: fresh.gifts,
                       notes: fresh.notes,
                       birthday: { ...l.data.birthday, kind: fresh.birthday.kind },
+                      linked_with: fresh.linked_with,
                     },
                   }
                 : l,
@@ -540,7 +546,11 @@ export function Detail({
     latest.current = b;
   }, [b]);
 
-  function open(c: { k: "delete" } | { k: "stop"; email: string } | { k: "note" }, question: string, el: HTMLElement) {
+  function open(
+    c: { k: "delete" } | { k: "stop"; email: string } | { k: "note" } | { k: "unlink" },
+    question: string,
+    el: HTMLElement,
+  ) {
     if (busyRef.current) {
       return;
     }
@@ -580,6 +590,20 @@ export function Detail({
     const msg = fail(res);
     if (msg !== null) {
       setAlert(msg);
+    }
+  }
+
+  // An Unlink result arrived: close only an Unlink confirm, empty the list, and land on the heading only when
+  // focus is not somewhere the person moved it.
+  function onUnlinked() {
+    if (confirmRef.current !== null && confirmRef.current.k === "unlink") {
+      confirmRef.current = null;
+      setConfirm(null);
+    }
+    patch((d) => ({ ...d, linked_with: [] }));
+    const at = document.activeElement;
+    if (at === null || at === document.body || document.getElementById("lw-h")?.parentElement?.contains(at) === true) {
+      headingRef.current?.focus();
     }
   }
 
@@ -915,6 +939,24 @@ export function Detail({
           Gift ideas are off for {b.kind.name}. Turning them off keeps your ideas; turn them back on in{" "}
           <a href="#/settings">Settings</a> to see them.
         </p>
+      )}
+
+      {b !== null && b.is_mine && load.k === "ok" && (
+        <LinkedWith
+          id={b.id}
+          members={load.data.linked_with}
+          disabled={disabled}
+          say={say}
+          track={track}
+          fail={fail}
+          refresh={() => refreshDetail("sections")}
+          patchMember={(email, iCut) => patch((d) => ({ ...d, linked_with: applyMemberCut(d.linked_with, email, iCut) }))}
+          busy={busy}
+          confirmKey={confirm?.k === "unlink" ? `unlink:${confirm.n}` : null}
+          onAskUnlink={(el) => open({ k: "unlink" }, UNLINK_QUESTION_AND_NOTE, el)}
+          onCancelUnlink={cancel}
+          onUnlinked={onUnlinked}
+        />
       )}
 
       {b !== null && b.is_mine && (

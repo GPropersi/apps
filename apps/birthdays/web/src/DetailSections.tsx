@@ -346,9 +346,11 @@ export function OthersGifts({ gifts }: { gifts: Gift[] }) {
       <ul className="items">
         {gifts.map((g) => (
           <li key={g.id}>
-            <div className="pinfo">
-              <span>{g.text}</span>
-              <div className="meta">from {g.author_email}</div>
+            <div className="pinfo" role="group" aria-labelledby={`og-t-${g.id} og-a-${g.id}`}>
+              <span id={`og-t-${g.id}`}>{g.text}</span>
+              <div className="meta" id={`og-a-${g.id}`}>
+                from {g.author_email}
+              </div>
             </div>
           </li>
         ))}
