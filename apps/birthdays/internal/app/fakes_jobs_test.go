@@ -76,6 +76,9 @@ func (s *fakeStore) ListRemindersSentSince(_ context.Context, since pgtype.Date)
 }
 
 func (s *fakeStore) GetReminderContext(_ context.Context, a db.GetReminderContextParams) (db.GetReminderContextRow, error) {
+	if s.failGetReminderCtx != nil {
+		return db.GetReminderContextRow{}, s.failGetReminderCtx
+	}
 	b, ok := s.birthdayByID(a.BirthdayID)
 	u, uok := s.userByID(a.UserID)
 	if !ok || !uok {

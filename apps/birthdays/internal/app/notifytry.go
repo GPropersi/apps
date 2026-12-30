@@ -121,7 +121,7 @@ func (s *Server) handleDestinationTest(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		switch {
 		case platform.IsNotifsMsg(err, platform.MsgNoPersonalDst):
-			s.staleAfterRejectedTest(w, r, v, d)
+			s.staleAfterRejectedTest(w, r, v, d, "not_found")
 		case platform.NotifsStatus(err) == http.StatusTooManyRequests:
 			writeError(w, http.StatusTooManyRequests, "rate_limited")
 		default:
@@ -138,18 +138,29 @@ func (s *Server) handleDestinationTest(w http.ResponseWriter, r *http.Request) {
 	s.writeTestOK(w, r, v.user)
 }
 
+// staleOutcome says which answer staleAfterRejectedTest wrote, for the callers that log it.
+type staleOutcome int
+
+const (
+	outcomeOther       staleOutcome = iota // any answer a caller does not log
+	outcomeUnavailable                     // 500 notify_unavailable
+	outcomeCASFailed                       // 409 destination_changed or 500 internal from the zero-row re-read
+)
+
 // staleAfterRejectedTest marks the destination stale only when the lookup confirms it is not deliverable, as the
 // reminder job does, and commits that before answering 409.
-func (s *Server) staleAfterRejectedTest(w http.ResponseWriter, r *http.Request, v viewer, d db.GetOwnDestinationRow) {
+// goneCode is the 404 code for a device that is gone: "not_found" for the Settings test, "destination_not_found" for
+// the date test (where not_found means the date).
+func (s *Server) staleAfterRejectedTest(w http.ResponseWriter, r *http.Request, v viewer, d db.GetOwnDestinationRow, goneCode string) staleOutcome {
 	ctx := r.Context()
 	ok, err := s.Notifs.LookupPersonalDestinations(ctx, v.email, []int64{d.NotifsID})
 	if err != nil {
 		s.notifyUnavailable(w, r, "destination test lookup", err)
-		return
+		return outcomeUnavailable
 	}
 	if ok[d.NotifsID] == platform.DestDeliverable {
 		s.notifyUnavailable(w, r, "destination test", errors.New("rejected but deliverable"))
-		return
+		return outcomeUnavailable
 	}
 	if ok[d.NotifsID] == platform.DestGone {
 		// Deleted in notifications: drop the local row; the web treats 404 as "row gone". Notifs is never called.
@@ -157,26 +168,28 @@ func (s *Server) staleAfterRejectedTest(w http.ResponseWriter, r *http.Request, 
 		n, err := s.Store.DeleteOwnDestination(ctx, db.DeleteOwnDestinationParams{DestinationID: d.ID, UserID: v.user.ID, NotifsID: d.NotifsID})
 		if err != nil {
 			s.internal(w, r, "delete gone destination", err)
-			return
+			return outcomeOther
 		}
 		if n == 0 && !s.casRowGone(w, r, v.user.ID, d.ID, d.NotifsID) {
-			return // 409 destination_changed or 500 already written
+			return outcomeCASFailed // 409 destination_changed or 500 already written
 		}
-		writeError(w, http.StatusNotFound, "not_found")
-		return
+		writeError(w, http.StatusNotFound, goneCode)
+		return outcomeOther
 	}
 	n, err := s.Store.SetOwnDestinationStale(ctx, db.SetOwnDestinationStaleParams{Stale: true, DestinationID: d.ID, UserID: v.user.ID, NotifsID: d.NotifsID})
 	if err != nil {
 		s.internal(w, r, "stale destination", err)
-		return
+		return outcomeOther
 	}
 	if n == 0 {
 		if s.casRowGone(w, r, v.user.ID, d.ID, d.NotifsID) {
-			writeError(w, http.StatusNotFound, "not_found") // deleted concurrently
+			writeError(w, http.StatusNotFound, goneCode) // deleted concurrently
+			return outcomeOther
 		}
-		return
+		return outcomeCASFailed
 	}
 	writeError(w, http.StatusConflict, "destination_stale")
+	return outcomeOther
 }
 
 func (s *Server) writeTestOK(w http.ResponseWriter, r *http.Request, u db.User) {

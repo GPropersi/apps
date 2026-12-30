@@ -370,9 +370,9 @@ func (j *Jobs) SendReminder(ctx context.Context, req platform.JobRequest) error 
 	}
 
 	days := DaysUntil(today, occ)
-	title, body := reminderWording(rc.Name, rc.KindID, rc.KindName, reminderCount(yearPtr(rc.Year), rc.Yearly, occ), occ, days)
+	title, body, url := reminderContent(rc, p.BirthdayID, occ, days, j.ReturnURL)
 	d := delivery{Route: rt, KindID: rc.KindID, HasNtfy: hasNtfy, Email: rc.Email, UserID: p.UserID, Key: key, Title: title, Body: body,
-		URL: dateDetailURL(j.ReturnURL, p.BirthdayID), LocalByNotifs: localByNotifs, KindByNotifs: kindByNotifs, Logf: logf}
+		URL: url, LocalByNotifs: localByNotifs, KindByNotifs: kindByNotifs, Logf: logf}
 	out, err := j.deliver(ctx, d, env)
 	if err != nil {
 		return err

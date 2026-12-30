@@ -51,6 +51,8 @@ type fakeStore struct {
 	failRemSent              error     // InsertReminderSent returns this when set (a failed record after a successful send)
 	failSetNtfy              error     // SetNtfyUser returns this when set (a failed store after a successful provision)
 	failInsertDest           error     // InsertDestination returns this when set
+	failGetOwnDest           error     // GetOwnDestination returns this when set
+	failGetReminderCtx       error     // GetReminderContext returns this when set
 	failStaleDest            error     // SetOwnDestinationStale returns this when set
 	failDeleteDest           error     // DeleteOwnDestination returns this when set
 	deleteReportsZero        bool      // DeleteOwnDestination deletes the row but reports 0 rows affected (removed by someone else first)

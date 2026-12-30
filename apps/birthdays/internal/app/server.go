@@ -58,6 +58,8 @@ type Server struct {
 	NotifsReturnURL string
 	// Now is the clock for the test-send cooldown (nil means time.Now).
 	Now func() time.Time
+	// Zones makes a fresh zone lookup per date-test request (nil means a new zoneCache each time); a test sets a failing one.
+	Zones zoneLookups
 
 	limiterOnce sync.Once
 	testLimiter *platform.TestLimiter // test-send cooldown per person+target, see limiter()
@@ -105,6 +107,7 @@ func (s *Server) Handler() http.Handler {
 		write.Put("/birthdays/{id}", s.handlePutBirthday)
 		write.Delete("/birthdays/{id}", s.handleDeleteBirthday)
 		write.Put("/birthdays/{id}/reminders", s.handlePutReminders)
+		write.Post("/birthdays/{id}/test", s.handleBirthdayTest)
 		write.Put("/birthdays/{id}/linked-with", s.handlePutLinkedWith)
 		write.Delete("/birthdays/{id}/link", s.handleDeleteLink)
 		write.Post("/birthdays/{id}/shares", s.handlePostShare)
