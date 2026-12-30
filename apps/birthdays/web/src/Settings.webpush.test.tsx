@@ -1084,11 +1084,16 @@ describe("Settings: focus fallbacks and the denied state", () => {
     const { wp } = makeModule(state, unavailable());
     render(<Harness webPush={wp} />);
     await settled();
+    await waitFor(() => expect(trigger("webpush-test")).not.toBeNull());
     (trigger("webpush-test") as HTMLElement).focus();
     state.v = EXPIRED;
     await act(async () => {
       window.dispatchEvent(new Event("focus"));
     });
+    // Readiness: the focus-triggered reconcile has landed and re-rendered (Send test gone, own Remove present) before
+    // focus is asserted, so the focus check below measures only the rescue, not the async refresh.
+    await waitFor(() => expect(trigger("webpush-test")).toBeNull());
+    await waitFor(() => expect(document.querySelector('[data-remove="101"]')).not.toBeNull());
     await waitFor(() => expect(document.querySelector('[data-remove="101"]')).toHaveFocus());
   });
 
