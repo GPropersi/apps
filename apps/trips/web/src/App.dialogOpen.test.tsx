@@ -58,8 +58,12 @@ describe("page down while a dialog is open", () => {
     // The banner is up, but focus stays where the person was.
     expect(document.activeElement === expire).toBe(true);
     expect(document.activeElement === reload).toBe(false);
+    // While a dialog is open the banner says to sign in elsewhere and warns that reloading loses the typed input.
+    expect(document.body.textContent?.includes("Sign in again in another tab, then try again; reloading loses what you typed.")).toBe(true);
+    expect(document.body.textContent?.includes("Reload the page to sign in again.")).toBe(false);
     await user.click(screen.getByRole("button", { name: "close dialog" }));
     await waitFor(() => expect(document.activeElement === reload).toBe(true));
+    expect(document.body.textContent?.includes("Reload the page to sign in again.")).toBe(true);
   });
 
   it("without a dialog open the failure moves focus to Reload at once", async () => {

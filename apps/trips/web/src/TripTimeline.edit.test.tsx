@@ -7,12 +7,14 @@ import {
   MSG_TRIP_DELETE_FAILED,
   MSG_TRIP_DELETE_FAILED_NOT_REFRESHED,
   MSG_TRIP_DELETE_FAILED_REFRESH_FAILED,
+  MSG_LOST_REASON,
   MSG_TRIP_GONE,
   MSG_TRIP_REFRESHED,
   MSG_TRIP_SAVE_FAILED,
   MSG_TRIP_SAVE_FAILED_NOT_REFRESHED,
   MSG_TRIP_SAVE_FAILED_REFRESH_FAILED,
   MSG_TRIP_SAVED_REFRESH_FAILED,
+  MSG_UNSHARED,
 } from "./messages";
 import {
   bodyOf,
@@ -191,12 +193,10 @@ describe("close rule", () => {
     expect(notice()).toBe("");
   });
 
-  it.each([
-    ["500", failed],
-    ["trip_not_found", gone],
-  ] as const)("a %s on the list's edit closes the dialog and announces the list wording", async (_n, put) => {
+  // A trip_not_found on the list's edit keeps the dialog (the lost flow, covered in TripTimeline.access.test.tsx).
+  it("a 500 on the list's edit closes the dialog and announces the list wording", async () => {
     const list = trip({ id: 2, name: "Porto", version: 1 });
-    const { user } = mountTrips({ "GET /api/trips": listOf([list]), "PUT /api/trips/2": put });
+    const { user } = mountTrips({ "GET /api/trips": listOf([list]), "PUT /api/trips/2": failed });
     await user.click(await screen.findByRole("button", { name: "Edit Porto" }));
     await user.click(btn("Save"));
     await waitFor(() => expect(notice()).toBe(MSG_TRIP_REFRESHED));
@@ -261,21 +261,37 @@ describe("gone paths", () => {
     await waitFor(() => expect(focusName()).toBe(h2Text()));
   }
 
-  it("a 404 on PUT", async () => {
-    const { user } = await mountTimeline({ [PUT]: gone });
+  // A write's 404 with the trip dialog open: the dialog stays with its input and the lost reason, nothing is announced,
+  // and Close goes back to the trips list with the unshared message.
+  it("a 404 on PUT keeps the dialog with the lost reason and Close goes to the trips list", async () => {
+    const { user } = await mountTimeline({ [PUT]: gone, "GET /api/trips": listOf([]) });
     const seen = watchNotices();
-    await openAndSave(user);
-    await expectGone(seen);
+    await openAndSave(user, "Lisbon 2");
+    await waitFor(() => expect(slot()).toBe(MSG_LOST_REASON));
+    expect((screen.getByLabelText("Name") as HTMLInputElement).value).toBe("Lisbon 2");
+    expect(btn("Save").getAttribute("aria-disabled")).toBe("true");
     expect(count(VIEW)).toBe(1);
+    await user.click(btn("Close"));
+    await user.click(btn("Discard"));
+    await waitFor(() => expect(window.location.hash).toBe("#/trips"));
+    await waitFor(() => expect(document.body.textContent?.includes(MSG_UNSHARED)).toBe(true));
+    expect(seen.includes(MSG_TRIP_REFRESHED)).toBe(false);
   });
 
-  it("a 404 on DELETE", async () => {
-    const { user } = await mountTimeline({ [DEL]: gone });
+  it("a 404 on DELETE keeps the confirm view with the lost reason and Close goes to the trips list", async () => {
+    const { user } = await mountTimeline({ [DEL]: gone, "GET /api/trips": listOf([]) });
     const seen = watchNotices();
     await user.click(btn("Edit trip"));
     await user.click(btn("Delete trip…"));
     await user.click(btn("Delete trip"));
-    await expectGone(seen);
+    await waitFor(() => expect(slot()).toBe(MSG_LOST_REASON));
+    expect(btn("Delete trip").getAttribute("aria-disabled")).toBe("true");
+    expect(goneBlock()).toBe("");
+    expect(seen.length).toBe(0);
+    await user.click(btn("Cancel"));
+    await user.click(btn("Close"));
+    await waitFor(() => expect(window.location.hash).toBe("#/trips"));
+    await waitFor(() => expect(document.body.textContent?.includes(MSG_UNSHARED)).toBe(true));
   });
 
   it("a 404 on the silent refetch", async () => {
@@ -369,13 +385,16 @@ describe("conflict and failed", () => {
     expect(bodyOf(PUT, 2)).toMatchObject({ name: "Lisbon, extended", version: 3 });
   });
 
-  it("a reload answering trip_not_found on Keep mine takes the gone path", async () => {
+  it("a reload answering trip_not_found on Keep mine keeps the conflict view with the lost reason and Keep mine disabled", async () => {
     let n = 0;
     const { user } = await mountTimeline({ [PUT]: conflict, [VIEW]: () => (++n === 1 ? view()() : gone()) });
     await openAndSave(user);
     await user.click(await screen.findByRole("button", { name: "Keep mine" }));
-    await waitFor(() => expect(goneBlock()).toContain(MSG_TRIP_GONE));
-    expect(dialog() === null).toBe(true);
+    await waitFor(() => expect(slot()).toBe(MSG_LOST_REASON));
+    expect(goneBlock()).toBe("");
+    expect(dialog() !== null).toBe(true);
+    expect(btn("Keep mine").getAttribute("aria-disabled")).toBe("true");
+    expect(btn("Use theirs").getAttribute("aria-disabled")).toBe(null);
   });
 
   it("Keep it after a delete conflict closes and posts Kept <name>. after the refetch", async () => {
@@ -652,10 +671,13 @@ describe("viewer downgrade and stale fetches", () => {
     await waitFor(() => expect(count(VIEW)).toBe(2));
     await user.click(btn("Edit trip"));
     await user.click(btn("Save"));
-    await waitFor(() => expect(goneBlock()).toContain(MSG_TRIP_GONE));
+    await waitFor(() => expect(slot()).toBe(MSG_LOST_REASON));
     gate.resolve(viewJson({ trip: { ...LISBON, version: 4 }, items: [], types: [] }));
     await new Promise((r) => setTimeout(r, 30));
-    expect(goneBlock()).toContain(MSG_TRIP_GONE);
+    // The stale refetch neither paints a result nor brings back the outcome message: the dialog keeps its lost reason.
+    expect(slot()).toBe(MSG_LOST_REASON);
+    expect(goneBlock()).toBe("");
+    expect(notice()).toBe("");
   });
 
   it("a save's refetch overtaken by a newer fetch announces once across both settles", async () => {

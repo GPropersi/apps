@@ -4,6 +4,7 @@ import type { ApiResult, Trip } from "./api";
 import { useApi } from "./apiContext";
 import { keptText, keptTheirsText, MSG_TRIP_REFRESHED } from "./messages";
 import { useMessages } from "./messageStore";
+import { useTripAccess } from "./tripAccess";
 import type { SubmitResult, TripAction } from "./TripDialog";
 
 type WriteOutcome = "saved" | "failed" | "kept_theirs" | "kept";
@@ -20,16 +21,17 @@ export type WriteResult = {
 };
 
 type TripWriteOptions = {
+  // Which screen the write comes from: the trip page or the trips list (the shared access handler treats them apart).
+  surface: "page" | "list";
   onChanged: (result: WriteResult) => Promise<void>;
-  // Trip page only: a trip_not_found from an edit, delete or reload closes the dialog and lands here instead of onChanged.
-  onGone?: () => void;
   refreshedMessage?: { edit: string; delete: string };
 };
 
 const SAVED_TEXT = { create: "Trip created.", edit: "Trip saved.", delete: "Trip deleted." } as const;
 
-// The one trip write path. Only ok and, for an edit or delete, generic (HTTP 500) and trip_not_found close the dialog
-// (the caller does, in onChanged/onGone); a version_conflict is returned to the dialog (its `current` narrowed to a
+// The one trip write path. Only ok and, for an edit or delete, generic (HTTP 500) and an unhandled trip_not_found close the
+// dialog (the caller does, in onChanged); an access change (lost trip, role change, session failure) comes back as
+// `access_changed` and the dialog stays open; a version_conflict is returned to the dialog (its `current` narrowed to a
 // Trip) so the dialog can offer keep mine / use theirs; every other failure is returned unchanged and calls nothing.
 // use_theirs and keep resolve locally (no request) and close through onChanged. The hook announces and focuses nothing.
 export function useTripWrites(options: TripWriteOptions): { submit: (action: TripAction) => Promise<SubmitResult> } {
@@ -39,6 +41,9 @@ export function useTripWrites(options: TripWriteOptions): { submit: (action: Tri
   optsRef.current = options;
   const runRef = useRef(run);
   runRef.current = run;
+  const tripAccess = useTripAccess();
+  const accessRef = useRef(tripAccess);
+  accessRef.current = tripAccess;
 
   function send(action: TripAction): Promise<ApiResult<Trip | true>> {
     const run = runRef.current;
@@ -59,13 +64,12 @@ export function useTripWrites(options: TripWriteOptions): { submit: (action: Tri
     if (res.kind === "ok") {
       return res.data.trip;
     }
+    const acc = await accessRef.current.handle(res, action.trip.id, "edit_trip", { surface: optsRef.current.surface, write: "reload" });
+    if (acc.kind === "access_changed") {
+      return acc;
+    }
     if (res.kind === "trip_not_found") {
-      const opts = optsRef.current;
-      if (opts.onGone !== undefined) {
-        opts.onGone();
-      } else {
-        await opts.onChanged({ action: "reload", outcome: "failed", trip: action.trip, message: MSG_TRIP_REFRESHED, dialogKey });
-      }
+      await optsRef.current.onChanged({ action: "reload", outcome: "failed", trip: action.trip, message: MSG_TRIP_REFRESHED, dialogKey });
       return null;
     }
     return res;
@@ -90,9 +94,10 @@ export function useTripWrites(options: TripWriteOptions): { submit: (action: Tri
       if (action.kind === "create") {
         return res;
       }
-      if (res.kind === "trip_not_found" && opts.onGone !== undefined) {
-        opts.onGone();
-        return null;
+      const needed = action.kind === "delete" ? "delete_trip" : "edit_trip";
+      const acc = await accessRef.current.handle(res, action.trip.id, needed, { surface: opts.surface, write: action.kind });
+      if (acc.kind === "access_changed") {
+        return acc;
       }
       if (res.kind === "version_conflict") {
         return { kind: "version_conflict", current: asTrip(res.current) };

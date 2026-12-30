@@ -89,7 +89,7 @@ describe("dialog slot through the app", () => {
     await screen.findByText("Ski week");
     await user.click(btn("Edit Ski week"));
     await user.click(btn("Save"));
-    await waitFor(() => expect(alertLine()).toBe("Your sign-in has expired. Reload the page to sign in again."));
+    await waitFor(() => expect(alertLine()).toBe("Your sign-in has expired. Sign in again in another tab, then try again."));
     expect(screen.getByRole("dialog").querySelectorAll('[role="alert"]').length).toBe(1);
   });
 });

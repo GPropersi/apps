@@ -3,7 +3,7 @@ import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { ApiContext } from "./apiContext";
 import type { Api } from "./apiContext";
-import { failureText, MSG_UNAVAILABLE } from "./messages";
+import { failureText, MSG_SIGN_IN_AGAIN, MSG_UNAVAILABLE } from "./messages";
 import { MessageProvider } from "./messageStore";
 import { TripDialog } from "./TripDialog";
 import {
@@ -20,7 +20,6 @@ import {
   listOf,
   maybeBtn,
   mountTrips,
-  rec,
   trip,
 } from "./tripsTestKit";
 
@@ -297,7 +296,7 @@ describe("keyboard and views", () => {
 describe("onSubmit rejection", () => {
   it("shows the generic message and keeps the dialog open when onSubmit rejects", async () => {
     const user = userEvent.setup();
-    const api: Api = { run: (call) => call(), pageDown: false, pageFailure: null, setNotice: () => undefined };
+    const api: Api = { run: (call) => call(), pageDown: false, setNotice: () => undefined };
     render(
       <ApiContext.Provider value={api}>
         <MessageProvider setNotice={() => undefined} routeKey="r">
@@ -315,22 +314,21 @@ describe("onSubmit rejection", () => {
 });
 
 describe("session failures in the dialog", () => {
-  it("session_expired on a submitted create keeps the typed input, disables Create trip and focuses Reload", async () => {
+  it("session_expired on a submitted create keeps the typed input and Create trip enabled, with the sign-in text in the slot", async () => {
     const user = await openCreate({ "POST /api/trips": () => html(401) });
     fillTrip({ name: "Typed", start: "2027-02-01", end: "2027-02-02" });
     await user.click(btn("Create trip"));
-    await waitFor(() => expect(focusName()).toBe("Reload"));
+    await waitFor(() => expect(alertLine()).toBe(MSG_SIGN_IN_AGAIN));
     expect(screen.getByRole("dialog").contains(document.activeElement)).toBe(true);
-    expect(alertLine()).toBe("Your sign-in has expired. Reload the page to sign in again.");
-    expect(btn("Create trip").getAttribute("aria-disabled")).toBe("true");
+    expect(screen.getByRole("dialog").contains(maybeBtn("Reload"))).toBe(false);
+    expect(btn("Create trip").getAttribute("aria-disabled")).toBe(null);
     expect((screen.getByLabelText("Name") as HTMLInputElement).value).toBe("Typed");
-    const before = count("POST /api/trips");
-    await user.click(btn("Create trip"));
-    expect(count("POST /api/trips")).toBe(before);
     expect(btn("Cancel").getAttribute("aria-disabled")).toBe(null);
+    await user.click(btn("Create trip"));
+    await waitFor(() => expect(count("POST /api/trips")).toBe(2));
   });
 
-  it("unauthenticated shows its own text with Reload and a disabled Save", async () => {
+  it("unauthenticated shows its own text in the slot and Save stays enabled", async () => {
     const { user } = mountTrips({
       "GET /api/trips": listOf([SKI]),
       "PUT /api/trips/2": () => json({ error: "unauthenticated" }, 401),
@@ -339,34 +337,32 @@ describe("session failures in the dialog", () => {
     await user.click(btn("Edit Ski week"));
     await user.click(btn("Save"));
     await waitFor(() => expect(alertLine()).toBe("We couldn't confirm your sign-in. Reload the page to try again."));
-    expect(btn("Save").getAttribute("aria-disabled")).toBe("true");
-    expect(focusName()).toBe("Reload");
+    expect(btn("Save").getAttribute("aria-disabled")).toBe(null);
+    expect(screen.getByRole("dialog").contains(maybeBtn("Reload"))).toBe(false);
   });
 
-  it("session_expired on a submitted delete keeps the confirm view with Delete trip disabled and Reload focused", async () => {
+  it("session_expired on a submitted delete keeps the confirm view with Delete trip enabled and a second press sending a second request", async () => {
     const { user } = mountTrips({ "GET /api/trips": listOf([SKI]), "DELETE /api/trips/2": () => html(401) });
     await screen.findByText("Ski week");
     await user.click(btn("Edit Ski week"));
     await user.click(btn("Delete trip…"));
     await user.click(btn("Delete trip"));
-    await waitFor(() => expect(focusName()).toBe("Reload"));
+    await waitFor(() => expect(alertLine()).toBe(MSG_SIGN_IN_AGAIN));
     expect(screen.getByRole("dialog", { name: "Delete Ski week?" })).toBeInTheDocument();
-    expect(btn("Delete trip").getAttribute("aria-disabled")).toBe("true");
-    expect(alertLine()).toBe("Your sign-in has expired. Reload the page to sign in again.");
+    expect(btn("Delete trip").getAttribute("aria-disabled")).toBe(null);
     expect(btn("Cancel").getAttribute("aria-disabled")).toBe(null);
-    const before = rec.calls.length;
     await user.click(btn("Delete trip"));
-    expect(rec.calls.length).toBe(before);
+    await waitFor(() => expect(count("DELETE /api/trips/2")).toBe(2));
   });
 
-  it("with the page down Delete trip… is aria-disabled and does not open the confirm view", async () => {
+  it("after a session failure Delete trip… still opens the confirm view", async () => {
     const { user } = mountTrips({ "GET /api/trips": listOf([SKI]), "PUT /api/trips/2": () => html(401) });
     await screen.findByText("Ski week");
     await user.click(btn("Edit Ski week"));
     await user.click(btn("Save"));
-    await waitFor(() => expect(focusName()).toBe("Reload"));
-    expect(btn("Delete trip…").getAttribute("aria-disabled")).toBe("true");
+    await waitFor(() => expect(alertLine()).toBe(MSG_SIGN_IN_AGAIN));
+    expect(btn("Delete trip…").getAttribute("aria-disabled")).toBe(null);
     await user.click(btn("Delete trip…"));
-    expect(screen.getByRole("dialog", { name: "Edit trip" })).toBeInTheDocument();
+    expect(screen.getByRole("dialog", { name: "Delete Ski week?" })).toBeInTheDocument();
   });
 });

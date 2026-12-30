@@ -1,9 +1,9 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
-import type { FormEvent } from "react";
+import type { FormEvent, RefObject } from "react";
 import { flushSync } from "react-dom";
+import { AccessReason, reasonFor, writeProps } from "./accessUi";
 import { asTrip, tripFieldFor } from "./api";
 import type { Failure, ItemRef, Trip, TripField, TripInput } from "./api";
-import { useApi } from "./apiContext";
 import { formatRange, shortLabel, zoneLabel } from "./dates";
 import { Dialog } from "./Dialog";
 import {
@@ -15,8 +15,11 @@ import {
   useDiscardGuard,
 } from "./editing";
 import type { CompareRow } from "./editing";
-import { failureText, isSessionFailure, strandText } from "./messages";
+import { failureText, isSessionFailure, sessionText, strandText } from "./messages";
 import { useMessages } from "./messageStore";
+import { allows } from "./roles";
+import { isAccessChanged, useTripAccess } from "./tripAccess";
+import type { AccessChanged } from "./tripAccess";
 import { browserZone, zoneOptions } from "./zones";
 
 // What the dialog asks the screen to do. The screen owns every trip write and resolves with the Failure or null (ok);
@@ -29,9 +32,9 @@ export type TripAction =
   | { kind: "keep"; trip: Trip }
   | { kind: "reload"; trip: Trip };
 
-export type SubmitResult = Failure | Trip | null;
+export type SubmitResult = Failure | Trip | AccessChanged | null;
 
-function isFailure(r: SubmitResult): r is Failure {
+function isFailure(r: Exclude<SubmitResult, AccessChanged>): r is Failure {
   return r !== null && "kind" in r;
 }
 
@@ -55,13 +58,18 @@ export function TripDialog({
   trip,
   onSubmit,
   onClose,
+  fallbackFocus,
+  accessFocus,
 }: {
   // Absent for create.
   trip?: Trip;
   onSubmit: (action: TripAction) => Promise<SubmitResult>;
   onClose: () => void;
+  // Where focus goes on close when the opener is gone.
+  fallbackFocus?: RefObject<HTMLElement | null>;
+  // Where it goes instead when the access state is not `ok` (the opener's Edit button is gone with the role).
+  accessFocus?: RefObject<HTMLElement | null>;
 }) {
-  const { pageFailure } = useApi();
   const { setAlert: setSlotAlert, clearSay } = useMessages();
   const editing = trip !== undefined;
   const [name, setName] = useState(trip?.name ?? "");
@@ -80,7 +88,6 @@ export function TripDialog({
   const [conflictSeq, setConflictSeq] = useState(0);
   const [errors, setErrors] = useState<Errors>({});
   const [alert, setAlert] = useState("");
-  const [failure, setFailure] = useState<Failure | null>(null);
   const [busyText, setBusyText] = useState("");
   // The plans the server named in a date-change refusal; empty means no list. Held apart from `errors` so the alert
   // line stays visible while the date inputs carry aria-invalid.
@@ -88,12 +95,10 @@ export function TripDialog({
 
   const busyRef = useRef(false);
   const mountedRef = useRef(true);
-  const focusReloadRef = useRef(false);
   const nameRef = useRef<HTMLInputElement>(null);
   const startRef = useRef<HTMLInputElement>(null);
   const endRef = useRef<HTMLInputElement>(null);
   const zoneRef = useRef<HTMLSelectElement>(null);
-  const reloadRef = useRef<HTMLButtonElement>(null);
   const cancelDeleteRef = useRef<HTMLButtonElement>(null);
   const openDeleteRef = useRef<HTMLButtonElement>(null);
   const fieldRefs: Record<TripField, { current: HTMLElement | null }> = {
@@ -103,37 +108,43 @@ export function TripDialog({
     zone: zoneRef,
   };
 
+  const tripAccess = useTripAccess();
+  const accessRef = useRef(tripAccess);
+  accessRef.current = tripAccess;
   useEffect(() => {
     mountedRef.current = true;
+    // A create dialog has no trip id and reports nothing.
+    const openId = trip?.id;
+    if (openId !== undefined) {
+      accessRef.current.dialogOpened(openId);
+    }
     return () => {
       mountedRef.current = false;
+      if (openId !== undefined) {
+        accessRef.current.dialogClosed(openId);
+      }
     };
   }, []);
 
-  // The session state: the last returned failure when it was a session failure, else the context's page failure.
-  const sessionF = failure !== null && isSessionFailure(failure) ? failure : pageFailure;
+  // The access state is the provider's, derived from the role and this dialog's action (a create dialog reads `ok`).
+  const access = tripAccess.access(trip?.id ?? null, "edit_trip", trip?.role);
+  const reason = reasonFor(access.state);
   const viewInstruction = view === "conflict" ? CONFLICT_INSTRUCTION : view === "deleteConflict" ? DELETE_CONFLICT_INSTRUCTION : "";
-  const alertText = sessionF !== null ? failureText(sessionF.kind) : alert !== "" ? alert : viewInstruction;
-  const blocked = sessionF !== null || busyText !== "";
+  const alertText = reason ?? (alert !== "" ? alert : viewInstruction);
+  // Every write control disables together; an expired sign-in never disables (a retry may succeed after signing in elsewhere).
+  const blocked = access.state !== "ok" || busyText !== "";
+  const lost = access.state === "lost";
 
-  // The one writer of the slot's failure text: alertText is the session failure, else the local failure.
+  // The one writer of the slot's text: the access reason, else the local failure, else the view's instruction.
   // A layout effect, so the slot text lands in the same paint as the state that caused it.
   useLayoutEffect(() => {
     setSlotAlert(alertText);
   }, [alertText, setSlotAlert]);
 
-  // A session failure returned by a write the user just submitted moves focus to the in-dialog Reload.
-  useEffect(() => {
-    if (focusReloadRef.current && failure !== null && isSessionFailure(failure)) {
-      focusReloadRef.current = false;
-      reloadRef.current?.focus();
-    }
-  }, [failure]);
-
   function takeFailure(f: Failure, input: Pick<TripInput, "start_date" | "end_date">) {
-    setFailure(f);
-    if (isSessionFailure(f)) {
-      focusReloadRef.current = true;
+    const signIn = sessionText(f);
+    if (signIn !== null) {
+      setAlert(signIn);
       return;
     }
     if (f.kind === "dates_strand_items" && f.items.length > 0) {
@@ -149,22 +160,18 @@ export function TripDialog({
     }
   }
 
-  // A failure that has no field of its own: shown in the slot (session failures also move focus to Reload).
+  // A failure that has no field of its own: shown in the slot (an expired sign-in says to sign in again and try again).
   function showFailure(f: Failure) {
-    setFailure(f);
-    if (isSessionFailure(f)) {
-      focusReloadRef.current = true;
-      return;
-    }
-    setAlert(failureText(f.kind));
+    setAlert(sessionText(f) ?? failureText(f.kind));
   }
 
   // One request through the screen. Resolves undefined when the dialog went away meanwhile.
-  async function call(action: TripAction, text: string): Promise<SubmitResult | undefined> {
+  // Resolves undefined when the dialog went away meanwhile or access changed (the dialog stays as it is, with the
+  // handler's message in the slot, and the caller does nothing more).
+  async function call(action: TripAction, text: string): Promise<Exclude<SubmitResult, AccessChanged> | undefined> {
     busyRef.current = true;
     clearSay();
     setBusyText(text);
-    setFailure(null);
     setAlert("");
     setErrors({});
     setStrand([]);
@@ -179,6 +186,10 @@ export function TripDialog({
     }
     busyRef.current = false;
     setBusyText("");
+    if (isAccessChanged(r)) {
+      setAlert(r.message);
+      return undefined;
+    }
     return r;
   }
 
@@ -262,7 +273,7 @@ export function TripDialog({
   }
 
   async function keepMine() {
-    if (busyRef.current || sessionF !== null || trip === undefined) {
+    if (busyRef.current || blocked || trip === undefined) {
       return;
     }
     if (shown === null) {
@@ -276,7 +287,7 @@ export function TripDialog({
   }
 
   async function deleteAnyway() {
-    if (busyRef.current || sessionF !== null || trip === undefined) {
+    if (busyRef.current || blocked || trip === undefined) {
       return;
     }
     const base = shown ?? (await reloadNewer());
@@ -288,8 +299,9 @@ export function TripDialog({
   }
 
   // "Use theirs" and "Keep it": resolved locally by the screen, which closes the dialog and refetches.
+  // They send no request, so an access change never disables them; the screen closes the dialog (in `lost`, to the list).
   async function resolveLocally(kind: "use_theirs" | "keep") {
-    if (busyRef.current || sessionF !== null || trip === undefined) {
+    if (busyRef.current || trip === undefined) {
       return;
     }
     const r = await call({ kind, trip: shown ?? newerRef.current ?? trip }, "Closing…");
@@ -300,7 +312,7 @@ export function TripDialog({
 
   function submitForm(e: FormEvent) {
     e.preventDefault();
-    if (busyRef.current || sessionF !== null || guard.discarding) {
+    if (busyRef.current || blocked || guard.discarding) {
       return;
     }
     const input: TripInput = { name: name.trim(), start_date: start, end_date: end, time_zone: zone };
@@ -327,14 +339,14 @@ export function TripDialog({
   }
 
   function confirmDelete() {
-    if (busyRef.current || sessionF !== null || trip === undefined) {
+    if (busyRef.current || blocked || trip === undefined) {
       return;
     }
     void removeTrip(newerRef.current ?? trip, false);
   }
 
   function openDelete() {
-    if (busyRef.current || sessionF !== null || guard.discarding) {
+    if (busyRef.current || blocked || guard.discarding) {
       return;
     }
     clearSay();
@@ -391,11 +403,7 @@ export function TripDialog({
 
   const alertLine = (
     <>
-      {sessionF !== null && (
-        <button className="primary" type="button" ref={reloadRef} onClick={() => window.location.reload()}>
-          Reload
-        </button>
-      )}
+      <AccessReason text={reason} />
       <p className="hint" role="status">
         {busyText}
       </p>
@@ -426,7 +434,8 @@ export function TripDialog({
       onClose={onEscape}
       alertId="trip-alert"
       // The inline field error already shows the text, so the live region stays announced but not repeated on screen.
-      alertHidden={Object.values(errors).some((m) => m !== undefined)}
+      alertHidden={reason !== null || Object.values(errors).some((m) => m !== undefined)}
+      fallbackFocus={access.state === "ok" ? fallbackFocus : (accessFocus ?? fallbackFocus)}
       alertUnderHeading={view === "conflict" || view === "deleteConflict"}
       wide={view === "conflict" && compareRows !== null}
     >
@@ -441,6 +450,8 @@ export function TripDialog({
             primaryClass="primary"
             secondaryLabel="Use theirs"
             blocked={blocked}
+            secondaryBlocked={busyText !== ""}
+            describedBy={reason === null ? undefined : "trip-alert"}
             onPrimary={() => void keepMine()}
             onSecondary={() => void resolveLocally("use_theirs")}
             status={alertLine}
@@ -458,6 +469,8 @@ export function TripDialog({
             primaryClass="danger"
             secondaryLabel="Keep it"
             blocked={blocked}
+            secondaryBlocked={busyText !== ""}
+            describedBy={reason === null ? undefined : "trip-alert"}
             onPrimary={() => void deleteAnyway()}
             onSecondary={() => void resolveLocally("keep")}
             status={alertLine}
@@ -558,20 +571,20 @@ export function TripDialog({
           </div>
           {alertLine}
           <div className="btns">
-            <button className="primary" type="submit" aria-disabled={blocked ? "true" : undefined}>
+            <button className="primary" type="submit" {...writeProps(blocked, reason, "trip-alert")}>
               {editing ? "Save" : "Create trip"}
             </button>
             <button className="secondary" type="button" aria-disabled={busyText !== "" ? "true" : undefined} onClick={cancel}>
-              Cancel
+              {lost ? "Close" : "Cancel"}
             </button>
           </div>
-          {trip !== undefined && trip.role === "owner" && (
+          {trip !== undefined && (access.state !== "ok" || allows(tripAccess.roleFor(trip.id, trip.role), "delete_trip")) && (
             <div className="kdanger">
               <button
                 className="danger"
                 type="button"
                 ref={openDeleteRef}
-                aria-disabled={blocked ? "true" : undefined}
+                {...writeProps(blocked, reason, "trip-alert")}
                 onClick={openDelete}
               >
                 Delete trip…
@@ -588,7 +601,7 @@ export function TripDialog({
           </p>
           {alertLine}
           <div className="btns">
-            <button className="danger" type="button" aria-disabled={blocked ? "true" : undefined} onClick={confirmDelete}>
+            <button className="danger" type="button" {...writeProps(blocked, reason, "trip-alert")} onClick={confirmDelete}>
               Delete trip
             </button>
             <button

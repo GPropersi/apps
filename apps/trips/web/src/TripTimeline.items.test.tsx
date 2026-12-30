@@ -1,7 +1,7 @@
 import { act, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { Item } from "./api";
-import { itemRefreshFailedText, MSG_ITEM_NOT_REFRESHED, MSG_TRIP_GONE } from "./messages";
+import { itemRefreshFailedText, MSG_ITEM_NOT_REFRESHED, MSG_LOST_REASON, MSG_TRIP_GONE } from "./messages";
 import {
   bodyOf,
   btn,
@@ -450,19 +450,23 @@ describe("focus after a close", () => {
 });
 
 describe("a trip that is gone", () => {
-  it("trip_not_found from a write closes the dialog through the gone path", async () => {
+  const lostSlot = () => screen.getByRole("dialog").querySelector('[role="alert"]')?.textContent ?? "";
+
+  it("trip_not_found from a write keeps the dialog and input with the lost reason, no gone block", async () => {
     const { view } = server([WALK]);
     const { user } = await mountItems({ [VIEW]: view, [ITEM_PUT(1)]: () => json({ error: "trip_not_found" }, 404) });
     await user.click(btn("Edit Walk"));
     fillItem({ title: "Walk 2" });
     await user.click(dlgBtn("Save"));
-    await waitFor(() => expect(goneBlock()).toContain(MSG_TRIP_GONE));
-    expect(dialog() === null).toBe(true);
+    await waitFor(() => expect(lostSlot()).toBe(MSG_LOST_REASON));
+    expect((screen.getByLabelText("Title") as HTMLInputElement).value).toBe("Walk 2");
+    expect(dlgBtn("Save").getAttribute("aria-disabled")).toBe("true");
+    expect(goneBlock()).toBe("");
     expect(region()).toBe("");
     expect(notice()).toBe("");
   });
 
-  it("trip_not_found from the null-current reload closes the dialog through the gone path", async () => {
+  it("trip_not_found from the null-current reload keeps the conflict view with the lost reason", async () => {
     const { view } = server([WALK]);
     let n = 0;
     const { user } = await mountItems({
@@ -473,8 +477,10 @@ describe("a trip that is gone", () => {
     fillItem({ title: "Mine" });
     await user.click(dlgBtn("Save"));
     await user.click(await screen.findByRole("button", { name: "Keep mine" }));
-    await waitFor(() => expect(goneBlock()).toContain(MSG_TRIP_GONE));
-    expect(dialog() === null).toBe(true);
+    await waitFor(() => expect(lostSlot()).toBe(MSG_LOST_REASON));
+    expect(goneBlock()).toBe("");
+    expect(dialog() !== null).toBe(true);
+    expect(dlgBtn("Keep mine").getAttribute("aria-disabled")).toBe("true");
     expect(region()).toBe("");
   });
 

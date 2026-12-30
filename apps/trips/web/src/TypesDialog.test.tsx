@@ -2,7 +2,7 @@ import { act, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { CustomType, Item } from "./api";
 import { CONFLICT_HEADING, CONFLICT_INSTRUCTION, DELETED_HEADING, DELETED_INSTRUCTION, DELETE_CONFLICT_INSTRUCTION } from "./editing";
-import { failureText, itemRefreshFailedText, MSG_DUPLICATE_TYPE, MSG_GENERIC, MSG_TRIP_GONE, typeInUseText } from "./messages";
+import { failureText, itemRefreshFailedText, MSG_DUPLICATE_TYPE, MSG_GENERIC, MSG_LOST_REASON, MSG_UNSHARED, typeInUseText } from "./messages";
 import {
   bodyOf,
   btn,
@@ -13,6 +13,7 @@ import {
   focusName,
   html,
   json,
+  listOf,
   maybeBtn,
   mountTrips,
   noContent,
@@ -399,7 +400,7 @@ describe("conflicts", () => {
     expect(count(PUT(7))).toBe(1);
   });
 
-  it("a null-current reload answering trip_not_found closes the dialog through the gone block", async () => {
+  it("a null-current reload answering trip_not_found keeps the conflict view with the lost reason", async () => {
     const s = server([PHOTO]);
     const { user } = await mountTypes({
       [VIEW]: seq(s.view, () => json({ error: "trip_not_found" }, 404)),
@@ -408,17 +409,63 @@ describe("conflicts", () => {
     await openEdit(user, "Photo walk");
     await user.click(dlgBtn("Save"));
     await user.click(await screen.findByRole("button", { name: "Keep mine" }));
-    await waitFor(() => expect(dialog() === null).toBe(true));
-    expect(goneBlock()).toContain(MSG_TRIP_GONE);
+    await waitFor(() => expect(slot()).toBe(MSG_LOST_REASON));
+    expect(dialog() !== null).toBe(true);
+    expect(goneBlock()).toBe("");
+    expect(dlgBtn("Keep mine").getAttribute("aria-disabled")).toBe("true");
   });
 
-  it("trip_not_found from a write closes the dialog through the gone block", async () => {
+  it("lost after a conflict reload: Keep mine is disabled and sends nothing, Use theirs (onTypesChanged) ends on the trips list with the unshared message", async () => {
+    const s = server([PHOTO]);
+    const { user } = await mountTypes({
+      [VIEW]: seq(s.view, () => json({ error: "trip_not_found" }, 404)),
+      [PUT(7)]: () => typeConflict(null),
+      "GET /api/trips": listOf([]),
+    });
+    await openEdit(user, "Photo walk");
+    await user.click(dlgBtn("Save"));
+    await user.click(await screen.findByRole("button", { name: "Keep mine" }));
+    await waitFor(() => expect(slot()).toBe(MSG_LOST_REASON));
+    await user.click(dlgBtn("Keep mine"));
+    expect(count(PUT(7))).toBe(1);
+    expect(dlgBtn("Use theirs").getAttribute("aria-disabled")).toBe(null);
+    await user.click(dlgBtn("Use theirs"));
+    await waitFor(() => expect(window.location.hash).toBe("#/trips"));
+    await waitFor(() => expect(region().includes(MSG_UNSHARED)).toBe(true));
+    expect(dialog() === null).toBe(true);
+    expect(count(PUT(7))).toBe(1);
+  });
+
+  it("lost after a delete conflict reload: Delete anyway is disabled and sends nothing, Keep it ends on the trips list with the unshared message", async () => {
+    const s = server([PHOTO]);
+    const { user } = await mountTypes({
+      [VIEW]: seq(s.view, () => json({ error: "trip_not_found" }, 404)),
+      [DEL(7)]: () => typeConflict(null),
+      "GET /api/trips": listOf([]),
+    });
+    await openEdit(user, "Photo walk");
+    await user.click(dlgBtn("Delete type…"));
+    await user.click(dlgBtn("Delete type"));
+    await user.click(await screen.findByRole("button", { name: "Delete anyway" }));
+    await waitFor(() => expect(slot()).toBe(MSG_LOST_REASON));
+    expect(dlgBtn("Delete anyway").getAttribute("aria-disabled")).toBe("true");
+    await user.click(dlgBtn("Delete anyway"));
+    expect(count(DEL(7))).toBe(1);
+    await user.click(dlgBtn("Keep it"));
+    await waitFor(() => expect(window.location.hash).toBe("#/trips"));
+    await waitFor(() => expect(region().includes(MSG_UNSHARED)).toBe(true));
+  });
+
+  it("trip_not_found from a write keeps the dialog and the form with the lost reason, Save disabled", async () => {
     const s = server([PHOTO]);
     const { user } = await mountTypes({ [VIEW]: s.view, [PUT(7)]: () => json({ error: "trip_not_found" }, 404) });
     await openEdit(user, "Photo walk");
     await user.click(dlgBtn("Save"));
-    await waitFor(() => expect(dialog() === null).toBe(true));
-    expect(goneBlock()).toContain(MSG_TRIP_GONE);
+    await waitFor(() => expect(slot()).toBe(MSG_LOST_REASON));
+    expect(dialog() !== null).toBe(true);
+    expect(goneBlock()).toBe("");
+    expect(dlgBtn("Save").getAttribute("aria-disabled")).toBe("true");
+    expect(dlgBtn("Close") !== null).toBe(true);
   });
 });
 
@@ -619,14 +666,16 @@ describe("refetch trouble with the dialog open", () => {
     expect(slot()).toBe("");
   });
 
-  it("a session-failed refetch writes the slot only: no status line text and no page announcement", async () => {
+  it("a session-failed refetch leaves the slot on the note and raises the banner with the dialog-open copy: no status line text and no page announcement", async () => {
     const s = server([PHOTO]);
     const { user } = await mountTypes({ [VIEW]: seq(s.view, () => html(401)), [POST]: s.add });
     await openTypes(user);
     await user.click(dlgBtn("Add type"));
     setField("Name", "Gig");
     await user.click(dlgBtn("Save"));
-    await waitFor(() => expect([failureText("session_expired"), failureText("unauthenticated")]).toContain(slot()));
+    await waitFor(() => expect(document.body.textContent?.includes("reloading loses what you typed")).toBe(true));
+    expect(slot()).toBe("Added type Gig.");
+    expect(dlgBtn("Add type").getAttribute("aria-disabled")).toBe(null);
     expect(statusText()).toBe("");
     expect(notice()).toBe("");
     expect(maybeBtn("Try again") === null).toBe(true);

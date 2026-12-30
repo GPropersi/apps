@@ -1,9 +1,10 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import type { FormEvent, RefObject } from "react";
 import { flushSync } from "react-dom";
+import { AccessReason, reasonFor, writeProps } from "./accessUi";
 import { asType } from "./api";
 import type { CustomType, Failure, Item, ItemRef, TypeInput } from "./api";
-import { useApi, useScheme } from "./apiContext";
+import { useScheme } from "./apiContext";
 import { plural } from "./dates";
 import { Dialog } from "./Dialog";
 import {
@@ -29,10 +30,13 @@ import {
   MSG_DUPLICATE_TYPE,
   MSG_TYPE_GONE_CUE,
   savedTypeText,
+  sessionText,
   typeInUseText,
 } from "./messages";
 import { useMessages } from "./messageStore";
 import { strandDate } from "./TripDialog";
+import { isAccessChanged, useTripAccess } from "./tripAccess";
+import type { AccessChanged } from "./tripAccess";
 import { customInfo, TINT_NAMES } from "./typeInfo";
 import { TYPE_ICONS, TypeIcon } from "./TypeIcon";
 
@@ -44,7 +48,7 @@ export type TypeAction =
   | { kind: "delete"; type: CustomType }
   | { kind: "reload"; type: CustomType };
 
-export type TypeOutcome = Failure | { kind: "ok"; type: CustomType | null } | { kind: "gone" };
+export type TypeOutcome = Failure | { kind: "ok"; type: CustomType | null } | { kind: "gone" } | AccessChanged;
 
 // What the dialog tells the page after an outcome that returns to the list: the message to post once the refetch settled
 // and the name for the refresh-failure texts.
@@ -53,7 +57,7 @@ export type TypeChange = { message: string; name: string };
 // A text the page wants shown in the dialog's slot (a failed or session-failed refetch). A higher `seq` is a newer text.
 export type TypeNote = { text: string; seq: number };
 
-function isFailure(r: TypeOutcome): r is Failure {
+function isFailure(r: Exclude<TypeOutcome, AccessChanged>): r is Failure {
   return r.kind !== "ok" && r.kind !== "gone";
 }
 
@@ -82,6 +86,7 @@ function editButtonId(id: number): string {
 }
 
 export function TypesDialog({
+  tripId,
   types,
   items,
   note,
@@ -89,25 +94,37 @@ export function TypesDialog({
   onChanged,
   onClose,
   fallbackFocus,
+  accessFocus,
 }: {
+  // The trip these types belong to; reported to the access provider while the dialog is open.
+  tripId?: number;
   types: CustomType[];
   items: Item[];
   note: TypeNote | null;
   fallbackFocus?: RefObject<HTMLElement | null>;
+  // Where focus goes instead when the access state is not `ok` (the trip heading: the opener is gone with the role).
+  accessFocus?: RefObject<HTMLElement | null>;
   onSubmit: (action: TypeAction) => Promise<TypeOutcome>;
   onChanged: (change: TypeChange) => void;
   onClose: () => void;
 }) {
-  const { pageFailure } = useApi();
   const scheme = useScheme();
   const tintNames = TINT_NAMES[scheme];
   const { setAlert: setSlotAlert, clearSay } = useMessages();
+  const tripAccess = useTripAccess();
+  const accessRef = useRef(tripAccess);
+  accessRef.current = tripAccess;
+  // The access state is the provider's, derived from the role and this dialog's action (no trip id reads `ok`).
+  const access = tripAccess.access(tripId ?? null, "edit_plan");
+  const reason = reasonFor(access.state);
+  const lost = access.state === "lost";
   const [view, setView] = useState<View>("list");
   // The type being edited as it was when the form opened; null for add.
   const [editing, setEditing] = useState<CustomType | null>(null);
   const [form, setForm] = useState<TypeForm>(DEFAULT_FORM);
   const [initialVec, setInitialVec] = useState<string[]>(() => vecOf(DEFAULT_FORM));
-  const guard = useDiscardGuard(initialVec, vecOf(form), () => backToList(editing?.id ?? null));
+  // In `lost` every way out ends the whole dialog (the page then goes back to the trips list), not just the edit view.
+  const guard = useDiscardGuard(initialVec, vecOf(form), () => (lost ? onClose() : backToList(editing?.id ?? null)));
   // The newest server record this dialog has seen; Save, Keep mine and Delete anyway send its version. `shown` is the
   // record of the conflict on screen (null when it was unreadable).
   const [newer, setNewer] = useState<CustomType | null>(null);
@@ -119,30 +136,32 @@ export function TypesDialog({
   const [conflictSeq, setConflictSeq] = useState(0);
   const [nameError, setNameError] = useState("");
   const [alert, setAlert] = useState("");
-  const [failure, setFailure] = useState<Failure | null>(null);
   const [busyText, setBusyText] = useState("");
   const [inUse, setInUse] = useState<ItemRef[] | null>(null);
   const [seenSeq, setSeenSeq] = useState(0);
 
   const busyRef = useRef(false);
   const mountedRef = useRef(true);
-  const focusReloadRef = useRef(false);
   const noteSeqRef = useRef(0);
   const addRef = useRef<HTMLButtonElement>(null);
   const nameRef = useRef<HTMLInputElement>(null);
-  const reloadRef = useRef<HTMLButtonElement>(null);
   const cancelDeleteRef = useRef<HTMLButtonElement>(null);
   const openDeleteRef = useRef<HTMLButtonElement>(null);
   noteSeqRef.current = note?.seq ?? 0;
 
   useEffect(() => {
     mountedRef.current = true;
+    if (tripId !== undefined) {
+      accessRef.current.dialogOpened(tripId);
+    }
     return () => {
       mountedRef.current = false;
+      if (tripId !== undefined) {
+        accessRef.current.dialogClosed(tripId);
+      }
     };
   }, []);
 
-  const sessionF = failure !== null && isSessionFailure(failure) ? failure : pageFailure;
   const noteText = note !== null && note.seq > seenSeq ? note.text : "";
   let viewInstruction = "";
   if (view === "conflict") {
@@ -153,27 +172,21 @@ export function TypesDialog({
     viewInstruction = DELETE_CONFLICT_INSTRUCTION;
   }
   let alertText = viewInstruction;
-  if (sessionF !== null) {
-    alertText = failureText(sessionF.kind);
+  if (reason !== null) {
+    alertText = reason;
   } else if (alert !== "") {
     alertText = alert;
   } else if (noteText !== "") {
     alertText = noteText;
   }
-  const blocked = sessionF !== null || busyText !== "";
+  // Every write control disables together; an expired sign-in never disables (a retry may succeed after signing in elsewhere).
+  const blocked = access.state !== "ok" || busyText !== "";
 
-  // The one writer of the slot: the session failure, else the local failure, else the page's refresh text, else the
+  // The one writer of the slot: the access reason, else the local failure, else the page's refresh text, else the
   // view's instruction.
   useLayoutEffect(() => {
     setSlotAlert(alertText);
   }, [alertText, setSlotAlert]);
-
-  useEffect(() => {
-    if (focusReloadRef.current && failure !== null && isSessionFailure(failure)) {
-      focusReloadRef.current = false;
-      reloadRef.current?.focus();
-    }
-  }, [failure]);
 
   // Every view switch and every submit start: the previous outcome text and the page's refresh text are over.
   function leaveView() {
@@ -192,7 +205,6 @@ export function TypesDialog({
     flushSync(() => {
       setView("list");
       setAlert("");
-      setFailure(null);
       setInUse(null);
       setNameError("");
     });
@@ -213,7 +225,7 @@ export function TypesDialog({
   }
 
   function enterEdit(t: CustomType | null) {
-    if (busyRef.current || sessionF !== null) {
+    if (busyRef.current || blocked) {
       return;
     }
     const f = formOf(t);
@@ -230,7 +242,6 @@ export function TypesDialog({
       setRecordGone(false);
       setNameError("");
       setAlert("");
-      setFailure(null);
       setInUse(null);
       setView("edit");
     });
@@ -245,9 +256,9 @@ export function TypesDialog({
   }
 
   function takeFailure(f: Failure) {
-    setFailure(f);
-    if (isSessionFailure(f)) {
-      focusReloadRef.current = true;
+    const signIn = sessionText(f);
+    if (signIn !== null) {
+      setAlert(signIn);
       return;
     }
     if (f.kind === "duplicate_type" || f.kind === "invalid_name") {
@@ -260,21 +271,17 @@ export function TypesDialog({
     setAlert(failureText(f.kind));
   }
 
-  // A failure that has no field of its own: shown in the slot (session failures also move focus to Reload).
+  // A failure that has no field of its own: shown in the slot (an expired sign-in says to sign in again and try again).
   function showFailure(f: Failure) {
-    setFailure(f);
-    if (isSessionFailure(f)) {
-      focusReloadRef.current = true;
-      return;
-    }
-    setAlert(failureText(f.kind));
+    setAlert(sessionText(f) ?? failureText(f.kind));
   }
 
-  async function call(action: TypeAction, text: string): Promise<TypeOutcome | undefined> {
+  // Resolves undefined when the dialog went away meanwhile or access changed (the dialog stays as it is, with the
+  // handler's message in the slot, and the caller does nothing more).
+  async function call(action: TypeAction, text: string): Promise<Exclude<TypeOutcome, AccessChanged> | undefined> {
     busyRef.current = true;
     leaveView();
     setBusyText(text);
-    setFailure(null);
     setAlert("");
     setNameError("");
     let r: TypeOutcome;
@@ -288,6 +295,10 @@ export function TypesDialog({
     }
     busyRef.current = false;
     setBusyText("");
+    if (isAccessChanged(r)) {
+      setAlert(r.message);
+      return undefined;
+    }
     return r;
   }
 
@@ -410,7 +421,7 @@ export function TypesDialog({
   }
 
   async function keepMine() {
-    if (busyRef.current || sessionF !== null || editing === null) {
+    if (busyRef.current || blocked || editing === null) {
       return;
     }
     if (view === "conflict") {
@@ -431,7 +442,7 @@ export function TypesDialog({
   }
 
   async function deleteAnyway() {
-    if (busyRef.current || sessionF !== null || editing === null) {
+    if (busyRef.current || blocked || editing === null) {
       return;
     }
     let base: CustomType;
@@ -453,8 +464,9 @@ export function TypesDialog({
     await removeType(base, true);
   }
 
+  // Use theirs and Keep it send no request (they only drop the person's own edit), so an access change never disables them.
   function takeTheirs() {
-    if (busyRef.current || sessionF !== null || editing === null) {
+    if (busyRef.current || editing === null) {
       return;
     }
     if (view === "deleted") {
@@ -466,7 +478,7 @@ export function TypesDialog({
   }
 
   function keepIt() {
-    if (busyRef.current || sessionF !== null || editing === null) {
+    if (busyRef.current || editing === null) {
       return;
     }
     const name = (shown ?? newer ?? editing).name;
@@ -475,7 +487,7 @@ export function TypesDialog({
 
   function submitForm(e: FormEvent) {
     e.preventDefault();
-    if (busyRef.current || sessionF !== null || guard.discarding) {
+    if (busyRef.current || blocked || guard.discarding) {
       return;
     }
     if (nameLength(form.name) < 1 || nameLength(form.name) > MAX_NAME) {
@@ -488,14 +500,14 @@ export function TypesDialog({
   }
 
   function confirmDelete() {
-    if (busyRef.current || sessionF !== null || editing === null || inUse !== null) {
+    if (busyRef.current || blocked || editing === null || inUse !== null) {
       return;
     }
     void removeType(newerRef.current ?? editing, false);
   }
 
   function openDelete() {
-    if (busyRef.current || sessionF !== null || guard.discarding) {
+    if (busyRef.current || blocked || guard.discarding) {
       return;
     }
     leaveView();
@@ -563,11 +575,7 @@ export function TypesDialog({
 
   const alertLine = (
     <>
-      {sessionF !== null && (
-        <button className="primary" type="button" ref={reloadRef} onClick={() => window.location.reload()}>
-          Reload
-        </button>
-      )}
+      <AccessReason text={reason} />
       <p className="hint" role="status">
         {busyText}
       </p>
@@ -586,8 +594,8 @@ export function TypesDialog({
       initialFocus={addRef}
       onClose={onEscape}
       alertId="type-alert"
-      fallbackFocus={fallbackFocus}
-      alertHidden={view === "edit" && nameError !== ""}
+      fallbackFocus={access.state === "ok" ? fallbackFocus : (accessFocus ?? fallbackFocus)}
+      alertHidden={reason !== null || (view === "edit" && nameError !== "")}
       alertUnderHeading={choiceView || view === "deleteConflict"}
       wide={view === "conflict" && compareRows !== null}
     >
@@ -613,7 +621,7 @@ export function TypesDialog({
                       type="button"
                       id={editButtonId(t.id)}
                       aria-label={`Edit ${t.name}`}
-                      aria-disabled={blocked ? "true" : undefined}
+                      {...writeProps(blocked, reason, "type-alert")}
                       onClick={() => enterEdit(t)}
                     >
                       Edit
@@ -625,12 +633,12 @@ export function TypesDialog({
           )}
           {alertLine}
           <div className="btns">
-            <button className="primary" type="button" ref={addRef} aria-disabled={blocked ? "true" : undefined} onClick={() => enterEdit(null)}>
+            <button className="primary" type="button" ref={addRef} {...writeProps(blocked, reason, "type-alert")} onClick={() => enterEdit(null)}>
               <TypeIcon name="plus" />
               Add type
             </button>
             <button className="secondary" type="button" onClick={onClose}>
-              Done
+              {lost ? "Close" : "Done"}
             </button>
           </div>
         </>
@@ -645,6 +653,8 @@ export function TypesDialog({
             primaryClass="primary"
             secondaryLabel="Use theirs"
             blocked={blocked}
+            secondaryBlocked={busyText !== ""}
+            describedBy={reason === null ? undefined : "type-alert"}
             onPrimary={() => void keepMine()}
             onSecondary={takeTheirs}
             status={alertLine}
@@ -662,6 +672,8 @@ export function TypesDialog({
             primaryClass="danger"
             secondaryLabel="Keep it"
             blocked={blocked}
+            secondaryBlocked={busyText !== ""}
+            describedBy={reason === null ? undefined : "type-alert"}
             onPrimary={() => void deleteAnyway()}
             onSecondary={keepIt}
             status={alertLine}
@@ -720,16 +732,16 @@ export function TypesDialog({
           </div>
           {alertLine}
           <div className="btns">
-            <button className="primary" type="submit" aria-disabled={blocked ? "true" : undefined}>
+            <button className="primary" type="submit" {...writeProps(blocked, reason, "type-alert")}>
               Save
             </button>
             <button className="secondary" type="button" aria-disabled={busyText !== "" ? "true" : undefined} onClick={cancelEdit}>
-              Cancel
+              {lost ? "Close" : "Cancel"}
             </button>
           </div>
           {editing !== null && !recordGone && (
             <div className="kdanger">
-              <button className="danger" type="button" ref={openDeleteRef} aria-disabled={blocked ? "true" : undefined} onClick={openDelete}>
+              <button className="danger" type="button" ref={openDeleteRef} {...writeProps(blocked, reason, "type-alert")} onClick={openDelete}>
                 Delete type…
               </button>
             </div>
@@ -749,7 +761,7 @@ export function TypesDialog({
           )}
           {alertLine}
           <div className="btns">
-            <button className="danger" type="button" aria-disabled={blocked || inUse !== null ? "true" : undefined} onClick={confirmDelete}>
+            <button className="danger" type="button" {...writeProps(blocked || inUse !== null, reason, "type-alert")} onClick={confirmDelete}>
               Delete type
             </button>
             <button className="secondary" type="button" ref={cancelDeleteRef} aria-disabled={busyText !== "" ? "true" : undefined} onClick={cancelDelete}>

@@ -37,7 +37,7 @@ function mount(opts: { item?: Item; script?: Script; types?: CustomType[]; defau
   const onClose = vi.fn((r?: ItemResult) => {
     closed.push(r);
   });
-  const api: Api = { run: (call) => call(), pageDown: false, pageFailure: null, setNotice: () => undefined };
+  const api: Api = { run: (call) => call(), pageDown: false,setNotice: () => undefined };
   render(
     <ApiContext.Provider value={api}>
       <MessageProvider setNotice={() => undefined} routeKey="r">
