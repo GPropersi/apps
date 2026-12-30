@@ -1,7 +1,8 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { draftTag } from "./draft";
 import { DEVICE_KEY_PREFIX } from "./webpush";
-import { datesPushEnv, datesWebPush, datesWebPushServer } from "./webpush-dates";
+import { datesDeviceReader, datesPushEnv, datesSubscriptionReader, datesWebPush, datesWebPushServer } from "./webpush-dates";
+import { endpointFingerprint } from "./webpush-util";
 
 const FP = "3d2f8d29d0444eebbae1ab6eabf476fa";
 const SETTINGS = {
@@ -227,6 +228,62 @@ describe("datesWebPush", () => {
     datesWebPush("a@b.c").forgetRow(3);
     expect(localStorage.getItem(key)).toBe(null);
     expect(localStorage.getItem(other)).toBe("kept");
+    localStorage.clear();
+  });
+});
+
+describe("datesSubscriptionReader", () => {
+  function stubSw(getRegistration: () => Promise<unknown>) {
+    vi.stubGlobal("navigator", { serviceWorker: { getRegistration, register: vi.fn() } });
+    vi.stubGlobal("PushManager", function PushManager() {});
+  }
+
+  it("reads permission from Notification, default when absent", () => {
+    for (const p of ["denied", "granted", "default"]) {
+      vi.stubGlobal("Notification", { permission: p });
+      expect(datesSubscriptionReader().permission()).toBe(p);
+    }
+    Reflect.deleteProperty(globalThis, "Notification");
+    expect(datesSubscriptionReader().permission()).toBe("default");
+  });
+
+  it("maps a subscription to the endpointFingerprint and never registers or subscribes", async () => {
+    const endpoint = "https://push.example/abc";
+    const subscribe = vi.fn();
+    const register = vi.fn();
+    const getSubscription = vi.fn(() => Promise.resolve({ endpoint }));
+    vi.stubGlobal("navigator", {
+      serviceWorker: { getRegistration: () => Promise.resolve({ pushManager: { getSubscription, subscribe } }), register },
+    });
+    vi.stubGlobal("PushManager", function PushManager() {});
+    const r = await datesSubscriptionReader().read();
+    expect(r).toEqual({ s: "subscribed", endpoint, fingerprint: endpointFingerprint(endpoint) });
+    expect(subscribe.mock.calls.length).toBe(0);
+    expect(register.mock.calls.length).toBe(0);
+  });
+
+  it("reads none for no registration, no subscription, no PushManager and a rejection", async () => {
+    stubSw(() => Promise.resolve(undefined));
+    expect(await datesSubscriptionReader().read()).toEqual({ s: "none" });
+    stubSw(() => Promise.resolve({ pushManager: { getSubscription: () => Promise.resolve(null) } }));
+    expect(await datesSubscriptionReader().read()).toEqual({ s: "none" });
+    stubSw(() => Promise.resolve({ pushManager: { getSubscription: () => Promise.reject(new Error("x")) } }));
+    expect(await datesSubscriptionReader().read()).toEqual({ s: "none" });
+    stubSw(() => Promise.reject(new Error("x")));
+    expect(await datesSubscriptionReader().read()).toEqual({ s: "none" });
+    vi.stubGlobal("navigator", { serviceWorker: { getRegistration: () => Promise.resolve({}) } });
+    Reflect.deleteProperty(globalThis, "PushManager");
+    expect(await datesSubscriptionReader().read()).toEqual({ s: "none" });
+  });
+});
+
+describe("datesDeviceReader", () => {
+  it("reads the stored record under the same key datesWebPush uses", () => {
+    const user = draftTag("a@example.com");
+    const rec = { user, rowId: 7, fingerprint: FP };
+    localStorage.setItem(DEVICE_KEY_PREFIX + user, JSON.stringify(rec));
+    expect(datesDeviceReader("a@example.com").read()).toEqual(rec);
+    expect(datesDeviceReader("b@example.com").read()).toBe(null);
     localStorage.clear();
   });
 });

@@ -20,6 +20,7 @@ import { MSG_GENERIC, MSG_UNAVAILABLE, failureText } from "./messages";
 import { Avatar, Chip, ConfirmPrompt, KindBadge } from "./parts";
 import { AdvancedHour } from "./DateHour";
 import { DateRouting } from "./DateRouting";
+import { DateTest } from "./DateTest";
 import { MyGifts, OthersGifts, Reminders } from "./DetailSections";
 import type { Track } from "./DetailSections";
 import { NotesSection, noteState } from "./NotesSection";
@@ -28,6 +29,8 @@ import type { NoteDraft, NoteResult } from "./NotesSection";
 import type { Origin } from "./route";
 import type { RoutingInfo } from "./useRouting";
 import { announce } from "./util";
+import type { WebPush } from "./webpush";
+import type { DeviceReader, SubscriptionReader } from "./webpush-dates";
 
 type Load =
   | { k: "loading" }
@@ -74,6 +77,9 @@ export function Detail({
   onChanged,
   onGone,
   onSessionFailure,
+  webPush,
+  deviceReader,
+  subscriptionReader,
 }: {
   id: number | null;
   origin: Origin;
@@ -90,6 +96,10 @@ export function Detail({
   onChanged: (b: Birthday) => void;
   onGone: (id: number) => void;
   onSessionFailure: (f: Failure) => boolean;
+  // This device's read-only push state for the test-reminder button (DateTest); null while no email.
+  webPush: WebPush | null;
+  deviceReader: DeviceReader | null;
+  subscriptionReader: SubscriptionReader | null;
 }) {
   const [load, setLoad] = useState<Load>(id === null ? { k: "notfound" } : { k: "loading" });
   const [confirm, setConfirm] = useState<Confirm | null>(null);
@@ -834,6 +844,16 @@ export function Detail({
             track={track}
             say={say}
             onGone={() => void fail({ kind: "not_found" })}
+          />
+          <DateTest
+            birthdayId={b.id}
+            webPush={webPush}
+            deviceReader={deviceReader}
+            subscriptionReader={subscriptionReader}
+            routing={routing}
+            disabled={disabled}
+            onNotFound={() => void fail({ kind: "not_found" })}
+            onSessionFailure={onSessionFailure}
           />
         </Reminders>
       )}

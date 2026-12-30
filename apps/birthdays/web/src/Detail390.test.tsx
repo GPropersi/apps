@@ -203,6 +203,15 @@ afterEach(() => {
 });
 
 describe("per-date overrides at 390px", () => {
+  it("the Send a test button and its own status region render", async () => {
+    mount(owned());
+    const btn = await screen.findByRole("button", { name: "Send a test of this reminder to this device" });
+    const box = btn.closest(".datetest");
+    expect(box === null).toBe(false);
+    expect(box?.querySelectorAll('button[data-trigger="date-test"]').length).toBe(1);
+    expect(box?.querySelectorAll('p.status[role="status"]').length).toBe(1);
+  });
+
   it("a per-date routing override: open, tick, Custom, Reset back to Default", async () => {
     const { user } = mount(owned());
     const g = await screen.findByRole("group", { name: "Birthday goes to" });

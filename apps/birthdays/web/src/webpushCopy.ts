@@ -32,6 +32,27 @@ export const WP_IDLE_META = "Get reminders as notifications from Dates on this p
 export const WP_OTHER_EXPIRED_HINT = "Open Dates on that device and tap Turn on to reconnect it.";
 export const WP_DEFAULT_NTFY_OFF = "Default reminders no longer go to ntfy.";
 
+// The "Send a test" button on the date screen (DateTest). Hints that carry a Settings link are split around the link.
+export const WP_DATE_TEST_BUTTON = "Send a test";
+export const WP_DATE_TEST_ARIA = "Send a test of this reminder to this device";
+export const WP_DATE_TEST_SENDING = "Sending…";
+export const WP_DATE_TEST_SENDING_ARIA = "Sending…: this device";
+export const WP_DATE_TEST_HINT = "Sends this reminder's text and link to this device now.";
+export const WP_DATE_TEST_SENT = "Test sent. When it arrives, tap it to check it opens this date.";
+export const WP_DATE_TEST_OFF_BEFORE = "Turn on notifications for this device in ";
+export const WP_DATE_TEST_OFF_AFTER = " to send a test.";
+export const WP_DATE_TEST_BLOCKED_BEFORE =
+  "Notifications are blocked for Dates in this browser. Allow them in your browser settings, then turn them on in ";
+export const WP_DATE_TEST_BLOCKED_AFTER = ".";
+export const WP_DATE_TEST_IOS_BEFORE = "Add Dates to your Home Screen and turn on notifications in ";
+export const WP_DATE_TEST_IOS_AFTER = " to send a test.";
+export const WP_DATE_TEST_UNSUPPORTED = "This browser can't show notifications, so a test can't be sent here.";
+export const WP_DATE_TEST_NOT_CHECKED = "This device could not be checked right now. Reload the page to try again.";
+export const WP_DATE_TEST_CHANGED_BASE = "That device was just replaced.";
+export const WP_DATE_TEST_CHANGED = "That device was just replaced. Try the test again.";
+export const WP_DATE_TEST_GONE = "That device was removed.";
+export const WP_DATE_TEST_NOW_OFF = "Turn on notifications for this device in Settings to send another test.";
+
 // The one no-delivery sentence for the default route; `expired` names whose device expired, null when none did.
 export function noDeliveryText(expired: "own" | "other" | null): string {
   const lead =

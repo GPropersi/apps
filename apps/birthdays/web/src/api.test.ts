@@ -28,6 +28,7 @@ import {
   patchSettings,
   postBirthday,
   postBulkKind,
+  postDateTest,
   postDestination,
   postDestinationTest,
   postGift,
@@ -290,6 +291,35 @@ describe("test sends", () => {
   it("maps a 409 destination_stale to its own kind", async () => {
     respond('{"error":"destination_stale"}', 409, JSON_CT);
     expect(await postDestinationTest(7)).toEqual({ kind: "destination_stale" });
+  });
+});
+
+describe("postDateTest", () => {
+  it("posts the destination id to the date test path and accepts a 204", async () => {
+    const f = respond(null, 204, {});
+    expect(await postDateTest(5, 9)).toEqual({ kind: "ok", data: undefined });
+    expect(f.mock.calls[0]?.[0]).toBe("/api/birthdays/5/test");
+    const init = f.mock.calls[0]?.[1] as RequestInit;
+    expect(init.method).toBe("POST");
+    expect(init.body).toBe(JSON.stringify({ destination_id: 9 }));
+  });
+
+  it.each(["destination_stale", "date_passed", "invalid_destination", "not_webpush"])(
+    "maps a 409 %s to its own kind",
+    async (code) => {
+      respond(JSON.stringify({ error: code }), 409, JSON_CT);
+      expect(await postDateTest(5, 9)).toEqual({ kind: code });
+    },
+  );
+
+  it("maps a 404 not_found to its own kind", async () => {
+    respond(JSON.stringify({ error: "not_found" }), 404, JSON_CT);
+    expect(await postDateTest(5, 9)).toEqual({ kind: "not_found" });
+  });
+
+  it("maps a 429 rate_limited with its Retry-After", async () => {
+    respond('{"error":"rate_limited"}', 429, { ...JSON_CT, "Retry-After": "30" });
+    expect(await postDateTest(5, 9)).toEqual({ kind: "rate_limited", retryAfter: 30 });
   });
 });
 

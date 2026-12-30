@@ -7,11 +7,14 @@ import {
   createWebPush,
   localStorageDeviceStore,
   localStorageOwnerStore,
+  type DeviceRecord,
   type PushEnv,
   type PushRegistrationLike,
+  type SubscriptionSnapshot,
   type WebPush,
   type WebPushServer,
 } from "./webpush";
+import { endpointFingerprint } from "./webpush-util";
 
 export const SERVER_TIMEOUT_MS = 20_000;
 export const REGISTRATION_TIMEOUT_MS = 10_000;
@@ -111,6 +114,50 @@ export function datesPushEnv(registrationTimeoutMs: number = REGISTRATION_TIMEOU
     },
     now: () => Date.now(),
     registrationTimeoutMs,
+  };
+}
+
+// Read-only access to the stored device record (the date screen must never change the device, so it gets no WebPush
+// mutators and not the module's snapshot, which only `reconcile` and the turn operations fill).
+export interface DeviceReader {
+  read(): DeviceRecord | null;
+}
+
+// Read-only view of the browser: the current push subscription and the notification permission.
+export interface SubscriptionReader {
+  read(): Promise<SubscriptionSnapshot>;
+  permission(): "default" | "granted" | "denied";
+}
+
+export function datesDeviceReader(email: string): DeviceReader {
+  const store = localStorageDeviceStore(draftTag(email));
+  return { read: () => store.read() };
+}
+
+// Never registers a worker, subscribes or unsubscribes; every surprise reads as `none` (fail closed).
+export function datesSubscriptionReader(): SubscriptionReader {
+  return {
+    async read(): Promise<SubscriptionSnapshot> {
+      try {
+        if (!("serviceWorker" in navigator) || typeof PushManager === "undefined") {
+          return { s: "none" };
+        }
+        const reg = await navigator.serviceWorker.getRegistration("/");
+        if (reg === undefined) {
+          return { s: "none" };
+        }
+        const sub = await reg.pushManager.getSubscription();
+        if (sub === null) {
+          return { s: "none" };
+        }
+        return { s: "subscribed", endpoint: sub.endpoint, fingerprint: endpointFingerprint(sub.endpoint) };
+      } catch {
+        return { s: "none" };
+      }
+    },
+    permission() {
+      return typeof Notification === "undefined" ? "default" : Notification.permission;
+    },
   };
 }
 

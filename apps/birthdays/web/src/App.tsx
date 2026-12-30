@@ -23,7 +23,7 @@ import { announce } from "./util";
 import { useCalendar } from "./useCalendar";
 import { useRouting } from "./useRouting";
 import { useSettingsSaver } from "./useSettingsSaver";
-import { datesWebPush } from "./webpush-dates";
+import { datesDeviceReader, datesSubscriptionReader, datesWebPush } from "./webpush-dates";
 
 type Page = "normal" | "expired" | "noidentity";
 type MeState =
@@ -373,6 +373,9 @@ export function App() {
   const tag = useMemo(() => (email === null ? null : draftTag(email)), [email]);
   // The web push module for this person, built once per email.
   const webPush = useMemo(() => (email === null ? null : datesWebPush(email)), [email]);
+  // Read-only device access for the date screen's test button (it never mutates a device).
+  const deviceReader = useMemo(() => (email === null ? null : datesDeviceReader(email)), [email]);
+  const subscriptionReader = useMemo(() => (email === null ? null : datesSubscriptionReader()), [email]);
   useEffect(() => {
     tagRef.current = tag;
   }, [tag]);
@@ -805,6 +808,9 @@ export function App() {
         onChanged={onChanged}
         onGone={onGone}
         onSessionFailure={sessionFailure}
+        webPush={webPush}
+        deviceReader={deviceReader}
+        subscriptionReader={subscriptionReader}
       />
     );
   }

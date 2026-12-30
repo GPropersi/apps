@@ -134,6 +134,8 @@ const SERVER_CODES = [
   "destination_changed",
   "batch_not_found",
   "gone",
+  "invalid_destination",
+  "date_passed",
 ] as const;
 export type ServerCode = (typeof SERVER_CODES)[number];
 
@@ -883,6 +885,11 @@ export function postNtfyTest(): Promise<ApiResult<{ settings: Settings }>> {
 
 export function postDestinationTest(id: number): Promise<ApiResult<{ settings: Settings }>> {
   return send("POST", `/api/notify/destinations/${id}/test`, {}, validateSettingsOnly);
+}
+
+// Sends this date's real reminder, now, to one of the person's own devices (a `test-` key; never the real reminder).
+export function postDateTest(birthdayId: number, destinationId: number): Promise<ApiResult<undefined>> {
+  return send("POST", `/api/birthdays/${birthdayId}/test`, { destination_id: destinationId }, NO_BODY);
 }
 
 export function getDestinations(signal?: AbortSignal): Promise<ApiResult<Destination[]>> {

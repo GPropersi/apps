@@ -367,6 +367,7 @@ main > section.narrow { width: 100%; max-width: 34rem; justify-self: center; }
 @media (max-width: 39.99rem) { .detailform.editform > button { justify-self: stretch; } }
 .draftnote { margin-top: 0.5rem; }
 .draftnote:empty { display: none; }
+.datetest { display: grid; gap: 0.375rem; margin-top: 0.75rem; padding-top: 0.75rem; border-top: 1px solid var(--border); }
 .status.ok { color: var(--ok); font-weight: 600; }
 .status.ok:empty { min-height: 0; }
 section > h2 + .hint, section > .hint { margin-bottom: 0.5rem; }
