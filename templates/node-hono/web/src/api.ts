@@ -36,7 +36,16 @@ export type Failure =
 // Phone state counters from /api/me and every notify write route.
 export type Phone = { ntfy: boolean; destinations: number; stale_destinations: number };
 export type Me = { email: string; notifs: boolean; phone: Phone | null };
-export type Destination = { id: number; kind: "discord" | "webhook"; label: string; hint: string; stale: boolean };
+export type Destination = {
+  id: number;
+  kind: "discord" | "webhook" | "webpush";
+  label: string;
+  hint: string;
+  stale: boolean;
+  // Only on a webpush row: the 32-hex endpoint fingerprint and whether the device expired (equals `stale`).
+  fingerprint?: string;
+  expired?: boolean;
+};
 
 export type ApiResult<T> = { kind: "ok"; data: T } | Failure;
 
@@ -80,7 +89,12 @@ function isDestination(v: unknown): v is Destination {
   return (
     isRecord(v) &&
     typeof v.id === "number" &&
-    (v.kind === "discord" || v.kind === "webhook") &&
+    (v.kind === "discord" ||
+      v.kind === "webhook" ||
+      (v.kind === "webpush" &&
+        typeof v.fingerprint === "string" &&
+        v.fingerprint.length === 32 &&
+        typeof v.expired === "boolean")) &&
     typeof v.label === "string" &&
     typeof v.hint === "string" &&
     typeof v.stale === "boolean"

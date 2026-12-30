@@ -93,3 +93,31 @@ a remote 404 counts as already gone, so if the local delete then fails (500) the
 deliberately has no foreign key and no UNIQUE, since delivery-api owns the remote id. A destination that a successful
 lookup no longer lists was deleted in notifications: `/check` deletes the local row and answers 200 with `gone: true`,
 a rejected `/test` deletes it and answers 404 `not_found`, and a failed lookup deletes nothing.
+
+Browser web push (the `webpush` kind). Two routes, both only when `notifs: true`:
+
+- `GET /api/notify/webpush-key` always answers 200 with `{"state":"enabled","public_key":"<key>"}`, `{"state":"disabled"}`
+  (the hub has web push off, is an old hub that answers 404 or 405, or no notifier is configured) or
+  `{"state":"unavailable"}` (the hub could not be asked or answered something unreadable), so the web can retry instead
+  of hiding the feature.
+- `POST /api/notify/webpush` registers a browser as a device. Body:
+  `{"subscription":{"endpoint","keys":{"p256dh","auth"}},"device":"<label>","replaces":<id, optional>}`. It answers
+  201 (new row) or 200 (updated in place) with `{"destination": ..., "phone": ...}`. A repeat registration of the same
+  endpoint fingerprint updates that row in place (it wins over `replaces`); `replaces` swaps an expired device for a
+  new one and keeps the local id. The row keeps only the endpoint `fingerprint` (32 characters, `hint` is its first 4);
+  the endpoint and keys go to the hub and are never stored, logged or returned. Errors: 400 `invalid_subscription`,
+  `invalid_label`, `invalid_endpoint`; 404 `not_found` (the `replaces` row is missing, another person's, or gone under
+  the lock); 409 `not_webpush` (`replaces` names a Discord or webhook row), `too_many_destinations` (10 per person; an
+  update does not count), `webpush_disabled` (no notifier, or the hub has web push off) and `webpush_limit` (the hub's
+  own per-person cap); 424 `webpush_unavailable` (the hub is down or errored).
+
+A `webpush` row in `GET /api/notify/destinations` carries two extra fields: `fingerprint` and `expired` (equal to
+`stale`, always present). Expiry is detected by the existing Send test rejection, which sets `stale`. Check again,
+Remove and Send test answer 409 `destination_changed` when a replace committed after the row was read.
+
+The destination Send test carries a click link back to the app. The address is `NOTIFS_RETURN_URL` when set, else
+`https://<APP_HOSTNAME>.<PLATFORM_DOMAIN>/` (both injected by the deploy); it must be an absolute https URL without
+userinfo or port and at most 400 characters. When it is unset or rejected the test carries no link, and the startup
+line `server starting` logs `return_url` (the value or `unset`) and `return_url_reason` (why it is empty: `unset` or the rejection class). A test
+the hub refuses with 401, 403 or 413 answers 500 `notify_unavailable` and logs `destination test refused` with the
+destination id and status only. The ntfy Send test carries no link.
