@@ -15,7 +15,7 @@ import { createKit } from './kit.mjs';
 
 // The count of distinct checks of a full run; raise it when checks are added, so a silently dropped one fails the run.
 const EXPECTED_MIN_CHECKS = 159;
-const { engine, info, BASE, rec, step, newCtx, openTrip, noHScroll, stop, finish } = await createKit({
+const { engine, info, BASE, rec, step, newCtx, openTrip, noHScroll, stop, api, hasNotice, finish } = await createKit({
   runTimeoutMs: 180000,
   expectedMinChecks: EXPECTED_MIN_CHECKS,
 });
@@ -28,17 +28,6 @@ const DAY = '2027-05-04';
 // ---- the second session: plain API calls that make real 409 and 410 answers -----------------------------------------
 
 let second;
-
-// One API call as a context's identity. Never retried: a write that reached the server must not be sent twice.
-async function api(ctx, method, path, data) {
-  const res = await ctx.request.fetch(BASE + path, {
-    method,
-    headers: { Origin: BASE, 'X-Test-Email': ctx.email, 'Content-Type': 'application/json' },
-    data: data === undefined ? undefined : JSON.stringify(data),
-  });
-  const text = await res.text();
-  return { status: res.status(), json: text === '' ? null : JSON.parse(text) };
-}
 
 const itemsPath = (trip) => `/api/trips/${trip}/items`;
 const itemPath = (trip, id) => `/api/trips/${trip}/items/${id}`;
@@ -113,21 +102,16 @@ async function activeIs(page, want) {
   }
 }
 
-// True once the page region holds a message containing `text`.
-async function hasNotice(page, text) {
-  try {
-    await page.locator('section.notices', { hasText: text }).waitFor({ timeout: 8000 });
-    return true;
-  } catch {
-    return false;
-  }
-}
-
 async function ownerPage(w, trip, h = 900) {
   const ctx = await newCtx('owner@x.y', { viewport: { width: w, height: h } });
   const page = await ctx.newPage();
   await openTrip(page, trip);
   await page.waitForFunction(() => document.querySelector('h2')?.textContent?.startsWith('Editing'));
+  // Layout checks measure computed sizes, so every stylesheet must be applied first (an unstyled page once measured
+  // a 53px svg in the 320 phase).
+  await page.waitForFunction(
+    () => document.styleSheets.length > 0 && [...document.querySelectorAll('link[rel="stylesheet"]')].every((l) => l.sheet),
+  );
   return { ctx, page };
 }
 
@@ -422,6 +406,17 @@ async function tripsList(w) {
 // A button carrying an icon stays a normal button: under 4rem tall and its svg no larger than 1.5rem (an unsized svg once
 // filled the whole button).
 async function buttonIconSane(locator) {
+  // The measurement is retried for up to 3 s: under host load it once ran before the stylesheet's rules applied
+  // (button 77px, svg 53px, the unstyled sizes) although the link's sheet existed; a real layout bug still fails.
+  let last = await measureButtonIcon(locator);
+  for (let i = 0; i < 20 && !last.ok; i++) {
+    await new Promise((r) => setTimeout(r, 150));
+    last = await measureButtonIcon(locator);
+  }
+  return last;
+}
+
+async function measureButtonIcon(locator) {
   return locator.evaluate((b) => {
     const rem = parseFloat(getComputedStyle(document.documentElement).fontSize);
     const s = b.querySelector('svg');

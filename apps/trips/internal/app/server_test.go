@@ -46,11 +46,9 @@ func TestHealthzNeedsNoAuthAndNoDatabase(t *testing.T) {
 func TestEveryAPIRouteIs401WithoutIdentity(t *testing.T) {
 	hn := newHarness(t)
 	for _, c := range []struct{ method, path string }{
-		{"GET", "/api/me"}, {"GET", "/api/items"}, {"POST", "/api/items"},
-		{"GET", "/api/members?q=ab"}, {"GET", "/api/unknown"}, {"DELETE", "/api/me"}, {"GET", "/api"},
-		{"GET", "/api/trips"}, {"POST", "/api/trips"}, {"GET", "/api/trips/1"}, {"PUT", "/api/trips/1"}, {"DELETE", "/api/trips/1"},
-		{"PATCH", "/api/settings"},
-		{"GET", "/api/trips/1/types"}, {"POST", "/api/trips/1/types"}, {"PUT", "/api/trips/1/types/1"}, {"DELETE", "/api/trips/1/types/1"},
+		// Only paths no route owns: every registered route is covered by TestEveryWalkedAPIRouteIs401WithoutIdentity.
+		{"GET", "/api/items"}, {"POST", "/api/items"},
+		{"GET", "/api/unknown"}, {"DELETE", "/api/me"}, {"GET", "/api"},
 	} {
 		rec := hn.do(req{method: c.method, path: c.path, noAuth: true, json: true, body: `{"text":"x"}`})
 		if rec.Code != 401 {
@@ -225,6 +223,7 @@ func TestAPIUnknownAndWrongMethod(t *testing.T) {
 		{"PATCH", "/api/trips/1"}, {"PATCH", "/api/trips"}, {"PUT", "/api/trips"}, {"DELETE", "/api/trips"}, {"POST", "/api/trips/1"},
 		{"PATCH", "/api/trips/1/types"}, {"PUT", "/api/trips/1/types"}, {"DELETE", "/api/trips/1/types"},
 		{"GET", "/api/trips/1/types/1"}, {"POST", "/api/trips/1/types/1"}, {"PATCH", "/api/trips/1/types/1"},
+		{"GET", "/api/trips/1/members"}, {"PATCH", "/api/trips/1/members"},
 	} {
 		rec := hn.do(req{method: c.method, path: c.path, json: true, body: `{}`})
 		if rec.Code != 405 {
@@ -369,7 +368,8 @@ func TestRealAccessGateFailsClosedWithoutAVerifier(t *testing.T) {
 	for _, c := range []struct{ method, path string }{{"GET", "/api/me"}, {"GET", "/api/members?q=ab"}, {"POST", guardPath}, {"GET", "/api/unknown"},
 		{"GET", "/api/trips"}, {"POST", "/api/trips"}, {"GET", "/api/trips/1"}, {"PUT", "/api/trips/1"}, {"DELETE", "/api/trips/1"},
 		{"PATCH", "/api/settings"},
-		{"GET", "/api/trips/1/types"}, {"POST", "/api/trips/1/types"}, {"PUT", "/api/trips/1/types/1"}, {"DELETE", "/api/trips/1/types/1"}} {
+		{"GET", "/api/trips/1/types"}, {"POST", "/api/trips/1/types"}, {"PUT", "/api/trips/1/types/1"}, {"DELETE", "/api/trips/1/types/1"},
+		{"POST", "/api/trips/1/members"}, {"PUT", "/api/trips/1/members"}, {"DELETE", "/api/trips/1/members"}} {
 		hr := httptest.NewRequest(c.method, c.path, strings.NewReader(`{}`))
 		hr.Header.Set("Content-Type", "application/json")
 		hr.Header.Set("Cf-Access-Jwt-Assertion", "not-a-jwt")
