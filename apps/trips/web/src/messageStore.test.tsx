@@ -52,6 +52,19 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
+describe("sayAfterRoute", () => {
+  it("appears after one route change and not after a second", () => {
+    const { rerender } = render(<Host route="r1" />);
+    act(() => store.sayAfterRoute("Gone."));
+    expect(region().join("|")).toBe("");
+    rerender(<Host route="r2" />);
+    expect(region().join("|")).toBe("Gone.");
+    expect(notice()).toBe("Gone.");
+    rerender(<Host route="r3" />);
+    expect(region().join("|")).toBe("");
+  });
+});
+
 describe("message region", () => {
   it("queues in order, keeps at most three plain messages and never drops an action message", () => {
     render(<Host />);

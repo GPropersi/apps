@@ -41,7 +41,7 @@ function item(over: Partial<Item>): Item {
 }
 
 function build(items: Item[], trip: Partial<Trip> = {}): Day[] {
-  return buildTimeline({ trip: { ...TRIP, ...trip }, items, types: [] } satisfies TripView);
+  return buildTimeline({ trip: { ...TRIP, ...trip }, items, types: [], members: [] } satisfies TripView);
 }
 
 const titles = (d: Day) => d.rows.map((r) => `${r.kind}:${r.item.title}`).join(" | ");

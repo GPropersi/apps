@@ -25,6 +25,10 @@ export function typeInUseText(n: number): string {
   return `${head} Change its type or delete it first.`;
 }
 
+// Neutral: a role_denied answer whose refetched role still allows the action.
+export const MSG_ROLE_UNCHANGED = "You can't do that on this trip.";
+const MSG_INVALID_EMAIL = "Enter a full email address, like name@example.com.";
+
 // One user-facing message per server code. The code itself is never shown.
 const BY_KIND: Record<Failure["kind"], string> = {
   unavailable: MSG_UNAVAILABLE,
@@ -66,11 +70,84 @@ const BY_KIND: Record<Failure["kind"], string> = {
   url_not_public: "That address isn't reachable from the internet.",
   too_many_destinations: "You have reached the limit of 10 notification destinations.",
   not_found: "That destination isn't available any more.",
+  role_denied: MSG_ROLE_UNCHANGED,
+  invalid_email: MSG_INVALID_EMAIL,
+  invalid_role: "Choose Viewer or Editor.",
+  self_share: "You already own this trip.",
+  member_not_found: "That person isn't on this trip any more.",
+  already_member: "That person already has access to this trip.",
+  draft_not_shareable: "A draft trip can't be shared yet.",
+  too_many_members: "A trip can be shared with at most 30 people, including you.",
+  owner_fixed: "The owner's access can't be changed or removed.",
 };
+
+// Access changes (a role refetch or a lost trip while a dialog was open).
+export const MSG_UNSHARED = "This trip is no longer shared with you.";
+export const MSG_VIEW_ONLY = "You can now only view this trip.";
+const CANT_SAVE = "so this change can't be saved. Your text is still here to copy.";
+export const MSG_VIEW_ONLY_REASON = `${MSG_VIEW_ONLY.slice(0, -1)}, ${CANT_SAVE}`;
+export const MSG_LOST_REASON = `${MSG_UNSHARED.slice(0, -1)}, ${CANT_SAVE} Closing goes back to your trips.`;
+export const MSG_SIGN_IN_AGAIN = "Your sign-in has expired. Sign in again in another tab, then try again.";
+
+// The slot text for a session failure that leaves the dialog usable: the sign-in-again text for an expired session, the
+// failure's own text for an unconfirmed one, null for anything else.
+export function sessionText(f: Failure): string | null {
+  if (f.kind === "session_expired") {
+    return MSG_SIGN_IN_AGAIN;
+  }
+  return f.kind === "unauthenticated" ? BY_KIND.unauthenticated : null;
+}
 
 // A failure that means the page's sign-in is gone (App raises its banner for these).
 export function isSessionFailure(f: { kind: string }): boolean {
   return f.kind === "session_expired" || f.kind === "unauthenticated";
+}
+
+// The Share dialog: outcome texts and the add form's field errors.
+export const MSG_SAVING = "Saving…";
+export const MSG_DRAFT_WHY = "A draft can't be shared. Share it once it's a trip.";
+
+export function sharedText(email: string): string {
+  return `Shared with ${email}.`;
+}
+
+export function roleChangedText(email: string, role: string): string {
+  return role === "editor" ? `${email} can now edit this trip.` : `${email} can now only view this trip.`;
+}
+
+export function removedText(email: string): string {
+  return `Removed ${email}.`;
+}
+
+export function memberGoneText(email: string): string {
+  return `${email} is no longer on this trip.`;
+}
+
+// A failed role change: the select went back to the stored role, and the text says which one that is.
+export function roleFailedText(email: string, role: string, failure: string): string {
+  return `${failure} ${email} can still ${role === "editor" ? "edit" : "only view"} this trip.`;
+}
+
+export function removeFailedText(email: string, failure: string): string {
+  return `${failure} ${email} is still on this trip.`;
+}
+
+// The add form's field error for a failure kind, or null when the kind has no field of its own.
+export function shareFieldText(kind: Failure["kind"], email: string): string | null {
+  switch (kind) {
+    case "invalid_email":
+      return MSG_INVALID_EMAIL;
+    case "self_share":
+      return "That's you. You already have this trip.";
+    case "already_member":
+      return `${email} already has this trip. Change their role in the list above.`;
+    case "too_many_members":
+      return "This trip already has the most people it can (30).";
+    case "draft_not_shareable":
+      return "A draft can't be shared.";
+    default:
+      return null;
+  }
 }
 
 export function failureText(kind: Failure["kind"]): string {

@@ -313,6 +313,24 @@ describe("dialog and trips list styles", () => {
     expect(decl(body, "align-items")).toBe("center");
   });
 
+  it("scrolls the people list inside the dialog and keeps the role select a 3rem target", () => {
+    const body = bodyOf("ul.items.people");
+    expect(decl(body, "max-height")).toBe("14rem");
+    expect(decl(body, "overflow-y")).toBe("auto");
+    expect(decl(bodyOf("select"), "min-height")).toBe("3rem");
+  });
+
+  it("wraps the shared-with line and keeps the Remove and Share buttons 2.75rem targets", () => {
+    expect(decl(bodyOf(".sharedwith"), "overflow-wrap")).toBe("anywhere");
+    expect(decl(bodyOf("button"), "min-height")).toBe("2.75rem");
+    expect(decl(bodyOf(".dialog button"), "min-height")).toBe("2.75rem");
+  });
+
+  it("stacks the add row on a phone", () => {
+    expect(decl(bodyOf(".addrow"), "display")).toBe("grid");
+    expect(/@media \(max-width: 29\.99rem\) \{\s*\.addrow \{ grid-template-columns: 1fr; \}/.test(strippedCss)).toBe(true);
+  });
+
   it("has no global form or label layout rule left from the template", () => {
     expect(strippedCss).not.toMatch(/(^|\})\s*form\s*\{/);
     expect(rule(":root")["--btn-bg"]).toBeUndefined();

@@ -93,6 +93,8 @@ export function ConflictView({
   primaryClass,
   secondaryLabel,
   blocked,
+  secondaryBlocked,
+  describedBy,
   onPrimary,
   onSecondary,
   status,
@@ -104,6 +106,11 @@ export function ConflictView({
   primaryClass: "primary" | "danger";
   secondaryLabel: string;
   blocked: boolean;
+  // The second button sends no request (it only drops the person's own edit), so access changes never disable it: only
+  // a request in flight does. Defaults to `blocked`.
+  secondaryBlocked?: boolean;
+  // The alert slot's id, named by the disabled primary button when the reason is an access change.
+  describedBy?: string;
   onPrimary: () => void;
   onSecondary: () => void;
   // The busy status line and Reload button, rendered before the buttons.
@@ -148,10 +155,16 @@ export function ConflictView({
       )}
       {status}
       <div className="btns">
-        <button className={primaryClass} type="button" aria-disabled={blocked ? "true" : undefined} onClick={onPrimary}>
+        <button
+          className={primaryClass}
+          type="button"
+          aria-disabled={blocked ? "true" : undefined}
+          aria-describedby={blocked ? describedBy : undefined}
+          onClick={onPrimary}
+        >
           {primaryLabel}
         </button>
-        <button className="secondary" type="button" aria-disabled={blocked ? "true" : undefined} onClick={onSecondary}>
+        <button className="secondary" type="button" aria-disabled={(secondaryBlocked ?? blocked) ? "true" : undefined} onClick={onSecondary}>
           {secondaryLabel}
         </button>
       </div>
