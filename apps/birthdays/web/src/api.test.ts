@@ -422,7 +422,7 @@ describe("api payloads", () => {
     respond(JSON.stringify({ birthday: BIRTHDAY, shares: ["b@example.com"], gifts: [GIFT] }), 200, JSON_CT);
     expect(await getBirthday(1)).toEqual({
       kind: "ok",
-      data: { birthday: BIRTHDAY, shares: ["b@example.com"], gifts: [GIFT] },
+      data: { birthday: BIRTHDAY, shares: ["b@example.com"], gifts: [GIFT], linked_with: [] },
     });
     respond(JSON.stringify({ birthday: { ...BIRTHDAY, is_mine: false }, gifts: [] }), 200, JSON_CT);
     const res = await getBirthday(1);

@@ -114,6 +114,8 @@ fieldset { border: 0; padding: 0; margin: 0; display: grid; gap: 0.5rem; min-wid
 .check input { width: 1.25rem; height: 1.25rem; flex: none; accent-color: var(--accent); }
 .hint { font-size: 0.875rem; color: var(--muted); margin: 0; overflow-wrap: anywhere; }
 .hint.pull { margin-top: -0.5rem; }
+.unlinkrow { margin-top: 1rem; padding-top: 1rem; border-top: 1px solid var(--border); display: flex; flex-direction: column; align-items: flex-start; gap: 0.5rem; }
+.unlinkrow .hint { margin: 0; }
 /* Member combobox: the listbox and the no-match hint overlay the content below, so opening or closing them never reflows the form. */
 .combobox { position: relative; display: grid; gap: 0.25rem; }
 .combobox input { width: 100%; box-sizing: border-box; }
@@ -145,6 +147,19 @@ button[disabled], button[aria-disabled="true"] { opacity: 0.6; cursor: not-allow
 a.link { color: var(--text); text-decoration: none; text-align: left; font-weight: 700; overflow-wrap: anywhere; }
 a.link:hover { text-decoration: underline; }
 .meta { font-size: 0.8125rem; color: var(--muted); overflow-wrap: anywhere; }
+ul.items.linked > li { flex-wrap: wrap; }
+ul.items.linked > li:focus-within { outline: none; }
+ul.items.linked .email { display: block; font-weight: 700; overflow-wrap: anywhere; }
+ul.items.linked .pinfo { flex: 1 1 10rem; min-width: 0; }
+button.switch { flex: none; display: inline-flex; align-items: center; gap: 0.5rem; min-height: 2.75rem; min-width: 2.75rem;
+  background: transparent; border: 0; padding: 0; color: var(--text); font-weight: 700; font-size: 0.875rem; }
+button.switch .track { display: inline-flex; align-items: center; width: 2.75rem; height: 1.5rem; padding: 0.125rem; box-sizing: border-box;
+  border-radius: 999px; background: var(--surface-2); border: 1px solid var(--border); }
+button.switch .knob { width: 1.125rem; height: 1.125rem; border-radius: 999px; background: var(--muted); }
+button.switch[aria-checked="true"] .track { background: var(--accent); }
+button.switch[aria-checked="true"] .knob { background: var(--accent-text); margin-left: auto; }
+button.switch:focus-visible { outline: 3px solid var(--focus); outline-offset: 2px; }
+@media (prefers-reduced-motion: no-preference) { button.switch .track { transition: background-color 0.15s ease; } }
 .defntfy { margin: 0 0 0.75rem; }
 .defntfy label { display: flex; align-items: center; gap: 0.5rem; min-height: 2.75rem; font-size: 0.9375rem; font-weight: 400; }
 .defntfy input { flex: none; width: 1.25rem; height: 1.25rem; margin: 0; accent-color: var(--accent); }
