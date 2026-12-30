@@ -286,6 +286,9 @@ func (s *fakeStore) InsertDestination(_ context.Context, a db.InsertDestinationP
 }
 
 func (s *fakeStore) GetOwnDestination(_ context.Context, a db.GetOwnDestinationParams) (db.GetOwnDestinationRow, error) {
+	if s.failGetOwnDest != nil {
+		return db.GetOwnDestinationRow{}, s.failGetOwnDest
+	}
 	if s.sameIDZero != nil && s.sameIDZero.seen.Load() && s.getDestErr.take() {
 		return db.GetOwnDestinationRow{}, errDestReread // the re-read after the CAS reported zero rows fails
 	}

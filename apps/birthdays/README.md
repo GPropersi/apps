@@ -56,6 +56,30 @@ Every reminder carries a click URL, the return link base plus `#/b/<date id>` (q
 so tapping it opens that date. With no base the reminder carries no URL. A hub API refusal (401, 403 or 413) on Send test
 is logged as `destination test refused` with the `destination_id` and status only.
 
+### Test reminder for one date
+
+`POST /api/birthdays/{id}/test` with body `{"destination_id": <id>}` sends that date's real reminder now (same title,
+body and click link as the hourly job) to one of the caller's own web push devices, and to nothing else. The owner or
+anyone the date is shared with can test their own view of it. It never writes `reminders_sent`, `job_runs` or the queue,
+and its idempotency key starts `test-date-`, so the real reminder still goes out once.
+
+| Status | Code | When |
+|---|---|---|
+| 204 | (none) | sent to the hub and accepted |
+| 400 | `invalid_destination` | body not JSON, or `destination_id` missing or below 1 |
+| 404 | `not_found` | the date: bad id, not visible to the viewer, or no access |
+| 404 | `destination_not_found` | the device: absent, another person's, or gone at the hub (row removed) |
+| 409 | `not_webpush` | the device is Discord or a webhook |
+| 409 | `destination_stale` | the device is expired, or the hub rejected it (now marked expired) |
+| 409 | `destination_changed` | the device row was replaced while the test ran |
+| 409 | `date_passed` | a one-off date with no future occurrence |
+| 429 | `rate_limited` | same person, date and device within 30 s (`Retry-After` when this app refused), or the hub's own 429 |
+| 500 | `notify_unavailable` | no hub client, zone cannot load, no return URL, or any other hub error |
+| 500 | `internal` | a store error |
+
+Failures log `date test unavailable` (or `date test destination changed`) with the `destination_id`, never the
+endpoint, link, title or error text.
+
 ## Jobs
 
 Jobs follow [`platform/jobs/CONTRACT.md`](../../platform/jobs/CONTRACT.md).

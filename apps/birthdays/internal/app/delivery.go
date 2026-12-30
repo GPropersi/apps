@@ -42,16 +42,22 @@ type deliveryOutcome struct {
 	Staled  int    // destinations staled while staling
 }
 
+// reminderMessage is the hub message for one delivery sent through envelope e. PersonalDestinationIDs is set only for a
+// non-empty list. Shared by the job ladder and the single-device test.
+func reminderMessage(d delivery, e envelope) platform.Message {
+	m := platform.Message{Channel: e.Channel, IdempotencyKey: d.Key, Recipient: d.Email, Title: d.Title, Body: d.Body, Via: e.Via,
+		URL: d.URL}
+	if len(e.IDs) > 0 {
+		m.PersonalDestinationIDs = e.IDs
+	}
+	return m
+}
+
 // deliver sends env and walks the ladder. A non-nil error is a retryable failure (already logged through d.Logf)
 // and the caller records nothing; a nil error carries the outcome.
 func (j *Jobs) deliver(ctx context.Context, d delivery, env envelope) (deliveryOutcome, error) {
 	send := func(e envelope) error {
-		m := platform.Message{Channel: e.Channel, IdempotencyKey: d.Key, Recipient: d.Email, Title: d.Title, Body: d.Body, Via: e.Via,
-			URL: d.URL}
-		if len(e.IDs) > 0 {
-			m.PersonalDestinationIDs = e.IDs
-		}
-		_, err := j.Notifs.Send(ctx, m)
+		_, err := j.Notifs.Send(ctx, reminderMessage(d, e))
 		return err
 	}
 	failed := func(err error) (deliveryOutcome, error) { return deliveryOutcome{Kind: deliverFailed, Err: err}, nil }
