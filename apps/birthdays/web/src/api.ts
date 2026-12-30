@@ -88,7 +88,14 @@ export type Destination = {
 };
 export type Note = { text: string; shared: boolean; author_email: string; mine: boolean; updated_at: string };
 // `notes` is undefined when the Notes section is off for the date's kind (the server omits the key), [] when on but empty.
-export type BirthdayDetail = { birthday: Birthday; shares: string[] | null; gifts: Gift[]; notes?: Note[] };
+export type LinkedMember = { email: string; i_cut: boolean; sharing: boolean };
+export type BirthdayDetail = {
+  birthday: Birthday;
+  shares: string[] | null;
+  gifts: Gift[];
+  notes?: Note[];
+  linked_with: LinkedMember[];
+};
 
 // Error codes the server returns in `{"error": code}`; each becomes a Failure of that kind.
 const SERVER_CODES = [
@@ -409,6 +416,23 @@ export const validateKinds: Validate<KindWithCount[]> = (b) => {
   return out;
 };
 export const validateGift: Validate<Gift> = (b) => (isGift(b) ? b : null);
+// A missing linked_with is "not linked"; any malformed element invalidates the whole list.
+function toLinkedMembers(v: unknown): LinkedMember[] | null {
+  if (v === undefined) {
+    return [];
+  }
+  if (!Array.isArray(v)) {
+    return null;
+  }
+  const out: LinkedMember[] = [];
+  for (const m of v) {
+    if (!isRecord(m) || typeof m.email !== "string" || typeof m.i_cut !== "boolean" || typeof m.sharing !== "boolean") {
+      return null;
+    }
+    out.push({ email: m.email, i_cut: m.i_cut, sharing: m.sharing });
+  }
+  return out;
+}
 export const validateDetail: Validate<BirthdayDetail> = (b) => {
   if (!isRecord(b) || !Array.isArray(b.gifts) || !b.gifts.every(isGift)) {
     return null;
@@ -427,7 +451,16 @@ export const validateDetail: Validate<BirthdayDetail> = (b) => {
   if (b.notes !== undefined && !(Array.isArray(b.notes) && b.notes.every(isNote))) {
     return null;
   }
-  const detail: BirthdayDetail = { birthday, shares: (b.shares as string[] | undefined) ?? null, gifts: b.gifts as Gift[] };
+  const linked = toLinkedMembers(b.linked_with);
+  if (linked === null) {
+    return null;
+  }
+  const detail: BirthdayDetail = {
+    birthday,
+    shares: (b.shares as string[] | undefined) ?? null,
+    gifts: b.gifts as Gift[],
+    linked_with: linked,
+  };
   if (b.notes !== undefined) {
     detail.notes = b.notes as Note[];
   }
@@ -853,6 +886,14 @@ export function searchMembers(birthdayId: number, q: string): Promise<ApiResult<
 
 export function postShare(id: number, email: string): Promise<ApiResult<{ email: string }>> {
   return send("POST", `/api/birthdays/${id}/shares`, { email }, validateEmail);
+}
+
+export function putLinkedWith(id: number, email: string, sharing: boolean): Promise<ApiResult<undefined>> {
+  return send("PUT", `/api/birthdays/${id}/linked-with`, { email, sharing }, NO_BODY);
+}
+
+export function deleteLink(id: number): Promise<ApiResult<undefined>> {
+  return send("DELETE", `/api/birthdays/${id}/link`, {}, NO_BODY);
 }
 
 export function deleteShare(id: number, email: string): Promise<ApiResult<undefined>> {

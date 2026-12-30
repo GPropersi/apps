@@ -575,3 +575,35 @@ describe("ntfy prompt and no-delivery warning styles", () => {
     expect(decl(bodyOf(".alert.ntfyprompt"), "border-color")).toBe("var(--accent)");
   });
 });
+
+describe("linked with styles", () => {
+  it("keeps the switch a 2.75rem target that does not shrink", () => {
+    const body = bodyOf("button.switch");
+    expect(decl(body, "min-height")).toBe("2.75rem");
+    expect(decl(body, "min-width")).toBe("2.75rem");
+    expect(decl(body, "flex")).toBe("none");
+  });
+
+  it("gives the switch its own focus ring from the focus token", () => {
+    expect(decl(bodyOf("button.switch:focus-visible"), "outline")).toContain("var(--focus)");
+  });
+
+  it("wraps long addresses and lets rows wrap", () => {
+    expect(decl(bodyOf("ul.items.linked .email"), "overflow-wrap")).toBe("anywhere");
+    expect(decl(bodyOf("ul.items.linked > li"), "flex-wrap")).toBe("wrap");
+    expect(decl(bodyOf("ul.items.linked > li:focus-within"), "outline")).toBe("none");
+  });
+
+  it("uses only scheme tokens for colours", () => {
+    const bodies = declRules
+      .filter((r) => r.selectors.some((s) => s.includes("button.switch") || s.includes("ul.items.linked")))
+      .map((r) => r.body);
+    expect(bodies.length > 0).toBe(true);
+    for (const b of bodies) {
+      expect(/#[0-9a-fA-F]{3,8}\b|rgb\(|hsl\(/.test(b)).toBe(false);
+    }
+    for (const sel of ["button.switch .track", 'button.switch[aria-checked="true"] .track', "button.switch .knob"]) {
+      expect(bodyOf(sel)).toContain("var(--");
+    }
+  });
+});
