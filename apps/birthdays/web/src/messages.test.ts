@@ -46,6 +46,8 @@ describe("failureText", () => {
     ["destination_changed", "That device was just replaced. Reload the page to see the current list."],
     ["batch_not_found", "That send is no longer available."],
     ["gone", "This action is no longer available. Refresh the app."],
+    ["date_passed", "This date has passed, so there is no reminder to test."],
+    ["invalid_destination", MSG_GENERIC],
   ] as const)("has the copy for %s", (kind, text) => {
     expect(failureText(kind)).toBe(text);
   });

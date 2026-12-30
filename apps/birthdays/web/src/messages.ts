@@ -57,6 +57,8 @@ const BY_KIND: Record<Failure["kind"], string> = {
   destination_changed: "That device was just replaced. Reload the page to see the current list.",
   batch_not_found: "That send is no longer available.",
   gone: "This action is no longer available. Refresh the app.",
+  date_passed: "This date has passed, so there is no reminder to test.",
+  invalid_destination: MSG_GENERIC,
 };
 
 // Where a failure is shown, for codes whose wording depends on it.
