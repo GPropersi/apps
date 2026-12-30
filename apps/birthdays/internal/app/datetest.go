@@ -1,7 +1,6 @@
 package app
 
 import (
-	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -32,36 +31,6 @@ func (s *Server) zoneLookupForRequest() zoneLookup {
 		return s.Zones.newLookup()
 	}
 	return zoneCacheFactory{log: s.Logger}.newLookup()
-}
-
-// responseRecorder passes everything through to the real writer and remembers the first status and the error code of
-// the body writeError writes, so a caller can log which outcome a shared helper answered.
-type responseRecorder struct {
-	http.ResponseWriter
-	status int
-	code   string
-}
-
-func (r *responseRecorder) WriteHeader(status int) {
-	if r.status == 0 {
-		r.status = status
-	}
-	r.ResponseWriter.WriteHeader(status)
-}
-
-func (r *responseRecorder) Write(b []byte) (int, error) {
-	if r.status == 0 {
-		r.status = http.StatusOK
-	}
-	if r.code == "" {
-		var body struct {
-			Error string `json:"error"`
-		}
-		if json.Unmarshal(b, &body) == nil {
-			r.code = body.Error
-		}
-	}
-	return r.ResponseWriter.Write(b)
 }
 
 type dateTestRequest struct {
