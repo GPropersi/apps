@@ -22,6 +22,9 @@ export type ComboboxProps = {
   invalid?: boolean;
   onSessionFailure?: (f: Failure) => void;
   announce: (msg: string) => void;
+  // Called on every way the suggestion list closes (selection, Escape, blur, Tab, a short query, disabled, a failed
+  // search), so a host can forget the announcement it kept for the list.
+  onClose?: () => void;
 };
 
 export function Combobox(props: ComboboxProps) {
@@ -54,6 +57,7 @@ export function Combobox(props: ComboboxProps) {
     setResults(null);
     setHighlight(null);
     setHint(false);
+    latest.current.onClose?.();
   }
 
   const closeRef = useRef(closeAll);
@@ -171,9 +175,13 @@ export function Combobox(props: ComboboxProps) {
         e.stopPropagation();
         closeAll();
       } else if (hint) {
-        // The hint is the only thing showing: dismiss it and forget the announced count, without touching the event.
+        // The hint is the only thing showing: it is a layer too, so this Escape dismisses it and goes no further (an
+        // enclosing dialog stays open). The announced count is forgotten.
+        e.preventDefault();
+        e.stopPropagation();
         setHint(false);
         lastAnnounced.current = null;
+        latest.current.onClose?.();
       }
     } else if (e.key === "Tab") {
       closeAll();
