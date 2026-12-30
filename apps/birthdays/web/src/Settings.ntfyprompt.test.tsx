@@ -459,7 +459,7 @@ describe("ntfy prompt: explicit closes", () => {
 describe("ntfy prompt: derived close", () => {
   it("closes without the flag when the default is turned off, focus moving to the checkbox only from inside the prompt", async () => {
     await openPrompt();
-    expect(promptHeading()).toHaveFocus();
+    await waitFor(() => expect(promptHeading()).toHaveFocus());
     act(() => ctl.set((s) => ({ ...s, default_ntfy: "off" })));
     await waitFor(() => expect(prompt()).toBeNull());
     expect(flag()).toBeNull();
@@ -516,7 +516,7 @@ describe("ntfy prompt: derived close", () => {
 
   it("ntfy lost with the focus inside the prompt falls back to Turn on, else the heading (device on: no Turn on)", async () => {
     await openPrompt();
-    expect(promptHeading()).toHaveFocus();
+    await waitFor(() => expect(promptHeading()).toHaveFocus());
     act(() => ctl.set((s) => ({ ...s, ntfy: false })));
     await waitFor(() => expect(prompt()).toBeNull());
     expect(screen.getByRole("heading", { name: "Where reminders go" })).toHaveFocus();
