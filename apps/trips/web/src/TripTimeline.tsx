@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import type { ReactNode } from "react";
 import { flushSync } from "react-dom";
 import { getTrip } from "./api";
-import type { CustomType, Failure, Item, Trip, TripView } from "./api";
+import type { CustomType, Failure, Item, Trip, TripMember, TripRole, TripView } from "./api";
 import { useApi } from "./apiContext";
 import { dayCount, dayLabel, dayShortLabel, formatRange, localISO, plural } from "./dates";
 import {
@@ -11,6 +11,7 @@ import {
   isSessionFailure,
   itemChangedElsewhereRefreshFailedText,
   itemRefreshFailedText,
+  MSG_DRAFT_WHY,
   MSG_ITEM_NOT_REFRESHED,
   MSG_TYPE_NOT_REFRESHED,
   MSG_TRIP_CONFLICT_NOT_REFRESHED,
@@ -23,17 +24,21 @@ import {
   MSG_TRIP_SAVE_FAILED_NOT_REFRESHED,
   MSG_TRIP_SAVE_FAILED_REFRESH_FAILED,
   MSG_TRIP_SAVED_REFRESH_FAILED,
+  MSG_UNSHARED,
 } from "./messages";
 import { mapsUrl } from "./maps";
 import { useMessages } from "./messageStore";
 import { Notices } from "./Notices";
+import { allows } from "./roles";
 import { hrefFor } from "./route";
+import { TripAccessProvider, useTripAccess } from "./tripAccess";
 import { bandsFor, buildTimeline, travelLine, zoneCity } from "./timeline";
 import type { Band, Day, Row } from "./timeline";
 import { BUILTIN_ORDER, builtinInfo, customInfo, typeInfo } from "./typeInfo";
 import type { TypeInfo } from "./typeInfo";
 import { ItemDialog } from "./ItemDialog";
 import type { ItemResult } from "./ItemDialog";
+import { ShareDialog } from "./ShareDialog";
 import { TripDialog } from "./TripDialog";
 import { TypeIcon } from "./TypeIcon";
 import { TypesDialog } from "./TypesDialog";
@@ -237,8 +242,6 @@ function Days({ view, edit }: { view: TripView; edit: CardEdit }) {
   );
 }
 
-const canEdit = (t: Trip) => t.role === "owner" || t.role === "editor";
-
 // The status-line text for a write whose silent refetch failed, and the text announced when the refetch hit a session
 // failure instead (never claims a refresh). A saved edit announces its own message in both cases.
 function refreshFailedText(r: WriteResult): string {
@@ -265,6 +268,11 @@ function parkTrip(r: WriteResult): Parked {
   return { message: r.message, dialogKey: r.dialogKey, refreshFailed: refreshFailedText(r), notRefreshed: notRefreshedText(r), focus: null };
 }
 
+// A draft (any status but active) cannot be shared; its button is aria-disabled and opens nothing.
+function isDraft(t: Trip): boolean {
+  return t.status !== "active";
+}
+
 // The day heading an item sits under: its start date, or "outside" when that is not a day of the trip.
 function dayKey(item: Item, trip: Trip): string {
   return item.start_date >= trip.start_date && item.start_date <= trip.end_date ? item.start_date : "outside";
@@ -286,6 +294,32 @@ function applyTypePatch(view: TripView, patch: TypePatch): TripView {
   return { ...view, types: has ? view.types.map((t) => (t.id === patch.type.id ? patch.type : t)) : [...view.types, patch.type] };
 }
 
+const SHARED_LIST_MAX = 3;
+
+// "Shared with a, b, c and 2 more" for the owner (nobody else on the trip: no line); "Shared by <owner> · [role]" for
+// everyone else. The role is the provider's, so a downgraded person never sees an Editor chip.
+function sharedWithLine(members: TripMember[], role: TripRole): ReactNode {
+  if (role === "owner") {
+    const others = members.filter((m) => m.role !== "owner").map((m) => m.email);
+    if (others.length === 0) {
+      return null;
+    }
+    const shown = others.slice(0, SHARED_LIST_MAX).join(", ");
+    const more = others.length - SHARED_LIST_MAX;
+    return <p className="sharedwith">{more > 0 ? `Shared with ${shown} and ${more} more` : `Shared with ${shown}`}</p>;
+  }
+  const owner = members.find((m) => m.role === "owner");
+  if (owner === undefined) {
+    return null;
+  }
+  return (
+    <p className="sharedwith">
+      {`Shared by ${owner.email} · `}
+      <span className="chip">{role === "editor" ? "Editor" : "Viewer"}</span>
+    </p>
+  );
+}
+
 function dayHeading(day: string): HTMLElement | null {
   return document.querySelector<HTMLElement>(`h3[data-day="${day}"]`);
 }
@@ -295,9 +329,19 @@ function moveFocus(el: HTMLElement) {
   el.scrollIntoView?.({ block: "nearest" });
 }
 
-export function TripTimeline({ id, onDialogOpenChange }: { id: number; onDialogOpenChange: (open: boolean) => void }) {
+// The trip page: it mounts its own access provider, so its role and `lost` entries live and die with the screen.
+export function TripTimeline(props: { id: number; onDialogOpenChange: (open: boolean) => void }) {
+  return (
+    <TripAccessProvider>
+      <TripScreen {...props} />
+    </TripAccessProvider>
+  );
+}
+
+function TripScreen({ id, onDialogOpenChange }: { id: number; onDialogOpenChange: (open: boolean) => void }) {
   const { run, pageDown, setNotice } = useApi();
-  const { currentDialogKey, flushRegionScroll, say } = useMessages();
+  const tripAccess = useTripAccess();
+  const { currentDialogKey, flushRegionScroll, say, sayAfterRoute } = useMessages();
   const [load, setLoad] = useState<Load>({ s: "loading" });
   const [status, setStatus] = useState("");
   // True while a refresh-failure line (and its Try again button) is up.
@@ -305,6 +349,7 @@ export function TripTimeline({ id, onDialogOpenChange }: { id: number; onDialogO
   const [tripDialogOpen, setTripDialogOpen] = useState(false);
   const [itemDlg, setItemDlg] = useState<ItemDlg | null>(null);
   const [typesOpen, setTypesOpen] = useState(false);
+  const [shareOpen, setShareOpen] = useState(false);
   // A text for the open Types dialog's slot (its refetch failed); a higher seq is newer.
   const [typeNote, setTypeNote] = useState<TypeNote | null>(null);
   const [today] = useState(() => localISO(new Date()));
@@ -314,6 +359,7 @@ export function TripTimeline({ id, onDialogOpenChange }: { id: number; onDialogO
   const editRef = useRef<HTMLButtonElement>(null);
   const addRef = useRef<HTMLButtonElement>(null);
   const typesRef = useRef<HTMLButtonElement>(null);
+  const shareRef = useRef<HTMLButtonElement>(null);
   const typesOpenRef = useRef(false);
   const typeNoteSeqRef = useRef(0);
   const typePatchRef = useRef<TypePatch | null>(null);
@@ -329,8 +375,8 @@ export function TripTimeline({ id, onDialogOpenChange }: { id: number; onDialogO
   const slotRef = useRef<Parked | null>(null);
   const retryingRef = useRef(false);
   const onOpenChangeRef = useRef(onDialogOpenChange);
-  // One flag for every trip-page dialog (trip, item): the focus steps and onDialogOpenChange read it.
-  const dialogOpen = tripDialogOpen || itemDlg !== null || typesOpen;
+  // One flag for every trip-page dialog (trip, item, types, share): the focus steps and onDialogOpenChange read it.
+  const dialogOpen = tripDialogOpen || itemDlg !== null || typesOpen || shareOpen;
   dialogRef.current = dialogOpen;
   typesOpenRef.current = typesOpen;
   loadRef.current = load;
@@ -364,6 +410,7 @@ export function TripTimeline({ id, onDialogOpenChange }: { id: number; onDialogO
         const fresh = res.data;
         // Synchronous, so the Edit trip button a post-refetch focus step looks for is already rendered. The refetch
         // never replaces a trip with an older version than the one held (a patched save).
+        // The role is seeded in the same flush, so the first render after a load already reads it.
         flushSync(() => {
           setStatus("");
           setRefreshFailed(false);
@@ -373,6 +420,7 @@ export function TripTimeline({ id, onDialogOpenChange }: { id: number; onDialogO
             }
             return { s: "ok", view: { ...fresh, trip: fresh.trip.version >= prev.view.trip.version ? fresh.trip : prev.view.trip } };
           });
+          tripAccess.seed(id, fresh.trip.role);
         });
       }
       return live ? "ok" : "dropped";
@@ -399,7 +447,7 @@ export function TripTimeline({ id, onDialogOpenChange }: { id: number; onDialogO
   async function settleInitial() {
     const settled = await fetchView("initial");
     if (settled === "gone") {
-      goneNow();
+      tripGone();
     }
   }
 
@@ -417,21 +465,49 @@ export function TripTimeline({ id, onDialogOpenChange }: { id: number; onDialogO
     (headingOnly ? headingRef.current : (editRef.current ?? headingRef.current))?.focus();
   }
 
-  function goneNow() {
+  // Forgets everything held for a write or fetch in flight: the parked outcome, the parked patches, and (by taking the
+  // next sequence number) any fetch still running, so it cannot paint a timeline over a gone block.
+  function dropHeldState() {
     slotRef.current = null;
-    // Invalidate any fetch still in flight so it cannot paint a timeline over the gone block.
     seqRef.current += 1;
     patchRef.current = null;
     typePatchRef.current = null;
+  }
+
+  // No dialog is open: the page shows its gone block and takes focus.
+  function showGone() {
+    dropHeldState();
     flushSync(() => {
-      setTripDialogOpen(false);
-      setItemDlg(null);
-      setTypesOpen(false);
       setStatus("");
       setRefreshFailed(false);
       setLoad({ s: "gone" });
     });
     focusStep(true);
+  }
+
+  // Every read that finds the trip gone (the first load, the silent refetch, Try again). With a dialog open the dialog stays
+  // with its input and `lost` is recorded (its reason replaces the Save control); the held state is dropped so no outcome
+  // message and no stale fetch reaches the person. With none open the gone block shows.
+  function tripGone() {
+    if (!dialogRef.current) {
+      showGone();
+      return;
+    }
+    tripAccess.markLost(id);
+    dropHeldState();
+  }
+
+  // The way out of a dialog that was open when the trip was lost: back to the trips list, saying why once it shows.
+  function leaveLost() {
+    flushSync(() => {
+      setTripDialogOpen(false);
+      setItemDlg(null);
+      setTypesOpen(false);
+      setShareOpen(false);
+    });
+    dropHeldState();
+    sayAfterRoute(MSG_UNSHARED);
+    window.location.hash = hrefFor({ name: "trips" });
   }
 
   // After an item dialog's refetch settled ok: put focus where the person's work went. Never touches focus while a
@@ -474,7 +550,7 @@ export function TripTimeline({ id, onDialogOpenChange }: { id: number; onDialogO
     }
     const slot = slotRef.current;
     if (settled === "gone") {
-      goneNow();
+      tripGone();
       return;
     }
     if (settled === "ok") {
@@ -521,6 +597,10 @@ export function TripTimeline({ id, onDialogOpenChange }: { id: number; onDialogO
   // parked and a silent refetch follows; afterSilent posts the message into the dialog's slot (or the region once closed).
   async function onTypesChanged(change: TypeChange) {
     const held = loadRef.current;
+    if (tripAccess.isLost(id)) {
+      leaveLost();
+      return;
+    }
     if (held.s !== "ok") {
       return;
     }
@@ -542,6 +622,10 @@ export function TripTimeline({ id, onDialogOpenChange }: { id: number; onDialogO
   }
 
   async function onChanged(result: WriteResult) {
+    if (tripAccess.isLost(id)) {
+      leaveLost();
+      return;
+    }
     if (result.action === "delete" && result.outcome === "saved") {
       flushSync(() => setTripDialogOpen(false));
       announce(setNotice, result.message);
@@ -552,6 +636,7 @@ export function TripTimeline({ id, onDialogOpenChange }: { id: number; onDialogO
       const saved = result.trip;
       flushSync(() => {
         setLoad((prev) => (prev.s === "ok" ? { s: "ok", view: { ...prev.view, trip: saved } } : prev));
+        tripAccess.seed(saved.id, saved.role);
         setTripDialogOpen(false);
       });
     } else {
@@ -566,6 +651,10 @@ export function TripTimeline({ id, onDialogOpenChange }: { id: number; onDialogO
   async function closeItem(result?: ItemResult) {
     const dlg = itemDlgRef.current;
     const held = loadRef.current;
+    if (tripAccess.isLost(id)) {
+      leaveLost();
+      return;
+    }
     if (result === undefined || !result.refresh || dlg === null || held.s !== "ok") {
       flushSync(() => setItemDlg(null));
       return;
@@ -595,8 +684,8 @@ export function TripTimeline({ id, onDialogOpenChange }: { id: number; onDialogO
   }
 
   const { submit } = useTripWrites({
+    surface: "page",
     onChanged,
-    onGone: goneNow,
     refreshedMessage: { edit: MSG_TRIP_SAVE_FAILED, delete: MSG_TRIP_DELETE_FAILED },
   });
 
@@ -605,7 +694,6 @@ export function TripTimeline({ id, onDialogOpenChange }: { id: number; onDialogO
     onWritten: (patch) => {
       patchRef.current = patch;
     },
-    onGone: goneNow,
   });
 
   const { submit: submitType } = useTypeWrites({
@@ -613,7 +701,6 @@ export function TripTimeline({ id, onDialogOpenChange }: { id: number; onDialogO
     onWritten: (patch) => {
       typePatchRef.current = patch;
     },
-    onGone: goneNow,
   });
 
   async function refreshAgain() {
@@ -634,7 +721,7 @@ export function TripTimeline({ id, onDialogOpenChange }: { id: number; onDialogO
     setStatus(LOADING);
     const settled = await fetchView("initial");
     if (settled === "gone") {
-      goneNow();
+      tripGone();
       return;
     }
     if (settled === "ok" && mountedRef.current && document.activeElement === document.body) {
@@ -666,6 +753,19 @@ export function TripTimeline({ id, onDialogOpenChange }: { id: number; onDialogO
     typePatchRef.current = null;
     setTypeNote(null);
     setTypesOpen(true);
+  }
+
+  function openShare() {
+    const held = loadRef.current;
+    if (pageDown || held.s !== "ok" || isDraft(held.view.trip)) {
+      return;
+    }
+    setShareOpen(true);
+  }
+
+  // A share write answered with the full people list: the held view takes it in place (no refetch).
+  function patchMembers(members: TripMember[]) {
+    setLoad((prev) => (prev.s === "ok" ? { s: "ok", view: { ...prev.view, members } } : prev));
   }
 
   function openItemEdit(item: Item) {
@@ -724,7 +824,7 @@ export function TripTimeline({ id, onDialogOpenChange }: { id: number; onDialogO
             <b>Nothing planned yet.</b>
           </p>
           <p className="hint">Plans added to this trip will show here, day by day.</p>
-          {canEdit(load.view.trip) && (
+          {allows(tripAccess.roleFor(load.view.trip.id, load.view.trip.role), "edit_plan") && (
             <p>
               <button
                 className="primary"
@@ -742,7 +842,7 @@ export function TripTimeline({ id, onDialogOpenChange }: { id: number; onDialogO
         </div>
       );
     }
-    const edit: CardEdit = { onEdit: canEdit(load.view.trip) ? openItemEdit : undefined, disabled: pageDown };
+    const edit: CardEdit = { onEdit: allows(tripAccess.roleFor(load.view.trip.id, load.view.trip.role), "edit_plan") ? openItemEdit : undefined, disabled: pageDown };
     return (
       <>
         <Legend types={load.view.types} />
@@ -768,8 +868,14 @@ export function TripTimeline({ id, onDialogOpenChange }: { id: number; onDialogO
               {zoneCity(trip.time_zone)} time
             </p>
           )}
+          {trip !== null && load.s === "ok" && sharedWithLine(load.view.members, tripAccess.roleFor(trip.id, trip.role))}
+          {trip !== null && isDraft(trip) && allows(tripAccess.roleFor(trip.id, trip.role), "manage_members") && (
+            <p className="hint" id="draft-why">
+              {MSG_DRAFT_WHY}
+            </p>
+          )}
         </div>
-        {trip !== null && canEdit(trip) && (
+        {trip !== null && allows(tripAccess.roleFor(trip.id, trip.role), "edit_plan") && (
           <div className="tripactions">
             <button className="primary" type="button" ref={addRef} aria-disabled={pageDown ? "true" : undefined} onClick={openAdd}>
               <TypeIcon name="plus" />
@@ -778,6 +884,19 @@ export function TripTimeline({ id, onDialogOpenChange }: { id: number; onDialogO
             <button className="secondary" type="button" ref={typesRef} aria-disabled={pageDown ? "true" : undefined} onClick={openTypes}>
               Types
             </button>
+            {allows(tripAccess.roleFor(trip.id, trip.role), "manage_members") && (
+              <button
+                className="secondary"
+                type="button"
+                ref={shareRef}
+                aria-disabled={pageDown || isDraft(trip) ? "true" : undefined}
+                aria-describedby={isDraft(trip) ? "draft-why" : undefined}
+                onClick={openShare}
+              >
+                <TypeIcon name="share" />
+                Share
+              </button>
+            )}
             <button
               className="secondary"
               type="button"
@@ -806,16 +925,37 @@ export function TripTimeline({ id, onDialogOpenChange }: { id: number; onDialogO
         </button>
       )}
       {renderBody()}
-      {tripDialogOpen && trip !== null && <TripDialog key={`edit-${trip.id}`} trip={trip} onSubmit={submit} onClose={() => setTripDialogOpen(false)} />}
+      {tripDialogOpen && trip !== null && (
+        <TripDialog
+          key={`edit-${trip.id}`}
+          trip={trip}
+          fallbackFocus={headingRef}
+          accessFocus={headingRef}
+          onSubmit={submit}
+          onClose={() => (tripAccess.isLost(id) ? leaveLost() : setTripDialogOpen(false))}
+        />
+      )}
       {typesOpen && load.s === "ok" && (
         <TypesDialog
+          tripId={id}
           types={load.view.types}
           items={load.view.items}
           note={typeNote}
           fallbackFocus={typesRef}
+          accessFocus={headingRef}
           onSubmit={submitType}
           onChanged={(c) => void onTypesChanged(c)}
-          onClose={() => flushSync(() => setTypesOpen(false))}
+          onClose={() => (tripAccess.isLost(id) ? leaveLost() : flushSync(() => setTypesOpen(false)))}
+        />
+      )}
+      {shareOpen && load.s === "ok" && (
+        <ShareDialog
+          trip={load.view.trip}
+          members={load.view.members}
+          onMembers={patchMembers}
+          fallbackFocus={shareRef}
+          accessFocus={headingRef}
+          onClose={() => (tripAccess.isLost(id) ? leaveLost() : flushSync(() => setShareOpen(false)))}
         />
       )}
       {itemDlg !== null && load.s === "ok" && (
@@ -825,6 +965,7 @@ export function TripTimeline({ id, onDialogOpenChange }: { id: number; onDialogO
           types={load.view.types}
           item={itemDlg.item}
           fallbackFocus={fallbackRef}
+          accessFocus={headingRef}
           onSubmit={submitItem}
           onClose={(r) => void closeItemRef.current(r)}
         />

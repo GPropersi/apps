@@ -1,6 +1,6 @@
 import { createContext, useContext } from "react";
 import type { Dispatch, SetStateAction } from "react";
-import type { ApiResult, ColorScheme, Failure } from "./api";
+import type { ApiResult, ColorScheme } from "./api";
 
 export type Api = {
   // Awaits an api.ts call. A session failure (session_expired, unauthenticated) is reported to App, which raises the
@@ -9,8 +9,6 @@ export type Api = {
   run: <T>(call: () => Promise<ApiResult<T>>) => Promise<ApiResult<T>>;
   // True while the page banner shows (expired or unconfirmed sign-in).
   pageDown: boolean;
-  // The session failure that raised the banner, null while the page is normal.
-  pageFailure: Failure | null;
   // Setter of the always-rendered app-notice live region; write through announce(setNotice, message).
   setNotice: Dispatch<SetStateAction<string>>;
 };

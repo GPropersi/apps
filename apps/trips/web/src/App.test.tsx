@@ -466,7 +466,8 @@ describe("colour scheme", () => {
 
 describe("expired and unconfirmed sign-in", () => {
   it("non-JSON 401: expired banner, Reload focused, screen still mounted, .who still a status region", async () => {
-    mount({ "GET /api/me": () => html(401) });
+    // The list read also fails: any ok call after the banner clears an expired one (and only an expired one).
+    mount({ "GET /api/me": () => html(401), "GET /api/trips": () => html(401) });
     const reload = await screen.findByRole("button", { name: "Reload" });
     expect(screen.getByText("Your sign-in has expired.")).toBeInTheDocument();
     expect(screen.queryByText("We couldn't confirm your sign-in.")).not.toBeInTheDocument();
@@ -474,6 +475,24 @@ describe("expired and unconfirmed sign-in", () => {
     expect(tripsHeading() !== null).toBe(true);
     expect(who().getAttribute("role")).toBe("status");
     expect(screen.queryByText("Checking sign-in…")).not.toBeInTheDocument();
+  });
+
+  it("an ok call after the expired banner clears it; after an unconfirmed identity it does not", async () => {
+    const list = deferred();
+    mount({ "GET /api/me": () => html(401), "GET /api/trips": () => list.promise });
+    await screen.findByText("Your sign-in has expired.");
+    list.resolve(json({ trips: [] }));
+    await waitFor(() => expect(screen.queryByText("Your sign-in has expired.")).not.toBeInTheDocument());
+  });
+
+  it("an ok call keeps the unconfirmed-identity banner", async () => {
+    const list = deferred();
+    mount({ "GET /api/me": () => json({ error: "unauthenticated" }, 401), "GET /api/trips": () => list.promise });
+    await screen.findByText("We couldn't confirm your sign-in.");
+    list.resolve(json({ trips: [] }));
+    // The list renders its empty state once the ok call has been handled by run; the banner must still be up then.
+    await screen.findByText("No trips yet.");
+    expect(screen.queryByText("We couldn't confirm your sign-in.") !== null).toBe(true);
   });
 
   it("JSON 401: couldn't-confirm banner, Reload focused", async () => {

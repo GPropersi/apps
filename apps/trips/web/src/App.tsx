@@ -23,9 +23,6 @@ type Me =
 // The on-screen keyboard counts as open when the visual viewport is this much shorter than the window.
 const KEYBOARD_GAP_PX = 150;
 
-const EXPIRED: Failure = { kind: "session_expired" };
-const UNCONFIRMED: Failure = { kind: "unauthenticated" };
-
 export function App() {
   const [page, setPage] = useState<Page>("normal");
   const [me, setMe] = useState<Me>({ s: "loading" });
@@ -67,6 +64,9 @@ export function App() {
       const res = await call();
       if (res.kind !== "ok" && isSessionFailure(res)) {
         sessionFailure(res);
+      } else if (res.kind === "ok") {
+        // A successful call proves the sign-in works again: only an expired banner clears (an unconfirmed identity does not).
+        setPage((p) => (p === "expired" ? "normal" : p));
       }
       return res;
     },
@@ -196,8 +196,7 @@ export function App() {
     settleRollback();
   }
 
-  const pageFailure = page === "expired" ? EXPIRED : page === "noidentity" ? UNCONFIRMED : null;
-  const api = useMemo<Api>(() => ({ run, pageDown, pageFailure, setNotice }), [run, pageDown, pageFailure]);
+  const api = useMemo<Api>(() => ({ run, pageDown, setNotice }), [run, pageDown]);
 
   const loading = me.s === "loading" && page === "normal";
   const current = currentTab(route);
@@ -333,7 +332,10 @@ export function App() {
                   <p>
                     {page === "expired" ? (
                       <>
-                        <strong>Your sign-in has expired.</strong> Reload the page to sign in again.
+                        <strong>Your sign-in has expired.</strong>{" "}
+                        {dialogOpen
+                          ? "Sign in again in another tab, then try again; reloading loses what you typed."
+                          : "Reload the page to sign in again."}
                       </>
                     ) : (
                       <>

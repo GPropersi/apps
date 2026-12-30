@@ -3,7 +3,16 @@ import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { ApiContext } from "./apiContext";
 import type { Api } from "./apiContext";
-import { failureText, MSG_TRIP_CONFLICT_NOT_REFRESHED, MSG_TRIP_CONFLICT_REFRESH_FAILED, MSG_TRIP_REFRESHED, MSG_UNAVAILABLE } from "./messages";
+import {
+  failureText,
+  MSG_LOST_REASON,
+  MSG_SIGN_IN_AGAIN,
+  MSG_TRIP_CONFLICT_NOT_REFRESHED,
+  MSG_TRIP_CONFLICT_REFRESH_FAILED,
+  MSG_TRIP_REFRESHED,
+  MSG_UNAVAILABLE,
+  MSG_UNSHARED,
+} from "./messages";
 import { TripsList } from "./TripsList";
 import {
   bodyOf,
@@ -44,9 +53,11 @@ const SOON = trip({ id: 2, name: "Ski week", start_date: "2027-01-03", end_date:
 const FAR = trip({ id: 3, name: "Grandma's 90th", start_date: "2027-06-05", end_date: "2027-06-09", role: "viewer", time_zone: "America/Chicago" });
 const PAST = trip({ id: 4, name: "Yosemite camping", start_date: "2026-08-10", end_date: "2026-08-14", role: "editor" });
 
+const EXPIRED_WITH_DIALOG = "Sign in again in another tab, then try again; reloading loses what you typed.";
+const slot = () => screen.getByRole("dialog").querySelector('[role="alert"]')?.textContent ?? "";
 const region = () => Array.from(document.querySelectorAll(".notice p")).map((p) => p.textContent ?? "").join("|");
 
-const rowText =(name: string) => screen.getByText(name).closest("li")?.textContent ?? "";
+const rowText = (name: string) => screen.getByText(name).closest("li")?.textContent ?? "";
 
 describe("states", () => {
   it("shows a Loading trips status with skeletons and no New trip, then the rows", async () => {
@@ -330,17 +341,25 @@ describe("close and refetch", () => {
     expect(focusName()).toBe("Edit Ski week");
   });
 
-  it("a 404 trip_not_found on edit takes the same path", async () => {
+  it("a 404 trip_not_found on edit keeps the dialog with the lost reason; Close refetches, says the trip is no longer shared and focuses the heading", async () => {
+    let reads = 0;
     const { user } = mountTrips({
-      "GET /api/trips": listOf([SOON]),
+      "GET /api/trips": () => json({ trips: ++reads === 1 ? [SOON] : [] }),
       "PUT /api/trips/2": () => json({ error: "trip_not_found" }, 404),
     });
     await screen.findByText("Ski week");
     await user.click(btn("Edit Ski week"));
     await user.click(btn("Save"));
-    await waitFor(() => expect(notice()).toBe(MSG_TRIP_REFRESHED));
-    expect(dialog() === null).toBe(true);
-    expect(count("GET /api/trips")).toBe(2);
+    await waitFor(() => expect(slot()).toBe(MSG_LOST_REASON));
+    expect(dialog() !== null).toBe(true);
+    expect(btn("Save").getAttribute("aria-disabled")).toBe("true");
+    expect(count("GET /api/trips")).toBe(1);
+    await user.click(btn("Close"));
+    await waitFor(() => expect(dialog() === null).toBe(true));
+    await waitFor(() => expect(count("GET /api/trips")).toBe(2));
+    await waitFor(() => expect(region()).toBe(MSG_UNSHARED));
+    expect(screen.queryByText("Ski week") === null).toBe(true);
+    expect(focusName()).toBe("Your trips");
   });
 
   it("a 404 trip_not_found on delete takes the same path", async () => {
@@ -469,7 +488,7 @@ describe("close and refetch", () => {
     expect(dialog() !== null).toBe(true);
   });
 
-  it("a session failure raised by the silent refetch while a dialog is open disables the primary action without moving focus", async () => {
+  it("a session failure raised by the silent refetch while a dialog is open keeps the primary action enabled, adds no Reload to the dialog and raises the banner with the dialog-open copy without moving focus", async () => {
     const gate = deferred();
     let reads = 0;
     const { user } = mountTrips({
@@ -482,10 +501,10 @@ describe("close and refetch", () => {
     await waitFor(() => expect(count("GET /api/trips")).toBe(2));
     await user.click(btn("New trip"));
     gate.resolve(html(401));
-    await waitFor(() => expect(btn("Create trip").getAttribute("aria-disabled")).toBe("true"));
+    await waitFor(() => expect(document.body.textContent?.includes(EXPIRED_WITH_DIALOG)).toBe(true));
     const d = screen.getByRole("dialog");
-    expect(d.querySelector('[role="alert"]')?.textContent).toBe("Your sign-in has expired. Reload the page to sign in again.");
-    expect(within(d).queryByRole("button", { name: "Reload" }) !== null).toBe(true);
+    expect(btn("Create trip").getAttribute("aria-disabled")).toBe(null);
+    expect(within(d).queryByRole("button", { name: "Reload" })).toBe(null);
     expect(focusName()).toBe("trip-name");
     expect(notice()).toBe("");
   });
@@ -704,7 +723,7 @@ describe("discard rule and conflict view", () => {
     expect(focusName()).toBe("Changed by someone else");
   });
 
-  it("a session failure outranks the conflict instruction in the slot, which returns after it clears", async () => {
+  it("a session failure on Keep mine's reload puts the sign-in-again text in the slot", async () => {
     const { user } = mountTrips({
       "GET /api/trips": listOf([SOON]),
       "GET /api/trips/2/view": () => html(401),
@@ -713,7 +732,8 @@ describe("discard rule and conflict view", () => {
     await openAndType(user);
     await user.click(btn("Save"));
     await user.click(await screen.findByRole("button", { name: "Keep mine" }));
-    await waitFor(() => expect(slot()).toBe(failureText("session_expired")));
+    await waitFor(() => expect(slot()).toBe(MSG_SIGN_IN_AGAIN));
+    expect(btn("Keep mine").getAttribute("aria-disabled")).toBe(null);
   });
 
   it("a delete conflict offers Delete anyway and Keep it; Delete anyway sends the newer version", async () => {
@@ -840,7 +860,6 @@ describe("TripsList with a bare context", () => {
     const api: Api = {
       run: (call) => call(),
       pageDown: false,
-      pageFailure: null,
       setNotice: vi.fn(),
     };
     const onOpen = vi.fn();

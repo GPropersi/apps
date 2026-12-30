@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { flushSync } from "react-dom";
 import { listTrips } from "./api";
-import type { Failure, Trip } from "./api";
+import type { Failure, Trip, TripRole } from "./api";
 import { useApi } from "./apiContext";
 import { dayCount, dayLabel, formatRange, localISO, relativeChip, tripCount, tripPhase, zoneLabel } from "./dates";
 import {
@@ -10,10 +10,13 @@ import {
   isSessionFailure,
   MSG_TRIP_CONFLICT_NOT_REFRESHED,
   MSG_TRIP_CONFLICT_REFRESH_FAILED,
+  MSG_UNSHARED,
 } from "./messages";
 import { useMessages } from "./messageStore";
 import { Notices } from "./Notices";
+import { allows } from "./roles";
 import { hrefFor } from "./route";
+import { TripAccessProvider, useTripAccess } from "./tripAccess";
 import { TripDialog } from "./TripDialog";
 import { useTripWrites } from "./useTripWrites";
 import type { WriteResult } from "./useTripWrites";
@@ -28,8 +31,6 @@ const PLACEHOLDER = "Your trips are unavailable until you reload.";
 function sortTrips(trips: Trip[]): Trip[] {
   return [...trips].sort((a, b) => (a.start_date < b.start_date ? -1 : a.start_date > b.start_date ? 1 : a.id - b.id));
 }
-
-const canEdit = (t: Trip) => t.role === "owner" || t.role === "editor";
 
 function TripIcon() {
   return (
@@ -50,8 +51,18 @@ function TripIcon() {
   );
 }
 
-export function TripsList({ onDialogOpenChange }: { onDialogOpenChange: (open: boolean) => void }) {
+// The trips list: it mounts its own access provider, so its role and `lost` entries live and die with the screen.
+export function TripsList(props: { onDialogOpenChange: (open: boolean) => void }) {
+  return (
+    <TripAccessProvider>
+      <TripsScreen {...props} />
+    </TripAccessProvider>
+  );
+}
+
+function TripsScreen({ onDialogOpenChange }: { onDialogOpenChange: (open: boolean) => void }) {
   const { run, pageDown, setNotice } = useApi();
+  const tripAccess = useTripAccess();
   const { flushRegionScroll, say } = useMessages();
   const [load, setLoad] = useState<Load>({ s: "loading" });
   const [dialog, setDialog] = useState<DialogState>(null);
@@ -105,7 +116,10 @@ export function TripsList({ onDialogOpenChange }: { onDialogOpenChange: (open: b
     if (res.kind === "ok") {
       if (live) {
         // Synchronous, so the rows a post-refetch focus step looks for are already rendered.
-        flushSync(() => setLoad({ s: "ok", trips: sortTrips(res.data) }));
+        flushSync(() => {
+          setLoad({ s: "ok", trips: sortTrips(res.data) });
+          tripAccess.seedList(res.data);
+        });
       }
       return live ? "ok" : "dropped";
     }
@@ -136,7 +150,8 @@ export function TripsList({ onDialogOpenChange }: { onDialogOpenChange: (open: b
   // The row's Edit button when it is rendered and has one (opening the closed Past group first), else the heading.
   function focusRowOrHeading(id: number) {
     const trip = tripsRef.current.find((t) => t.id === id);
-    if (trip !== undefined && canEdit(trip)) {
+    // tripsRef holds the load just seeded into the provider, so its role is the current one (this closure may predate it).
+    if (trip !== undefined && allows(trip.role, "edit_trip")) {
       if (tripPhase(trip.start_date, trip.end_date, todayRef.current) === "past") {
         flushSync(() => setPastOpen(true));
       }
@@ -181,7 +196,29 @@ export function TripsList({ onDialogOpenChange }: { onDialogOpenChange: (open: b
     flushRegionScroll();
   }
 
+  // The trip was lost while its dialog was open: the way out closes the dialog, refetches the list (which drops the trip)
+  // and says why, with focus on the heading.
+  async function closeLost() {
+    await closeAndRefresh({ action: "reload", outcome: "failed", trip: null, message: MSG_UNSHARED, dialogKey: null });
+  }
+
+  function lostDialog(): boolean {
+    return dialogRef.current?.mode === "edit" && tripAccess.isLost(dialogRef.current.trip.id);
+  }
+
+  function closeDialog() {
+    if (lostDialog()) {
+      void closeLost();
+      return;
+    }
+    setDialog(null);
+  }
+
   async function onChanged(result: WriteResult) {
+    if (lostDialog()) {
+      await closeLost();
+      return;
+    }
     if (result.outcome !== "saved") {
       await closeAndRefresh(result);
       return;
@@ -216,7 +253,12 @@ export function TripsList({ onDialogOpenChange }: { onDialogOpenChange: (open: b
     flushRegionScroll();
   }
 
-  const { submit } = useTripWrites({ onChanged });
+  const { submit } = useTripWrites({ surface: "list", onChanged });
+
+  // The trip's current role: the provider's (it follows a refetch after a downgrade), else the list row's.
+  function roleNow(t: Trip): TripRole {
+    return tripAccess.roleFor(t.id, t.role);
+  }
 
   function openDialog(next: NonNullable<DialogState>) {
     if (pageDown) {
@@ -260,10 +302,10 @@ export function TripsList({ onDialogOpenChange }: { onDialogOpenChange: (open: b
           {phase === "now" && <span className="chip today">Now</span>}
           {rel !== null && <span className={rel.soon ? "chip soon" : "chip"}>{rel.text}</span>}
           {phase === "past" && <span className="chip">Ended</span>}
-          {t.role === "editor" && <span className="chip">Editor</span>}
-          {t.role === "viewer" && <span className="chip">Viewer</span>}
+          {roleNow(t) === "editor" && <span className="chip">Editor</span>}
+          {roleNow(t) === "viewer" && <span className="chip">Viewer</span>}
         </div>
-        {canEdit(t) && (
+        {allows(roleNow(t), "edit_trip") && (
           <button
             className="secondary rowedit"
             type="button"
@@ -369,8 +411,9 @@ export function TripsList({ onDialogOpenChange }: { onDialogOpenChange: (open: b
         <TripDialog
           key={dialog.mode === "edit" ? `edit-${dialog.trip.id}` : "create"}
           trip={dialog.mode === "edit" ? dialog.trip : undefined}
+          accessFocus={headingRef}
           onSubmit={submit}
-          onClose={() => setDialog(null)}
+          onClose={closeDialog}
         />
       )}
     </section>

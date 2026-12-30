@@ -1,9 +1,9 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import type { FormEvent, RefObject } from "react";
 import { flushSync } from "react-dom";
+import { AccessReason, reasonFor, writeProps } from "./accessUi";
 import { asItem, SLOTS } from "./api";
 import type { CustomType, Failure, Item, ItemInput, Slot, Trip } from "./api";
-import { useApi } from "./apiContext";
 import { zoneLabel } from "./dates";
 import { Dialog } from "./Dialog";
 import {
@@ -43,10 +43,13 @@ import {
   MSG_GONE_CUE,
   MSG_TYPE_DELETED,
   savedText,
+  sessionText,
 } from "./messages";
 import { useMessages } from "./messageStore";
 import { builtinInfo, customInfo, BUILTIN_ORDER } from "./typeInfo";
 import { TypeIcon } from "./TypeIcon";
+import { isAccessChanged, useTripAccess } from "./tripAccess";
+import type { AccessChanged } from "./tripAccess";
 import { zoneOptions } from "./zones";
 
 // What the dialog asks the screen to do. The screen owns every item write. `reload` is the null-`current` lookup: the
@@ -57,13 +60,13 @@ export type ItemAction =
   | { kind: "delete"; item: Item }
   | { kind: "reload"; item: Item };
 
-export type ItemOutcome = Failure | { kind: "ok"; item: Item | null } | { kind: "gone" };
+export type ItemOutcome = Failure | { kind: "ok"; item: Item | null } | { kind: "gone" } | AccessChanged;
 
 // How the dialog closed: the page message to post and whether the timeline must be refetched. Undefined means it was
 // closed without doing anything (Cancel, Discard).
 export type ItemResult = { message: string; refresh: boolean };
 
-function isFailure(r: ItemOutcome): r is Failure {
+function isFailure(r: Exclude<ItemOutcome, AccessChanged>): r is Failure {
   return r.kind !== "ok" && r.kind !== "gone";
 }
 
@@ -225,6 +228,7 @@ export function ItemDialog({
   onSubmit,
   onClose,
   fallbackFocus,
+  accessFocus,
 }: {
   trip: Trip;
   types: CustomType[];
@@ -233,10 +237,11 @@ export function ItemDialog({
   defaultDate?: string;
   // Where focus goes on close when the opener is gone (the day heading the item was under).
   fallbackFocus?: RefObject<HTMLElement | null>;
+  // Where it goes instead when the access state is not `ok` (the trip heading: the opener's controls are gone with the role).
+  accessFocus?: RefObject<HTMLElement | null>;
   onSubmit: (action: ItemAction) => Promise<ItemOutcome>;
   onClose: (result?: ItemResult) => void;
 }) {
-  const { pageFailure } = useApi();
   const { setAlert: setSlotAlert, clearSay } = useMessages();
   const editing = item !== undefined;
   const [initialForm] = useState(() => (item === undefined ? emptyForm(trip, defaultDate) : formFromItem(item, trip.time_zone)));
@@ -256,25 +261,31 @@ export function ItemDialog({
   const [conflictSeq, setConflictSeq] = useState(0);
   const [errors, setErrors] = useState<ItemErrors>({});
   const [alert, setAlert] = useState("");
-  const [failure, setFailure] = useState<Failure | null>(null);
   const [busyText, setBusyText] = useState("");
 
   const busyRef = useRef(false);
   const mountedRef = useRef(true);
-  const focusReloadRef = useRef(false);
   const titleRef = useRef<HTMLInputElement>(null);
-  const reloadRef = useRef<HTMLButtonElement>(null);
   const cancelDeleteRef = useRef<HTMLButtonElement>(null);
   const openDeleteRef = useRef<HTMLButtonElement>(null);
 
+  const tripAccess = useTripAccess();
+  const accessRef = useRef(tripAccess);
+  accessRef.current = tripAccess;
+  const tripId = trip.id;
   useEffect(() => {
     mountedRef.current = true;
+    accessRef.current.dialogOpened(tripId);
     return () => {
       mountedRef.current = false;
+      accessRef.current.dialogClosed(tripId);
     };
   }, []);
 
-  const sessionF = failure !== null && isSessionFailure(failure) ? failure : pageFailure;
+  // The access state is the provider's, derived from the role and this dialog's action.
+  const access = tripAccess.access(tripId, "edit_plan", trip.role);
+  const reason = reasonFor(access.state);
+  const lost = access.state === "lost";
   let viewInstruction = "";
   if (view === "conflict") {
     viewInstruction = CONFLICT_INSTRUCTION;
@@ -283,20 +294,14 @@ export function ItemDialog({
   } else if (view === "deleteConflict") {
     viewInstruction = DELETE_CONFLICT_INSTRUCTION;
   }
-  const alertText = sessionF !== null ? failureText(sessionF.kind) : alert !== "" ? alert : viewInstruction;
-  const blocked = sessionF !== null || busyText !== "";
+  const alertText = reason ?? (alert !== "" ? alert : viewInstruction);
+  // Every write control disables together; an expired sign-in never disables (a retry may succeed after signing in elsewhere).
+  const blocked = access.state !== "ok" || busyText !== "";
 
-  // The one writer of the slot: the session failure, else the local failure, else the view's instruction.
+  // The one writer of the slot: the access reason, else the local failure, else the view's instruction.
   useLayoutEffect(() => {
     setSlotAlert(alertText);
   }, [alertText, setSlotAlert]);
-
-  useEffect(() => {
-    if (focusReloadRef.current && failure !== null && isSessionFailure(failure)) {
-      focusReloadRef.current = false;
-      reloadRef.current?.focus();
-    }
-  }, [failure]);
 
   const errs: ItemErrors = {};
   for (const f of fieldOrder(form)) {
@@ -320,9 +325,9 @@ export function ItemDialog({
   }
 
   function takeFailure(f: Failure, input: ItemInput) {
-    setFailure(f);
-    if (isSessionFailure(f)) {
-      focusReloadRef.current = true;
+    const signIn = sessionText(f);
+    if (signIn !== null) {
+      setAlert(signIn);
       return;
     }
     const text = f.kind === "invalid_type" && input.type === "custom" ? MSG_TYPE_DELETED : failureText(f.kind);
@@ -334,21 +339,17 @@ export function ItemDialog({
     }
   }
 
-  // A failure that has no field of its own: shown in the slot (session failures also move focus to Reload).
+  // A failure that has no field of its own: shown in the slot (an expired sign-in says to sign in again and try again).
   function showFailure(f: Failure) {
-    setFailure(f);
-    if (isSessionFailure(f)) {
-      focusReloadRef.current = true;
-      return;
-    }
-    setAlert(failureText(f.kind));
+    setAlert(sessionText(f) ?? failureText(f.kind));
   }
 
-  async function call(action: ItemAction, text: string): Promise<ItemOutcome | undefined> {
+  // Resolves undefined when the dialog went away meanwhile or access changed (the dialog stays as it is, with the
+  // handler's message in the slot, and the caller does nothing more).
+  async function call(action: ItemAction, text: string): Promise<Exclude<ItemOutcome, AccessChanged> | undefined> {
     busyRef.current = true;
     clearSay();
     setBusyText(text);
-    setFailure(null);
     setAlert("");
     setErrors({});
     let r: ItemOutcome;
@@ -362,6 +363,10 @@ export function ItemDialog({
     }
     busyRef.current = false;
     setBusyText("");
+    if (isAccessChanged(r)) {
+      setAlert(r.message);
+      return undefined;
+    }
     return r;
   }
 
@@ -478,7 +483,7 @@ export function ItemDialog({
   }
 
   async function keepMine() {
-    if (busyRef.current || sessionF !== null || item === undefined) {
+    if (busyRef.current || blocked || item === undefined) {
       return;
     }
     if (view === "conflict") {
@@ -499,7 +504,7 @@ export function ItemDialog({
   }
 
   async function deleteAnyway() {
-    if (busyRef.current || sessionF !== null || item === undefined) {
+    if (busyRef.current || blocked || item === undefined) {
       return;
     }
     let base: Item;
@@ -520,8 +525,9 @@ export function ItemDialog({
     await removeItem(base, true);
   }
 
+  // Use theirs and Keep it send no request (they only drop the person's own edit), so an access change never disables them.
   function takeTheirs() {
-    if (busyRef.current || sessionF !== null || item === undefined) {
+    if (busyRef.current || item === undefined) {
       return;
     }
     if (view === "deleted") {
@@ -532,7 +538,7 @@ export function ItemDialog({
   }
 
   function keepIt() {
-    if (busyRef.current || sessionF !== null || item === undefined) {
+    if (busyRef.current || item === undefined) {
       return;
     }
     onClose({ message: keptText((shown ?? newer ?? item).title), refresh: true });
@@ -540,7 +546,7 @@ export function ItemDialog({
 
   function submitForm(e: FormEvent) {
     e.preventDefault();
-    if (busyRef.current || sessionF !== null || guard.discarding) {
+    if (busyRef.current || blocked || guard.discarding) {
       return;
     }
     const found = validateForm(form, trip, types);
@@ -555,14 +561,14 @@ export function ItemDialog({
   }
 
   function confirmDelete() {
-    if (busyRef.current || sessionF !== null || item === undefined) {
+    if (busyRef.current || blocked || item === undefined) {
       return;
     }
     void removeItem(newerRef.current ?? item, false);
   }
 
   function openDelete() {
-    if (busyRef.current || sessionF !== null || guard.discarding) {
+    if (busyRef.current || blocked || guard.discarding) {
       return;
     }
     clearSay();
@@ -618,11 +624,7 @@ export function ItemDialog({
 
   const alertLine = (
     <>
-      {sessionF !== null && (
-        <button className="primary" type="button" ref={reloadRef} onClick={() => window.location.reload()}>
-          Reload
-        </button>
-      )}
+      <AccessReason text={reason} />
       <p className="hint" role="status">
         {busyText}
       </p>
@@ -638,8 +640,8 @@ export function ItemDialog({
       initialFocus={titleRef}
       onClose={onEscape}
       alertId="item-alert"
-      fallbackFocus={fallbackFocus}
-      alertHidden={Object.values(errs).some((m) => m !== undefined)}
+      fallbackFocus={access.state === "ok" ? fallbackFocus : (accessFocus ?? fallbackFocus)}
+      alertHidden={reason !== null || Object.values(errs).some((m) => m !== undefined)}
       alertUnderHeading={choiceView || view === "deleteConflict"}
       wide={view === "conflict" && compareRows !== null}
     >
@@ -654,6 +656,8 @@ export function ItemDialog({
             primaryClass="primary"
             secondaryLabel="Use theirs"
             blocked={blocked}
+            secondaryBlocked={busyText !== ""}
+            describedBy={reason === null ? undefined : "item-alert"}
             onPrimary={() => void keepMine()}
             onSecondary={takeTheirs}
             status={alertLine}
@@ -671,6 +675,8 @@ export function ItemDialog({
             primaryClass="danger"
             secondaryLabel="Keep it"
             blocked={blocked}
+            secondaryBlocked={busyText !== ""}
+            describedBy={reason === null ? undefined : "item-alert"}
             onPrimary={() => void deleteAnyway()}
             onSecondary={keepIt}
             status={alertLine}
@@ -992,16 +998,16 @@ export function ItemDialog({
           </fieldset>
           {alertLine}
           <div className="btns">
-            <button className="primary" type="submit" aria-disabled={blocked ? "true" : undefined}>
+            <button className="primary" type="submit" {...writeProps(blocked, reason, "item-alert")}>
               {editing || recordGone ? "Save" : "Add item"}
             </button>
             <button className="secondary" type="button" aria-disabled={busyText !== "" ? "true" : undefined} onClick={cancel}>
-              Cancel
+              {lost ? "Close" : "Cancel"}
             </button>
           </div>
           {editing && !recordGone && (
             <div className="kdanger">
-              <button className="danger" type="button" ref={openDeleteRef} aria-disabled={blocked ? "true" : undefined} onClick={openDelete}>
+              <button className="danger" type="button" ref={openDeleteRef} {...writeProps(blocked, reason, "item-alert")} onClick={openDelete}>
                 Delete item…
               </button>
             </div>
@@ -1014,7 +1020,7 @@ export function ItemDialog({
           <p id="item-del-p">This removes the plan for everyone on the trip. It can't be undone.</p>
           {alertLine}
           <div className="btns">
-            <button className="danger" type="button" aria-disabled={blocked ? "true" : undefined} onClick={confirmDelete}>
+            <button className="danger" type="button" {...writeProps(blocked, reason, "item-alert")} onClick={confirmDelete}>
               Delete item
             </button>
             <button className="secondary" type="button" ref={cancelDeleteRef} aria-disabled={busyText !== "" ? "true" : undefined} onClick={cancelDelete}>
