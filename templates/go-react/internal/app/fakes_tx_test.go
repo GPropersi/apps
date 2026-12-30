@@ -51,7 +51,7 @@ func (s *fakeStore) ListDestinations(_ context.Context, email string) ([]db.List
 	out := []db.ListDestinationsRow{}
 	for _, d := range s.dests {
 		if d.email == email {
-			out = append(out, db.ListDestinationsRow{ID: d.id, NotifsID: d.notifsID, Kind: d.kind, Label: d.label, Hint: d.hint, Stale: d.stale})
+			out = append(out, db.ListDestinationsRow{ID: d.id, NotifsID: d.notifsID, Kind: d.kind, Label: d.label, Hint: d.hint, Stale: d.stale, Fingerprint: fingerprintText(d.fingerprint)})
 		}
 	}
 	return out, nil
@@ -99,9 +99,9 @@ func (s *fakeStore) InsertDestination(_ context.Context, arg db.InsertDestinatio
 
 func (s *fakeStore) insertDestLocked(arg db.InsertDestinationParams) (db.InsertDestinationRow, undo) {
 	s.nextDestID++
-	d := destRow{id: s.nextDestID, notifsID: arg.NotifsID, email: arg.Email, kind: arg.Kind, label: arg.Label, hint: arg.Hint}
+	d := destRow{id: s.nextDestID, notifsID: arg.NotifsID, email: arg.Email, kind: arg.Kind, label: arg.Label, hint: arg.Hint, fingerprint: arg.Fingerprint.String}
 	s.dests = append(s.dests, d)
-	return db.InsertDestinationRow{ID: d.id, NotifsID: d.notifsID, Kind: d.kind, Label: d.label, Hint: d.hint}, func() {
+	return db.InsertDestinationRow{ID: d.id, NotifsID: d.notifsID, Kind: d.kind, Label: d.label, Hint: d.hint, Fingerprint: arg.Fingerprint}, func() {
 		s.removeDestLocked(d.id)
 	}
 }
@@ -118,12 +118,62 @@ func (s *fakeStore) removeDestLocked(id int64) {
 func (s *fakeStore) GetOwnDestination(_ context.Context, arg db.GetOwnDestinationParams) (db.GetOwnDestinationRow, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if s.sameIDZero != nil && s.sameIDZero.seen.Load() && s.getDestErr.take() {
+		return db.GetOwnDestinationRow{}, errDestReread
+	}
 	for _, d := range s.dests {
 		if d.id == arg.DestinationID && d.email == arg.Email {
-			return db.GetOwnDestinationRow{ID: d.id, NotifsID: d.notifsID, Kind: d.kind, Label: d.label, Hint: d.hint, Stale: d.stale}, nil
+			return db.GetOwnDestinationRow{ID: d.id, NotifsID: d.notifsID, Kind: d.kind, Label: d.label, Hint: d.hint, Stale: d.stale, Fingerprint: fingerprintText(d.fingerprint)}, nil
 		}
 	}
 	return db.GetOwnDestinationRow{}, pgx.ErrNoRows
+}
+
+func (s *fakeStore) GetOwnWebPushByFingerprint(_ context.Context, arg db.GetOwnWebPushByFingerprintParams) (db.GetOwnWebPushByFingerprintRow, error) {
+	s.fpLookups.Add(1)
+	if s.insert23505NoRow != nil && s.insert23505NoRow.fired.Load() && s.rereadErr.take() {
+		return db.GetOwnWebPushByFingerprintRow{}, errDestReread // only the re-read after the rolled-back insert
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.getWebPushLocked(arg)
+}
+
+func (s *fakeStore) getWebPushLocked(arg db.GetOwnWebPushByFingerprintParams) (db.GetOwnWebPushByFingerprintRow, error) {
+	for _, d := range s.dests {
+		if d.email == arg.Email && d.kind == "webpush" && d.fingerprint == arg.Fingerprint {
+			return db.GetOwnWebPushByFingerprintRow{ID: d.id, NotifsID: d.notifsID, Kind: d.kind, Label: d.label, Hint: d.hint, Stale: d.stale, Fingerprint: fingerprintText(d.fingerprint)}, nil
+		}
+	}
+	return db.GetOwnWebPushByFingerprintRow{}, pgx.ErrNoRows
+}
+
+func (s *fakeStore) UpdateOwnWebPushDestination(_ context.Context, arg db.UpdateOwnWebPushDestinationParams) (db.UpdateOwnWebPushDestinationRow, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	row, _, err := s.updateWebPushLocked(arg)
+	return row, err
+}
+
+// updateWebPushLocked replaces the caller's own webpush row in place and returns its undo; another email's id or a
+// non-webpush row matches nothing (pgx.ErrNoRows, like the real :one query).
+func (s *fakeStore) updateWebPushLocked(arg db.UpdateOwnWebPushDestinationParams) (db.UpdateOwnWebPushDestinationRow, undo, error) {
+	for i, d := range s.dests {
+		if d.id == arg.DestinationID && d.email == arg.Email && d.kind == "webpush" {
+			prev := d
+			s.dests[i].notifsID, s.dests[i].label, s.dests[i].fingerprint = arg.NotifsID, arg.Label, arg.Fingerprint
+			s.dests[i].hint, s.dests[i].stale = arg.Hint, false
+			n := s.dests[i]
+			return db.UpdateOwnWebPushDestinationRow{ID: n.id, NotifsID: n.notifsID, Kind: n.kind, Label: n.label, Hint: n.hint, Stale: n.stale, Fingerprint: fingerprintText(n.fingerprint)}, func() {
+				for j := range s.dests {
+					if s.dests[j].id == prev.id {
+						s.dests[j] = prev
+					}
+				}
+			}, nil
+		}
+	}
+	return db.UpdateOwnWebPushDestinationRow{}, nil, pgx.ErrNoRows
 }
 
 func (s *fakeStore) SetOwnDestinationStale(_ context.Context, arg db.SetOwnDestinationStaleParams) (int64, error) {
@@ -134,8 +184,11 @@ func (s *fakeStore) SetOwnDestinationStale(_ context.Context, arg db.SetOwnDesti
 }
 
 func (s *fakeStore) setStaleLocked(arg db.SetOwnDestinationStaleParams) (int64, undo) {
+	if s.casZero() {
+		return 0, nil
+	}
 	for i, d := range s.dests {
-		if d.id == arg.DestinationID && d.email == arg.Email {
+		if d.id == arg.DestinationID && d.email == arg.Email && d.notifsID == arg.NotifsID {
 			prev := d.stale
 			s.dests[i].stale = arg.Stale
 			return 1, func() {
@@ -161,8 +214,11 @@ func (s *fakeStore) DeleteOwnDestination(_ context.Context, arg db.DeleteOwnDest
 }
 
 func (s *fakeStore) deleteDestLocked(arg db.DeleteOwnDestinationParams) (int64, undo) {
+	if s.casZero() {
+		return 0, nil
+	}
 	for _, d := range s.dests {
-		if d.id == arg.DestinationID && d.email == arg.Email {
+		if d.id == arg.DestinationID && d.email == arg.Email && d.notifsID == arg.NotifsID {
 			s.removeDestLocked(d.id)
 			return 1, func() {
 				s.dests = append(s.dests, d)
@@ -200,6 +256,8 @@ func (s *fakeStore) emailLock(email string) chan struct{} {
 // write the view made (in reverse order); success discards the log.
 func (s *fakeStore) InTx(ctx context.Context, fn func(db.Querier) error) error {
 	tx := &txStore{fakeStore: s, ctx: ctx, held: map[string]chan struct{}{}}
+	s.calls.add("tx-begin")
+	defer s.calls.add("tx-end")
 	defer func() {
 		for _, ch := range tx.held {
 			<-ch
@@ -247,6 +305,7 @@ func (t *txStore) LockNotifsEmail(ctx context.Context, email string) error {
 	select {
 	case ch <- struct{}{}:
 		t.held[email] = ch
+		t.onLockEmail.fire(t.fakeStore)
 		return nil
 	case <-ctx.Done():
 		return ctx.Err()
@@ -299,6 +358,16 @@ func (t *txStore) InsertDestination(_ context.Context, arg db.InsertDestinationP
 	if t.failInsert != nil {
 		return db.InsertDestinationRow{}, t.failInsert
 	}
+	if t.insert23505NoRow.take() {
+		return db.InsertDestinationRow{}, uniqueViolation()
+	}
+	if arg.Fingerprint.Valid { // the unique index on (email, fingerprint)
+		for _, d := range t.dests {
+			if d.email == arg.Email && d.fingerprint == arg.Fingerprint.String {
+				return db.InsertDestinationRow{}, uniqueViolation()
+			}
+		}
+	}
 	row, u := t.insertDestLocked(arg)
 	t.record(u)
 	return row, nil
@@ -310,6 +379,28 @@ func (t *txStore) SetOwnDestinationStale(_ context.Context, arg db.SetOwnDestina
 	n, u := t.setStaleLocked(arg)
 	t.record(u)
 	return n, nil
+}
+
+// GetOwnWebPushByFingerprint on the transaction view: the fpMiss knob fires here only (the unlocked pre-hub lookup on
+// the live store never consumes it) and the lookup is not counted as an arrival.
+func (t *txStore) GetOwnWebPushByFingerprint(_ context.Context, arg db.GetOwnWebPushByFingerprintParams) (db.GetOwnWebPushByFingerprintRow, error) {
+	if t.fpMiss.take() {
+		return db.GetOwnWebPushByFingerprintRow{}, pgx.ErrNoRows
+	}
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	return t.getWebPushLocked(arg)
+}
+
+func (t *txStore) UpdateOwnWebPushDestination(_ context.Context, arg db.UpdateOwnWebPushDestinationParams) (db.UpdateOwnWebPushDestinationRow, error) {
+	if t.updateNoRows.take() {
+		return db.UpdateOwnWebPushDestinationRow{}, pgx.ErrNoRows
+	}
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	row, u, err := t.updateWebPushLocked(arg)
+	t.record(u)
+	return row, err
 }
 
 func (t *txStore) DeleteOwnDestination(_ context.Context, arg db.DeleteOwnDestinationParams) (int64, error) {

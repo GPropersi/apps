@@ -39,6 +39,42 @@ type fakeNotifs struct {
 	deleted            []int64
 	deleteErr          error
 	onLookup           func() // runs (outside mu) at the start of every lookup: a hook to change state mid-flight
+	onDelete           func() // runs (outside mu) inside DeletePersonalDestination, before it records: a replace commits mid-remove
+
+	webpushKey      platform.WebPushKey // what WebPushKey answers
+	webpushKeyErr   error
+	webpushKeyCalls int
+	beforeCreate    func()   // runs (outside mu) at the start of CreatePersonalDestination
+	calls           *callLog // when set, create and delete are recorded in call order
+}
+
+// callLog records the order of hub and transaction calls across the notifier and the store.
+type callLog struct {
+	mu    sync.Mutex
+	order []string
+}
+
+func (c *callLog) add(s string) {
+	if c == nil {
+		return
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.order = append(c.order, s)
+}
+
+func (c *callLog) get() []string {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return append([]string(nil), c.order...)
+}
+
+// WebPushKey is the hub's browser push state.
+func (f *fakeNotifs) WebPushKey(context.Context) (platform.WebPushKey, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.webpushKeyCalls++
+	return f.webpushKey, f.webpushKeyErr
 }
 
 func newFakeNotifs() *fakeNotifs {
@@ -86,7 +122,14 @@ func (f *fakeNotifs) ResetPassword(context.Context, string) (platform.PasswordRe
 
 func (f *fakeNotifs) CreatePersonalDestination(_ context.Context, _ string, in platform.PersonalDestinationInput) (int64, error) {
 	f.mu.Lock()
+	before := f.beforeCreate
+	f.mu.Unlock()
+	if before != nil {
+		before()
+	}
+	f.mu.Lock()
 	defer f.mu.Unlock()
+	f.calls.add("create")
 	f.createIn = append(f.createIn, in)
 	if f.createErr != nil {
 		return 0, f.createErr
@@ -97,7 +140,14 @@ func (f *fakeNotifs) CreatePersonalDestination(_ context.Context, _ string, in p
 
 func (f *fakeNotifs) DeletePersonalDestination(_ context.Context, _ string, id int64) error {
 	f.mu.Lock()
+	hook := f.onDelete
+	f.mu.Unlock()
+	if hook != nil {
+		hook()
+	}
+	f.mu.Lock()
 	defer f.mu.Unlock()
+	f.calls.add("delete")
 	f.deleted = append(f.deleted, id)
 	return f.deleteErr
 }
