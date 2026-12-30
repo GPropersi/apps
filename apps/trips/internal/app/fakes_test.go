@@ -56,6 +56,11 @@ type fakeStore struct {
 	failDeleteTrip       error // DeleteTrip returns this when set
 	deleteTripNoRows     bool  // DeleteTrip reports 0 rows deleted without removing anything
 
+	failListTripMembers  error // ListTripMembers returns this when set
+	failListAfterDelete  error // once DeleteTripMember removes a row, failListTripMembers is set to this (a read failing after the delete)
+	failListAfterInsert  error // once InsertTripMember writes a row, failListTripMembers is set to this (cleared by the undo)
+	failUpdateTripMember error // UpdateTripMemberRole returns this when set
+
 	customTypes         []db.CustomType // stored custom_types rows (fakes_items_test.go)
 	items               []db.Item       // stored items rows
 	nextTypeID          int64
@@ -195,7 +200,8 @@ func buildHarness(t *testing.T, captureLogs bool, tweak func(*Server)) *harness 
 	})
 	srv := &Server{Store: store, Queue: queue, Jobs: jobs, Static: testStatic, Logger: logger,
 		Auth: fakeAuth.Middleware, EmailOf: fakeAuth.EmailOf, Tx: store,
-		Trips: newTripService(store, store, logger), Items: newItemService(store, store, logger)}
+		Trips: newTripService(store, store, logger), Items: newItemService(store, store, logger),
+		Members: newMemberService(store, store, logger)}
 	if tweak != nil {
 		tweak(srv)
 	}

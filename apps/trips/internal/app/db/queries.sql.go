@@ -107,6 +107,25 @@ func (q *Queries) DeleteTrip(ctx context.Context, id int64) (int64, error) {
 	return result.RowsAffected(), nil
 }
 
+const deleteTripMember = `-- name: DeleteTripMember :execrows
+DELETE FROM trip_members
+WHERE trip_id = $1 AND email = $2 AND role <> 'owner'
+`
+
+type DeleteTripMemberParams struct {
+	TripID int64
+	Email  string
+}
+
+// The owner row is never deleted here (only the trip's own delete cascades it).
+func (q *Queries) DeleteTripMember(ctx context.Context, arg DeleteTripMemberParams) (int64, error) {
+	result, err := q.db.Exec(ctx, deleteTripMember, arg.TripID, arg.Email)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
 const getCustomType = `-- name: GetCustomType :one
 SELECT id, trip_id, name, icon, tint, version, created_at, updated_at FROM custom_types WHERE trip_id = $1 AND id = $2
 `
@@ -777,6 +796,38 @@ func (q *Queries) ListItemsUsingType(ctx context.Context, arg ListItemsUsingType
 	return items, nil
 }
 
+const listTripMembers = `-- name: ListTripMembers :many
+SELECT email, role FROM trip_members
+WHERE trip_id = $1
+ORDER BY (role <> 'owner'), email COLLATE "C"
+`
+
+type ListTripMembersRow struct {
+	Email string
+	Role  string
+}
+
+// The owner first, then everyone else by email in byte order (COLLATE "C", so the test fake's Go sort is equivalent).
+func (q *Queries) ListTripMembers(ctx context.Context, tripID int64) ([]ListTripMembersRow, error) {
+	rows, err := q.db.Query(ctx, listTripMembers, tripID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListTripMembersRow
+	for rows.Next() {
+		var i ListTripMembersRow
+		if err := rows.Scan(&i.Email, &i.Role); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const lockNotifsEmail = `-- name: LockNotifsEmail :exec
 
 SELECT pg_advisory_xact_lock(hashtext($1::text))
@@ -1010,6 +1061,26 @@ func (q *Queries) UpdateItemVersioned(ctx context.Context, arg UpdateItemVersion
 		&i.UpdatedAt,
 	)
 	return i, err
+}
+
+const updateTripMemberRole = `-- name: UpdateTripMemberRole :execrows
+UPDATE trip_members SET role = $1
+WHERE trip_id = $2 AND email = $3 AND role <> 'owner'
+`
+
+type UpdateTripMemberRoleParams struct {
+	Role   string
+	TripID int64
+	Email  string
+}
+
+// The owner row is never re-roled here.
+func (q *Queries) UpdateTripMemberRole(ctx context.Context, arg UpdateTripMemberRoleParams) (int64, error) {
+	result, err := q.db.Exec(ctx, updateTripMemberRole, arg.Role, arg.TripID, arg.Email)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
 }
 
 const updateTripVersioned = `-- name: UpdateTripVersioned :one

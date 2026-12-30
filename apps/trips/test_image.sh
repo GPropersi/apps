@@ -540,6 +540,30 @@ new_item 205 food 'starts-after' 2026-04-11 NULL NULL NULL > /dev/null
 expect_eq "ListItemsOutsideDates returns exactly the items outside the range, in list order" \
   "$(mdb -c "$(gen_query listItemsOutsideDates 205 "'2026-04-01'" "'2026-04-10'")" | cut -d '|' -f 2 | paste -sd ',' -)" "before,ends-after,starts-after"
 
+# Member statements (trips-sharing Step 1): the owner row is guarded in SQL, the primary key refuses a duplicate.
+mdb -c "$(gen_query insertTripMember 101 "'a@t.test'" "'viewer'")" > /dev/null
+out="$(mdb -c "$(gen_query insertTripMember 101 "'a@t.test'" "'editor'")")"
+expect_out_has_text "$out" 'violates unique constraint "trip_members_pkey"' "a duplicate (trip, email) member insert is refused by the primary key"
+expect_eq "ListTripMembers puts the owner first, then the rest by email" \
+  "$(mdb -c "$(gen_query listTripMembers 101)" | cut -d '|' -f 1 | paste -sd ',' -)" "o@t.test,a@t.test,ed@t.test"
+expect_eq "UpdateTripMemberRole never updates the owner row" "$(mdb -c "$(gen_query updateTripMemberRole "'editor'" 101 "'o@t.test'")")" "UPDATE 0"
+expect_eq "the owner row kept its role" "$(mdb -c "select role from trip_members where trip_id = 101 and email = 'o@t.test'")" owner
+expect_eq "UpdateTripMemberRole changes a member's role" "$(mdb -c "$(gen_query updateTripMemberRole "'editor'" 101 "'a@t.test'")")" "UPDATE 1"
+expect_eq "UpdateTripMemberRole for a missing email updates no row" "$(mdb -c "$(gen_query updateTripMemberRole "'editor'" 101 "'ghost@t.test'")")" "UPDATE 0"
+expect_eq "DeleteTripMember never deletes the owner row" "$(mdb -c "$(gen_query deleteTripMember 101 "'o@t.test'")")" "DELETE 0"
+expect_eq "the owner row is still there" "$(mdb -c "select count(*) from trip_members where trip_id = 101 and email = 'o@t.test'")" 1
+expect_eq "DeleteTripMember deletes a member" "$(mdb -c "$(gen_query deleteTripMember 101 "'a@t.test'")")" "DELETE 1"
+expect_eq "DeleteTripMember for a missing email deletes no row" "$(mdb -c "$(gen_query deleteTripMember 101 "'a@t.test'")")" "DELETE 0"
+# Every column named email or ending _email, so a later table keyed by a person fails here until it is classified:
+# trip_members is the one table deleteMemberData cleans on removal (its row is deleted by DeleteTripMember itself).
+expect_eq "the email-bearing columns are exactly the classified set (a new one must be listed with why it stays or goes)" \
+  "$(mdb -c "select string_agg(table_name || '.' || column_name, ',' order by table_name, column_name) from information_schema.columns where table_schema = 'public' and (column_name = 'email' or column_name like '%\_email')")" \
+  "destinations.email,members.email,notifs_users.email,person_settings.email,trip_members.email"
+# destinations.email, notifs_users.email: kept: the person's own phone notification setup, not trip data.
+# members.email: kept: the sign-in record the member search reads, unrelated to any trip.
+# person_settings.email: kept: the person's own colour scheme.
+# trip_members.email: removed by DeleteTripMember (the member row), then by deleteMemberData for later per-member data.
+
 conns="$(pgsql -c "select count(*) from pg_stat_activity where usename = '$pgrole'" < /dev/null)"
 if [[ "$conns" =~ ^[0-9]+$ ]] && [ "$conns" -ge 1 ] && [ "$conns" -le 2 ]; then _pass; else _fail "the app role holds 1 or 2 connections (at most 2)" "got '$conns'"; fi
 

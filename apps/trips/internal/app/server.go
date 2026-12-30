@@ -63,6 +63,8 @@ type Server struct {
 	Trips *tripService // the only path to trip reads and writes
 	Items *itemService // the only path to custom type and item reads and writes
 
+	Members *memberService // the only path to a trip's member writes (owner only)
+
 	limiterOnce sync.Once
 	limiter     *platform.TestLimiter
 
@@ -105,6 +107,9 @@ func (s *Server) Handler() http.Handler {
 		api.Get("/trips/{tripID}/view", s.handleTripView)
 		api.With(s.stateChanging).Put("/trips/{tripID}", s.handleTripUpdate)
 		api.With(s.stateChanging).Delete("/trips/{tripID}", s.handleTripDelete)
+		api.With(s.stateChanging).Post("/trips/{tripID}/members", s.handleMemberAdd)
+		api.With(s.stateChanging).Put("/trips/{tripID}/members", s.handleMemberSetRole)
+		api.With(s.stateChanging).Delete("/trips/{tripID}/members", s.handleMemberRemove)
 		api.Get("/trips/{tripID}/types", s.handleTypeList)
 		api.With(s.stateChanging).Post("/trips/{tripID}/types", s.handleTypeCreate)
 		api.With(s.stateChanging).Put("/trips/{tripID}/types/{typeID}", s.handleTypeUpdate)

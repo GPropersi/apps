@@ -16,6 +16,8 @@ type viewResp struct {
 	Trip  tripOut   `json:"trip"`
 	Items []itemOut `json:"items"`
 	Types []typeOut `json:"types"`
+	// Members is a pointer to a slice so a missing key differs from an empty list.
+	Members *[]memberOut `json:"members"`
 }
 
 func viewURL(id int64) string { return tripURL(id) + "/view" }
