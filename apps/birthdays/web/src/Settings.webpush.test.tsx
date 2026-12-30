@@ -616,14 +616,24 @@ describe("Settings: device ops, reconcile and focus", () => {
     const env = globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean };
     env.IS_REACT_ACT_ENVIRONMENT = false;
     try {
+      const before = reconcileCalls(wp);
       window.dispatchEvent(new Event("focus"));
-      await Promise.resolve();
-      await Promise.resolve();
+      // Readiness: the first focus reconcile must have been requested (un-deferred) before the gate closes,
+      // however many microtask turns the handler takes under load.
+      for (let i = 0; i < 50 && reconcileCalls(wp) === before; i += 1) {
+        await Promise.resolve();
+      }
+      expect(reconcileCalls(wp)).toBeGreaterThan(before);
       gate.defer = true;
       window.dispatchEvent(new Event("focus"));
       // Queued after React's render task and before its passive-effects task: result 2 lands between them.
       const nextTask = (globalThis as unknown as { setImmediate: (f: () => void) => void }).setImmediate;
       await new Promise<void>((res) => nextTask(res));
+      // Readiness: the second reconcile must be in flight, or resolving it would be a silent no-op.
+      for (let i = 0; i < 50 && gate.late === null; i += 1) {
+        await Promise.resolve();
+      }
+      expect(gate.late).not.toBeNull();
       gate.late?.(NONE);
       await waitFor(() => expect(trigger("webpush-test")).toBeNull());
       await waitFor(() => expect(triggerName()).toBe("webpush-turn-on"));
