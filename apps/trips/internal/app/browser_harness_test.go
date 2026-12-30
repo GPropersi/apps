@@ -32,10 +32,12 @@ func TestBrowserHarness(t *testing.T) {
 	store := newFakeStore()
 	trip, empty, stays := seedBrowserTrips(store)
 	edit, editEmpty := seedEditingTrips(store)
+	share, shareDraft := seedSharingTrips(store)
 	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
 	srv := &Server{Store: store, Queue: &fakeQueue{}, Jobs: http.NotFoundHandler(), Static: os.DirFS(static), Logger: logger,
 		Auth: fakeAuth.Middleware, EmailOf: fakeAuth.EmailOf, Tx: store,
-		Trips: newTripService(store, store, logger), Items: newItemService(store, store, logger)}
+		Trips: newTripService(store, store, logger), Items: newItemService(store, store, logger),
+		Members: newMemberService(store, store, logger)}
 	ts := httptest.NewUnstartedServer(srv.Handler())
 	ts.StartTLS()
 	defer ts.Close()
@@ -45,7 +47,7 @@ func TestBrowserHarness(t *testing.T) {
 		t.Fatalf("listener address is %T, want *net.TCPAddr", ts.Listener.Addr())
 	}
 	body, err := json.Marshal(map[string]any{"port": addr.Port, "trip": trip, "empty": empty, "stays": stays,
-		"edit": edit, "editEmpty": editEmpty})
+		"edit": edit, "editEmpty": editEmpty, "share": share, "shareDraft": shareDraft})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -123,6 +125,19 @@ func seedBrowserTrips(st *fakeStore) (trip, empty, stays int64) {
 	seedItemDefaults(st, db.Item{TripID: stays, Type: "stay", Title: "Hotel A", StartDate: dateOf("2027-06-01"), EndDate: dateOf("2027-06-04")})
 	seedItemDefaults(st, db.Item{TripID: stays, Type: "stay", Title: "Hotel B", StartDate: dateOf("2027-06-02"), EndDate: dateOf("2027-06-05")})
 	return trip, empty, stays
+}
+
+// seedSharingTrips seeds the two trips only the sharing spec writes to: "Sharing" (owner@x.y owns, editor@x.y edits,
+// viewer@x.y views, no items: each scenario creates its own) and the draft "Sharing draft" owned by owner@x.y alone. It
+// also records two people the Share dialog's member search can find (neither is on a trip).
+func seedSharingTrips(st *fakeStore) (share, shareDraft int64) {
+	share = seedTripWithMembers(st, "Sharing", "2027-05-01", "2027-05-07")
+	st.seedTripMember(share, pEditor, "editor")
+	shareDraft = st.seedTrip(db.Trip{Name: "Sharing draft", StartDate: dateOf("2027-08-01"), EndDate: dateOf("2027-08-03"),
+		TimeZone: "Europe/Lisbon", Status: "draft", Version: 1})
+	st.seedTripMember(shareDraft, pOwner, "owner")
+	st.seedMembers("pat.combo@x.y", "pam.combo@x.y")
+	return share, shareDraft
 }
 
 // seedEditingTrips seeds the two trips only the editor spec writes to: "Editing" (a few fixed items, one custom type used
