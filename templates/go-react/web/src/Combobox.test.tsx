@@ -42,6 +42,7 @@ type HostProps = {
   onSessionFailure?: (f: Failure) => void;
   onSubmit?: (v: string) => void;
   onAncestorKeyDown?: () => void;
+  onClose?: () => void;
 };
 
 function Host(p: HostProps) {
@@ -65,6 +66,7 @@ function Host(p: HostProps) {
           disabled={disabled}
           announce={p.announce ?? (() => {})}
           onSessionFailure={p.onSessionFailure}
+          onClose={p.onClose}
         />
         <button type="submit">Share</button>
       </form>
@@ -391,6 +393,64 @@ describe("Combobox keyboard", () => {
     const ev = new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true });
     ctx.input.dispatchEvent(ev);
     expect(ev.defaultPrevented).toBe(false);
+  });
+
+  it("onClose fires when Escape closes the list", async () => {
+    const ps = pendingSearch();
+    const onClose = vi.fn();
+    const ctx = setup({ search: ps.search, onClose });
+    await openList(ctx, ps);
+    onClose.mockClear();
+    await ctx.user.keyboard("{Escape}");
+    expect(onClose).toHaveBeenCalledTimes(1);
+  });
+
+  it("the no-match hint alone: Escape dismisses it, stops there and calls onClose", async () => {
+    const ps = pendingSearch();
+    const onAncestorKeyDown = vi.fn();
+    const onClose = vi.fn();
+    const ctx = setup({ search: ps.search, onAncestorKeyDown, onClose });
+    await ctx.user.type(ctx.input, "zz");
+    await waitFor(() => expect(ps.search).toHaveBeenCalledTimes(1));
+    await ps.resolve(0, ok([]));
+    expect(screen.getByText(NO_MATCH)).toBeInTheDocument();
+    onAncestorKeyDown.mockClear();
+    onClose.mockClear();
+    const ev = new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true });
+    await act(async () => {
+      ctx.input.dispatchEvent(ev);
+    });
+    expect(screen.queryByText(NO_MATCH)).toBeNull();
+    expect(onAncestorKeyDown).not.toHaveBeenCalled();
+    expect(ev.defaultPrevented).toBe(true);
+    expect(onClose).toHaveBeenCalledTimes(1);
+  });
+
+  const closers: [string, (c: ReturnType<typeof setup>) => Promise<void> | void][] = [
+    ["selection", (c) => c.user.keyboard("{ArrowDown}{Enter}")],
+    ["Tab", (c) => c.user.tab()],
+    ["a value under 2 characters", () => void click("clear")],
+    ["disabled", () => void click("disable")],
+  ];
+
+  it.each(closers)("onClose fires on %s", async (_name, act1) => {
+    const ps = pendingSearch();
+    const onClose = vi.fn();
+    const ctx = setup({ search: ps.search, onClose });
+    await openList(ctx, ps);
+    onClose.mockClear();
+    await act1(ctx);
+    expect(onClose).toHaveBeenCalled();
+  });
+
+  it("onClose fires when blur closes the list", async () => {
+    const ps = pendingSearch();
+    const onClose = vi.fn();
+    const ctx = setup({ search: ps.search, onClose });
+    await openList(ctx, ps);
+    onClose.mockClear();
+    await act(async () => ctx.input.blur());
+    expect(onClose).toHaveBeenCalledTimes(1);
   });
 
   it("blur closes the list without changing the value", async () => {
