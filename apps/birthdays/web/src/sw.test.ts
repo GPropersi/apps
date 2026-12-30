@@ -394,11 +394,11 @@ describe("tap trail", () => {
     const mem = useCaches();
     await pushData(h, { title: "SECRETTITLE", body: "SECRETBODY", url: "https://host.example.org/#/b/1", tag: "t" });
     const a = mem.entries.get(ARRIVED) ?? "";
-    expect(a.includes("host.example.org") || a.includes("SECRET") || a.includes("https://")).toBe(false);
+    expect(/host\.example\.org|SECRET|https:\/\//.test(a)).toBe(false);
     expect(record(mem, ARRIVED).link).toBe("/#/b/1");
     await click(h, "https://host.example.org/#/b/1");
     const t = mem.entries.get(TAPPED) ?? "";
-    expect(t.includes("host.example.org") || t.includes("https://")).toBe(false);
+    expect(/host\.example\.org|https:\/\//.test(t)).toBe(false);
     // A foreign host is refused by the worker's own same-origin rule, so the trail records the fallback "/".
     expect(record(mem, TAPPED).link).toBe("/");
     await click(h, `${ORIGIN}/?secret=1#/b/1`);
