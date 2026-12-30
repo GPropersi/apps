@@ -339,6 +339,45 @@ describe("notify calls", () => {
   });
 });
 
+describe("webpush rows in the destination list", () => {
+  const FP = "ab12" + "0".repeat(28);
+  const PUSH = { id: 8, kind: "webpush", label: "iPhone", hint: "ab12", stale: false, fingerprint: FP, expired: false };
+
+  it("accepts a list mixing a discord and a webpush row", async () => {
+    respond(JSON.stringify({ destinations: [D, PUSH] }), 200, JSON_CT);
+    expect(await getDestinations()).toEqual({ kind: "ok", data: [D, PUSH] });
+  });
+
+  it("rejects a webpush row missing its fingerprint", async () => {
+    // JSON.stringify drops an undefined member, so the key is absent on the wire.
+    respond(JSON.stringify({ destinations: [D, { ...PUSH, fingerprint: undefined }] }), 200, JSON_CT);
+    expect((await getDestinations()).kind).not.toBe("ok");
+  });
+
+  it("rejects a webpush row with a short fingerprint", async () => {
+    respond(JSON.stringify({ destinations: [{ ...PUSH, fingerprint: "ab12" }] }), 200, JSON_CT);
+    expect((await getDestinations()).kind).not.toBe("ok");
+  });
+
+  it("rejects a webpush row with a non-string fingerprint", async () => {
+    respond(JSON.stringify({ destinations: [{ ...PUSH, fingerprint: 5 }] }), 200, JSON_CT);
+    expect((await getDestinations()).kind).not.toBe("ok");
+  });
+
+  it.each([["missing", undefined], ["a string", "false"], ["a number", 0]])(
+    "rejects a webpush row whose expired is %s",
+    async (_name, expired) => {
+      respond(JSON.stringify({ destinations: [{ ...PUSH, expired }] }), 200, JSON_CT);
+      expect((await getDestinations()).kind).not.toBe("ok");
+    },
+  );
+
+  it("still rejects an unknown kind", async () => {
+    respond(JSON.stringify({ destinations: [{ ...D, kind: "sms" }] }), 200, JSON_CT);
+    expect((await getDestinations()).kind).not.toBe("ok");
+  });
+});
+
 describe("check response gone flag", () => {
   it("returns gone: true, leaves the key absent otherwise and rejects a non-boolean", async () => {
     respond(JSON.stringify({ destination: D, gone: true }), 200, JSON_CT);

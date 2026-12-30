@@ -389,6 +389,7 @@ func (s *Server) handleDestinationTest(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	m := platform.TestMessage(s.testTitle(), testBody, email, "personal", target+"-"+emailDigest(email), []int64{d.NotifsID}, s.now())
+	m.URL = s.NotifsReturnURL
 	if _, err := s.Notifs.Send(r.Context(), m); err != nil {
 		switch {
 		case platform.IsNotifsMsg(err, platform.MsgNoPersonalDst):
@@ -397,6 +398,11 @@ func (s *Server) handleDestinationTest(w http.ResponseWriter, r *http.Request) {
 			writeError(w, http.StatusTooManyRequests, "rate_limited")
 		default:
 			// Any other 422 and every 409 land here: a delivery-api config problem must not stale a good destination.
+			switch st := platform.NotifsStatus(err); st {
+			case http.StatusUnauthorized, http.StatusForbidden, http.StatusRequestEntityTooLarge:
+				// The hub API's own refusal. Id and status only: no endpoint, URL or error text.
+				s.Logger.Warn("destination test refused", "destination_id", d.ID, "status", st)
+			}
 			s.notifyUnavailable(w, r, "destination test", err)
 		}
 		return
