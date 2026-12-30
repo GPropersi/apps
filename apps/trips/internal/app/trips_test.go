@@ -431,6 +431,8 @@ func TestEveryTripRouteIsNoStore(t *testing.T) {
 		{"GET", tripURL(id) + "/items", ""}, {"POST", tripURL(id) + "/items", itemGoodBody},
 		{"PUT", tripURL(id) + "/items/1", itemGoodBody}, {"DELETE", tripURL(id) + "/items/1", `{"version":1}`},
 		{"PUT", tripURL(id) + "/items/01", itemGoodBody},
+		{"POST", tripURL(id) + "/members", `{"email":"new@x.y"}`}, {"PUT", tripURL(id) + "/members", `{"email":"viewer@x.y","role":"editor"}`},
+		{"DELETE", tripURL(id) + "/members", `{"email":"viewer@x.y"}`},
 	} {
 		rec := hn.as(pOwner, req{method: c.method, path: c.path, body: c.body})
 		if got := rec.Header().Get("Cache-Control"); got != "no-store" {
@@ -448,7 +450,8 @@ func TestEveryTripWriteRouteHasTheWriteGuard(t *testing.T) {
 	}{{"POST", "/api/trips", maxBody}, {"PUT", "/api/trips/1", maxBody}, {"DELETE", "/api/trips/1", maxBody},
 		{"PATCH", "/api/settings", maxBody}, {"POST", "/api/trips/1/types", maxBody}, {"PUT", "/api/trips/1/types/1", maxBody},
 		{"DELETE", "/api/trips/1/types/1", maxBody}, {"POST", "/api/trips/1/items", maxItemBody},
-		{"PUT", "/api/trips/1/items/1", maxItemBody}, {"DELETE", "/api/trips/1/items/1", maxBody}}
+		{"PUT", "/api/trips/1/items/1", maxItemBody}, {"DELETE", "/api/trips/1/items/1", maxBody},
+		{"POST", "/api/trips/1/members", maxBody}, {"PUT", "/api/trips/1/members", maxBody}, {"DELETE", "/api/trips/1/members", maxBody}}
 	for _, w := range realWrites {
 		hn := newHarness(t)
 		seedFull(hn.store, "active", 1)

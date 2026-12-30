@@ -125,6 +125,8 @@ type tripViewData struct {
 	Trip  tripView
 	Items []db.Item
 	Types []db.CustomType
+	// Members is the people list, owner first, read in the same transaction as the role.
+	Members []memberOut
 }
 
 // View authorizes once and then reads the custom types and the items in one transaction. The transaction is READ
@@ -136,6 +138,10 @@ func (s *itemService) View(ctx context.Context, actor string, tripID int64) (tri
 		if err != nil {
 			return err
 		}
+		members, err := listMembers(ctx, q, tripID)
+		if err != nil {
+			return err
+		}
 		types, err := q.ListCustomTypes(ctx, tripID)
 		if err != nil {
 			return err
@@ -144,7 +150,7 @@ func (s *itemService) View(ctx context.Context, actor string, tripID int64) (tri
 		if err != nil {
 			return err
 		}
-		out = tripViewData{Trip: tripView{Trip: acc.trip, Role: acc.role}, Items: items, Types: types}
+		out = tripViewData{Trip: tripView{Trip: acc.trip, Role: acc.role}, Items: items, Types: types, Members: members}
 		return nil
 	})
 	if err != nil {

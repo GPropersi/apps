@@ -1,0 +1,381 @@
+package app
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"reflect"
+	"strings"
+	"sync"
+	"testing"
+
+	"github.com/gpropersi/apps/apps/trips/internal/app/db"
+)
+
+func memReq(email, role string) memberRequest {
+	r := memberRequest{}
+	if email != "" {
+		r.Email = rawJSON(email)
+	}
+	if role != "" {
+		r.Role = rawJSON(role)
+	}
+	return r
+}
+
+func newMemberSvc(t *testing.T) (*memberService, *fakeStore) {
+	h := newHarness(t)
+	return h.srv.Members, h.store
+}
+
+func emailsOf(l []memberOut) string {
+	parts := make([]string, 0, len(l))
+	for _, m := range l {
+		parts = append(parts, m.Email+":"+m.Role)
+	}
+	return strings.Join(parts, ",")
+}
+
+func TestMemberOnlyOwnerManages(t *testing.T) {
+	s, st := newMemberSvc(t)
+	id := seedFull(st, "active", 1)
+	before := st.tripMemberRows()
+	ctx := context.Background()
+	bodies := []memberRequest{memReq(`"new@x.y"`, `"editor"`), memReq(`5`, `5`), memReq(`"viewer@x.y"`, `"viewer"`)}
+	for _, b := range bodies {
+		for who, want := range map[string]error{pEditor: errRoleDenied, pViewer: errRoleDenied, pOdd: errRoleDenied, pStranger: errTripNotFound} {
+			if _, err := s.Add(ctx, who, id, b); !errors.Is(err, want) {
+				t.Errorf("Add by %s = %v, want %v", who, err, want)
+			}
+			if _, err := s.SetRole(ctx, who, id, b); !errors.Is(err, want) {
+				t.Errorf("SetRole by %s = %v, want %v", who, err, want)
+			}
+		}
+	}
+	for who, want := range map[string]error{pEditor: errRoleDenied, pViewer: errRoleDenied, pOdd: errRoleDenied, pStranger: errTripNotFound} {
+		if _, err := s.Remove(ctx, who, id, pViewer); !errors.Is(err, want) {
+			t.Errorf("Remove by %s = %v, want %v", who, err, want)
+		}
+	}
+	if !reflect.DeepEqual(before, st.tripMemberRows()) {
+		t.Errorf("rows changed in a refusal: %v -> %v", before, st.tripMemberRows())
+	}
+	// a draft hides from a non-owner: not found, never denied
+	draft := seedFull(st, "draft", 1)
+	if _, err := s.Add(ctx, pEditor, draft, memReq(`"n@x.y"`, "")); !errors.Is(err, errTripNotFound) {
+		t.Errorf("Add by editor on draft = %v, want not found", err)
+	}
+}
+
+func TestMemberAddDraftRefused(t *testing.T) {
+	s, st := newMemberSvc(t)
+	draft := seedFull(st, "draft", 1)
+	before := st.tripMemberRows()
+	if _, err := s.Add(context.Background(), pOwner, draft, memReq(`"n@x.y"`, "")); !errors.Is(err, errDraftNotShareable) {
+		t.Errorf("Add on draft = %v", err)
+	}
+	if !reflect.DeepEqual(before, st.tripMemberRows()) {
+		t.Error("rows changed")
+	}
+}
+
+func TestMemberAddNormalisesAndDefaults(t *testing.T) {
+	s, st := newMemberSvc(t)
+	id := seedFull(st, "active", 3)
+	ctx := context.Background()
+	out, err := s.Add(ctx, pOwner, id, memReq(`"  New@X.Y "`, ""))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := emailsOf(out); got != "owner@x.y:owner,editor@x.y:editor,new@x.y:viewer,odd@x.y:admin,viewer@x.y:viewer" {
+		t.Errorf("list = %s", got)
+	}
+	out, err = s.Add(ctx, pOwner, id, memReq(`"b@x.y"`, `""`))
+	if err != nil || !strings.Contains(emailsOf(out), "b@x.y:viewer") {
+		t.Errorf("empty role: %v %v", out, err)
+	}
+	if _, err := s.Add(ctx, pOwner, id, memReq(`"c@x.y"`, `"editor"`)); err != nil {
+		t.Fatal(err)
+	}
+	for _, tr := range st.tripRows() {
+		if tr.ID == id && tr.Version != 3 {
+			t.Errorf("version changed to %d", tr.Version)
+		}
+	}
+}
+
+func TestMemberAddValidation(t *testing.T) {
+	s, st := newMemberSvc(t)
+	id := seedFull(st, "active", 1)
+	ctx := context.Background()
+	long := `"` + strings.Repeat("a", 251) + `@x.y"`
+	cases := []struct {
+		name string
+		req  memberRequest
+		code string
+	}{
+		{"absent email", memReq("", `"viewer"`), "invalid_email"},
+		{"null email", memReq(`null`, ""), "invalid_email"},
+		{"number email", memReq(`5`, ""), "invalid_email"},
+		{"empty email", memReq(`""`, ""), "invalid_email"},
+		{"no at", memReq(`"abc"`, ""), "invalid_email"},
+		{"space inside", memReq(`"a b@x.y"`, ""), "invalid_email"},
+		{"non ascii", memReq(`"é@x.y"`, ""), "invalid_email"},
+		{"too long", memReq(long, ""), "invalid_email"},
+		{"null role", memReq(`"n@x.y"`, `null`), "invalid_role"},
+		{"number role", memReq(`"n@x.y"`, `5`), "invalid_role"},
+		{"owner role", memReq(`"n@x.y"`, `"owner"`), "invalid_role"},
+		{"unknown role", memReq(`"n@x.y"`, `"admin"`), "invalid_role"},
+		{"own email", memReq(`" OWNER@x.y"`, ""), "self_share"},
+		{"bad email beats bad role", memReq(`"abc"`, `"owner"`), "invalid_email"},
+		{"bad role beats self", memReq(`"owner@x.y"`, `"owner"`), "invalid_role"},
+	}
+	for _, c := range cases {
+		_, err := s.Add(ctx, pOwner, id, c.req)
+		if got := validationCode(t, err); got != c.code {
+			t.Errorf("%s: code = %s, want %s", c.name, got, c.code)
+		}
+	}
+}
+
+func TestMemberAddStateRefusals(t *testing.T) {
+	s, st := newMemberSvc(t)
+	id := seedFull(st, "active", 1)
+	ctx := context.Background()
+	if _, err := s.Add(ctx, pOwner, id, memReq(`"viewer@x.y"`, `"editor"`)); !errors.Is(err, errAlreadyMember) {
+		t.Errorf("duplicate = %v", err)
+	}
+	if _, err := s.Add(ctx, pOwner, id, memReq(`"odd@x.y"`, "")); !errors.Is(err, errAlreadyMember) {
+		t.Errorf("duplicate of odd role = %v", err)
+	}
+}
+
+func fillTrip(st *fakeStore, id int64, total int) {
+	n := len(st.tripMemberRows())
+	for i := n; i < total; i++ {
+		st.seedTripMember(id, fmt.Sprintf("fill%02d@x.y", i), "viewer")
+	}
+}
+
+func TestMemberCapAndPrecedenceOnFullTrip(t *testing.T) {
+	s, st := newMemberSvc(t)
+	id := seedFull(st, "active", 1)
+	fillTrip(st, id, maxTripMembers)
+	ctx := context.Background()
+	if _, err := s.Add(ctx, pOwner, id, memReq(`"new@x.y"`, "")); !errors.Is(err, errTooManyMembers) {
+		t.Errorf("31st = %v", err)
+	}
+	if _, err := s.Add(ctx, pOwner, id, memReq(`"abc"`, "")); validationCode(t, err) != "invalid_email" {
+		t.Errorf("malformed on full = %v", err)
+	}
+	if _, err := s.Add(ctx, pOwner, id, memReq(`"owner@x.y"`, "")); validationCode(t, err) != "self_share" {
+		t.Errorf("own email on full = %v", err)
+	}
+	if _, err := s.Add(ctx, pOwner, id, memReq(`"viewer@x.y"`, "")); !errors.Is(err, errAlreadyMember) {
+		t.Errorf("existing on full = %v", err)
+	}
+	if got := len(st.tripMemberRows()); got != maxTripMembers {
+		t.Errorf("rows = %d", got)
+	}
+}
+
+func TestMemberOwnEmailOnDraftIsSelfShare(t *testing.T) {
+	s, st := newMemberSvc(t)
+	draft := seedFull(st, "draft", 1)
+	_, err := s.Add(context.Background(), pOwner, draft, memReq(`"owner@x.y"`, ""))
+	if validationCode(t, err) != "self_share" {
+		t.Errorf("err = %v", err)
+	}
+	_, err = s.Add(context.Background(), pOwner, draft, memReq(`"abc"`, ""))
+	if validationCode(t, err) != "invalid_email" {
+		t.Errorf("malformed on draft = %v", err)
+	}
+}
+
+func TestMemberSetRole(t *testing.T) {
+	s, st := newMemberSvc(t)
+	id := seedFull(st, "active", 4)
+	ctx := context.Background()
+	out, err := s.SetRole(ctx, pOwner, id, memReq(`"VIEWER@x.y"`, `"editor"`))
+	if err != nil || !strings.Contains(emailsOf(out), "viewer@x.y:editor") {
+		t.Fatalf("SetRole = %v, %v", out, err)
+	}
+	before := st.tripMemberRows()
+	if _, err := s.SetRole(ctx, pOwner, id, memReq(`"viewer@x.y"`, `"editor"`)); err != nil {
+		t.Errorf("same role again = %v", err)
+	}
+	if !reflect.DeepEqual(before, st.tripMemberRows()) {
+		t.Error("same-role changed rows")
+	}
+	for _, role := range []string{"", `null`, `""`, `5`, `"owner"`, `"admin"`} {
+		_, err := s.SetRole(ctx, pOwner, id, memReq(`"viewer@x.y"`, role))
+		if validationCode(t, err) != "invalid_role" {
+			t.Errorf("role %q = %v", role, err)
+		}
+	}
+	if _, err := s.SetRole(ctx, pOwner, id, memReq(`"ghost@x.y"`, `"editor"`)); !errors.Is(err, errMemberNotFound) {
+		t.Errorf("ghost = %v", err)
+	}
+	if _, err := s.SetRole(ctx, pOwner, id, memReq(`"owner@x.y"`, `"editor"`)); !errors.Is(err, errOwnerFixed) {
+		t.Errorf("owner = %v", err)
+	}
+	if _, err := s.SetRole(ctx, pOwner, id, memReq(`"abc"`, `"editor"`)); validationCode(t, err) != "invalid_email" {
+		t.Errorf("bad email = %v", err)
+	}
+	for _, tr := range st.tripRows() {
+		if tr.ID == id && tr.Version != 4 {
+			t.Errorf("version changed to %d", tr.Version)
+		}
+	}
+}
+
+func TestMemberRemove(t *testing.T) {
+	s, st := newMemberSvc(t)
+	id := seedFull(st, "active", 6)
+	ctx := context.Background()
+	out, err := s.Remove(ctx, pOwner, id, " Viewer@X.y")
+	if err != nil || strings.Contains(emailsOf(out), "viewer@x.y") {
+		t.Fatalf("Remove = %v, %v", out, err)
+	}
+	if _, err := s.Remove(ctx, pOwner, id, pViewer); !errors.Is(err, errMemberNotFound) {
+		t.Errorf("second remove = %v", err)
+	}
+	if _, err := s.Remove(ctx, pOwner, id, pOwner); !errors.Is(err, errOwnerFixed) {
+		t.Errorf("owner = %v", err)
+	}
+	if _, err := s.Remove(ctx, pOwner, id, "nope"); validationCode(t, err) != "invalid_email" {
+		t.Errorf("bad email = %v", err)
+	}
+	if got := len(st.tripMemberRows()); got != 3 {
+		t.Errorf("rows = %d, want 3", got)
+	}
+	for _, tr := range st.tripRows() {
+		if tr.ID == id && tr.Version != 6 {
+			t.Errorf("version changed to %d", tr.Version)
+		}
+	}
+}
+
+// removal is allowed on a draft (sharing is not, but a trip can return to draft with members).
+func TestMemberRemoveOnDraft(t *testing.T) {
+	s, st := newMemberSvc(t)
+	draft := seedFull(st, "draft", 1)
+	out, err := s.Remove(context.Background(), pOwner, draft, pViewer)
+	if err != nil || strings.Contains(emailsOf(out), "viewer@x.y") {
+		t.Fatalf("Remove on draft = %v, %v", out, err)
+	}
+}
+
+func TestMemberSetRoleStoreErrorLeavesRows(t *testing.T) {
+	s, st := newMemberSvc(t)
+	id := seedFull(st, "active", 1)
+	before := st.tripMemberRows()
+	boom := errors.New("update failed")
+	st.mu.Lock()
+	st.failUpdateTripMember = boom
+	st.mu.Unlock()
+	if _, err := s.SetRole(context.Background(), pOwner, id, memReq(`"viewer@x.y"`, `"editor"`)); !errors.Is(err, boom) {
+		t.Fatalf("err = %v, want the injected failure", err)
+	}
+	if !reflect.DeepEqual(before, st.tripMemberRows()) {
+		t.Errorf("rows changed: %v", st.tripMemberRows())
+	}
+}
+
+func TestMemberRemoveRollsBackOnLaterFailure(t *testing.T) {
+	s, st := newMemberSvc(t)
+	id := seedFull(st, "active", 1)
+	before := st.tripMemberRows()
+	boom := errors.New("read failed")
+	st.mu.Lock()
+	st.failListAfterDelete = boom
+	st.mu.Unlock()
+	_, err := s.Remove(context.Background(), pOwner, id, pViewer)
+	if !errors.Is(err, boom) {
+		t.Fatalf("err = %v, want the injected read failure", err)
+	}
+	if !reflect.DeepEqual(before, st.tripMemberRows()) {
+		t.Errorf("member row not restored: %v", st.tripMemberRows())
+	}
+}
+
+func TestMemberAddRollsBackOnLaterFailure(t *testing.T) {
+	s, st := newMemberSvc(t)
+	id := seedFull(st, "active", 1)
+	before := st.tripMemberRows()
+	boom := errors.New("read failed")
+	st.mu.Lock()
+	st.failListAfterInsert = boom
+	st.mu.Unlock()
+	if _, err := s.Add(context.Background(), pOwner, id, memReq(`"n@x.y"`, "")); !errors.Is(err, boom) {
+		t.Fatalf("err = %v, want the injected read failure", err)
+	}
+	if !reflect.DeepEqual(before, st.tripMemberRows()) {
+		t.Errorf("inserted row not rolled back: %v", st.tripMemberRows())
+	}
+}
+
+func TestMemberConcurrentAddAtCap(t *testing.T) {
+	s, st := newMemberSvc(t)
+	id := seedFull(st, "active", 1)
+	fillTrip(st, id, maxTripMembers-1)
+	start := make(chan struct{})
+	errs := make(chan error, 2)
+	var wg sync.WaitGroup
+	for _, e := range []string{`"p@x.y"`, `"q@x.y"`} {
+		wg.Add(1)
+		go func(email string) {
+			defer wg.Done()
+			<-start
+			_, err := s.Add(context.Background(), pOwner, id, memReq(email, ""))
+			errs <- err
+		}(e)
+	}
+	close(start)
+	wg.Wait()
+	close(errs)
+	ok, full := 0, 0
+	for err := range errs {
+		switch {
+		case err == nil:
+			ok++
+		case errors.Is(err, errTooManyMembers):
+			full++
+		default:
+			t.Errorf("unexpected %v", err)
+		}
+	}
+	if ok != 1 || full != 1 {
+		t.Errorf("ok=%d full=%d, want 1 and 1", ok, full)
+	}
+	if got := len(st.tripMemberRows()); got != maxTripMembers {
+		t.Errorf("rows = %d, want %d", got, maxTripMembers)
+	}
+}
+
+func TestMemberLogsHaveNoEmail(t *testing.T) {
+	h := newHarnessLogged(t, nil)
+	id := seedFull(h.store, "active", 1)
+	ctx := context.Background()
+	if _, err := h.srv.Members.Add(ctx, pOwner, id, memReq(`"secret@x.y"`, `"editor"`)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := h.srv.Members.SetRole(ctx, pOwner, id, memReq(`"secret@x.y"`, `"viewer"`)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := h.srv.Members.Remove(ctx, pOwner, id, "secret@x.y"); err != nil {
+		t.Fatal(err)
+	}
+	out := h.logs.String()
+	for _, want := range []string{"member added", "member role changed", "member removed", "trip_id=", "role=", "members="} {
+		if !strings.Contains(out, want) {
+			t.Errorf("log missing %q:\n%s", want, out)
+		}
+	}
+	if strings.Contains(out, "secret@x.y") || strings.Contains(out, "owner@x.y") {
+		t.Errorf("log holds an email:\n%s", out)
+	}
+}
+
+// compile-time check that the fake mirrors the generated interface.
+var _ db.Querier = (*fakeStore)(nil)

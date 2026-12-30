@@ -46,7 +46,8 @@ const (
 	actRead tripAction = iota + 1 // trip fields, visible to every member
 	actEdit                       // trip fields, owner and editor
 	actDelete
-	actEditPlan // custom types and items, owner and editor
+	actEditPlan      // custom types and items, owner and editor
+	actManageMembers // add, re-role and remove people, owner only
 )
 
 // allows is the one role table. Fail closed: only the pairs listed here are true; an unknown role or action is false.
@@ -54,7 +55,7 @@ func (r role) allows(a tripAction) bool {
 	switch r {
 	case roleOwner:
 		switch a {
-		case actRead, actEdit, actDelete, actEditPlan:
+		case actRead, actEdit, actDelete, actEditPlan, actManageMembers:
 			return true
 		}
 	case roleEditor:

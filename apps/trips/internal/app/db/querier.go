@@ -16,6 +16,8 @@ type Querier interface {
 	DeleteItem(ctx context.Context, arg DeleteItemParams) (int64, error)
 	DeleteOwnDestination(ctx context.Context, arg DeleteOwnDestinationParams) (int64, error)
 	DeleteTrip(ctx context.Context, id int64) (int64, error)
+	// The owner row is never deleted here (only the trip's own delete cascades it).
+	DeleteTripMember(ctx context.Context, arg DeleteTripMemberParams) (int64, error)
 	GetCustomType(ctx context.Context, arg GetCustomTypeParams) (CustomType, error)
 	GetDestinationCounts(ctx context.Context, email string) (GetDestinationCountsRow, error)
 	GetItem(ctx context.Context, arg GetItemParams) (Item, error)
@@ -39,6 +41,8 @@ type Querier interface {
 	// The items a trip's new date range would strand: the mirror of the service's itemWithinTrip rule.
 	ListItemsOutsideDates(ctx context.Context, arg ListItemsOutsideDatesParams) ([]ListItemsOutsideDatesRow, error)
 	ListItemsUsingType(ctx context.Context, arg ListItemsUsingTypeParams) ([]ListItemsUsingTypeRow, error)
+	// The owner first, then everyone else by email in byte order (COLLATE "C", so the test fake's Go sort is equivalent).
+	ListTripMembers(ctx context.Context, tripID int64) ([]ListTripMembersRow, error)
 	// ---------------------------------------------------------------- phone notifications (per person, keyed by email)
 	// Per-person transaction-scoped advisory lock taken first in every read-then-write of a person's notify rows, so two
 	// concurrent first calls provision once and the destination cap holds.
@@ -57,6 +61,8 @@ type Querier interface {
 	UpdateCustomTypeVersioned(ctx context.Context, arg UpdateCustomTypeVersionedParams) (CustomType, error)
 	// Optimistic concurrency: no row back means the expected version is stale (or the item is gone).
 	UpdateItemVersioned(ctx context.Context, arg UpdateItemVersionedParams) (Item, error)
+	// The owner row is never re-roled here.
+	UpdateTripMemberRole(ctx context.Context, arg UpdateTripMemberRoleParams) (int64, error)
 	// Optimistic concurrency: no row back means the expected version is stale. Status is never written here.
 	UpdateTripVersioned(ctx context.Context, arg UpdateTripVersionedParams) (Trip, error)
 	// A NULL narg keeps the stored value; on a new email it inserts the default instead of NULL.

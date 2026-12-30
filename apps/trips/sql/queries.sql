@@ -71,6 +71,22 @@ RETURNING *;
 INSERT INTO trip_members (trip_id, email, role)
 VALUES (sqlc.arg(trip_id), sqlc.arg(email), sqlc.arg(role));
 
+-- name: ListTripMembers :many
+-- The owner first, then everyone else by email in byte order (COLLATE "C", so the test fake's Go sort is equivalent).
+SELECT email, role FROM trip_members
+WHERE trip_id = sqlc.arg(trip_id)
+ORDER BY (role <> 'owner'), email COLLATE "C";
+
+-- name: UpdateTripMemberRole :execrows
+-- The owner row is never re-roled here.
+UPDATE trip_members SET role = sqlc.arg(role)
+WHERE trip_id = sqlc.arg(trip_id) AND email = sqlc.arg(email) AND role <> 'owner';
+
+-- name: DeleteTripMember :execrows
+-- The owner row is never deleted here (only the trip's own delete cascades it).
+DELETE FROM trip_members
+WHERE trip_id = sqlc.arg(trip_id) AND email = sqlc.arg(email) AND role <> 'owner';
+
 -- name: LockPersonTrips :exec
 -- Per-person transaction-scoped advisory lock (own namespace, so it never collides with LockNotifsEmail) taken before
 -- the owned-trip count, so two concurrent creates cannot both pass the cap.

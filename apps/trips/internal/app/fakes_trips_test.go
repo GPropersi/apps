@@ -66,7 +66,16 @@ func (s *fakeStore) InsertTripMember(_ context.Context, arg db.InsertTripMemberP
 func (s *fakeStore) insertTripMemberLocked(arg db.InsertTripMemberParams) undo {
 	m := db.TripMember{TripID: arg.TripID, Email: arg.Email, Role: arg.Role, CreatedAt: pgtype.Timestamptz{Time: time.Now().UTC(), Valid: true}}
 	s.tripMembers = append(s.tripMembers, m)
-	return func() { s.removeTripMemberLocked(m.TripID, m.Email) }
+	armed := s.failListAfterInsert != nil
+	if armed {
+		s.failListTripMembers = s.failListAfterInsert
+	}
+	return func() {
+		s.removeTripMemberLocked(m.TripID, m.Email)
+		if armed {
+			s.failListTripMembers = nil
+		}
+	}
 }
 
 func (s *fakeStore) removeTripMemberLocked(tripID int64, email string) {

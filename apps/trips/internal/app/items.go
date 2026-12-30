@@ -165,6 +165,8 @@ type tripViewOut struct {
 	Trip  tripOut   `json:"trip"`
 	Items []itemOut `json:"items"`
 	Types []typeOut `json:"types"`
+	// Members is every person on the trip, owner first, for every role that can read it.
+	Members []memberOut `json:"members"`
 }
 
 // writeTripViewJSON writes the 200 body with the trip-view content type; an encode failure is the plain 500 of writeJSON.
@@ -193,7 +195,10 @@ func (s *Server) handleTripView(w http.ResponseWriter, r *http.Request) {
 		s.writeTripError(w, r, "view trip", err)
 		return
 	}
-	out := tripViewOut{Trip: tripJSON(v.Trip), Items: make([]itemOut, 0, len(v.Items)), Types: make([]typeOut, 0, len(v.Types))}
+	out := tripViewOut{Trip: tripJSON(v.Trip), Items: make([]itemOut, 0, len(v.Items)), Types: make([]typeOut, 0, len(v.Types)), Members: v.Members}
+	if out.Members == nil {
+		out.Members = []memberOut{}
+	}
 	for _, it := range v.Items {
 		out.Items = append(out.Items, itemJSON(it))
 	}

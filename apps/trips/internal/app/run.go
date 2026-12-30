@@ -185,7 +185,8 @@ func Run(ctx context.Context, d Deps) error {
 
 	srv := &Server{Store: backend, Queue: queue, Jobs: jobsHandler, Static: d.Static, Logger: log,
 		Auth: auth.Middleware, EmailOf: auth.EmailOf, Tx: backend, Notifs: d.Notifs, NotifsAppID: d.NotifsAppID,
-		Trips: newTripService(backend, backend, log), Items: newItemService(backend, backend, log)}
+		Trips: newTripService(backend, backend, log), Items: newItemService(backend, backend, log),
+		Members: newMemberService(backend, backend, log)}
 	appName, logAppID := "-", "-"
 	if app, err := platform.DeclaredApp(d.AppYAML); err != nil {
 		log.Error("notifs disabled", "step", "declared_app", "error", err) // fail closed: routes stay off
