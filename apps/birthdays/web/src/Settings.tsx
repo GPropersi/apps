@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { FormEvent } from "react";
 import {
   checkDestination,
@@ -34,6 +34,8 @@ import { RoutingSettings } from "./RoutingSettings";
 import type { DefaultWrite } from "./RoutingSettings";
 import type { NewSecret } from "./Secrets";
 import { SendTimeSettings } from "./SendTimeSettings";
+import { clearTrail, defaultTrail } from "./taptrail";
+import type { TrailAccess } from "./taptrail";
 import { relayFrom, ThisDevice } from "./ThisDevice";
 import type { DeviceRowActions, Relay } from "./ThisDevice";
 import { TimingPicker } from "./TimingPicker";
@@ -137,7 +139,10 @@ export function SettingsTab({
   routingInfo,
   webPush,
   userTag,
+  trail,
 }: {
+  // The tap trail's Cache Storage access (a fake in tests); the real one when omitted.
+  trail?: TrailAccess;
   routingInfo: RoutingInfo;
   // The web push module for the signed-in person; null (no email yet) renders no This device row and calls nothing.
   webPush: WebPush | null;
@@ -249,6 +254,8 @@ export function SettingsTab({
   confirmOpenRef.current = confirm !== null;
   const ownIdRef = useRef<number | null>(null);
   ownIdRef.current = deviceState !== null && "rowId" in deviceState ? deviceState.rowId : null;
+  const defaultTrailAccess = useMemo(() => defaultTrail(), []);
+  const trailAccess: TrailAccess = trail ?? defaultTrailAccess;
 
   // ---- The ntfy prompt: opened by the post-operation marker, then derived state until closed ----
   const [promptOpen, setPromptOpen] = useState(false);
@@ -437,9 +444,18 @@ export function SettingsTab({
       }
     }
     setCheckFailed(false);
-    focusAfter.current = targets;
+    // A result can land before the previous result's focus effect has run (two reconciles close together). The earlier
+    // result's pending request survives unless this one carries its own: the effect clears both after it runs.
+    focusAfter.current = targets ?? focusAfter.current;
     const active = document.activeElement;
-    lostFocus.current = active instanceof HTMLElement && active.closest('[data-testid="this-device"]') !== null ? active : null;
+    if (active instanceof HTMLElement && active.closest('[data-testid="this-device"]') !== null) {
+      lostFocus.current = active;
+    } else if (active !== null && active !== document.body) {
+      // Focus is on something outside the row: nothing to rescue.
+      lostFocus.current = null;
+    }
+    // Otherwise focus is on the body: the earlier result's control may just have unmounted (the browser drops focus to
+    // the body), so its pending rescue stays.
     setDeviceState(st);
     setResultTick((t) => t + 1);
     if (st.s === "reconnected") {
@@ -730,6 +746,8 @@ export function SettingsTab({
       if (c.id === ownIdRef.current) {
         setMarker(null);
         staleOwnArmed.current = null;
+        // The own registration ended: its tap trail goes with it (a failing clear never changes the result).
+        void clearTrail(trailAccess);
       }
       removeDest(c.id);
       void refetchRouting();
@@ -1245,6 +1263,7 @@ export function SettingsTab({
               postOpPending={postOp !== null}
               locked={locked}
               confirmOpen={confirm !== null}
+              trail={trailAccess}
               onRelay={setRelay}
               onSessionEnded={() => void onSessionFailure({ kind: "session_expired" })}
             />

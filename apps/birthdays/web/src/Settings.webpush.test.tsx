@@ -602,6 +602,36 @@ describe("Settings: device ops, reconcile and focus", () => {
     await waitFor(() => expect(triggerName()).toBe("webpush-turn-on"));
   });
 
+  it("keeps the focus rescue when a second reconcile result lands after the first render but before its focus effect", async () => {
+    const state = { v: ON as DeviceState };
+    const gate: { defer: boolean; late: ((s: DeviceState) => void) | null } = { defer: false, late: null };
+    const { wp } = makeModule(state, {
+      reconcile: vi.fn(() => (gate.defer ? new Promise<DeviceState>((res) => (gate.late = res)) : Promise.resolve(state.v))),
+    });
+    render(<Harness webPush={wp} />);
+    await settled();
+    (trigger("webpush-test") as HTMLElement).focus();
+    state.v = NONE;
+    // Outside act, so React commits on its own schedule: result 1 renders, and its passive focus effect is a later task.
+    const env = globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean };
+    env.IS_REACT_ACT_ENVIRONMENT = false;
+    try {
+      window.dispatchEvent(new Event("focus"));
+      await Promise.resolve();
+      await Promise.resolve();
+      gate.defer = true;
+      window.dispatchEvent(new Event("focus"));
+      // Queued after React's render task and before its passive-effects task: result 2 lands between them.
+      const nextTask = (globalThis as unknown as { setImmediate: (f: () => void) => void }).setImmediate;
+      await new Promise<void>((res) => nextTask(res));
+      gate.late?.(NONE);
+      await waitFor(() => expect(trigger("webpush-test")).toBeNull());
+      await waitFor(() => expect(triggerName()).toBe("webpush-turn-on"));
+    } finally {
+      env.IS_REACT_ACT_ENVIRONMENT = true;
+    }
+  });
+
   it("an open Remove confirm leaves the own row's Turn on and Turn off aria-disabled", async () => {
     list = [OWN, OTHER];
     const { wp } = makeModule({ v: ON });

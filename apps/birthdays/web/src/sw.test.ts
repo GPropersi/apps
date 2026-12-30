@@ -1,6 +1,7 @@
-import { beforeEach, describe, expect, it } from "vitest";
+import { beforeEach, describe, expect, it, vi } from "vitest";
 import swSource from "../public/sw.js?raw";
 import { sha256Hex } from "./sha256";
+import { memoryCaches } from "./test-caches";
 
 const ORIGIN = "https://dates.example.com";
 const FIXTURE_ENDPOINT = "https://fcm.googleapis.com/fcm/send/fixture-token-0001";
@@ -317,6 +318,144 @@ describe("notificationclick", () => {
     await click(h, `${ORIGIN}/#/b/42`);
     expect(log.join("|")).toBe(`second.focus|second.navigate:${ORIGIN}/#/b/42`);
   });
+});
+
+// Tap trail: the worker's two records. `self.caches` is stubbed per test (the harness fake has none by default).
+describe("tap trail", () => {
+  const classic = { title: "Ann's birthday", body: "Tomorrow", url: "/#/b/42", tag: "r-1" };
+  const declarative = { web_push: 8030, notification: { title: "Ann", body: "B", navigate: "/#/b/42" } };
+  const ARRIVED = "/__taptrail/arrived";
+  const TAPPED = "/__taptrail/tapped";
+
+  function useCaches() {
+    const mem = memoryCaches();
+    (h.fakeSelf as unknown as Json).caches = mem.store;
+    return mem;
+  }
+  function record(mem: ReturnType<typeof memoryCaches>, key: string): Json {
+    return JSON.parse(mem.entries.get(key) ?? "null") as Json;
+  }
+  // Calls the handler without awaiting its waitUntil promises (for caches that never answer).
+  function fire(type: string, extra: Json): void {
+    const handler = h.listeners.get(type);
+    if (!handler) throw new Error(`no ${type} listener`);
+    handler({ ...extra, waitUntil: () => undefined });
+  }
+  function pushEvent(raw: unknown): Json {
+    return { data: { json: () => raw } };
+  }
+  function clickEvent(url: string): Json {
+    return { notification: { data: { url }, close: () => undefined } };
+  }
+  const hangingOpen = {
+    open: () => new Promise(() => undefined),
+  };
+  const hangingPut = {
+    open: async () => ({ put: () => new Promise(() => undefined) }),
+  };
+
+  it("records a classic push as arrived with its kind and link", async () => {
+    const mem = useCaches();
+    await pushData(h, classic);
+    const a = record(mem, ARRIVED);
+    expect(a.kind).toBe("classic");
+    expect(a.link).toBe("/#/b/42");
+    expect(typeof a.at).toBe("string");
+    expect(Number.isNaN(Date.parse(a.at as string))).toBe(false);
+  });
+
+  it("records a declarative push as arrived with its kind and link", async () => {
+    const mem = useCaches();
+    await pushData(h, declarative);
+    const a = record(mem, ARRIVED);
+    expect(a.kind).toBe("declarative");
+    expect(a.link).toBe("/#/b/42");
+  });
+
+  it("records kind none and an empty link for empty or unparsable data", async () => {
+    const mem = useCaches();
+    await pushData(h, undefined);
+    expect(record(mem, ARRIVED).kind).toBe("none");
+    expect(record(mem, ARRIVED).link).toBe("");
+    await pushData(h, "not json");
+    expect(record(mem, ARRIVED).kind).toBe("none");
+  });
+
+  it("records a click as tapped and writes only its own key", async () => {
+    const mem = useCaches();
+    await click(h, `${ORIGIN}/#/b/42`);
+    expect(record(mem, TAPPED).link).toBe("/#/b/42");
+    expect([...mem.entries.keys()].join("|")).toBe(TAPPED);
+    await pushData(h, classic);
+    expect([...mem.entries.keys()].sort().join("|")).toBe(`${ARRIVED}|${TAPPED}`);
+  });
+
+  it("stores no host, title, body or endpoint for an absolute url", async () => {
+    const mem = useCaches();
+    await pushData(h, { title: "SECRETTITLE", body: "SECRETBODY", url: "https://host.example.org/#/b/1", tag: "t" });
+    const a = mem.entries.get(ARRIVED) ?? "";
+    expect(/host\.example\.org|SECRET|https:\/\//.test(a)).toBe(false);
+    expect(record(mem, ARRIVED).link).toBe("/#/b/1");
+    await click(h, "https://host.example.org/#/b/1");
+    const t = mem.entries.get(TAPPED) ?? "";
+    expect(/host\.example\.org|https:\/\//.test(t)).toBe(false);
+    // A foreign host is refused by the worker's own same-origin rule, so the trail records the fallback "/".
+    expect(record(mem, TAPPED).link).toBe("/");
+    await click(h, `${ORIGIN}/?secret=1#/b/1`);
+    expect(record(mem, TAPPED).link).toBe("/#/b/1");
+    expect((mem.entries.get(TAPPED) ?? "").includes("secret")).toBe(false);
+  });
+
+  it("still shows and navigates when caches throws or rejects", async () => {
+    (h.fakeSelf as unknown as Json).caches = {
+      open: () => {
+        throw new Error("sync");
+      },
+    };
+    await pushData(h, classic);
+    await click(h, `${ORIGIN}/#/b/42`);
+    expect(h.shown.length).toBe(1);
+    expect(h.opened.join("|")).toBe(`${ORIGIN}/#/b/42`);
+    (h.fakeSelf as unknown as Json).caches = {
+      open: async () => ({
+        put: async () => {
+          throw new Error("put");
+        },
+      }),
+    };
+    await pushData(h, classic);
+    await click(h, `${ORIGIN}/#/b/42`);
+    expect(h.shown.length).toBe(2);
+    expect(h.opened.length).toBe(2);
+  });
+
+  for (const [name, hanging] of [
+    ["open", hangingOpen],
+    ["put", hangingPut],
+  ] as const) {
+    it(`shows the notification and opens a window although the cache ${name} never answers`, async () => {
+      (h.fakeSelf as unknown as Json).caches = hanging;
+      const order: string[] = [];
+      const original = h.fakeSelf.registration.showNotification;
+      h.fakeSelf.registration.showNotification = async (title: string, options: Json) => {
+        order.push("show");
+        return original(title, options);
+      };
+      fire("push", pushEvent(classic));
+      expect(order.join("|")).toBe("show");
+      expect(h.shown.length).toBe(1);
+      fire("notificationclick", clickEvent(`${ORIGIN}/#/b/42`));
+      await vi.waitFor(() => expect(h.opened.join("|")).toBe(`${ORIGIN}/#/b/42`));
+    });
+
+    it(`focuses and navigates an open window although the cache ${name} never answers`, async () => {
+      (h.fakeSelf as unknown as Json).caches = hanging;
+      const log: string[] = [];
+      h.state.windows = [win(`${ORIGIN}/`, {}, log)];
+      fire("notificationclick", clickEvent(`${ORIGIN}/#/b/42`));
+      await vi.waitFor(() => expect(log.join("|")).toBe(`w.focus|w.navigate:${ORIGIN}/#/b/42`));
+    });
+  }
 });
 
 describe("pushsubscriptionchange", () => {
