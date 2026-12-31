@@ -78,7 +78,7 @@ const TIME_MODES: { mode: TimeMode; label: string }[] = [
   { mode: "any", label: "Any time" },
 ];
 
-const SLOT_LABEL: Record<Slot, string> = { morning: "Morning", afternoon: "Afternoon", evening: "Evening" };
+export const SLOT_LABEL: Record<Slot, string> = { morning: "Morning", afternoon: "Afternoon", evening: "Evening" };
 
 const FIELD_ID: Record<Exclude<ItemField, "details">, string> = {
   type: "item-type",
@@ -102,7 +102,7 @@ function elementIdFor(field: ItemField, form: ItemForm): string {
 
 // Focuses without scrolling, then scrolls the element to the middle of the dialog, so it is never left behind the
 // phone's on-screen keyboard. A radio group focuses its checked radio, else its first.
-function focusField(id: string) {
+export function focusField(id: string) {
   const el = document.getElementById(id);
   if (el === null) {
     return;
@@ -132,7 +132,7 @@ function FieldError({ errs, field, id }: { errs: ItemErrors; field: ItemField; i
   );
 }
 
-function Pick({
+export function Pick({
   name,
   value,
   checked,
