@@ -28,3 +28,7 @@ templates/go-htmx/internal/platform/testdata/webpush-contract.json ipv4
 templates/go-react/internal/platform/testdata/webpush-contract.json ipv4
 # birthdays web device-label test: real browser user-agent strings whose four-part browser version numbers look like IPv4 literals.
 apps/birthdays/web/src/webpush-util.test.ts ipv4
+# the same test copied into the three React templates: the same user-agent strings with four-part version numbers.
+templates/go-react/web/src/webpush-util.test.ts ipv4
+templates/fastapi-react/web/src/webpush-util.test.ts ipv4
+templates/node-hono/web/src/webpush-util.test.ts ipv4
