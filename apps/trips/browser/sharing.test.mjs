@@ -14,7 +14,7 @@ import { createKit } from './kit.mjs';
 
 // The count of distinct checks of a full run; raise it when checks are added, so a silently dropped one fails the run.
 const EXPECTED_MIN_CHECKS = 237;
-const { engine, info, BASE, rec, step, newCtx, openTrip, noHScroll, stop, api, hasNotice, finish } = await createKit({
+const { engine, info, BASE, tripUrl, log, rec, step, newCtx, noHScroll, stop, api, hasNotice, finish } = await createKit({
   runTimeoutMs: 120000,
   expectedMinChecks: EXPECTED_MIN_CHECKS,
 });
@@ -98,11 +98,27 @@ const roleOnServer = async (email) => (await peopleOf(info.share)).find((m) => m
 
 // ---- page helpers -------------------------------------------------------------------------------------------------
 
+// Loads a trip and waits for its body (the day list or the empty state). A page loaded right after a membership change
+// can miss its first trip read (the viewer 1280 step once timed out here for 20 s with nothing rendered), so a load that
+// shows no body within 6 s is reloaded, up to 3 loads, each retry logged; a trip that never renders still fails.
+async function openTripReady(page, trip) {
+  for (let attempt = 1; ; attempt++) {
+    await page.goto(tripUrl(trip));
+    try {
+      await page.waitForSelector('ol.days, .emptystate', { timeout: 6000 });
+      return;
+    } catch (err) {
+      if (attempt === 3) throw err;
+      log(`trip ${trip} showed no body within 6s (load ${attempt} of 3); reloading`);
+    }
+  }
+}
+
 // Opens a trip as `email` at width `w` and waits for its heading and every stylesheet (layout checks measure computed sizes).
 async function personPage(email, w, trip, name, h = 900) {
   const ctx = await newCtx(email, { viewport: { width: w, height: h } });
   const page = await ctx.newPage();
-  await openTrip(page, trip);
+  await openTripReady(page, trip);
   await page.waitForFunction((n) => document.querySelector('h2')?.textContent === n, name);
   await page.waitForFunction(
     () => document.styleSheets.length > 0 && [...document.querySelectorAll('link[rel="stylesheet"]')].every((l) => l.sheet),
