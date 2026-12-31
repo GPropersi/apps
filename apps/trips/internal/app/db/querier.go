@@ -9,10 +9,15 @@ import (
 )
 
 type Querier interface {
+	// Removing a person from a trip clears their email from the ideas and conversion records they wrote there; returns the
+	// number of rows cleared.
+	ClearIdeaAuthor(ctx context.Context, arg ClearIdeaAuthorParams) (int64, error)
 	CountDestinations(ctx context.Context, email string) (int64, error)
+	CountIdeas(ctx context.Context, tripID int64) (int64, error)
 	CountItems(ctx context.Context, tripID int64) (int64, error)
 	CountOwnedTrips(ctx context.Context, email string) (int64, error)
 	DeleteCustomType(ctx context.Context, arg DeleteCustomTypeParams) (int64, error)
+	DeleteIdea(ctx context.Context, arg DeleteIdeaParams) (int64, error)
 	DeleteItem(ctx context.Context, arg DeleteItemParams) (int64, error)
 	DeleteOwnDestination(ctx context.Context, arg DeleteOwnDestinationParams) (int64, error)
 	DeleteTrip(ctx context.Context, id int64) (int64, error)
@@ -20,6 +25,8 @@ type Querier interface {
 	DeleteTripMember(ctx context.Context, arg DeleteTripMemberParams) (int64, error)
 	GetCustomType(ctx context.Context, arg GetCustomTypeParams) (CustomType, error)
 	GetDestinationCounts(ctx context.Context, email string) (GetDestinationCountsRow, error)
+	GetIdea(ctx context.Context, arg GetIdeaParams) (Idea, error)
+	GetIdeaConversion(ctx context.Context, arg GetIdeaConversionParams) (IdeaConversion, error)
 	GetItem(ctx context.Context, arg GetItemParams) (Item, error)
 	GetNtfyUserID(ctx context.Context, email string) (string, error)
 	GetOwnDestination(ctx context.Context, arg GetOwnDestinationParams) (GetOwnDestinationRow, error)
@@ -28,6 +35,11 @@ type Querier interface {
 	GetTripForMemberForUpdate(ctx context.Context, arg GetTripForMemberForUpdateParams) (GetTripForMemberForUpdateRow, error)
 	InsertCustomType(ctx context.Context, arg InsertCustomTypeParams) (CustomType, error)
 	InsertDestination(ctx context.Context, arg InsertDestinationParams) (InsertDestinationRow, error)
+	// ---------------------------------------------------------------- ideas and their conversion records (every query scoped by trip_id)
+	InsertIdea(ctx context.Context, arg InsertIdeaParams) (Idea, error)
+	InsertIdeaConversion(ctx context.Context, arg InsertIdeaConversionParams) error
+	// Undo restores a converted idea under its original id and a bumped version.
+	InsertIdeaWithID(ctx context.Context, arg InsertIdeaWithIDParams) (Idea, error)
 	InsertItem(ctx context.Context, arg InsertItemParams) (Item, error)
 	// ---------------------------------------------------------------- trips, trip members and person settings
 	InsertTrip(ctx context.Context, arg InsertTripParams) (Trip, error)
@@ -37,6 +49,12 @@ type Querier interface {
 	// COLLATE "C" gives byte order whatever the database collation, so the test fake's Go sort is equivalent.
 	ListCustomTypes(ctx context.Context, tripID int64) ([]CustomType, error)
 	ListDestinations(ctx context.Context, email string) ([]ListDestinationsRow, error)
+	// Each distinct idea author of the trip that has a non-empty display name, with the name.
+	ListIdeaAuthorNames(ctx context.Context, tripID int64) ([]ListIdeaAuthorNamesRow, error)
+	ListIdeas(ctx context.Context, tripID int64) ([]Idea, error)
+	// The day ideas a trip's new date range would strand (item and Anytime ideas have no day).
+	ListIdeasOutsideDates(ctx context.Context, arg ListIdeasOutsideDatesParams) ([]ListIdeasOutsideDatesRow, error)
+	ListIdeasUsingType(ctx context.Context, arg ListIdeasUsingTypeParams) ([]ListIdeasUsingTypeRow, error)
 	ListItems(ctx context.Context, tripID int64) ([]Item, error)
 	// The items a trip's new date range would strand: the mirror of the service's itemWithinTrip rule.
 	ListItemsOutsideDates(ctx context.Context, arg ListItemsOutsideDatesParams) ([]ListItemsOutsideDatesRow, error)
@@ -50,6 +68,8 @@ type Querier interface {
 	// Per-person transaction-scoped advisory lock (own namespace, so it never collides with LockNotifsEmail) taken before
 	// the owned-trip count, so two concurrent creates cannot both pass the cap.
 	LockPersonTrips(ctx context.Context, email string) error
+	// Deleting an item moves its ideas to the item's day (the NO ACTION foreign key refuses the delete otherwise).
+	ReattachItemIdeas(ctx context.Context, arg ReattachItemIdeasParams) ([]Idea, error)
 	// ---------------------------------------------------------------- members (everyone who has signed in)
 	RecordMember(ctx context.Context, email string) error
 	// Prefix search as a range (the ~>=~ / ~<~ operators use the text_pattern_ops index under any collation; there is no
@@ -59,6 +79,8 @@ type Querier interface {
 	SetOwnDestinationStale(ctx context.Context, arg SetOwnDestinationStaleParams) (int64, error)
 	// Optimistic concurrency: no row back means the expected version is stale (or the type is gone).
 	UpdateCustomTypeVersioned(ctx context.Context, arg UpdateCustomTypeVersionedParams) (CustomType, error)
+	// Optimistic concurrency: 0 rows means the expected version is stale (or the idea is gone).
+	UpdateIdeaVersioned(ctx context.Context, arg UpdateIdeaVersionedParams) (int64, error)
 	// Optimistic concurrency: no row back means the expected version is stale (or the item is gone).
 	UpdateItemVersioned(ctx context.Context, arg UpdateItemVersionedParams) (Item, error)
 	// The owner row is never re-roled here.

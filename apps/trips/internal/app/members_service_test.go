@@ -9,6 +9,8 @@ import (
 	"sync"
 	"testing"
 
+	"github.com/jackc/pgx/v5/pgtype"
+
 	"github.com/gpropersi/apps/apps/trips/internal/app/db"
 )
 
@@ -263,6 +265,61 @@ func TestMemberRemoveOnDraft(t *testing.T) {
 	out, err := s.Remove(context.Background(), pOwner, draft, pViewer)
 	if err != nil || strings.Contains(emailsOf(out), "viewer@x.y") {
 		t.Fatalf("Remove on draft = %v, %v", out, err)
+	}
+}
+
+// Removing a person keeps the ideas and conversion records they wrote but clears their email; other authors, other
+// trips and idea rows with no author are untouched.
+func TestMemberRemoveClearsTheirIdeaAuthorship(t *testing.T) {
+	s, st := newMemberSvc(t)
+	id := seedFull(st, "active", 1)
+	other := seedFull(st, "active", 1)
+	author := func(e string) pgtype.Text { return pgtype.Text{String: e, Valid: e != ""} }
+	mine := st.seedIdea(db.Idea{TripID: id, Type: "explore", Title: "mine", AuthorEmail: author(pViewer)})
+	mixed := st.seedIdea(db.Idea{TripID: id, Type: "explore", Title: "mixed case", AuthorEmail: author("Viewer@X.y")})
+	theirs := st.seedIdea(db.Idea{TripID: id, Type: "explore", Title: "owner's", AuthorEmail: author(pOwner)})
+	former := st.seedIdea(db.Idea{TripID: id, Type: "explore", Title: "former"})
+	elsewhere := st.seedIdea(db.Idea{TripID: other, Type: "explore", Title: "other trip", AuthorEmail: author(pViewer)})
+	st.seedConversion(db.IdeaConversion{ItemID: 1, TripID: id, Type: "explore", Title: "c1", AuthorEmail: author(pViewer)})
+	st.seedConversion(db.IdeaConversion{ItemID: 2, TripID: id, Type: "explore", Title: "c2", AuthorEmail: author(pOwner)})
+	st.seedConversion(db.IdeaConversion{ItemID: 3, TripID: other, Type: "explore", Title: "c3", AuthorEmail: author(pViewer)})
+
+	if _, err := s.Remove(context.Background(), pOwner, id, pViewer); err != nil {
+		t.Fatalf("Remove = %v", err)
+	}
+	want := map[int64]string{mine: "", mixed: "", theirs: pOwner, former: "", elsewhere: pViewer}
+	rows := st.ideaRows()
+	if len(rows) != len(want) {
+		t.Fatalf("ideas = %d, want %d (they stay)", len(rows), len(want))
+	}
+	for _, r := range rows {
+		if got := r.AuthorEmail.String; r.AuthorEmail.Valid != (want[r.ID] != "") || got != want[r.ID] {
+			t.Errorf("idea %q author = %v, want %q", r.Title, r.AuthorEmail, want[r.ID])
+		}
+	}
+	wantConv := map[int64]string{1: "", 2: pOwner, 3: pViewer}
+	for _, c := range st.conversionRows() {
+		if got := c.AuthorEmail.String; c.AuthorEmail.Valid != (wantConv[c.ItemID] != "") || got != wantConv[c.ItemID] {
+			t.Errorf("conversion %d author = %v, want %q", c.ItemID, c.AuthorEmail, wantConv[c.ItemID])
+		}
+	}
+}
+
+// A removal that fails after the author is cleared puts the authorship back.
+func TestMemberRemoveRestoresIdeaAuthorshipOnLaterFailure(t *testing.T) {
+	s, st := newMemberSvc(t)
+	id := seedFull(st, "active", 1)
+	st.seedIdea(db.Idea{TripID: id, Type: "explore", Title: "mine", AuthorEmail: pgtype.Text{String: pViewer, Valid: true}})
+	before := snapshot(st)
+	boom := errors.New("read failed")
+	st.mu.Lock()
+	st.failListAfterDelete = boom
+	st.mu.Unlock()
+	if _, err := s.Remove(context.Background(), pOwner, id, pViewer); !errors.Is(err, boom) {
+		t.Fatalf("err = %v, want the injected read failure", err)
+	}
+	if after := snapshot(st); after != before {
+		t.Errorf("rollback left changes:\nbefore %s\nafter  %s", before, after)
 	}
 }
 

@@ -30,6 +30,38 @@ type Destination struct {
 	CreatedAt pgtype.Timestamptz
 }
 
+type Idea struct {
+	ID           int64
+	TripID       int64
+	Type         string
+	CustomTypeID pgtype.Int8
+	Title        string
+	Note         string
+	ItemID       pgtype.Int8
+	Day          pgtype.Date
+	AuthorEmail  pgtype.Text
+	Version      int64
+	CreatedAt    pgtype.Timestamptz
+	UpdatedAt    pgtype.Timestamptz
+}
+
+type IdeaConversion struct {
+	ItemID       int64
+	TripID       int64
+	ItemVersion  int64
+	IdeaID       int64
+	IdeaVersion  int64
+	Type         string
+	CustomTypeID pgtype.Int8
+	Title        string
+	Note         string
+	AnchorItemID pgtype.Int8
+	AnchorDay    pgtype.Date
+	WasAnytime   bool
+	AuthorEmail  pgtype.Text
+	CreatedAt    pgtype.Timestamptz
+}
+
 type Item struct {
 	ID                 int64
 	TripID             int64
@@ -68,6 +100,7 @@ type PersonSetting struct {
 	Email       string
 	ColorScheme string
 	UpdatedAt   pgtype.Timestamptz
+	DisplayName string
 }
 
 type Trip struct {

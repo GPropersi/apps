@@ -217,7 +217,8 @@ func (s *fakeStore) DeleteTrip(_ context.Context, id int64) (int64, error) {
 	return n, err
 }
 
-// deleteTripLocked deletes the trip and cascades to its members, items and custom types; the undo restores them all.
+// deleteTripLocked deletes the trip and cascades to its members, items, custom types, ideas and conversion records; the
+// undo restores them all.
 func (s *fakeStore) deleteTripLocked(id int64) (int64, undo, error) {
 	if s.failTripStore != nil {
 		return 0, nil, s.failTripStore
@@ -263,8 +264,31 @@ func (s *fakeStore) deleteTripLocked(id int64) (int64, undo, error) {
 			}
 		}
 		s.customTypes = keptTypes
+		// Ideas and conversion records cascade too (the ideas' NO ACTION FK holds only for a single-row item delete).
+		var goneIdeas []db.Idea
+		keptIdeas := s.ideas[:0:0]
+		for _, i := range s.ideas {
+			if i.TripID == id {
+				goneIdeas = append(goneIdeas, i)
+			} else {
+				keptIdeas = append(keptIdeas, i)
+			}
+		}
+		s.ideas = keptIdeas
+		var goneConvs []db.IdeaConversion
+		keptConvs := s.conversions[:0:0]
+		for _, c := range s.conversions {
+			if c.TripID == id {
+				goneConvs = append(goneConvs, c)
+			} else {
+				keptConvs = append(keptConvs, c)
+			}
+		}
+		s.conversions = keptConvs
 		s.removeTripLocked(id)
 		return 1, func() {
+			s.ideas = append(s.ideas, goneIdeas...)
+			s.conversions = append(s.conversions, goneConvs...)
 			s.trips = append(s.trips, t)
 			s.tripMembers = append(s.tripMembers, gone...)
 			s.items = append(s.items, goneItems...)
@@ -308,6 +332,9 @@ func (s *fakeStore) upsertSettingsLocked(arg db.UpsertPersonSettingsParams) (db.
 	}
 	if arg.ColorScheme.Valid {
 		row.ColorScheme = arg.ColorScheme.String
+	}
+	if arg.DisplayName.Valid {
+		row.DisplayName = arg.DisplayName.String
 	}
 	row.UpdatedAt = pgtype.Timestamptz{Time: time.Now().UTC(), Valid: true}
 	s.personSettings[arg.Email] = row

@@ -69,6 +69,16 @@ type fakeStore struct {
 	failItemStore       error // every item query returns this when set
 	typeNameViolation   bool  // InsertCustomType and UpdateCustomTypeVersioned fail with the unique-name violation
 
+	ideas         []db.Idea           // stored ideas rows (fakes_ideas_test.go)
+	conversions   []db.IdeaConversion // stored idea_conversions rows
+	nextIdeaID    int64
+	failIdeaStore error // every idea and conversion query returns this when set
+
+	failInsertConversion error // only InsertIdeaConversion returns this (a conversion failing after its item insert)
+	failDeleteIdea       error // only DeleteIdea returns this (a conversion failing at its last write)
+	failInsertIdeaWithID error // only InsertIdeaWithID returns this (an Undo failing after the item delete)
+	failIdeaAuthorNames  error // only ListIdeaAuthorNames returns this when set (a name lookup failing after a committed write)
+
 	lockMu sync.Mutex
 	locks  map[string]chan struct{} // per-email transaction locks (LockNotifsEmail)
 }
