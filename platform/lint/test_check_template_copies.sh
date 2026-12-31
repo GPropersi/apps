@@ -539,6 +539,59 @@ expect_fail "an exec-bit change in node-hono's notifs-app-ids.txt" "notifs-app-i
 new_nd_root; mkdir -p "$root/$nid_src"; printf 'y\n' > "$root/$nid_src/notifs-app-ids.txt"; track; git -C "$root" rm -r -q -f --cached "$nid_src"; run_check
 expect_pass "node notifs ids: only the copy side tracked passes"
 
+# The shared push files and the service worker. An app that tracks web/src/webpush.ts carries the template's copies of the
+# shared files and web/public/sw.js; an app with its own sw.js and no webpush.ts is left alone.
+add_push() { # <app>: webpush.ts and sw.js in go-react and the app, identical
+  mkdir -p "$root/templates/go-react/web/src" "$root/templates/go-react/web/public" "$root/apps/$1/web/src" "$root/apps/$1/web/public"
+  printf 'export const P = 1;\n' > "$root/templates/go-react/web/src/webpush.ts"
+  printf 'var TRAIL = 1;\n' > "$root/templates/go-react/web/public/sw.js"
+  cp "$root/templates/go-react/web/src/webpush.ts" "$root/apps/$1/web/src/webpush.ts"
+  cp "$root/templates/go-react/web/public/sw.js" "$root/apps/$1/web/public/sw.js"
+}
+new_root; add_app one; add_push one; track; run_check
+expect_pass "identical webpush.ts and sw.js copies pass"
+
+new_root; add_app one; add_push one; printf 'x' >> "$root/apps/one/web/public/sw.js"; track; run_check
+expect_fail "a drifted sw.js in an app that tracks webpush.ts" "^apps/one/web/public/sw\\.js: differs from templates/go-react/web/public/sw\\.js"
+
+new_root; add_app one; add_push one; printf 'x' >> "$root/apps/one/web/src/webpush.ts"; track; run_check
+expect_fail "a drifted webpush.ts in a go-react app" "^apps/one/web/src/webpush\\.ts: differs from templates/go-react/web/src/webpush\\.ts"
+
+new_root; add_app one; add_push one
+printf 'export const H = 1;\n' > "$root/templates/go-react/web/src/sha256.ts"
+printf 'export const H = 1;\nx' > "$root/apps/one/web/src/sha256.ts"
+track; run_check
+expect_fail "a drifted sha256.ts (another shared-list member) in a go-react app" "^apps/one/web/src/sha256\\.ts: differs from templates/go-react/web/src/sha256\\.ts"
+
+new_root; add_app one; add_push one; rm "$root/apps/one/web/src/webpush.ts"; printf 'own worker\n' > "$root/apps/one/web/public/sw.js"; track; run_check
+expect_pass "a go-react app with its own sw.js and no webpush.ts passes"
+
+new_root; add_app one; add_push one; rm "$root/apps/one/web/public/sw.js"; track; run_check
+expect_fail "an app tracking webpush.ts without sw.js" "^apps/one/web/public/sw\\.js: missing"
+
+add_sw_mirror() { # <fastapi-react|node-hono> [sw.js content]: the copy template with a web/src file and its sw.js
+  mkdir -p "$root/templates/go-react/web/public" "$root/templates/go-react/web/src" "$root/templates/$1/web/src" "$root/templates/$1/web/public"
+  printf 'export const A = 1;\n' > "$root/templates/go-react/web/src/Combobox.tsx"
+  cp "$root/templates/go-react/web/src/Combobox.tsx" "$root/templates/$1/web/src/Combobox.tsx"
+  printf 'export const APP_NAME = "one";\n' > "$root/templates/go-react/web/src/appName.ts"
+  printf 'export const APP_NAME = "two";\n' > "$root/templates/$1/web/src/appName.ts"
+  printf 'var TRAIL = 1;\n' > "$root/templates/go-react/web/public/sw.js"
+  printf '%s' "${2:-var TRAIL = 1;
+}" > "$root/templates/$1/web/public/sw.js"
+}
+new_root; add_sw_mirror fastapi-react; add_sw_mirror node-hono; track; run_check
+expect_pass "identical sw.js across the three React templates passes"
+
+new_root; add_sw_mirror fastapi-react "var TRAIL = 2;
+"; track; run_check
+expect_fail "a drifted sw.js in fastapi-react" "^templates/fastapi-react/web/src: differs from templates/go-react/web/src: .*sw\\.js\\(differs\\)"
+
+new_root; add_sw_mirror node-hono; add_sw_mirror fastapi-react; rm "$root/templates/node-hono/web/public/sw.js"; track; run_check
+expect_fail "a missing sw.js in node-hono" "^templates/node-hono/web/src: differs from templates/go-react/web/src: .*sw\\.js\\(missing\\)"
+
+new_root; add_sw_mirror fastapi-react; rm -r "$root/templates/go-react/web/src"; track; run_check
+expect_pass "a tree holding only one React template's web/src passes"
+
 # The real repo: every template source the skip rules rely on is tracked, so a silent skip can never hide a deleted source.
 repo_root="$(git -C "$here" rev-parse --show-toplevel)"
 for src in templates/fastapi-react/appplatform/__init__.py templates/flask/appplatform/__init__.py \
@@ -548,6 +601,7 @@ for src in templates/fastapi-react/appplatform/__init__.py templates/flask/apppl
   templates/flask/appplatform/testdata/notifs-app-ids.txt templates/node-hono/appplatform/testdata/notifs-app-ids.txt \
   templates/node-hono/appplatform/access.ts templates/node-hono/appplatform/testdata/pki/leaf.crt templates/node-hono/appplatform/testdata/pki/leaf.key \
   templates/go-react/web/src/App.test.tsx templates/fastapi-react/web/src/App.test.tsx templates/node-hono/web/src/App.test.tsx \
+  templates/go-react/web/public/sw.js templates/fastapi-react/web/public/sw.js templates/node-hono/web/public/sw.js \
   templates/go-htmx/internal/app/testdata/golden/inputs.json templates/flask/app/tests/golden/inputs.json \
   platform/access/internal/platform/access.go platform/status/internal/platform/access.go; do
   if [ -n "$(git -C "$repo_root" ls-files -- "$src")" ]; then passed=$((passed + 1)); else failed=$((failed + 1)); echo "FAIL: real repo: $src is not tracked"; fi
