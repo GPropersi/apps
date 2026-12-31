@@ -24,11 +24,11 @@ function deferred() {
 }
 
 const PHONE = { ntfy: false, destinations: 0, stale_destinations: 0 };
-const meBody = (scheme: string = "confetti") => ({
+const meBody = (scheme: string = "confetti", name: string = "") => ({
   email: "alex@example.com",
   notifs: true,
   phone: PHONE,
-  settings: { color_scheme: scheme },
+  settings: { color_scheme: scheme, display_name: name },
 });
 const ME: Handler = () => json(meBody());
 const TRIPS_H = "Your trips";
@@ -557,7 +557,7 @@ describe("expired and unconfirmed sign-in", () => {
 
 describe("phone section under Settings", () => {
   it("is absent without notifs and on the Trips route", async () => {
-    mount({ "GET /api/me": () => json({ email: "alex@example.com", notifs: false, settings: { color_scheme: "confetti" } }) }, "#/settings");
+    mount({ "GET /api/me": () => json({ email: "alex@example.com", notifs: false, settings: { color_scheme: "confetti", display_name: "" } }) }, "#/settings");
     await screen.findByRole("heading", { level: 2, name: "Settings" });
     expect(screen.queryByRole("heading", { name: PHONE_HEADING }) === null).toBe(true);
     expect(calls.some((c) => c.includes("/api/notify"))).toBe(false);

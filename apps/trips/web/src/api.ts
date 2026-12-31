@@ -41,6 +41,7 @@ const TRIP_CODES = [
   "invalid_zone",
   "too_many_trips",
   "invalid_setting",
+  "invalid_display_name",
   "trip_not_found",
   "invalid_type",
   "invalid_title",
@@ -55,11 +56,18 @@ const TRIP_CODES = [
   "too_many_items",
   "too_many_types",
   "duplicate_type",
+  "too_many_ideas",
+  "anchor_gone",
+  "invalid_attachment",
+  "undo_unavailable",
 ] as const;
 export type TripCode = (typeof TRIP_CODES)[number];
 
 // A plan the server names when a date change would strand it.
 export type ItemRef = { id: number; title: string; start_date: string; end_date: string | null };
+
+// An idea the server names when a date change or a type delete would strand it (day is null for item and Anytime ideas).
+export type IdeaRef = { id: number; title: string; day: string | null };
 
 export type Failure =
   | { kind: "unavailable" }
@@ -71,10 +79,10 @@ export type Failure =
   | { kind: TripCode }
   | { kind: MemberCode }
   | { kind: "role_denied" }
-  | { kind: "dates_strand_items"; items: ItemRef[] }
-  | { kind: "version_conflict"; current: Trip | Item | CustomType | null }
+  | { kind: "dates_strand_items"; items: ItemRef[]; ideas: IdeaRef[] }
+  | { kind: "version_conflict"; current: Current | null }
   | { kind: "item_gone" }
-  | { kind: "type_in_use"; items: ItemRef[] };
+  | { kind: "type_in_use"; items: ItemRef[]; ideas: IdeaRef[] };
 
 export const ITEM_TYPES = ["travel", "stay", "food", "activity", "rest", "explore", "custom"] as const;
 export type ItemType = (typeof ITEM_TYPES)[number];
@@ -103,11 +111,42 @@ export type Item = {
 };
 export type CustomType = { id: number; name: string; icon: string; tint: number; version: number; updated_at: string };
 export type TripMember = { email: string; role: TripRole };
-export type TripView = { trip: Trip; items: Item[]; types: CustomType[]; members: TripMember[] };
+export const IDEA_TYPES = ["food", "activity", "rest", "explore", "custom"] as const;
+export type IdeaType = (typeof IDEA_TYPES)[number];
+
+// An uncommitted maybe-plan: attached to a plan (item_id), a day (day) or neither (Anytime).
+export type Idea = {
+  id: number;
+  type: IdeaType;
+  custom_type_id: number | null;
+  title: string;
+  note: string;
+  item_id: number | null;
+  day: string | null;
+  author_email: string | null;
+  author_name: string | null;
+  can_edit: boolean;
+  version: number;
+  updated_at: string;
+};
+export type IdeaInput = {
+  title: string;
+  type: IdeaType;
+  custom_type_id: number | null;
+  note: string;
+  item_id: number | null;
+  day: string | null;
+};
+// For an Anytime idea the caller chooses the day and slot; for a day or item idea both stay null.
+export type AddToPlanInput = { start_date: string | null; slot: Slot | null };
+export type TripView = { trip: Trip; items: Item[]; types: CustomType[]; members: TripMember[]; ideas: Idea[] };
+
+// What a version_conflict's `current` can be.
+type Current = Trip | Item | CustomType | Idea;
 
 export const COLOR_SCHEMES = ["confetti", "frosting", "candle"] as const;
 export type ColorScheme = (typeof COLOR_SCHEMES)[number];
-export type Settings = { color_scheme: ColorScheme };
+export type Settings = { color_scheme: ColorScheme; display_name: string };
 
 const TRIP_ROLES = ["owner", "editor", "viewer"] as const;
 export type TripRole = (typeof TRIP_ROLES)[number];
@@ -124,18 +163,23 @@ export type Trip = {
 };
 
 // A conflict's `current` narrowed to a Trip (a trip write can only be answered with a trip), else null.
-export function asTrip(current: Trip | Item | CustomType | null): Trip | null {
+export function asTrip(current: Current | null): Trip | null {
   return current !== null && "time_zone" in current && "role" in current ? current : null;
 }
 
 // A conflict's `current` narrowed to an Item (an item write can only be answered with an item), else null.
-export function asItem(current: Trip | Item | CustomType | null): Item | null {
+export function asItem(current: Current | null): Item | null {
   return current !== null && "title" in current && "start_date" in current && "type" in current ? current : null;
 }
 
 // A conflict's `current` narrowed to a CustomType (a type write can only be answered with a type), else null.
-export function asType(current: Trip | Item | CustomType | null): CustomType | null {
+export function asType(current: Current | null): CustomType | null {
   return current !== null && "icon" in current && "tint" in current ? current : null;
+}
+
+// A conflict's `current` narrowed to an Idea (an idea write can only be answered with an idea), else null.
+export function asIdea(current: Current | null): Idea | null {
+  return current !== null && "can_edit" in current && "note" in current && "author_email" in current ? current : null;
 }
 
 export type ItemInput = {
@@ -208,13 +252,19 @@ export const validateMe: Validate<Me> = (b) => {
   }
   const notifs = b.notifs === true;
   const scheme = isRecord(b.settings) ? b.settings.color_scheme : undefined;
+  const name = isRecord(b.settings) ? b.settings.display_name : undefined;
   return {
     email: b.email,
     notifs,
     phone: notifs ? phoneOf(b) : null,
-    settings: { color_scheme: colorSchemeOf(scheme) },
+    settings: { color_scheme: colorSchemeOf(scheme), display_name: displayNameOf(name) },
   };
 };
+
+// A missing or non-string display name is '' (no name).
+function displayNameOf(v: unknown): string {
+  return typeof v === "string" ? v : "";
+}
 
 // An unknown or missing scheme is confetti (the server fails open the same way).
 function colorSchemeOf(v: unknown): ColorScheme {
@@ -313,6 +363,46 @@ function toItem(v: unknown): Item | null {
   return v as unknown as Item;
 }
 
+function nullableId(v: unknown): v is number | null {
+  return v === null || typeof v === "number";
+}
+
+// An idea attached to both an item and a day is malformed (the server never sends it).
+function toIdea(v: unknown): Idea | null {
+  if (
+    !isRecord(v) ||
+    typeof v.id !== "number" ||
+    !IDEA_TYPES.some((t) => t === v.type) ||
+    !nullableId(v.custom_type_id) ||
+    typeof v.title !== "string" ||
+    typeof v.note !== "string" ||
+    !nullableId(v.item_id) ||
+    !nullableDate(v.day) ||
+    (v.item_id !== null && v.day !== null) ||
+    !nullableString(v.author_email) ||
+    !nullableString(v.author_name) ||
+    typeof v.can_edit !== "boolean" ||
+    typeof v.version !== "number" ||
+    typeof v.updated_at !== "string"
+  ) {
+    return null;
+  }
+  return {
+    id: v.id,
+    type: v.type as IdeaType,
+    custom_type_id: v.custom_type_id,
+    title: v.title,
+    note: v.note,
+    item_id: v.item_id,
+    day: v.day,
+    author_email: v.author_email,
+    author_name: v.author_name,
+    can_edit: v.can_edit,
+    version: v.version,
+    updated_at: v.updated_at,
+  };
+}
+
 function toCustomType(v: unknown): CustomType | null {
   if (
     !isRecord(v) ||
@@ -356,7 +446,10 @@ export const validateTripView: Validate<TripView> = (b) => {
   const types = mapAll(b.types, toCustomType);
   // An absent list is an empty one (an older server); a present one must be valid.
   const members = b.members === undefined ? [] : mapAll(b.members, toMember);
-  return trip === null || items === null || types === null || members === null ? null : { trip, items, types, members };
+  const ideas = b.ideas === undefined ? [] : mapAll(b.ideas, toIdea);
+  return trip === null || items === null || types === null || members === null || ideas === null
+    ? null
+    : { trip, items, types, members, ideas };
 };
 
 function toMember(v: unknown): TripMember | null {
@@ -369,10 +462,13 @@ function toMember(v: unknown): TripMember | null {
 // The members write answer: the full people list, owner first.
 export const validateMemberList: Validate<TripMember[]> = (b) => (isRecord(b) ? mapAll(b.members, toMember) : null);
 
-// Bare {color_scheme}, not wrapped. An unknown scheme is a failure here (the server rejects those with invalid_setting).
+// Bare {color_scheme, display_name}, not wrapped. An unknown scheme is a failure here (the server rejects those with invalid_setting).
 export const validateSettings: Validate<Settings> = (b) => {
-  const scheme = isRecord(b) ? COLOR_SCHEMES.find((c) => c === b.color_scheme) : undefined;
-  return scheme === undefined ? null : { color_scheme: scheme };
+  if (!isRecord(b)) {
+    return null;
+  }
+  const scheme = COLOR_SCHEMES.find((c) => c === b.color_scheme);
+  return scheme === undefined ? null : { color_scheme: scheme, display_name: displayNameOf(b.display_name) };
 };
 
 // Routes that answer 204 with no body validate with this; it is the only validator a bodyless 204 satisfies.
@@ -462,8 +558,30 @@ function namedItems(body: unknown): ItemRef[] {
   return items;
 }
 
+function toIdeaRef(v: unknown): IdeaRef | null {
+  if (!isRecord(v) || typeof v.id !== "number" || typeof v.title !== "string" || !nullableDate(v.day === undefined ? null : v.day)) {
+    return null;
+  }
+  return { id: v.id, title: v.title, day: (v.day as string | null | undefined) ?? null };
+}
+
+// Parsed apart from the items: a body without a valid ideas array, or with a bad entry, gives an empty idea list and
+// never touches the item list.
+function namedIdeas(body: unknown): IdeaRef[] {
+  const raw = isRecord(body) && Array.isArray(body.ideas) ? body.ideas : [];
+  const ideas: IdeaRef[] = [];
+  for (const r of raw) {
+    const ref = toIdeaRef(r);
+    if (ref === null) {
+      return [];
+    }
+    ideas.push(ref);
+  }
+  return ideas;
+}
+
 // The newer record of a version_conflict, or null when it is missing, invalid, or the route supplies no validator.
-function conflictCurrent(body: unknown, conflict?: Validate<Trip | Item | CustomType>): Trip | Item | CustomType | null {
+function conflictCurrent(body: unknown, conflict?: Validate<Current>): Current | null {
   if (conflict === undefined || !isRecord(body)) {
     return null;
   }
@@ -475,7 +593,7 @@ async function request<T>(
   init: RequestInit,
   validate: Validate<T>,
   okCheck?: (res: Response) => boolean,
-  conflict?: Validate<Trip | Item | CustomType>,
+  conflict?: Validate<Current>,
 ): Promise<ApiResult<T>> {
   let res: Response;
   try {
@@ -530,10 +648,10 @@ async function request<T>(
     return { kind: "invalid_text" };
   }
   if (code === "dates_strand_items") {
-    return { kind: "dates_strand_items", items: namedItems(body) };
+    return { kind: "dates_strand_items", items: namedItems(body), ideas: namedIdeas(body) };
   }
   if (code === "type_in_use") {
-    return { kind: "type_in_use", items: namedItems(body) };
+    return { kind: "type_in_use", items: namedItems(body), ideas: namedIdeas(body) };
   }
   if (code === "item_gone") {
     return { kind: "item_gone" };
@@ -578,7 +696,7 @@ function write<T>(
   path: string,
   body: unknown,
   validate: Validate<T>,
-  conflict?: Validate<Trip | Item | CustomType>,
+  conflict?: Validate<Current>,
 ): Promise<ApiResult<T>> {
   return request(path, { method, headers: JSON_HEADERS, body: JSON.stringify(body) }, validate, undefined, conflict);
 }
@@ -662,6 +780,30 @@ export function deleteItem(tripId: number, itemId: number, version: number): Pro
   return write("DELETE", `/api/trips/${tripId}/items/${itemId}`, { version }, NO_BODY, toItem);
 }
 
+const validateIdeaBody: Validate<Idea> = (b) => (isRecord(b) ? toIdea(b.idea) : null);
+
+export function createIdea(tripId: number, input: IdeaInput): Promise<ApiResult<Idea>> {
+  return write("POST", `/api/trips/${tripId}/ideas`, input, validateIdeaBody);
+}
+
+export function updateIdea(tripId: number, ideaId: number, input: IdeaInput, version: number): Promise<ApiResult<Idea>> {
+  return write("PUT", `/api/trips/${tripId}/ideas/${ideaId}`, { ...input, version }, validateIdeaBody, toIdea);
+}
+
+export function deleteIdea(tripId: number, ideaId: number, version: number): Promise<ApiResult<true>> {
+  return write("DELETE", `/api/trips/${tripId}/ideas/${ideaId}`, { version }, NO_BODY, toIdea);
+}
+
+// Turns an idea into a plan; the answer is the new item. A conflict's `current` is the idea.
+export function addToPlan(tripId: number, ideaId: number, version: number, input: AddToPlanInput): Promise<ApiResult<Item>> {
+  return write("POST", `/api/trips/${tripId}/ideas/${ideaId}/add-to-plan`, { version, ...input }, validateItemBody, toIdea);
+}
+
+// Undo of an add-to-plan: the plan is deleted and the idea comes back.
+export function undoAddToPlan(tripId: number, itemId: number): Promise<ApiResult<Idea>> {
+  return write("POST", `/api/trips/${tripId}/items/${itemId}/undo-add-to-plan`, {}, validateIdeaBody);
+}
+
 export function createType(tripId: number, input: TypeInput): Promise<ApiResult<CustomType>> {
   return write("POST", `/api/trips/${tripId}/types`, input, validateTypeBody);
 }
@@ -674,7 +816,7 @@ export function deleteType(tripId: number, typeId: number, version: number): Pro
   return write("DELETE", `/api/trips/${tripId}/types/${typeId}`, { version }, NO_BODY, toCustomType);
 }
 
-export function saveSettings(s: Settings): Promise<ApiResult<Settings>> {
+export function saveSettings(s: Partial<Settings>): Promise<ApiResult<Settings>> {
   return write("PATCH", "/api/settings", s, validateSettings);
 }
 

@@ -22,7 +22,7 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
-const api: Api = { run: (call) => call(), pageDown: false,setNotice: () => undefined };
+const api: Api = { run: (call) => call(), pageDown: false, signInExpired: false, setNotice: () => undefined, email: null };
 const slot = () => screen.getByRole("dialog").querySelector('[role="alert"]')?.textContent ?? "";
 const CHANGED: AccessChanged = { kind: "access_changed", state: "view_only", message: MSG_VIEW_ONLY_REASON };
 const UNCHANGED: AccessChanged = { kind: "access_changed", state: "ok", message: MSG_ROLE_UNCHANGED };
@@ -172,7 +172,7 @@ describe("TypesDialog", () => {
   const mount = (onSubmit: () => Promise<TypeOutcome>, access?: TripAccess) =>
     render(
       <Shell access={access}>
-        <TypesDialog tripId={1} types={[PHOTO]} items={[]} note={null} onSubmit={onSubmit} onChanged={() => undefined} onClose={() => undefined} />
+        <TypesDialog tripId={1} types={[PHOTO]} items={[]} ideas={[]} note={null} onSubmit={onSubmit} onChanged={() => undefined} onClose={() => undefined} />
       </Shell>,
     );
 

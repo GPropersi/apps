@@ -46,7 +46,7 @@ function setup(status: number, error: string, result: AccessResult) {
       return Promise.resolve(result);
     },
   };
-  const api: Api = { run: (call) => call(), pageDown: false, setNotice: () => undefined };
+  const api: Api = { run: (call) => call(), pageDown: false, signInExpired: false, setNotice: () => undefined, email: null };
   const wrapper = ({ children }: { children: ReactNode }) => (
     <ApiContext.Provider value={api}>
       <MessageProvider setNotice={() => undefined} routeKey="r">

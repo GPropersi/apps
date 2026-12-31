@@ -3,7 +3,7 @@ import type { FormEvent, RefObject } from "react";
 import { flushSync } from "react-dom";
 import { AccessReason, reasonFor, writeProps } from "./accessUi";
 import { asType } from "./api";
-import type { CustomType, Failure, Item, ItemRef, TypeInput } from "./api";
+import type { CustomType, Failure, Idea, IdeaRef, Item, ItemRef, TypeInput } from "./api";
 import { useScheme } from "./apiContext";
 import { plural } from "./dates";
 import { Dialog } from "./Dialog";
@@ -34,7 +34,7 @@ import {
   typeInUseText,
 } from "./messages";
 import { useMessages } from "./messageStore";
-import { strandDate } from "./TripDialog";
+import { strandRows } from "./TripDialog";
 import { isAccessChanged, useTripAccess } from "./tripAccess";
 import type { AccessChanged } from "./tripAccess";
 import { customInfo, TINT_NAMES } from "./typeInfo";
@@ -89,6 +89,7 @@ export function TypesDialog({
   tripId,
   types,
   items,
+  ideas,
   note,
   onSubmit,
   onChanged,
@@ -100,6 +101,7 @@ export function TypesDialog({
   tripId?: number;
   types: CustomType[];
   items: Item[];
+  ideas: Idea[];
   note: TypeNote | null;
   fallbackFocus?: RefObject<HTMLElement | null>;
   // Where focus goes instead when the access state is not `ok` (the trip heading: the opener is gone with the role).
@@ -137,7 +139,7 @@ export function TypesDialog({
   const [nameError, setNameError] = useState("");
   const [alert, setAlert] = useState("");
   const [busyText, setBusyText] = useState("");
-  const [inUse, setInUse] = useState<ItemRef[] | null>(null);
+  const [inUse, setInUse] = useState<{ items: ItemRef[]; ideas: IdeaRef[] } | null>(null);
   const [seenSeq, setSeenSeq] = useState(0);
 
   const busyRef = useRef(false);
@@ -406,8 +408,10 @@ export function TypesDialog({
     if (r.kind === "type_in_use") {
       flushSync(() => {
         setView("delete");
-        setInUse(r.items);
-        setAlert(r.items.length > 0 ? typeInUseText(r.items.length) : failureText("type_in_use"));
+        setInUse({ items: r.items, ideas: r.ideas });
+        setAlert(
+          r.items.length + r.ideas.length > 0 ? typeInUseText(r.items.length, r.ideas.length) : failureText("type_in_use"),
+        );
       });
       cancelDeleteRef.current?.focus();
       return;
@@ -584,7 +588,11 @@ export function TypesDialog({
 
   function usesText(t: CustomType): string {
     const n = items.filter((i) => i.type === "custom" && i.custom_type_id === t.id).length;
-    return n === 0 ? "No items" : plural(n, "item", "items");
+    const m = ideas.filter((i) => i.type === "custom" && i.custom_type_id === t.id).length;
+    if (n === 0 && m === 0) {
+      return "No items";
+    }
+    return [n > 0 ? plural(n, "item", "items") : "", m > 0 ? plural(m, "idea", "ideas") : ""].filter((s) => s !== "").join(", ");
   }
 
   return (
@@ -752,10 +760,10 @@ export function TypesDialog({
         <>
           <h2 id="types-del-h">{`Delete type ${base?.name ?? "this type"}?`}</h2>
           <p id="types-del-p">It leaves the legend and the type picker. This can't be undone.</p>
-          {inUse !== null && inUse.length > 0 && (
+          {inUse !== null && inUse.items.length + inUse.ideas.length > 0 && (
             <ul className="strand" id="type-strand" aria-labelledby="type-alert" tabIndex={0}>
-              {inUse.map((it) => (
-                <li key={it.id}>{`${it.title} · ${strandDate(it)}`}</li>
+              {strandRows(inUse.items, inUse.ideas).map((r) => (
+                <li key={r.key}>{r.text}</li>
               ))}
             </ul>
           )}

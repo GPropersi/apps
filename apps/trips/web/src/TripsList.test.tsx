@@ -860,7 +860,9 @@ describe("TripsList with a bare context", () => {
     const api: Api = {
       run: (call) => call(),
       pageDown: false,
+      signInExpired: false,
       setNotice: vi.fn(),
+      email: null,
     };
     const onOpen = vi.fn();
     const user = userEvent.setup();

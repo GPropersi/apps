@@ -1,11 +1,16 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   addMember,
+  addToPlan,
+  asIdea,
+  asItem,
   checkDestination,
+  createIdea,
   createItem,
   createTrip,
   createType,
   deleteDestination,
+  deleteIdea,
   deleteItem,
   deleteTrip,
   deleteType,
@@ -23,12 +28,14 @@ import {
   setMemberRole,
   searchMembers,
   tripFieldFor,
+  undoAddToPlan,
+  updateIdea,
   updateItem,
   updateTrip,
   updateType,
   validateMembers,
 } from "./api";
-import type { ItemInput } from "./api";
+import type { IdeaInput, ItemInput } from "./api";
 
 const HTML = { "Content-Type": "text/html; charset=utf-8" };
 const JSON_CT = { "Content-Type": "application/json" };
@@ -234,7 +241,7 @@ describe("member search", () => {
   });
 });
 
-const ME_BASE = { email: "a@example.com", notifs: false, phone: null, settings: { color_scheme: "confetti" } };
+const ME_BASE = { email: "a@example.com", notifs: false, phone: null, settings: { color_scheme: "confetti", display_name: "" } };
 const P = { ntfy: true, destinations: 1, stale_destinations: 0 };
 const D = { id: 7, kind: "webhook", label: "Hook", hint: "ends 123", stale: false };
 // Built at runtime so no secret-shaped literal sits in the source.
@@ -263,6 +270,15 @@ describe("me payload", () => {
     expect(await getMe()).toMatchObject({ data: { settings: { color_scheme: "confetti" } } });
     respond(JSON.stringify({ email: "a@example.com", settings: 5 }), 200, JSON_CT);
     expect(await getMe()).toMatchObject({ data: { settings: { color_scheme: "confetti" } } });
+  });
+
+  it("reads settings.display_name and defaults a missing or non-string one to the empty string", async () => {
+    respond(JSON.stringify({ email: "a@example.com", settings: { color_scheme: "candle", display_name: "Ann" } }), 200, JSON_CT);
+    expect(await getMe()).toMatchObject({ data: { settings: { display_name: "Ann" } } });
+    respond(JSON.stringify({ email: "a@example.com", settings: { color_scheme: "candle" } }), 200, JSON_CT);
+    expect(await getMe()).toMatchObject({ data: { settings: { display_name: "" } } });
+    respond(JSON.stringify({ email: "a@example.com", settings: { display_name: 7 } }), 200, JSON_CT);
+    expect(await getMe()).toMatchObject({ data: { settings: { display_name: "" } } });
   });
 });
 
@@ -438,12 +454,18 @@ describe("trip calls", () => {
 
   it("saveSettings sends PATCH {color_scheme} and returns the bare body", async () => {
     const f = respond('{"color_scheme":"candle"}', 200, JSON_CT);
-    expect(await saveSettings({ color_scheme: "candle" })).toEqual({ kind: "ok", data: { color_scheme: "candle" } });
+    expect(await saveSettings({ color_scheme: "candle" })).toEqual({ kind: "ok", data: { color_scheme: "candle", display_name: "" } });
     expect(f.mock.calls[0][0]).toBe("/api/settings");
     const init = f.mock.calls[0][1] as RequestInit;
     expect(init.method).toBe("PATCH");
     expect(init.headers).toMatchObject({ "Content-Type": "application/json" });
     expect(init.body).toBe('{"color_scheme":"candle"}');
+  });
+
+  it("saveSettings sends only the field it was given and reads the name back", async () => {
+    const f = respond('{"color_scheme":"candle","display_name":"Ann"}', 200, JSON_CT);
+    expect(await saveSettings({ display_name: "Ann" })).toEqual({ kind: "ok", data: { color_scheme: "candle", display_name: "Ann" } });
+    expect((f.mock.calls[0][1] as RequestInit).body).toBe('{"display_name":"Ann"}');
   });
 
   it("saveSettings fails closed on an unknown scheme or an empty body", async () => {
@@ -474,6 +496,7 @@ describe("trip calls", () => {
     [409, "too_many_trips"],
     [404, "trip_not_found"],
     [400, "invalid_setting"],
+    [400, "invalid_display_name"],
   ])("maps %i %s to its own kind", async (status, code) => {
     respond(JSON.stringify({ error: code }), status, JSON_CT);
     expect(await updateTrip(3, INPUT, 2)).toEqual({ kind: code });
@@ -493,13 +516,29 @@ describe("trip calls", () => {
   it("dates_strand_items keeps the named plans, and [] when the items are missing or malformed", async () => {
     const ref = { id: 9, title: "Castle", start_date: "2027-03-09", end_date: null };
     respond(JSON.stringify({ error: "dates_strand_items", items: [ref] }), 409, JSON_CT);
-    expect(await updateTrip(3, INPUT, 2)).toEqual({ kind: "dates_strand_items", items: [ref] });
+    expect(await updateTrip(3, INPUT, 2)).toEqual({ kind: "dates_strand_items", items: [ref], ideas: [] });
     respond(JSON.stringify({ error: "dates_strand_items" }), 409, JSON_CT);
-    expect(await updateTrip(3, INPUT, 2)).toEqual({ kind: "dates_strand_items", items: [] });
+    expect(await updateTrip(3, INPUT, 2)).toEqual({ kind: "dates_strand_items", items: [], ideas: [] });
     respond(JSON.stringify({ error: "dates_strand_items", items: "x" }), 409, JSON_CT);
-    expect(await updateTrip(3, INPUT, 2)).toEqual({ kind: "dates_strand_items", items: [] });
+    expect(await updateTrip(3, INPUT, 2)).toEqual({ kind: "dates_strand_items", items: [], ideas: [] });
     respond(JSON.stringify({ error: "dates_strand_items", items: [{ id: "x" }] }), 409, JSON_CT);
-    expect(await updateTrip(3, INPUT, 2)).toEqual({ kind: "dates_strand_items", items: [] });
+    expect(await updateTrip(3, INPUT, 2)).toEqual({ kind: "dates_strand_items", items: [], ideas: [] });
+  });
+
+  it("dates_strand_items and type_in_use parse ideas apart from items: a bad idea drops only the ideas", async () => {
+    const ref = { id: 9, title: "Castle", start_date: "2027-03-09", end_date: null };
+    const idea = { id: 9, title: "Fado night", day: "2027-03-04" };
+    const anytime = { id: 10, title: "Boat trip", day: null };
+    respond(JSON.stringify({ error: "dates_strand_items", items: [ref], ideas: [idea, anytime] }), 409, JSON_CT);
+    expect(await updateTrip(3, INPUT, 2)).toEqual({ kind: "dates_strand_items", items: [ref], ideas: [idea, anytime] });
+    respond(JSON.stringify({ error: "dates_strand_items", items: [ref], ideas: [idea, { id: "x" }] }), 409, JSON_CT);
+    expect(await updateTrip(3, INPUT, 2)).toEqual({ kind: "dates_strand_items", items: [ref], ideas: [] });
+    respond(JSON.stringify({ error: "type_in_use", items: [ref], ideas: [{ id: 1, title: "t", day: 5 }] }), 409, JSON_CT);
+    expect(await deleteType(3, 4, 1)).toEqual({ kind: "type_in_use", items: [ref], ideas: [] });
+    respond(JSON.stringify({ error: "type_in_use", items: [], ideas: [anytime] }), 409, JSON_CT);
+    expect(await deleteType(3, 4, 1)).toEqual({ kind: "type_in_use", items: [], ideas: [anytime] });
+    respond(JSON.stringify({ error: "type_in_use", items: [{ id: "x" }], ideas: [idea] }), 409, JSON_CT);
+    expect(await deleteType(3, 4, 1)).toEqual({ kind: "type_in_use", items: [], ideas: [idea] });
   });
 });
 
@@ -529,7 +568,7 @@ const MEMBERS = [
   { email: "owner@example.com", role: "owner" },
   { email: "ana@example.com", role: "editor" },
 ];
-const VIEW = { trip: T, items: [ITEM], types: [CTYPE], members: MEMBERS };
+const VIEW = { trip: T, items: [ITEM], types: [CTYPE], members: MEMBERS, ideas: [] };
 
 describe("members", () => {
   it("getTrip validates members, maps an unknown role to viewer and treats an absent list as empty", async () => {
@@ -762,11 +801,11 @@ describe("item and type failure kinds", () => {
     const a = { id: 9, title: "Castle", start_date: "2027-03-09", end_date: null };
     const b = { id: 8, title: "Spa day", start_date: "2027-03-02", end_date: "2027-03-03" };
     respond(JSON.stringify({ error: "type_in_use", items: [a, b] }), 409, JSON_CT);
-    expect(await deleteType(3, 4, 1)).toEqual({ kind: "type_in_use", items: [a, b] });
+    expect(await deleteType(3, 4, 1)).toEqual({ kind: "type_in_use", items: [a, b], ideas: [] });
     respond(JSON.stringify({ error: "type_in_use" }), 409, JSON_CT);
-    expect(await deleteType(3, 4, 1)).toEqual({ kind: "type_in_use", items: [] });
+    expect(await deleteType(3, 4, 1)).toEqual({ kind: "type_in_use", items: [], ideas: [] });
     respond(JSON.stringify({ error: "type_in_use", items: [{ id: "x" }] }), 409, JSON_CT);
-    expect(await deleteType(3, 4, 1)).toEqual({ kind: "type_in_use", items: [] });
+    expect(await deleteType(3, 4, 1)).toEqual({ kind: "type_in_use", items: [], ideas: [] });
   });
 
   it.each([
@@ -794,5 +833,108 @@ describe("item and type failure kinds", () => {
   it("role_denied is its own kind", async () => {
     respond('{"error":"role_denied"}', 403, JSON_CT);
     expect(await createItem(3, ITEM_INPUT as ItemInput)).toEqual({ kind: "role_denied" });
+  });
+});
+
+const IDEA = {
+  id: 21,
+  type: "food",
+  custom_type_id: null,
+  title: "Pasteis de nata",
+  note: "",
+  item_id: null,
+  day: "2027-03-02",
+  author_email: "ana@example.com",
+  author_name: "Ana",
+  can_edit: true,
+  version: 1,
+  updated_at: "2026-12-30T10:00:00Z",
+};
+const IDEA_INPUT: IdeaInput = { title: "Pasteis de nata", type: "food", custom_type_id: null, note: "", item_id: null, day: "2027-03-02" };
+
+describe("ideas", () => {
+  it("getTrip defaults an absent ideas list to [] and reads a present one", async () => {
+    respond(JSON.stringify({ trip: T, items: [ITEM], types: [CTYPE], members: MEMBERS }), 200, VIEW_CT);
+    expect(await getTrip(3)).toMatchObject({ kind: "ok", data: { ideas: [] } });
+    respond(JSON.stringify({ ...VIEW, ideas: [IDEA] }), 200, VIEW_CT);
+    expect(await getTrip(3)).toMatchObject({ kind: "ok", data: { ideas: [IDEA] } });
+  });
+
+  it.each([
+    ["wrong type", { ...IDEA, type: "travel" }],
+    ["bad day", { ...IDEA, day: "soon" }],
+    ["item and day both set", { ...IDEA, item_id: 11 }],
+    ["missing can_edit", { ...IDEA, can_edit: undefined }],
+    ["bad author", { ...IDEA, author_email: 5 }],
+    ["not an object", "x"],
+  ])("a malformed idea (%s) fails the whole view like a malformed item", async (_n, bad) => {
+    respond(JSON.stringify({ ...VIEW, ideas: [IDEA, bad] }), 200, VIEW_CT);
+    expect((await getTrip(3)).kind).toBe("generic");
+    respond(JSON.stringify({ ...VIEW, ideas: "x" }), 200, VIEW_CT);
+    expect((await getTrip(3)).kind).toBe("generic");
+  });
+
+  it("an Anytime idea and a former member's idea validate", async () => {
+    const loose = { ...IDEA, day: null, author_email: null, author_name: null };
+    respond(JSON.stringify({ ...VIEW, ideas: [loose, { ...IDEA, day: null, item_id: 11 }] }), 200, VIEW_CT);
+    expect(await getTrip(3)).toMatchObject({ kind: "ok", data: { ideas: [loose, { item_id: 11 }] } });
+  });
+
+  it("createIdea posts the input and returns the wrapped idea", async () => {
+    const h = respond(JSON.stringify({ idea: IDEA }), 201, JSON_CT);
+    expect(await createIdea(3, IDEA_INPUT)).toEqual({ kind: "ok", data: IDEA });
+    expect(h.mock.calls[0][0]).toBe("/api/trips/3/ideas");
+    expect((h.mock.calls[0][1] as RequestInit).method).toBe("POST");
+    respond(JSON.stringify({ idea: { ...IDEA, can_edit: "yes" } }), 201, JSON_CT);
+    expect((await createIdea(3, IDEA_INPUT)).kind).toBe("generic");
+  });
+
+  it("updateIdea sends the version and a conflict's current is the idea", async () => {
+    const h = respond(JSON.stringify({ idea: IDEA }), 200, JSON_CT);
+    expect((await updateIdea(3, 21, IDEA_INPUT, 4)).kind).toBe("ok");
+    expect(h.mock.calls[0][0]).toBe("/api/trips/3/ideas/21");
+    expect(JSON.parse((h.mock.calls[0][1] as RequestInit).body as string)).toEqual({ ...IDEA_INPUT, version: 4 });
+    const newer = { ...IDEA, version: 5 };
+    respond(JSON.stringify({ error: "version_conflict", current: newer }), 409, JSON_CT);
+    const r = await updateIdea(3, 21, IDEA_INPUT, 4);
+    expect(r).toEqual({ kind: "version_conflict", current: newer });
+    expect(r.kind === "version_conflict" && asIdea(r.current)).toEqual(newer);
+    expect(r.kind === "version_conflict" && asItem(r.current)).toBeNull();
+    respond(JSON.stringify({ error: "version_conflict", current: ITEM }), 409, JSON_CT);
+    expect(await updateIdea(3, 21, IDEA_INPUT, 4)).toEqual({ kind: "version_conflict", current: null });
+  });
+
+  it("deleteIdea sends the version, answers 204, and conflicts with the idea", async () => {
+    const h = respond(null, 204, {});
+    expect(await deleteIdea(3, 21, 2)).toEqual({ kind: "ok", data: true });
+    expect((h.mock.calls[0][1] as RequestInit).method).toBe("DELETE");
+    expect((h.mock.calls[0][1] as RequestInit).body).toBe('{"version":2}');
+    respond('{"error":"item_gone"}', 410, JSON_CT);
+    expect(await deleteIdea(3, 21, 2)).toEqual({ kind: "item_gone" });
+    respond(JSON.stringify({ error: "version_conflict", current: IDEA }), 409, JSON_CT);
+    expect(await deleteIdea(3, 21, 2)).toEqual({ kind: "version_conflict", current: IDEA });
+  });
+
+  it("addToPlan posts version and Anytime fields, returns the item, and a conflict gives the idea", async () => {
+    const h = respond(JSON.stringify({ item: ITEM }), 201, JSON_CT);
+    expect(await addToPlan(3, 21, 2, { start_date: "2027-03-03", slot: "evening" })).toEqual({ kind: "ok", data: ITEM });
+    expect(h.mock.calls[0][0]).toBe("/api/trips/3/ideas/21/add-to-plan");
+    expect(JSON.parse((h.mock.calls[0][1] as RequestInit).body as string)).toEqual({ version: 2, start_date: "2027-03-03", slot: "evening" });
+    respond(JSON.stringify({ error: "version_conflict", current: IDEA }), 409, JSON_CT);
+    expect(await addToPlan(3, 21, 2, { start_date: null, slot: null })).toEqual({ kind: "version_conflict", current: IDEA });
+  });
+
+  it("undoAddToPlan posts an empty body and returns the idea", async () => {
+    const h = respond(JSON.stringify({ idea: IDEA }), 200, JSON_CT);
+    expect(await undoAddToPlan(3, 11)).toEqual({ kind: "ok", data: IDEA });
+    expect(h.mock.calls[0][0]).toBe("/api/trips/3/items/11/undo-add-to-plan");
+    expect((h.mock.calls[0][1] as RequestInit).body).toBe("{}");
+  });
+
+  it.each(["too_many_ideas", "anchor_gone", "invalid_attachment", "undo_unavailable"])("%s is its own kind", async (code) => {
+    respond(JSON.stringify({ error: code }), 409, JSON_CT);
+    expect(await createIdea(3, IDEA_INPUT)).toEqual({ kind: code });
+    respond(JSON.stringify({ error: code }), 409, JSON_CT);
+    expect(await undoAddToPlan(3, 11)).toEqual({ kind: code });
   });
 });

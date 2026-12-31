@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 
-import type { Item, Trip, TripView } from "./api";
-import { bandsFor, buildTimeline, travelLine, type Day } from "./timeline";
+import type { Idea, Item, Trip, TripView } from "./api";
+import { anytimeIdeas, bandsFor, buildTimeline, travelLine, type Day } from "./timeline";
 
 const TRIP: Trip = {
   id: 1,
@@ -41,7 +41,7 @@ function item(over: Partial<Item>): Item {
 }
 
 function build(items: Item[], trip: Partial<Trip> = {}): Day[] {
-  return buildTimeline({ trip: { ...TRIP, ...trip }, items, types: [], members: [] } satisfies TripView);
+  return buildTimeline({ trip: { ...TRIP, ...trip }, items, types: [], members: [], ideas: [] } satisfies TripView);
 }
 
 const titles = (d: Day) => d.rows.map((r) => `${r.kind}:${r.item.title}`).join(" | ");
@@ -120,7 +120,7 @@ describe("buildTimeline stays", () => {
 
 describe("buildTimeline gaps", () => {
   it("marks every night without a stay or travel, but never after the last day", () => {
-    expect(build([]).map((d) => d.gapAfter).join(",")).toBe("true,true,false");
+    expect(build([item({ title: "Walk" })]).map((d) => d.gapAfter).join(",")).toBe("true,true,false");
   });
 
   it("a night covered only by an overnight flight is not a gap", () => {
@@ -295,5 +295,64 @@ describe("bandsFor", () => {
     expect(bands[1].rows.map((r) => r.state)).toEqual(["start", "on"]);
     expect(bands[1].tail.state).toBe("on");
     expect(bands[2].rows.map((r) => r.state)).toEqual(["end"]);
+  });
+
+  it("gives each day a head band that carries an active stay", () => {
+    const hotel = item({ type: "stay", start_date: "2027-06-04", end_date: "2027-06-06" });
+    expect(bandsFor(build([hotel])).map((b) => b.head.state).join(",")).toBe("none,on,on");
+  });
+});
+
+function idea(over: Partial<Idea> & { id: number }): Idea {
+  return {
+    type: "explore",
+    custom_type_id: null,
+    title: `Idea ${over.id}`,
+    note: "",
+    item_id: null,
+    day: null,
+    author_email: "ana@example.com",
+    author_name: null,
+    can_edit: true,
+    version: 1,
+    updated_at: "2026-12-30T10:00:00Z",
+    ...over,
+  };
+}
+
+function viewWith(items: Item[], ideas: Idea[]): TripView {
+  return { trip: TRIP, items, types: [], members: [], ideas };
+}
+
+describe("buildTimeline ideas", () => {
+  it("groups ideas by item, by day and Anytime", () => {
+    const walk = item({ title: "Walk", start_date: "2027-06-05" });
+    const view = viewWith([walk], [idea({ id: 1, item_id: walk.id }), idea({ id: 2, day: "2027-06-06" }), idea({ id: 3 })]);
+    const days = buildTimeline(view);
+    expect(rowOf(days[1], "Walk")?.ideas.map((i) => i.id).join(",")).toBe("1");
+    expect(days.map((d) => d.dayIdeas.map((i) => i.id).join(",")).join("|")).toBe("||2");
+    expect(anytimeIdeas(view).map((i) => i.id).join(",")).toBe("3");
+  });
+
+  it("puts a stay's ideas on the check-in row only", () => {
+    const hotel = item({ title: "Hotel", type: "stay", start_date: "2027-06-04", end_date: "2027-06-06" });
+    const days = buildTimeline(viewWith([hotel], [idea({ id: 1, item_id: hotel.id })]));
+    expect(days.flatMap((d) => d.rows).map((r) => `${r.kind}:${r.ideas.length}`).join(",")).toBe("checkin:1,checkout:0");
+  });
+
+  it("gives a day with ideas and no items its day, and an idea on an unknown item to Anytime", () => {
+    const view = viewWith([], [idea({ id: 1, day: "2027-06-05" }), idea({ id: 2, item_id: 999 })]);
+    const days = buildTimeline(view);
+    expect(days.length).toBe(3);
+    expect(days[1].dayIdeas.length).toBe(1);
+    expect(anytimeIdeas(view).map((i) => i.id).join(",")).toBe("2");
+  });
+
+  it("shows no missing-stay gap on a trip with no plans, and keeps day ideas outside the trip in the outside group", () => {
+    expect(build([]).some((d) => d.gapAfter)).toBe(false);
+    const days = buildTimeline(viewWith([], [idea({ id: 1, day: "2027-06-10" })]));
+    expect(days.length).toBe(4);
+    expect(days[3].outside).toBe(true);
+    expect(days[3].dayIdeas.length).toBe(1);
   });
 });

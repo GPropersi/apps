@@ -296,7 +296,7 @@ describe("keyboard and views", () => {
 describe("onSubmit rejection", () => {
   it("shows the generic message and keeps the dialog open when onSubmit rejects", async () => {
     const user = userEvent.setup();
-    const api: Api = { run: (call) => call(), pageDown: false, setNotice: () => undefined };
+    const api: Api = { run: (call) => call(), pageDown: false, signInExpired: false, setNotice: () => undefined, email: null };
     render(
       <ApiContext.Provider value={api}>
         <MessageProvider setNotice={() => undefined} routeKey="r">

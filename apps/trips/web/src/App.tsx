@@ -40,6 +40,14 @@ export function App() {
   const inFlightRef = useRef(0);
   const rollbackPending = useRef(false);
 
+  // The display name and its save bookkeeping live here for the same reason: a save that outlives Settings still lands.
+  // Each save applies only the field it sent, so a colour save never overwrites the name and the reverse.
+  const [name, setName] = useState("");
+  const [nameStatus, setNameStatus] = useState("");
+  const [nameInvalid, setNameInvalid] = useState(false);
+  const [nameSaving, setNameSaving] = useState(false);
+  const nameInFlightRef = useRef(false);
+
   const reloadRef = useRef<HTMLButtonElement>(null);
   const mainRef = useRef<HTMLElement>(null);
   // Set by a route change; consumed by the effect that focuses the new screen's heading once it has rendered.
@@ -91,6 +99,7 @@ export function App() {
         confirmedRef.current = server;
         cachePalette(server);
         setScheme(server);
+        setName(res.data.settings.display_name);
         setMe({ s: "ok", email: res.data.email, notifs: res.data.notifs, phone: res.data.phone });
       } else if (!sessionFailure(res)) {
         setMe({ s: "unavailable" });
@@ -196,7 +205,39 @@ export function App() {
     settleRollback();
   }
 
-  const api = useMemo<Api>(() => ({ run, pageDown, setNotice }), [run, pageDown]);
+  // Saves the display name. Resolves to the name the server stored, or null when nothing was saved (a save already in
+  // flight, the page down, or a failure). One save at a time: a press while one is in flight sends nothing.
+  async function onSaveName(sent: string): Promise<string | null> {
+    if (pageDown || nameInFlightRef.current) {
+      return null;
+    }
+    nameInFlightRef.current = true;
+    setNameSaving(true);
+    setNameInvalid(false);
+    const res = await run(() => saveSettings({ display_name: sent }));
+    nameInFlightRef.current = false;
+    setNameSaving(false);
+    if (res.kind === "ok") {
+      setName(res.data.display_name);
+      announce(setNameStatus, "Saved.");
+      return res.data.display_name;
+    }
+    if (isSessionFailure(res)) {
+      // The banner announces a session failure, so the status stays empty (no double announcement).
+      setNameStatus("");
+    } else if (res.kind === "invalid_display_name") {
+      // The field carries the error text; the status line stays empty.
+      setNameInvalid(true);
+      setNameStatus("");
+    } else {
+      announce(setNameStatus, failureText(res.kind));
+    }
+    return null;
+  }
+
+  const email = me.s === "ok" ? me.email : null;
+  const signInExpired = page === "expired";
+  const api = useMemo<Api>(() => ({ run, pageDown, signInExpired, setNotice, email }), [run, pageDown, signInExpired, email]);
 
   const loading = me.s === "loading" && page === "normal";
   const current = currentTab(route);
@@ -245,6 +286,11 @@ export function App() {
           scheme={scheme}
           status={schemeStatus}
           onPick={(next) => void onPick(next)}
+          name={name}
+          nameStatus={nameStatus}
+          nameInvalid={nameInvalid}
+          nameSaving={nameSaving}
+          onSaveName={onSaveName}
           phone={
             me.s === "ok" && me.notifs
               ? { initialPhone: me.phone, onSessionFailure: sessionFailure, resetRef: phoneResetRef }

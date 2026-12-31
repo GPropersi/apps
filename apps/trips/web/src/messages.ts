@@ -13,15 +13,27 @@ export function announce(set: Dispatch<SetStateAction<string>>, message: string)
 
 export const MSG_TRIP_GONE = "This trip isn't available. It may have been deleted, or it isn't shared with you.";
 
-// The strand refusal's headline once the named plans are known.
-export function strandText(n: number): string {
-  const tail = "Move or delete them first, or keep the old dates.";
-  return n === 1 ? `1 plan falls outside the new dates. ${tail}` : `${n} plans fall outside the new dates. ${tail}`;
+// "2 plans", "1 idea", "1 plan and 2 ideas" (a zero count is left out).
+function countsText(plans: number, ideas: number): string {
+  const parts: string[] = [];
+  if (plans > 0) {
+    parts.push(plans === 1 ? "1 plan" : `${plans} plans`);
+  }
+  if (ideas > 0) {
+    parts.push(ideas === 1 ? "1 idea" : `${ideas} ideas`);
+  }
+  return parts.join(" and ");
 }
 
-// The type-in-use refusal's headline once the named plans are known.
-export function typeInUseText(n: number): string {
-  const head = n === 1 ? "1 plan uses this type." : `${n} plans use this type.`;
+// The strand refusal's headline once the named plans and ideas are known.
+export function strandText(plans: number, ideas = 0): string {
+  const tail = "Move or delete them first, or keep the old dates.";
+  return `${countsText(plans, ideas)} ${plans + ideas === 1 ? "falls" : "fall"} outside the new dates. ${tail}`;
+}
+
+// The type-in-use refusal's headline once the named plans and ideas are known.
+export function typeInUseText(plans: number, ideas = 0): string {
+  const head = `${countsText(plans, ideas)} ${plans + ideas === 1 ? "uses" : "use"} this type.`;
   return `${head} Change its type or delete it first.`;
 }
 
@@ -39,6 +51,7 @@ const BY_KIND: Record<Failure["kind"], string> = {
   invalid_dates: "The end date can't be before the start date, and a trip can be at most a year long.",
   invalid_zone: "Choose a time zone from the list.",
   invalid_setting: "That setting isn't available.",
+  invalid_display_name: "Enter a name of up to 40 characters, with no line breaks or control characters.",
   too_many_trips: "You've reached the limit of 200 trips. Delete an old one to make room.",
   version_conflict: "This was changed by someone else.",
   item_gone: "This was already deleted.",
@@ -56,6 +69,10 @@ const BY_KIND: Record<Failure["kind"], string> = {
   too_many_items: "This trip has reached its limit of plans. Delete one to make room.",
   too_many_types: "This trip has reached its limit of custom types. Delete one to make room.",
   duplicate_type: "This trip already has a type with that name.",
+  too_many_ideas: "This trip has reached its limit of ideas. Delete one to make room.",
+  invalid_attachment: "Pick one place for this idea.",
+  anchor_gone: "That plan was removed; pick another place for this idea.",
+  undo_unavailable: "That plan was changed since, so it stays in the plan.",
   dates_strand_items: "Some plans on this trip fall outside the new dates. Move or delete them first, or keep the old dates.",
   trip_not_found: MSG_TRIP_GONE,
   session_expired: "Your sign-in has expired. Reload the page to sign in again.",
@@ -83,7 +100,7 @@ const BY_KIND: Record<Failure["kind"], string> = {
 
 // Access changes (a role refetch or a lost trip while a dialog was open).
 export const MSG_UNSHARED = "This trip is no longer shared with you.";
-export const MSG_VIEW_ONLY = "You can now only view this trip.";
+export const MSG_VIEW_ONLY = "You can now only view this trip and add ideas.";
 const CANT_SAVE = "so this change can't be saved. Your text is still here to copy.";
 export const MSG_VIEW_ONLY_REASON = `${MSG_VIEW_ONLY.slice(0, -1)}, ${CANT_SAVE}`;
 export const MSG_LOST_REASON = `${MSG_UNSHARED.slice(0, -1)}, ${CANT_SAVE} Closing goes back to your trips.`;
@@ -112,7 +129,7 @@ export function sharedText(email: string): string {
 }
 
 export function roleChangedText(email: string, role: string): string {
-  return role === "editor" ? `${email} can now edit this trip.` : `${email} can now only view this trip.`;
+  return role === "editor" ? `${email} can now edit this trip.` : `${email} can now only view this trip and add ideas.`;
 }
 
 export function removedText(email: string): string {
@@ -125,7 +142,7 @@ export function memberGoneText(email: string): string {
 
 // A failed role change: the select went back to the stored role, and the text says which one that is.
 export function roleFailedText(email: string, role: string, failure: string): string {
-  return `${failure} ${email} can still ${role === "editor" ? "edit" : "only view"} this trip.`;
+  return `${failure} ${email} can still ${role === "editor" ? "edit this trip" : "only view this trip and add ideas"}.`;
 }
 
 export function removeFailedText(email: string, failure: string): string {
@@ -167,6 +184,28 @@ export const alreadyDeletedText = (title: string) => `${title} was already delet
 export const deletedBySomeoneText = (title: string) => `${title} was deleted by someone else.`;
 export const MSG_GONE_CUE = "This plan was deleted. Saving adds it again as a new plan.";
 export const MSG_TYPE_DELETED = "This plan's type was deleted. Pick another type.";
+
+// Idea dialog texts. A converted idea leaves the Ideas the same way a deleted one does, so the texts say both.
+export const ideaGoneText = (title: string) => `${title} was already removed or added to the plan.`;
+export const MSG_IDEA_GONE_CUE = "This idea was removed or added to the plan. Saving adds it again as a new idea.";
+export const MSG_IDEA_TYPE_DELETED = "This idea's type was deleted. Pick another type.";
+export const MSG_IDEA_DATES_CHANGED = "The trip's dates changed while this was open. Check where the idea is attached, then save again.";
+export const MSG_IDEA_NOT_REFRESHED = "This idea was changed somewhere else. Reload the page, then try again.";
+export const IDEA_DELETED_HEADING = "Removed or added to the plan";
+export const IDEA_DELETED_INSTRUCTION =
+  "Your changes are kept. Choose Keep mine to add it again as a new idea, or Use theirs to leave it out.";
+
+// Add to plan and Undo (the page message region). Titles sit inside curly quotes.
+export const addedToPlanText = (title: string, day: number) => `Added “${title}” to Day ${day}.`;
+export const addedToPlanNoDayText = (title: string) => `Added “${title}” to the plan.`;
+export const restoredText = (title: string) => `Restored “${title}”.`;
+export const MSG_IDEA_CHANGED = "That idea changed or was removed; try again.";
+export const MSG_PLAN_ALREADY_REMOVED = "That plan was already removed.";
+export const undoUnavailableText = (title: string) => `“${title}” was changed since, so it stays in the plan.`;
+// A failed Undo that can be tried again: the failure text (empty when the failure is a sign-in one) and what is still true.
+export const stillInPlanText = (failure: string, title: string) =>
+  failure === "" ? `“${title}” is still in the plan.` : `${failure} “${title}” is still in the plan.`;
+export const MSG_ADDING = "Adding…";
 
 // Types dialog outcomes and cues.
 export const addedTypeText = (name: string) => `Added type ${name}.`;

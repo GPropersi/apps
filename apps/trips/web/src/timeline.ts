@@ -1,15 +1,16 @@
 // Pure layout logic for the trip page: which rows fall on which day, which overlap, and which nights have nowhere to
 // stay. No React, no fetching; buildTimeline only reads the TripView it is given.
 
-import type { Item, Slot, TripView } from "./api";
+import type { Idea, Item, Slot, TripView } from "./api";
 import { shortLabel, timeLabel, timeRangeLabel, tripDays, zonedInstant } from "./dates";
 
 type RowKind = "item" | "checkin" | "checkout";
-export type Row = { kind: RowKind; item: Item; overlaps: string[]; label: string };
+// ideas: the ideas attached to the row's item. Only an item row or a stay's check-in row carries them, never a check-out.
+export type Row = { kind: RowKind; item: Item; overlaps: string[]; label: string; ideas: Idea[] };
 
 // index is 1-based for a trip day. The trailing group of rows that fall outside the trip's dates has outside true,
-// index 0, gapAfter false, and the date of its earliest row.
-export type Day = { date: string; index: number; rows: Row[]; gapAfter: boolean; outside: boolean };
+// index 0, gapAfter false, and the date of its earliest row or day idea. dayIdeas are the ideas attached to the day.
+export type Day = { date: string; index: number; rows: Row[]; dayIdeas: Idea[]; gapAfter: boolean; outside: boolean };
 
 const SLOT_MINUTES: Record<Slot, number> = { morning: 9 * 60, afternoon: 13 * 60, evening: 18 * 60 };
 const SLOT_NAMES: Record<Slot, string> = { morning: "Morning", afternoon: "Afternoon", evening: "Evening" };
@@ -79,7 +80,7 @@ function makeRows(item: Item, tripZone: string): Placed[] {
         ]
       : [{ date: item.start_date, kind: "item" }];
   return specs.map(({ date, kind }) => {
-    const row: Row = { kind, item, overlaps: [], label: "" };
+    const row: Row = { kind, item, overlaps: [], label: "", ideas: [] };
     row.label = labelFor(row, tripZone);
     return { date, key: sortKey(row), row };
   });
@@ -190,7 +191,7 @@ export function travelLine(item: Item): string {
 // How the stay band draws beside a row: it starts at a check-in, continues through every row, and ends at the
 // check-out. Bands do not nest: while stays overlap, the latest check-in draws the shared range.
 export type Band = { state: "none" | "start" | "on" | "end"; label: string };
-export type DayBands = { rows: Band[]; tail: Band };
+export type DayBands = { head: Band; rows: Band[]; tail: Band };
 
 const NO_BAND: Band = { state: "none", label: "" };
 const ON_BAND: Band = { state: "on", label: "" };
@@ -198,6 +199,7 @@ const ON_BAND: Band = { state: "on", label: "" };
 export function bandsFor(days: Day[]): DayBands[] {
   const active: Item[] = [];
   return days.map((day) => {
+    const head = active.length > 0 ? ON_BAND : NO_BAND;
     const rows = day.rows.map((row): Band => {
       if (row.kind === "checkin") {
         active.push(row.item);
@@ -214,27 +216,58 @@ export function bandsFor(days: Day[]): DayBands[] {
       }
       return active.length > 0 ? ON_BAND : NO_BAND;
     });
-    return { rows, tail: active.length > 0 ? ON_BAND : NO_BAND };
+    return { head, rows, tail: active.length > 0 ? ON_BAND : NO_BAND };
   });
 }
 
+// Ideas keyed by the item they hang on (in view order). An idea whose item is not in the view is not keyed here.
+function ideasByItem(ideas: Idea[], items: Item[]): Map<number, Idea[]> {
+  const known = new Set(items.map((i) => i.id));
+  const byItem = new Map<number, Idea[]>();
+  for (const idea of ideas) {
+    if (idea.item_id === null || !known.has(idea.item_id)) {
+      continue;
+    }
+    byItem.set(idea.item_id, [...(byItem.get(idea.item_id) ?? []), idea]);
+  }
+  return byItem;
+}
+
+// The Anytime list: ideas with neither a day nor (a known) item. An idea pointing at an item the view does not hold
+// falls here rather than disappearing.
+export function anytimeIdeas(view: TripView): Idea[] {
+  const known = new Set(view.items.map((i) => i.id));
+  return view.ideas.filter((idea) => idea.day === null && (idea.item_id === null || !known.has(idea.item_id)));
+}
+
 export function buildTimeline(view: TripView): Day[] {
-  const { trip, items } = view;
+  const { trip, items, ideas } = view;
   const days = tripDays(trip.start_date, trip.end_date);
   const placed = items.flatMap((it) => makeRows(it, trip.time_zone)).sort(comparePlaced);
   markOverlaps(placed);
+  const byItem = ideasByItem(ideas, items);
+  for (const p of placed) {
+    if (p.row.kind !== "checkout") {
+      p.row.ideas = byItem.get(p.row.item.id) ?? [];
+    }
+  }
+  const dayIdeas = ideas.filter((idea) => idea.day !== null);
 
   const inTrip = new Set(days);
   const out: Day[] = days.map((date, i) => ({
     date,
     index: i + 1,
     rows: placed.filter((p) => p.date === date).map((p) => p.row),
-    gapAfter: i < days.length - 1 && !nightCovered(items, date),
+    dayIdeas: dayIdeas.filter((idea) => idea.day === date),
+    // A trip with no plans yet shows no missing-stay notes.
+    gapAfter: items.length > 0 && i < days.length - 1 && !nightCovered(items, date),
     outside: false,
   }));
   const stray = placed.filter((p) => !inTrip.has(p.date));
-  if (stray.length > 0) {
-    out.push({ date: stray[0].date, index: 0, rows: stray.map((p) => p.row), gapAfter: false, outside: true });
+  const strayIdeas = dayIdeas.filter((idea) => idea.day !== null && !inTrip.has(idea.day));
+  if (stray.length > 0 || strayIdeas.length > 0) {
+    const dates = [...stray.map((p) => p.date), ...strayIdeas.map((idea) => idea.day ?? "")].sort();
+    out.push({ date: dates[0], index: 0, rows: stray.map((p) => p.row), dayIdeas: strayIdeas, gapAfter: false, outside: true });
   }
   return out;
 }

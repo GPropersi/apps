@@ -41,7 +41,7 @@ describe("page down while a dialog is open", () => {
       "fetch",
       vi.fn(() =>
         Promise.resolve(
-          new Response(JSON.stringify({ email: "alex@example.com", notifs: false, settings: { color_scheme: "confetti" } }), {
+          new Response(JSON.stringify({ email: "alex@example.com", notifs: false, settings: { color_scheme: "confetti", display_name: "" } }), {
             status: 200,
             headers: { "Content-Type": "application/json" },
           }),
@@ -71,7 +71,7 @@ describe("page down while a dialog is open", () => {
       "fetch",
       vi.fn(() =>
         Promise.resolve(
-          new Response(JSON.stringify({ email: "alex@example.com", notifs: false, settings: { color_scheme: "confetti" } }), {
+          new Response(JSON.stringify({ email: "alex@example.com", notifs: false, settings: { color_scheme: "confetti", display_name: "" } }), {
             status: 200,
             headers: { "Content-Type": "application/json" },
           }),

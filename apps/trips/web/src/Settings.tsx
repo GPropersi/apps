@@ -1,5 +1,7 @@
+import { useEffect, useRef, useState } from "react";
 import type { MutableRefObject } from "react";
 import { useApi } from "./apiContext";
+import { failureText } from "./messages";
 import type { ColorScheme, Phone } from "./api";
 import { type Fail, PhoneNotifications } from "./PhoneNotifications";
 
@@ -17,6 +19,11 @@ export function Settings({
   scheme,
   status,
   onPick,
+  name,
+  nameStatus,
+  nameInvalid,
+  nameSaving,
+  onSaveName,
   phone,
 }: {
   // False unless /api/me answered ok: the picker and phone section need it.
@@ -24,6 +31,13 @@ export function Settings({
   scheme: ColorScheme;
   status: string;
   onPick: (next: ColorScheme) => void;
+  // The held display name, its status text, whether the server refused the last one, and whether a save is in flight.
+  name: string;
+  nameStatus: string;
+  nameInvalid: boolean;
+  nameSaving: boolean;
+  // Resolves to the stored name, or null when nothing was saved.
+  onSaveName: (sent: string) => Promise<string | null>;
   // Null when the account has no phone notifications section.
   phone: {
     initialPhone: Phone | null;
@@ -32,6 +46,30 @@ export function Settings({
   } | null;
 }) {
   const { pageDown } = useApi();
+  // The typed name. `edited` is set by typing and cleared by a successful save of the same text; the draft follows the
+  // held name only while it is clear, and Save sends the name only while it is set.
+  const [draft, setDraft] = useState(name);
+  const [edited, setEdited] = useState(false);
+  const draftRef = useRef(draft);
+  draftRef.current = draft;
+
+  useEffect(() => {
+    if (!edited) {
+      setDraft(name);
+    }
+  }, [name, edited]);
+
+  async function saveName() {
+    if (pageDown || nameSaving || !edited) {
+      return;
+    }
+    const sent = draft;
+    const saved = await onSaveName(sent);
+    if (saved !== null && draftRef.current === sent) {
+      setDraft(saved);
+      setEdited(false);
+    }
+  }
 
   if (!available) {
     return (
@@ -76,6 +114,43 @@ export function Settings({
         </fieldset>
         <p className="status" role="status" data-testid="settings-status">
           {status}
+        </p>
+      </section>
+      <section aria-labelledby="name-h">
+        <h2 id="name-h">Your name</h2>
+        <form
+          onSubmit={(e) => {
+            e.preventDefault();
+            void saveName();
+          }}
+        >
+          <div className="field">
+            <label htmlFor="display-name">Name</label>
+            <input
+              id="display-name"
+              type="text"
+              autoComplete="off"
+              value={draft}
+              aria-invalid={nameInvalid ? true : undefined}
+              aria-describedby={nameInvalid ? "display-name-hint display-name-err" : "display-name-hint"}
+              onChange={(e) => {
+                setDraft(e.target.value);
+                setEdited(true);
+              }}
+            />
+            <p className="hint" id="display-name-hint">
+              Shown next to the ideas you add, to people on your trips.
+            </p>
+            <p className="fielderr" id="display-name-err">
+              {nameInvalid ? failureText("invalid_display_name") : ""}
+            </p>
+          </div>
+          <button type="submit" className="secondary" aria-disabled={pageDown || nameSaving ? "true" : undefined}>
+            Save
+          </button>
+        </form>
+        <p className="status" role="status" data-testid="name-status">
+          {nameStatus}
         </p>
       </section>
       {phone !== null && (

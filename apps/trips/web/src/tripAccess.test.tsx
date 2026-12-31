@@ -15,17 +15,17 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
-const ACTIONS: AccessAction[] = ["edit_plan", "edit_trip", "manage_members", "delete_trip"];
+const ACTIONS: AccessAction[] = ["edit_plan", "edit_trip", "manage_members", "delete_trip", "add_idea"];
 
 describe("allows", () => {
-  it("owner allows all, editor plans and trip edits, viewer nothing", () => {
-    expect(ACTIONS.map((a) => allows("owner", a))).toEqual([true, true, true, true]);
-    expect(ACTIONS.map((a) => allows("editor", a))).toEqual([true, true, false, false]);
-    expect(ACTIONS.map((a) => allows("viewer", a))).toEqual([false, false, false, false]);
+  it("owner allows all, editor plans, trip edits and ideas, viewer only ideas", () => {
+    expect(ACTIONS.map((a) => allows("owner", a))).toEqual([true, true, true, true, true]);
+    expect(ACTIONS.map((a) => allows("editor", a))).toEqual([true, true, false, false, true]);
+    expect(ACTIONS.map((a) => allows("viewer", a))).toEqual([false, false, false, false, true]);
   });
 
   it("denies an unknown role for every action", () => {
-    expect(ACTIONS.map((a) => allows("boss" as TripRole, a))).toEqual([false, false, false, false]);
+    expect(ACTIONS.map((a) => allows("boss" as TripRole, a))).toEqual([false, false, false, false, false]);
   });
 });
 
@@ -41,7 +41,8 @@ describe("sessionText", () => {
 function mountProvider(fetchView: () => Response) {
   vi.stubGlobal("fetch", vi.fn().mockImplementation(() => Promise.resolve(fetchView())));
   const said: string[] = [];
-  const api: Api = { run: (call) => call(), pageDown: false, setNotice: (t: string) => void said.push(t) } as Api;
+  const announced: string[] = [];
+  const api: Api = { run: (call) => call(), pageDown: false, signInExpired: false, setNotice: (t: string) => void said.push(t), email: null } as Api;
   const box: { a: TripAccess | null } = { a: null };
   function Probe() {
     box.a = useTripAccess();
@@ -49,7 +50,7 @@ function mountProvider(fetchView: () => Response) {
   }
   render(
     <ApiContext.Provider value={api}>
-      <MessageProvider setNotice={() => undefined} routeKey="r">
+      <MessageProvider setNotice={(t) => void announced.push(String(t))} routeKey="r">
         <TripAccessProvider>
           <Probe />
         </TripAccessProvider>
@@ -57,7 +58,7 @@ function mountProvider(fetchView: () => Response) {
     </ApiContext.Provider>,
   );
   const acc = () => box.a as TripAccess;
-  return { acc, said };
+  return { acc, said, announced };
 }
 
 const ctx = { surface: "page", write: "edit" } as const;
@@ -208,6 +209,49 @@ describe("TripAccessProvider", () => {
     act(() => acc().dialogOpened(1));
     act(() => acc().markLost(1));
     expect(acc().isLost(1)).toBe(true);
+  });
+
+  it("a role refetch answering after the screen unmounted says nothing", async () => {
+    let release!: (r: Response) => void;
+    const pending = new Promise<Response>((r) => {
+      release = r;
+    });
+    vi.stubGlobal("fetch", vi.fn().mockImplementation(() => pending));
+    const said: string[] = [];
+    const api: Api = { run: (call) => call(), pageDown: false, signInExpired: false, setNotice: () => undefined, email: null } as Api;
+    const box: { a: TripAccess | null } = { a: null };
+    function Probe() {
+      box.a = useTripAccess();
+      return null;
+    }
+    const { unmount } = render(
+      <ApiContext.Provider value={api}>
+        <MessageProvider setNotice={(t) => void said.push(String(t))} routeKey="r">
+          <TripAccessProvider>
+            <Probe />
+          </TripAccessProvider>
+        </MessageProvider>
+      </ApiContext.Provider>,
+    );
+    const handling = (box.a as TripAccess).handle(denied, 1, "edit_plan", ctx);
+    unmount();
+    release(viewAs("viewer")());
+    await act(async () => {
+      await handling;
+    });
+    expect(said.length).toBe(0);
+  });
+
+  it("a stored viewer whose refetch failed is view only, and says so once", async () => {
+    const { acc, announced } = mountProvider(() => new Response("boom", { status: 500 }));
+    act(() => acc().seed(1, "viewer"));
+    let r: { kind?: string; state?: string } = {};
+    await act(async () => {
+      r = (await acc().handle(denied, 1, "edit_plan", ctx)) as { kind?: string; state?: string };
+    });
+    expect(r.kind).toBe("access_changed");
+    expect(r.state).toBe("view_only");
+    expect(announced.filter((t) => t === MSG_VIEW_ONLY).length).toBe(1);
   });
 
   it("another failure is not handled and other refetch failures keep the dialog open with their text", async () => {

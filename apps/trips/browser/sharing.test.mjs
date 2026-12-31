@@ -27,7 +27,7 @@ const OWNER = 'owner@x.y';
 const BASE_PEOPLE = { 'editor@x.y': 'editor', 'viewer@x.y': 'viewer' };
 
 // The two texts the dialogs show when access changes (messages.ts), spelled out so a wording change fails here.
-const VIEW_ONLY_REASON = "You can now only view this trip, so this change can't be saved. Your text is still here to copy.";
+const VIEW_ONLY_REASON = "You can now only view this trip and add ideas, so this change can't be saved. Your text is still here to copy.";
 const LOST_REASON = "This trip is no longer shared with you, so this change can't be saved. Your text is still here to copy. Closing goes back to your trips.";
 const LOST_NOTICE = 'This trip is no longer shared with you.';
 const DRAFT_WHY = "A draft can't be shared. Share it once it's a trip.";
@@ -116,9 +116,18 @@ const dialogBtn = (page, name) => page.locator('.dialog').getByRole('button', { 
 const shareBtn = (page) => page.getByRole('button', { name: 'Share', exact: true });
 const editBtn = (page, title) => page.locator(`button.cardedit[aria-label="Edit ${title}"]`);
 
+// A click that lands while the trip page is still re-rendering from its first load can be swallowed (the card is replaced
+// under the click), which once left the 20 s dialog wait to time out. Click again when no dialog opened within 5 s.
 async function openEdit(page, title) {
-  await editBtn(page, title).click();
-  await page.waitForSelector('.dialog');
+  for (let attempt = 1; ; attempt++) {
+    await editBtn(page, title).click();
+    try {
+      await page.waitForSelector('.dialog', { timeout: 5000 });
+      return;
+    } catch (err) {
+      if (attempt === 4) throw err;
+    }
+  }
 }
 
 async function openShare(page) {
@@ -203,7 +212,7 @@ async function ownerFlows(w) {
     rec(`${w} share: their role select shows Editor`, (await page.locator(`select[aria-label="Role for ${typed}"]`).inputValue()) === 'editor');
 
     await page.selectOption(`select[aria-label="Role for ${typed}"]`, 'viewer');
-    rec(`${w} role: the slot says they can only view`, await slotIs(page, `${typed} can now only view this trip.`));
+    rec(`${w} role: the slot says they can only view`, await slotIs(page, `${typed} can now only view this trip and add ideas.`));
     rec(`${w} role: the server holds the new role`, (await roleOnServer(typed)) === 'viewer');
 
     await page.locator(`button[aria-label="Remove ${typed}"]`).click();

@@ -9,8 +9,13 @@ export type Api = {
   run: <T>(call: () => Promise<ApiResult<T>>) => Promise<ApiResult<T>>;
   // True while the page banner shows (expired or unconfirmed sign-in).
   pageDown: boolean;
+  // True only while the expired banner shows (a sign-in that can be renewed in another tab). `pageDown` with this false
+  // means the identity is unconfirmed, where nothing may be sent.
+  signInExpired: boolean;
   // Setter of the always-rendered app-notice live region; write through announce(setNotice, message).
   setNotice: Dispatch<SetStateAction<string>>;
+  // The signed-in email, or null while /api/me is unavailable.
+  email: string | null;
 };
 
 export const ApiContext = createContext<Api | null>(null);
