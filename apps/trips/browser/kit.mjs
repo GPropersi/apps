@@ -65,7 +65,8 @@ export async function createKit({ runTimeoutMs, expectedMinChecks }) {
 
   // Chromium aborts a navigation with ERR_NETWORK_CHANGED when a host interface comes or goes (other Docker tests do
   // that); nothing reached the server then, so a GET retry is safe. Any other error still fails the step. Only page.goto
-  // is retried, never a write.
+  // and page.reload (a reload re-requests the document, so it is as safe as a goto; `pinned 420` once died on it) are
+  // retried, never a write.
   async function retryingGoto(page, goto, args) {
     for (let attempt = 1; ; attempt++) {
       try {
@@ -95,6 +96,8 @@ export async function createKit({ runTimeoutMs, expectedMinChecks }) {
       watchPageForCsp(ctx, page);
       const goto = page.goto.bind(page);
       page.goto = (...args) => retryingGoto(page, goto, args);
+      const reload = page.reload.bind(page);
+      page.reload = (...args) => retryingGoto(page, reload, args);
       return page;
     };
     return ctx;
