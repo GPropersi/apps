@@ -2050,6 +2050,202 @@ expect_eq "still exactly one queued send-reminder (real Redis dedupe)" "$(queue_
 conns="$(pgsql -c "select count(*) from pg_stat_activity where usename = '$pgrole'" < /dev/null)"
 if [[ "$conns" =~ ^[0-9]+$ ]] && [ "$conns" -ge 1 ] && [ "$conns" -le 2 ]; then _pass; else _fail "the app role holds 1 or 2 connections (at most 2)" "got '$conns'"; fi
 
+# ---- share cutover (migration 00012): the conversion block, run on its own against seeded rows ----
+# The block between the marker lines of the shipped file is one DO statement, re-runnable on a migrated database (the DDL
+# above the markers is not part of it). Every fixture user is cut-*@t.test; assertions are scoped to them.
+cu_file="$here/migrations/00012_share_cutover.sql"
+cu_block="$T_TMP/cutover-block.sql"
+if [ "$(grep -c -x -e '-- cutover:begin' -e '-- cutover:end' "$cu_file")" -ne 2 ]; then
+  echo "FAIL: $cu_file lacks exactly one '-- cutover:begin' and one '-- cutover:end' marker line"; exit 1
+fi
+awk '/^-- cutover:begin$/ { f = 1; next } /^-- cutover:end$/ { f = 0 } f' "$cu_file" > "$cu_block"
+[ -s "$cu_block" ] || { echo "FAIL: the text between the cutover markers is empty"; exit 1; }
+
+cu_u() { dbq "INSERT INTO users (email) VALUES ('$1') RETURNING id" | head -n 1; }
+cu_d() { dbq "INSERT INTO birthdays (owner_id, name, month, day, yearly, kind_id) VALUES ($1, '$2', 5, 6, true, $3) RETURNING id" | head -n 1; }
+cu_share() { dml "INSERT INTO birthday_shares (birthday_id, email) VALUES ($1, '$2')"; }
+cu_seed_rows() { # <birthday> <user>: one row in each table the cutover moves, two reminders_sent rows (inside and outside the catch-up window)
+  dml "INSERT INTO reminder_settings (birthday_id, user_id, offsets) VALUES ($1, $2, '{7,1}');
+INSERT INTO gift_ideas (birthday_id, author_id, text, shared) VALUES ($1, $2, 'cu-private', false), ($1, $2, 'cu-shared', true);
+INSERT INTO date_notes (birthday_id, author_id, text) VALUES ($1, $2, 'cu-note');
+INSERT INTO date_routes (user_id, birthday_id, ntfy) VALUES ($2, $1, 'main');
+INSERT INTO date_send_hours (user_id, birthday_id, send_hour) VALUES ($2, $1, 9);
+INSERT INTO reminders_sent (birthday_id, user_id, occurrence, offset_days, outcome, at) VALUES ($1, $2, current_date, 7, 'sent', now()), ($1, $2, current_date - 30, 1, 'sent', now())"
+}
+# cu_rows <birthday> <user>: reminder_settings|reminders_sent|gift_ideas|date_notes|date_routes|date_send_hours|kind_overrides row counts.
+cu_rows() {
+  dbq "SELECT (SELECT count(*) FROM reminder_settings WHERE birthday_id = $1 AND user_id = $2) || '|' || (SELECT count(*) FROM reminders_sent WHERE birthday_id = $1 AND user_id = $2) || '|' || (SELECT count(*) FROM gift_ideas WHERE birthday_id = $1 AND author_id = $2) || '|' || (SELECT count(*) FROM date_notes WHERE birthday_id = $1 AND author_id = $2) || '|' || (SELECT count(*) FROM date_routes WHERE birthday_id = $1 AND user_id = $2) || '|' || (SELECT count(*) FROM date_send_hours WHERE birthday_id = $1 AND user_id = $2) || '|' || (SELECT count(*) FROM kind_overrides WHERE birthday_id = $1 AND user_id = $2)"
+}
+cu_copy() { dbq "SELECT id FROM birthdays WHERE owner_id = $1 AND name = '$2' ORDER BY id DESC LIMIT 1"; } # <owner> <name>: the newest date of that name
+cu_ek() { dbq "$(gen_query getViewerBirthday "$1" "$2" "'$3'")" | head -n 1 | cut -d '|' -f 10; } # <viewer> <birthday> <email>: the viewer-effective kind
+cu_tables_count() { dbq "SELECT (SELECT count(*) FROM reminder_settings) || ',' || (SELECT count(*) FROM reminders_sent) || ',' || (SELECT count(*) FROM gift_ideas) || ',' || (SELECT count(*) FROM date_notes) || ',' || (SELECT count(*) FROM date_routes) || ',' || (SELECT count(*) FROM date_send_hours)"; }
+cu_snapshot() { # one md5 per table the block touches
+  local t out=""
+  for t in users birthdays link_groups link_cuts reminder_settings reminders_sent gift_ideas date_notes date_routes date_send_hours kind_overrides birthday_shares; do
+    out="$out$(dbq "SELECT md5(coalesce(string_agg(t::text, ',' ORDER BY t::text), '')) FROM $t t"),"
+  done
+  echo "$out"
+}
+
+dml "DELETE FROM birthday_shares"
+cu_o1="$(cu_u cut-o1@t.test)"; cu_o2="$(cu_u cut-o2@t.test)"; cu_o3="$(cu_u cut-o3@t.test)"; cu_o4="$(cu_u cut-o4@t.test)"
+cu_both="$(cu_u cut-both@t.test)"; cu_big="$(cu_u cut-big@t.test)"
+cu_r1="$(cu_u cut-r1@t.test)"; cu_r2="$(cu_u cut-r2@t.test)"; cu_r3="$(cu_u cut-r3@t.test)"; cu_r4="$(cu_u cut-r4@t.test)"
+cu_ck="$(dbq "$(gen_query insertKind "$cu_o1" "'cuk'" 0 NULL NULL)" | head -n 1 | cut -d '|' -f 1)"
+dml "$(gen_query insertKind "$cu_r2" "'CUK'" 0 NULL NULL)"
+cu_d1="$(cu_d "$cu_o1" CU-D1 "$cu_ck")"       # custom kind: r1 has no match (gets 3), r2 has a same-named kind
+cu_d2="$(cu_d "$cu_o1" CU-D2 1)"              # already grouped; r4 already holds a linked copy
+cu_d11="$(cu_d "$cu_o1" CU-D11 1)"            # r1 re-filed it to Anniversary (2)
+cu_d12="$(cu_d "$cu_o1" CU-D12 2)"            # built-in kind, no re-file
+cu_d9="$(cu_d "$cu_o1" CU-D9 1)"              # shared with a user who is also an owner
+cu_dbig="$(cu_d "$cu_o1" CU-DBIG 1)"
+cu_d8="$(cu_d "$cu_both" CU-D8 1)"
+cu_d6="$(cu_d "$cu_o3" CU-D6 1)"
+cu_d7="$(cu_d "$cu_o3" CU-D7 1)"
+cu_d5="$(cu_d "$cu_o2" CU-D5 1)"
+cu_d10="$(cu_d "$cu_o4" CU-D10 1)"
+cu_g2="$(dbq "INSERT INTO link_groups DEFAULT VALUES RETURNING id" | head -n 1)"
+dml "UPDATE birthdays SET link_group_id = $cu_g2 WHERE id = $cu_d2"
+cu_d2c="$(dbq "INSERT INTO birthdays (owner_id, name, month, day, yearly, kind_id, link_group_id) VALUES ($cu_r4, 'CU-D2', 5, 6, true, 1, $cu_g2) RETURNING id" | head -n 1)"
+dml "INSERT INTO reminder_settings (birthday_id, user_id, offsets) VALUES ($cu_d2c, $cu_r4, '{1}')"
+dml "INSERT INTO birthdays (owner_id, name, month, day, yearly, kind_id) SELECT $cu_big, 'CU-FILL-' || g, 1, 1, true, 1 FROM generate_series(1, 500) g"
+dml "INSERT INTO kind_overrides (user_id, birthday_id, kind_id) VALUES ($cu_r1, $cu_d11, 2)"
+cu_share "$cu_d1" cut-r1@t.test; cu_share "$cu_d1" cut-r2@t.test
+cu_share "$cu_d2" cut-r3@t.test; cu_share "$cu_d2" cut-r4@t.test
+cu_share "$cu_d11" cut-r1@t.test; cu_share "$cu_d12" cut-r2@t.test
+cu_share "$cu_d8" cut-r1@t.test; cu_share "$cu_d9" cut-both@t.test
+cu_share "$cu_dbig" cut-big@t.test; cu_share "$cu_d6" cut-r1@t.test
+cu_share "$cu_d7" cut-never2@t.test; cu_share "$cu_d5" cut-never1@t.test
+cu_share "$cu_d10" cut-o4@t.test
+cu_seed_rows "$cu_d1" "$cu_r1"; cu_seed_rows "$cu_d1" "$cu_o1"; cu_seed_rows "$cu_d11" "$cu_r1"
+cu_seed_rows "$cu_d2" "$cu_r3"; cu_seed_rows "$cu_d12" "$cu_r2"
+
+# Pre-conversion state: the viewer-effective kind (the shipped GetViewerBirthday), the row counts and the table totals.
+declare -A cu_kind=() cu_before=()
+cu_pairs=("$cu_d1:$cu_r1:CU-D1:cut-r1@t.test" "$cu_d1:$cu_r2:CU-D1:cut-r2@t.test" "$cu_d2:$cu_r3:CU-D2:cut-r3@t.test" "$cu_d2:$cu_r4:CU-D2:cut-r4@t.test"
+  "$cu_d11:$cu_r1:CU-D11:cut-r1@t.test" "$cu_d12:$cu_r2:CU-D12:cut-r2@t.test" "$cu_d8:$cu_r1:CU-D8:cut-r1@t.test" "$cu_d9:$cu_both:CU-D9:cut-both@t.test"
+  "$cu_dbig:$cu_big:CU-DBIG:cut-big@t.test" "$cu_d6:$cu_r1:CU-D6:cut-r1@t.test")
+for cu_p in "${cu_pairs[@]}"; do
+  IFS=: read -r cu_b cu_v cu_n cu_e <<< "$cu_p"
+  cu_kind[$cu_b:$cu_v]="$(cu_ek "$cu_v" "$cu_b" "$cu_e")"
+  cu_before[$cu_b:$cu_v]="$(cu_rows "$cu_b" "$cu_v")"
+done
+expect_eq "cutover fixture: r1's effective kind of the custom-kind date is Other kinds (3), r2's is their same-named kind, the re-file wins" \
+  "${cu_kind[$cu_d1:$cu_r1]}|$([ "${cu_kind[$cu_d1:$cu_r2]}" != 3 ] && echo own)|${cu_kind[$cu_d11:$cu_r1]}|${cu_kind[$cu_d12:$cu_r2]}" "3|own|2|2"
+cu_owner_before="$(cu_rows "$cu_d1" "$cu_o1")"
+cu_tables_before="$(cu_tables_count)"
+cu_birthdays_before="$(dbq "SELECT count(*) FROM birthdays")"
+cu_groups_before="$(dbq "SELECT count(*) FROM link_groups")"
+cu_cuts_before="$(dbq "SELECT count(*) FROM link_cuts")"
+cu_over_before="$(dbq "SELECT count(*) FROM (SELECT owner_id FROM birthdays GROUP BY owner_id HAVING count(*) > 500) o")"
+cu_d2_before="$(dbq "SELECT name || '|' || owner_id || '|' || link_group_id FROM birthdays WHERE id = $cu_d2c")"
+cu_d2c_rows_before="$(cu_rows "$cu_d2c" "$cu_r4")"
+
+db < "$cu_block" > "$T_TMP/cu-run1.out" 2>&1
+expect_eq "cutover: the block ran without an error" "$(grep -c -E 'ERROR|FATAL' "$T_TMP/cu-run1.out")" 0
+expect_eq "cutover: the block's RAISE NOTICE line carries the fixture counts" \
+  "$(grep -c "share cutover: converted=10 dropped_never_signed_in=2 dropped_self=1 users_over_500=$((cu_over_before + 1))" "$T_TMP/cu-run1.out")" 1
+expect_eq "cutover: no share row is left" "$(dbq "SELECT count(*) FROM birthday_shares")" 0
+expect_eq "cutover: ten copies were added" "$(( $(dbq "SELECT count(*) FROM birthdays") - cu_birthdays_before ))" 10
+expect_eq "cutover: seven originals without a group got one new group each (the grouped original kept its own)" "$(( $(dbq "SELECT count(*) FROM link_groups") - cu_groups_before ))" 7
+expect_eq "cutover: no link_cuts row was written" "$(dbq "SELECT count(*) FROM link_cuts")" "$cu_cuts_before"
+expect_eq "cutover: every moved table keeps its row count, none lost" "$(cu_tables_count)" "$cu_tables_before"
+expect_eq "cutover: the re-file row is gone (folded into the copy's kind)" "$(dbq "SELECT count(*) FROM kind_overrides WHERE user_id = $cu_r1 AND birthday_id = $cu_d11")" 0
+expect_eq "cutover: the owner's own rows on the original are unchanged" "$(cu_rows "$cu_d1" "$cu_o1")" "$cu_owner_before"
+for cu_p in "${cu_pairs[@]}"; do
+  IFS=: read -r cu_b cu_v cu_n cu_e <<< "$cu_p"
+  cu_c="$(cu_copy "$cu_v" "$cu_n")"
+  expect_eq "cutover: $cu_n for $cu_e: a new copy owned by the recipient" "$([ "$cu_c" != "$cu_d2c" ] && [ -n "$cu_c" ] && echo yes)" yes
+  expect_eq "cutover: $cu_n for $cu_e: the copy's kind equals the pre-conversion effective kind" "$(dbq "SELECT kind_id FROM birthdays WHERE id = $cu_c")" "${cu_kind[$cu_b:$cu_v]}"
+  expect_eq "cutover: $cu_n for $cu_e: the copy is in the original's link group" "$(dbq "SELECT (c.link_group_id = o.link_group_id AND c.link_group_id IS NOT NULL) FROM birthdays c, birthdays o WHERE c.id = $cu_c AND o.id = $cu_b")" t
+  if [ "$cu_b" = "$cu_d11" ]; then
+    expect_eq "cutover: $cu_n: the rows moved to the copy and the original has none" "$(cu_rows "$cu_c" "$cu_v")|$(cu_rows "$cu_b" "$cu_v")" "${cu_before[$cu_b:$cu_v]%|1}|0|0|0|0|0|0|0|0"
+  else
+    expect_eq "cutover: $cu_n for $cu_e: the rows moved to the copy and the original has none" "$(cu_rows "$cu_c" "$cu_v")|$(cu_rows "$cu_b" "$cu_v")" "${cu_before[$cu_b:$cu_v]}|0|0|0|0|0|0|0"
+  fi
+done
+expect_eq "cutover: both copies of one original share its one new group" \
+  "$(dbq "SELECT count(DISTINCT link_group_id) || '|' || count(*) FROM birthdays WHERE name = 'CU-D1' AND link_group_id IS NOT NULL")" "1|3"
+expect_eq "cutover: the grouped original kept its group and r3's copy joined it" "$(dbq "SELECT (SELECT link_group_id FROM birthdays WHERE id = $cu_d2) || '|' || (SELECT link_group_id FROM birthdays WHERE owner_id = $cu_r3 AND name = 'CU-D2')")" "$cu_g2|$cu_g2"
+expect_eq "cutover: the recipient with a linked copy now owns two dates in that group" "$(dbq "SELECT count(*) FROM birthdays WHERE owner_id = $cu_r4 AND name = 'CU-D2' AND link_group_id = $cu_g2")" 2
+expect_eq "cutover: the earlier copy and its reminder row are unchanged" "$(dbq "SELECT name || '|' || owner_id || '|' || link_group_id FROM birthdays WHERE id = $cu_d2c")|$(cu_rows "$cu_d2c" "$cu_r4")" "$cu_d2_before|$cu_d2c_rows_before"
+expect_eq "cutover: the originals changed only by the new group (names, owners, dates)" \
+  "$(dbq "SELECT count(*) FROM birthdays WHERE id IN ($cu_d1, $cu_d11, $cu_d12, $cu_d9, $cu_dbig, $cu_d8, $cu_d6) AND link_group_id IS NULL")" 0
+expect_eq "cutover: the unconverted originals (dropped and self shares) are untouched" \
+  "$(dbq "SELECT count(*) FROM birthdays WHERE id IN ($cu_d7, $cu_d5, $cu_d10) AND link_group_id IS NULL")" 3
+expect_eq "cutover: the flags are exactly the specified ones" \
+  "$(dbq "SELECT string_agg(substr(email, 5, length(email) - 11) || ':' || coalesce(cutover_notice, '-') || ':' || cutover_dropped, ',' ORDER BY email) FROM users WHERE email LIKE 'cut-%'")" \
+  "big:recipient:false,both:both:false,o1:owner:false,o2:owner:true,o3:owner:true,o4:-:false,r1:recipient:false,r2:recipient:false,r3:recipient:false,r4:recipient:false"
+expect_eq "cutover: every other user is unflagged" "$(dbq "SELECT count(*) FROM users WHERE email NOT LIKE 'cut-%' AND (cutover_notice IS NOT NULL OR cutover_dropped)")" 0
+cu_snap1="$(cu_snapshot)"
+db < "$cu_block" > "$T_TMP/cu-run2.out" 2>&1
+expect_eq "cutover: a second run changes nothing" "$(cu_snapshot)" "$cu_snap1"
+expect_eq "cutover: a second run still raises the notice line, with 0 converted" \
+  "$(grep -c "share cutover: converted=0 dropped_never_signed_in=0 dropped_self=0 users_over_500=$((cu_over_before + 1))" "$T_TMP/cu-run2.out")" 1
+dml "DELETE FROM users WHERE email LIKE 'cut-%'"
+
+# Two sessions: while the block runs (session A sleeps inside its transaction), old-app-style writers must wait for the
+# commit: (a) a share insert on an unshared date (lock 3, the table), (b) a FOR KEY SHARE on a converted user (lock 1; the
+# flag UPDATE alone would not block this mode), (c) a FOR SHARE on a date that only a never-signed-in share points at (lock 2).
+dml "DELETE FROM birthday_shares"
+lk_o="$(cu_u cut-lko@t.test)"; lk_r="$(cu_u cut-lkr@t.test)"
+lk_da="$(cu_d "$lk_o" LK-A 1)"; lk_db="$(cu_d "$lk_o" LK-B 1)"; lk_dc="$(cu_d "$lk_o" LK-C 1)"
+cu_share "$lk_da" cut-lkr@t.test; cu_share "$lk_db" cut-lknever@t.test
+{ sd_open sdA; cat "$cu_block"; sd_sleep; sd_close; } > "$T_TMP/sd-a.sql"
+db < "$T_TMP/sd-a.sql" > "$T_TMP/sd-a.out" 2>&1 &
+lk_pa=$!
+expect_eq "cutover lock: session A ran the block and sleeps inside its transaction" "$(sd_wait sdA wait_event PgSleep)" PgSleep
+lk_w=0
+lk_pids=()
+for lk_sql in "INSERT INTO birthday_shares (birthday_id, email) VALUES ($lk_dc, 'cut-lknew@t.test')" \
+  "SELECT id FROM users WHERE id = $lk_r FOR KEY SHARE" "SELECT id FROM birthdays WHERE id = $lk_db FOR SHARE"; do
+  lk_w=$((lk_w + 1))
+  { sd_open "sdW$lk_w"; printf '%s;\n' "$lk_sql"; sd_close; } > "$T_TMP/sd-w$lk_w.sql"
+  db < "$T_TMP/sd-w$lk_w.sql" > "$T_TMP/sd-w$lk_w.out" 2>&1 &
+  lk_pids+=("$!")
+done
+expect_eq "cutover lock: (a) the share insert waits on the table lock" "$(sd_wait sdW1 wait_event_type Lock)" Lock
+expect_eq "cutover lock: (b) the users-row locker waits" "$(sd_wait sdW2 wait_event_type Lock)" Lock
+expect_eq "cutover lock: (c) the date-row locker waits" "$(sd_wait sdW3 wait_event_type Lock)" Lock
+wait "$lk_pa" "${lk_pids[@]}"
+expect_eq "cutover lock: no session errored" "$(cat "$T_TMP"/sd-a.out "$T_TMP"/sd-w1.out "$T_TMP"/sd-w2.out "$T_TMP"/sd-w3.out | grep -c 'ERROR')" 0
+expect_eq "cutover lock: the waiting insert survived, unconverted" "$(dbq "SELECT count(*) FROM birthday_shares WHERE birthday_id = $lk_dc AND email = 'cut-lknew@t.test'")" 1
+expect_eq "cutover lock: the converted share made the recipient's copy" "$(dbq "SELECT count(*) FROM birthdays WHERE owner_id = $lk_r AND name = 'LK-A'")" 1
+dml "DELETE FROM birthday_shares"
+dml "DELETE FROM users WHERE email LIKE 'cut-lk%'"
+
+# Lock order: the old share handler holds the date row, then writes birthday_shares. The block locks users, date rows, then
+# the table, so it waits for that handler's date row without holding the table and the pair never deadlocks. (Locking the
+# table before the date rows makes this case report "deadlock detected".)
+dml "DELETE FROM birthday_shares"
+lo_o="$(cu_u cut-loo@t.test)"; lo_r="$(cu_u cut-lor@t.test)"; lo_x="$(cu_u cut-lox@t.test)"
+lo_d="$(cu_d "$lo_o" LO-A 1)"
+cu_share "$lo_d" cut-lor@t.test
+{ sd_open sdA
+  printf 'SELECT id FROM birthdays WHERE id = %s AND owner_id = %s FOR UPDATE;\n' "$lo_d" "$lo_o"
+  sd_sleep
+  printf "INSERT INTO birthday_shares (birthday_id, email) VALUES (%s, 'cut-lox@t.test');\n" "$lo_d"
+  sd_close; } > "$T_TMP/sd-a.sql"
+{ sd_open sdB; cat "$cu_block"; sd_close; } > "$T_TMP/sd-b.sql"
+db < "$T_TMP/sd-a.sql" > "$T_TMP/sd-a.out" 2>&1 &
+lo_pa=$!
+expect_eq "cutover lock order: session A holds the date row and sleeps" "$(sd_wait sdA wait_event PgSleep)" PgSleep
+db < "$T_TMP/sd-b.sql" > "$T_TMP/sd-b.out" 2>&1 &
+lo_pb=$!
+expect_eq "cutover lock order: the block waits for the date row" "$(sd_wait sdB wait_event_type Lock)" Lock
+wait "$lo_pa" "$lo_pb"
+expect_eq "cutover lock order: no deadlock detected" "$(sd_dead)" 0
+expect_eq "cutover lock order: no session errored" "$(sd_out | grep -c 'ERROR:')" 0
+expect_eq "cutover lock order: both sessions committed" "$(sd_out | grep -c -x COMMIT)" 2
+expect_eq "cutover lock order: both recipients have a copy, and no share is left" \
+  "$(dbq "SELECT (SELECT count(*) FROM birthdays WHERE owner_id IN ($lo_r, $lo_x) AND name = 'LO-A') || '|' || (SELECT count(*) FROM birthday_shares)")" "2|0"
+dml "DELETE FROM users WHERE email LIKE 'cut-lo%'"
+
+# Startup path end to end: the app container applied every migration with goose on an empty database, and the block's
+# notice reached its log through the pool's OnNotice handler (the handler is also unit-tested).
+expect_eq "cutover startup: one app log line carries the notice with zero counts" \
+  "$(docker logs "$APPC" 2>&1 | grep 'postgres notice' | grep -c 'share cutover: converted=0 dropped_never_signed_in=0 dropped_self=0 users_over_500=0')" 1
+
 # ---- the Step 6 live Go tests against the same Redis ----
 
 rdport="$(docker port "$RDC" 6379/tcp | head -n 1)"

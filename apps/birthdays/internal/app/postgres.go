@@ -4,12 +4,14 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"net"
 	"net/url"
 	"strconv"
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/jackc/pgx/v5/stdlib"
 	"github.com/pressly/goose/v3"
@@ -57,6 +59,9 @@ func ConnectPostgres(ctx context.Context, cfg platform.Config) (Backend, error) 
 	pc.MaxConns = maxConns
 	pc.MinConns = 0
 	pc.ConnConfig.DefaultQueryExecMode = pgx.QueryExecModeExec
+	// Set before the pool is built so the goose connection from stdlib.OpenDBFromPool inherits it: a migration's
+	// RAISE NOTICE (the share cutover counts) reaches the app log.
+	pc.ConnConfig.OnNotice = func(_ *pgconn.PgConn, n *pgconn.Notice) { logPostgresNotice(slog.Default(), n) }
 	pool, err := pgxpool.NewWithConfig(ctx, pc)
 	if err != nil {
 		return nil, fmt.Errorf("postgres: cannot create the pool: %w", err)
@@ -68,6 +73,11 @@ func ConnectPostgres(ctx context.Context, cfg platform.Config) (Backend, error) 
 		return nil, fmt.Errorf("postgres: cannot reach the database: %w", err)
 	}
 	return &postgres{Queries: db.New(pool), pool: pool}, nil
+}
+
+// logPostgresNotice writes one server notice as one structured log line.
+func logPostgresNotice(log *slog.Logger, n *pgconn.Notice) {
+	log.Info("postgres notice", "severity", n.Severity, "message", n.Message)
 }
 
 func (p *postgres) Close() { p.pool.Close() }

@@ -2920,7 +2920,7 @@ SET auto_remind     = COALESCE($1, auto_remind),
     time_zone       = COALESCE($8::text, time_zone),
     default_ntfy    = COALESCE($9::text, default_ntfy)
 WHERE id = $10
-RETURNING id, email, auto_remind, default_offsets, ntfy_user_id, start_tab, list_view, calendar_zoom, color_scheme, created_at, send_hour, time_zone, default_ntfy
+RETURNING id, email, auto_remind, default_offsets, ntfy_user_id, start_tab, list_view, calendar_zoom, color_scheme, created_at, send_hour, time_zone, default_ntfy, cutover_notice, cutover_dropped
 `
 
 type UpdateSettingsParams struct {
@@ -2964,6 +2964,8 @@ func (q *Queries) UpdateSettings(ctx context.Context, arg UpdateSettingsParams) 
 		&i.SendHour,
 		&i.TimeZone,
 		&i.DefaultNtfy,
+		&i.CutoverNotice,
+		&i.CutoverDropped,
 	)
 	return i, err
 }
@@ -3068,7 +3070,7 @@ const upsertUser = `-- name: UpsertUser :one
 INSERT INTO users (email)
 VALUES ($1)
 ON CONFLICT (email) DO UPDATE SET email = EXCLUDED.email
-RETURNING id, email, auto_remind, default_offsets, ntfy_user_id, start_tab, list_view, calendar_zoom, color_scheme, created_at, send_hour, time_zone, default_ntfy
+RETURNING id, email, auto_remind, default_offsets, ntfy_user_id, start_tab, list_view, calendar_zoom, color_scheme, created_at, send_hour, time_zone, default_ntfy, cutover_notice, cutover_dropped
 `
 
 // Access rule, used by every viewer-scoped query: a viewer sees birthday B iff B.owner_id = viewer id, or a
@@ -3093,6 +3095,8 @@ func (q *Queries) UpsertUser(ctx context.Context, email string) (User, error) {
 		&i.SendHour,
 		&i.TimeZone,
 		&i.DefaultNtfy,
+		&i.CutoverNotice,
+		&i.CutoverDropped,
 	)
 	return i, err
 }
