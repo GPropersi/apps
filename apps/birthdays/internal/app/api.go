@@ -22,7 +22,6 @@ import (
 
 const (
 	maxOwnedBirthdays = 500
-	maxSharesPerB     = 20
 	maxGiftsPerAuthor = 50
 	maxNoteLen        = 1000
 	maxEmailLen       = 254
@@ -779,17 +778,6 @@ func (s *Server) handleGetBirthday(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	resp := map[string]any{"birthday": b}
-	if b.IsMine {
-		shares, err := s.Store.ListOwnedShares(r.Context(), db.ListOwnedSharesParams{BirthdayID: id, OwnerID: v.user.ID})
-		if err != nil {
-			s.internal(w, r, "list shares", err)
-			return
-		}
-		if shares == nil {
-			shares = []string{}
-		}
-		resp["shares"] = shares
-	}
 	linkedWith := []linkedWithJSON{}
 	if b.IsMine {
 		var err error
@@ -915,18 +903,6 @@ func (s *Server) handlePutBirthday(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, cur)
 }
 
-// deleteRecipientRouting drops the re-file and the date rule of the recipient with this email on one date, so a lost
-// share leaves neither behind.
-func deleteRecipientRouting(ctx context.Context, q db.Querier, birthdayID int64, email string) error {
-	if err := q.DeleteRecipientKindOverride(ctx, db.DeleteRecipientKindOverrideParams{Email: email, BirthdayID: birthdayID}); err != nil {
-		return err
-	}
-	if err := q.DeleteRecipientDateRoute(ctx, db.DeleteRecipientDateRouteParams{Email: email, BirthdayID: birthdayID}); err != nil {
-		return err
-	}
-	return q.DeleteRecipientSendHour(ctx, db.DeleteRecipientSendHourParams{Email: email, BirthdayID: birthdayID})
-}
-
 func (s *Server) handleDeleteBirthday(w http.ResponseWriter, r *http.Request) {
 	v, ok := s.ensureUser(w, r)
 	if !ok {
@@ -937,40 +913,11 @@ func (s *Server) handleDeleteBirthday(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusNotFound, "not_found")
 		return
 	}
-	b, ok := s.viewerBirthday(w, r, v, id)
-	if !ok {
+	if _, ok := s.ownedBirthday(w, r, v, id); !ok {
 		return
 	}
 	err := s.Tx.InTx(r.Context(), func(q db.Querier) error {
-		ctx := r.Context()
-		if b.IsMine {
-			return s.deleteOwnedBirthday(ctx, q, v.user.ID, id)
-		}
-		// A recipient removes only their own share, reminders, gift ideas, re-file and date rule, in one transaction.
-		// Lock order user -> date (the global order), so a concurrent recipient write cannot re-create an
-		// override after the cleanup.
-		if _, err := q.LockUser(ctx, v.user.ID); err != nil {
-			return err
-		}
-		if _, err := q.LockBirthdayShared(ctx, id); err != nil {
-			if errors.Is(err, pgx.ErrNoRows) {
-				return nil // deleted meanwhile: nothing left to remove
-			}
-			return err
-		}
-		if _, err := q.DeleteOwnShare(ctx, db.DeleteOwnShareParams{BirthdayID: id, ViewerEmail: v.email}); err != nil {
-			return err
-		}
-		if err := q.DeleteOwnReminders(ctx, db.DeleteOwnRemindersParams{BirthdayID: id, ViewerID: v.user.ID}); err != nil {
-			return err
-		}
-		if err := q.DeleteOwnGifts(ctx, db.DeleteOwnGiftsParams{BirthdayID: id, ViewerID: v.user.ID}); err != nil {
-			return err
-		}
-		if err := q.DeleteOwnNotes(ctx, db.DeleteOwnNotesParams{BirthdayID: id, ViewerID: v.user.ID}); err != nil {
-			return err
-		}
-		return deleteRecipientRouting(ctx, q, id, v.email)
+		return s.deleteOwnedBirthday(r.Context(), q, v.user.ID, id)
 	})
 	if err != nil {
 		s.internal(w, r, "delete birthday", err)
@@ -1040,137 +987,6 @@ func shareEmail(raw string) (string, bool) {
 		}
 	}
 	return e, true
-}
-
-func (s *Server) handlePostShare(w http.ResponseWriter, r *http.Request) {
-	v, ok := s.ensureUser(w, r)
-	if !ok {
-		return
-	}
-	id, ok := pathID(r)
-	if !ok {
-		writeError(w, http.StatusNotFound, "not_found")
-		return
-	}
-	if _, ok := s.ownedBirthday(w, r, v, id); !ok {
-		return
-	}
-	var body struct {
-		Email string `json:"email"`
-	}
-	if ok, handled := decodeBody(w, r, &body); !ok {
-		if !handled {
-			writeError(w, http.StatusBadRequest, "invalid_email")
-		}
-		return
-	}
-	email, ok := shareEmail(body.Email)
-	if !ok {
-		writeError(w, http.StatusBadRequest, "invalid_email")
-		return
-	}
-	if email == v.email {
-		writeError(w, http.StatusBadRequest, "self_share")
-		return
-	}
-	status := http.StatusCreated
-	tooMany, gone := false, false
-	err := s.Tx.InTx(r.Context(), func(q db.Querier) error {
-		if _, err := q.LockOwnedBirthday(r.Context(), db.LockOwnedBirthdayParams{BirthdayID: id, OwnerID: v.user.ID}); err != nil {
-			if errors.Is(err, pgx.ErrNoRows) {
-				gone = true
-				return nil
-			}
-			return err
-		}
-		existing, err := q.ListOwnedShares(r.Context(), db.ListOwnedSharesParams{BirthdayID: id, OwnerID: v.user.ID})
-		if err != nil {
-			return err
-		}
-		if slices.Contains(existing, email) {
-			status = http.StatusOK
-			return nil
-		}
-		if len(existing) >= maxSharesPerB {
-			tooMany = true
-			return nil
-		}
-		n, err := q.InsertOwnedShare(r.Context(), db.InsertOwnedShareParams{Email: email, BirthdayID: id, OwnerID: v.user.ID})
-		if err == nil && n == 0 {
-			gone = true
-		}
-		return err
-	})
-	if err != nil {
-		s.internal(w, r, "share birthday", err)
-		return
-	}
-	if gone {
-		writeError(w, http.StatusNotFound, "not_found")
-		return
-	}
-	if tooMany {
-		writeError(w, http.StatusConflict, "too_many_shares")
-		return
-	}
-	writeJSON(w, status, map[string]string{"email": email})
-}
-
-func (s *Server) handleDeleteShare(w http.ResponseWriter, r *http.Request) {
-	v, ok := s.ensureUser(w, r)
-	if !ok {
-		return
-	}
-	id, ok := pathID(r)
-	if !ok {
-		writeError(w, http.StatusNotFound, "not_found")
-		return
-	}
-	if _, ok := s.ownedBirthday(w, r, v, id); !ok {
-		return
-	}
-	var body struct {
-		Email string `json:"email"`
-	}
-	if ok, handled := decodeBody(w, r, &body); !ok {
-		if !handled {
-			writeError(w, http.StatusBadRequest, "invalid_email")
-		}
-		return
-	}
-	email, ok := shareEmail(body.Email)
-	if !ok {
-		writeError(w, http.StatusBadRequest, "invalid_email")
-		return
-	}
-	err := s.Tx.InTx(r.Context(), func(q db.Querier) error {
-		ctx := r.Context()
-		if _, err := q.LockOwnedBirthday(ctx, db.LockOwnedBirthdayParams{BirthdayID: id, OwnerID: v.user.ID}); err != nil {
-			if errors.Is(err, pgx.ErrNoRows) {
-				return nil // deleted meanwhile: nothing left to unshare
-			}
-			return err
-		}
-		n, err := q.DeleteOwnedShare(ctx, db.DeleteOwnedShareParams{BirthdayID: id, OwnerID: v.user.ID, Email: email})
-		if err != nil || n == 0 {
-			return err // an absent share changes nothing (so the owner's own email, never a share, deletes nothing)
-		}
-		if err := q.DeleteSharedPersonReminders(ctx, db.DeleteSharedPersonRemindersParams{BirthdayID: id, OwnerID: v.user.ID, Email: email}); err != nil {
-			return err
-		}
-		if err := q.DeleteSharedPersonGifts(ctx, db.DeleteSharedPersonGiftsParams{BirthdayID: id, OwnerID: v.user.ID, Email: email}); err != nil {
-			return err
-		}
-		if err := q.DeleteSharedPersonNotes(ctx, db.DeleteSharedPersonNotesParams{BirthdayID: id, OwnerID: v.user.ID, Email: email}); err != nil {
-			return err
-		}
-		return deleteRecipientRouting(ctx, q, id, email)
-	})
-	if err != nil {
-		s.internal(w, r, "unshare birthday", err)
-		return
-	}
-	w.WriteHeader(http.StatusNoContent)
 }
 
 // dateWriteTarget is the shared start of the per-date write handlers (gift create, note put and delete): the signed-in

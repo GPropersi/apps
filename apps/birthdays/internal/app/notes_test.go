@@ -236,51 +236,6 @@ func TestSectionsFollowEachViewersOwnToggles(t *testing.T) {
 	}
 }
 
-func TestNoteCleanupOnUnshareAndSelfRemove(t *testing.T) {
-	hn := newHarness(t)
-	b := hn.create(alice, sam)
-	hn.share(alice, b.ID, bob)
-	hn.putNote(alice, b.ID, `{"text":"owner"}`)
-	hn.putNote(bob, b.ID, `{"text":"bob","shared":true}`)
-	hn.wantStatus(hn.as(alice, "DELETE", fmt.Sprintf("/api/birthdays/%d/shares", b.ID), `{"email":"bob@example.test"}`), 204, "")
-	if len(hn.store.notes) != 1 || hn.store.notes[0].AuthorID != hn.uid(alice) {
-		t.Fatalf("unshare left %+v", hn.store.notes)
-	}
-	hn.wantStatus(hn.as(bob, "PUT", notePath(b.ID), `{"text":"again"}`), 404, "not_found")
-	hn.share(alice, b.ID, bob) // re-sharing starts clean
-	if got := noteTexts(hn.notesOf(bob, b.ID)); len(got) != 0 {
-		t.Fatalf("a re-shared recipient sees %v", got)
-	}
-	hn.putNote(bob, b.ID, `{"text":"bob2"}`)
-	hn.wantStatus(hn.as(bob, "DELETE", fmt.Sprintf("/api/birthdays/%d", b.ID), `{}`), 204, "")
-	if len(hn.store.notes) != 1 {
-		t.Fatalf("self-remove left %+v", hn.store.notes)
-	}
-	// An owner delete cascades.
-	hn.wantStatus(hn.as(alice, "DELETE", fmt.Sprintf("/api/birthdays/%d", b.ID), `{}`), 204, "")
-	if len(hn.store.notes) != 0 {
-		t.Fatalf("owner delete left %+v", hn.store.notes)
-	}
-}
-
-func TestNoteCleanupIsOneTransaction(t *testing.T) {
-	hn := newHarness(t)
-	b := hn.create(alice, sam)
-	hn.share(alice, b.ID, bob)
-	hn.addGift(bob, b.ID, "b-idea", true)
-	hn.putNote(bob, b.ID, `{"text":"bob"}`)
-	hn.store.failSharedNotes = errBoom
-	hn.wantStatus(hn.as(alice, "DELETE", fmt.Sprintf("/api/birthdays/%d/shares", b.ID), `{"email":"bob@example.test"}`), 500, "internal")
-	if len(hn.store.shares) != 1 || len(hn.store.gifts) != 1 || len(hn.store.notes) != 1 {
-		t.Fatalf("a failed unshare was partly kept: shares %d gifts %d notes %d", len(hn.store.shares), len(hn.store.gifts), len(hn.store.notes))
-	}
-	hn.wantStatus(hn.as(bob, "DELETE", fmt.Sprintf("/api/birthdays/%d", b.ID), `{}`), 500, "internal")
-	hn.store.failSharedNotes = nil
-	if len(hn.store.shares) != 1 || len(hn.store.gifts) != 1 || len(hn.store.notes) != 1 {
-		t.Fatalf("a failed cleanup was partly kept: shares %d gifts %d notes %d", len(hn.store.shares), len(hn.store.gifts), len(hn.store.notes))
-	}
-}
-
 func TestNoteWriteLockOrderAndRaceWithUnshare(t *testing.T) {
 	hn := newHarness(t)
 	d := hn.sharedDate(alice)

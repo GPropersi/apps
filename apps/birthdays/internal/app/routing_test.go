@@ -361,20 +361,6 @@ func TestDateRuleLockOrderUserFirstPerRole(t *testing.T) {
 	}
 }
 
-func TestUnshareRemovesRecipientDateRule(t *testing.T) {
-	hn := newHarness(t)
-	d := hn.sharedDate(alice, carol)
-	hn.wantStatus(hn.as(alice, "PUT", dateRoutingPath(d.ID), ruleBodyJSON("main")), 200, "")
-	hn.wantStatus(hn.as(carol, "PUT", dateRoutingPath(d.ID), ruleBodyJSON("off")), 200, "")
-	hn.wantStatus(hn.as(bob, "DELETE", fmt.Sprintf("/api/birthdays/%d/shares", d.ID), `{"email":"`+alice+`"}`), 204, "")
-	if got := hn.routing(alice); len(got.DateRules) != 0 {
-		t.Errorf("alice still has %+v", got.DateRules)
-	}
-	if got := hn.routing(carol); len(got.DateRules) != 1 {
-		t.Errorf("carol lost her rule: %+v", got.DateRules)
-	}
-}
-
 func TestDateRuleVanishesBetweenCheckAndTx(t *testing.T) {
 	deleteHook := func() *lockHook {
 		return &lockHook{fn: func(tx *fakeStore, id int64) {

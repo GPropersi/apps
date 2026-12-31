@@ -8,11 +8,14 @@
     { "op": "destination", "as": "alice", "kind": "discord", "label": "A1", "save": "da" },
     { "op": "destination", "as": "bob", "kind": "discord", "label": "B1", "save": "db" },
     { "op": "call", "as": "alice", "method": "POST", "path": "/api/birthdays", "body": { "name": "Shared Date", "month": 3, "day": 10, "year": 1990, "kind_id": 2 }, "status": 201, "save": { "bid": "id" } },
-    { "op": "call", "as": "alice", "method": "POST", "path": "/api/birthdays/{{bid}}/shares", "body": { "email": "{{email:bob}}" }, "status": 201 },
+    { "op": "call", "as": "alice", "method": "POST", "path": "/api/birthdays/send", "body": { "ids": ["{{bid}}"], "email": "{{email:bob}}", "link": true }, "status": 201 },
+    { "op": "call", "as": "bob", "method": "GET", "path": "/api/birthdays/incoming", "save": { "batch": "batches.0.id", "item": "batches.0.items.0.id" } },
+    { "op": "call", "as": "bob", "method": "POST", "path": "/api/birthdays/incoming/{{batch}}/accept", "body": { "item_ids": ["{{item}}"] } },
+    { "op": "call", "as": "bob", "method": "GET", "path": "/api/birthdays", "save": { "bobbid": "birthdays.0.id" } },
     { "op": "call", "as": "alice", "method": "PUT", "path": "/api/birthdays/{{bid}}/reminders", "body": { "offsets": [0] } },
-    { "op": "call", "as": "bob", "method": "PUT", "path": "/api/birthdays/{{bid}}/reminders", "body": { "offsets": [0] } },
+    { "op": "call", "as": "bob", "method": "PUT", "path": "/api/birthdays/{{bobbid}}/reminders", "body": { "offsets": [0] } },
     { "op": "call", "as": "alice", "method": "PUT", "path": "/api/birthdays/{{bid}}/send-hour", "body": { "send_hour": 15 } },
-    { "op": "call", "as": "bob", "method": "PUT", "path": "/api/birthdays/{{bid}}/send-hour", "body": { "send_hour": 15 } },
+    { "op": "call", "as": "bob", "method": "PUT", "path": "/api/birthdays/{{bobbid}}/send-hour", "body": { "send_hour": 15 } },
     { "op": "call", "as": "alice", "method": "PUT", "path": "/api/kinds/2/routing", "body": { "ntfy": "off", "destination_ids": ["{{dest:da}}"] } },
     { "op": "call", "as": "bob", "method": "PUT", "path": "/api/kinds/2/routing", "body": { "ntfy": "main", "destination_ids": ["{{dest:db}}"] } },
     { "op": "run_job", "job": "reminder-scan", "at": "{{at:America/Los_Angeles:2027-03-10:15}}" },
@@ -29,7 +32,7 @@
     {
       "op": "expect",
       "id": "shared-bob-own-set",
-      "key": "rem-{{bid}}-{{uid:bob}}-2027-03-10-0",
+      "key": "rem-{{bobbid}}-{{uid:bob}}-2027-03-10-0",
       "deliveries": [{ "destination": "@personal_{{hub:db}}", "state": "delivered" }]
     }
   ]
