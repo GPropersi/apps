@@ -354,7 +354,7 @@ describe("tests and busy state", () => {
     await ready();
     await user.click(btn("Send test to Team"));
     await waitFor(() => expect(btn("Check again: Team")).toHaveFocus());
-    expect(testStatus()).toHaveTextContent("marked stale");
+    await waitFor(() => expect(testStatus()).toHaveTextContent("marked stale"));
     expect(count("GET /api/me")).toBe(2);
     expect(count("GET /api/notify/destinations")).toBe(2);
     // The guard is released: a second test works.
@@ -377,7 +377,7 @@ describe("tests and busy state", () => {
     stale = false;
     await user.click(btn("Check again: Old"));
     await waitFor(() => expect(btn("Send test to Old")).toHaveFocus());
-    expect(destStatus()).toHaveTextContent("Old is deliverable again");
+    await waitFor(() => expect(destStatus()).toHaveTextContent("Old is deliverable again"));
   });
 });
 
@@ -1239,7 +1239,7 @@ describe("This device: operations", () => {
     expect(heading()).not.toHaveFocus();
     await act(async () => held.pending[0](ON));
     await waitFor(() => expect(sendOwn()).toHaveFocus());
-    expect(rowStatus()).toHaveTextContent(copy.WP_TURNED_ON);
+    await waitFor(() => expect(rowStatus()).toHaveTextContent(copy.WP_TURNED_ON));
     // The template has no ntfy prompt to show after a Turn on (Dates asks to set ntfy up here); the row has no such text.
     expect(within(thisDevice()).queryByText(/ntfy/i)).not.toBeInTheDocument();
     expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
@@ -1337,7 +1337,7 @@ describe("This device: operations", () => {
     await user.click(screen.getByRole("button", { name: "Turn off notifications for this device" }));
     await waitFor(() => expect(turnOnBtn()).toHaveFocus());
     expect(wp.turnOff).toHaveBeenCalledTimes(1);
-    expect(rowStatus()).toHaveTextContent(copy.WP_TURNED_OFF);
+    await waitFor(() => expect(rowStatus()).toHaveTextContent(copy.WP_TURNED_OFF));
   });
 });
 
