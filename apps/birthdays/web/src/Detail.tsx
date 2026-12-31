@@ -27,6 +27,7 @@ import { LinkedWith, UNLINK_QUESTION_AND_NOTE, applyMemberCut } from "./LinkedWi
 import { NotesSection, noteState } from "./NotesSection";
 import { Refile } from "./Refile";
 import type { NoteDraft, NoteResult } from "./NotesSection";
+import { SendCopySection } from "./SendCopySection";
 import type { Origin } from "./route";
 import type { RoutingInfo } from "./useRouting";
 import { announce } from "./util";
@@ -82,6 +83,7 @@ export function Detail({
   onChanged,
   onGone,
   onSessionFailure,
+  onNotice,
   webPush,
   deviceReader,
   subscriptionReader,
@@ -101,6 +103,7 @@ export function Detail({
   onChanged: (b: Birthday) => void;
   onGone: (id: number) => void;
   onSessionFailure: (f: Failure) => boolean;
+  onNotice: (text: string) => void;
   // This device's read-only push state for the test-reminder button (DateTest); null while no email.
   webPush: WebPush | null;
   deviceReader: DeviceReader | null;
@@ -214,6 +217,15 @@ export function Detail({
       return null;
     }
     return failureText(f.kind);
+  };
+
+  // The send dialog's failures: a not-found also lands focus on the heading once the dialog has unmounted.
+  const failSend = (f: Failure): string | null => {
+    const msg = fail(f);
+    if (f.kind === "not_found") {
+      requestAnimationFrame(() => headingRef.current?.focus());
+    }
+    return msg;
   };
 
   failRef.current = fail;
@@ -959,10 +971,14 @@ export function Detail({
         />
       )}
 
+      {b !== null && b.is_mine && load.k === "ok" && (
+        <SendCopySection id={b.id} name={b.name} disabled={disabled} say={say} fail={failSend} onNotice={onNotice} />
+      )}
+
       {b !== null && b.is_mine && (
         <section aria-labelledby="sh-h">
           <h2 id="sh-h" tabIndex={-1} ref={sharedHeading}>
-            Shared with
+            Share live (being retired)
           </h2>
           {shares.length === 0 ? (
             <p className="empty">Not shared with anyone.</p>

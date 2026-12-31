@@ -810,6 +810,7 @@ export function App() {
         onChanged={onChanged}
         onGone={onGone}
         onSessionFailure={sessionFailure}
+        onNotice={onNotice}
         webPush={webPush}
         deviceReader={deviceReader}
         subscriptionReader={subscriptionReader}
