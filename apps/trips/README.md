@@ -40,6 +40,8 @@ A `trip` is `{id, name, start_date, end_date, time_zone, status, version, role, 
 | editor | yes | yes | no |
 | viewer | yes | no | no |
 
+Every member, viewers included, can also add ideas and say "I'm in" on a choice option or an idea (`PUT /marks`).
+
 An unknown role gets nothing. 404 `trip_not_found` means the trip is missing, the id is malformed, or the caller is not
 a member (or the trip is a draft and the caller is not its owner); the bodies are identical so a stranger learns nothing.
 403 `role_denied` means the caller is a member whose role cannot do that. Both are decided before any field check, so a
@@ -106,7 +108,7 @@ end_date, end_time, end_time_zone, confirmation_number, address, link, cost, not
 |---|---|---|---|---|
 | `GET /api/trips/{tripID}/items` | any member (a draft: owner only) | none | 200 `{"items":[...]}` (`[]` when none) | 404 `trip_not_found` |
 | `POST /api/trips/{tripID}/items` | owner, editor | the item fields | 201 `{"item":...}` (version 1) | 404; 403 `role_denied`; 400; 409 `too_many_items` (500 per trip) |
-| `PUT /api/trips/{tripID}/items/{itemID}` | owner, editor | the item fields and `version` | 200 `{"item":...}` (version + 1) | 404; 403; 400; 410 `item_gone`; 409 `version_conflict` |
+| `PUT /api/trips/{tripID}/items/{itemID}` | owner, editor | the item fields and `version` | 200 `{"item":...}` (version + 1) | 404; 403; 400; 410 `item_gone`; 409 `version_conflict`, `item_in_choice` (`{error, choice:{id, titles}}`, see "Choices") |
 | `DELETE /api/trips/{tripID}/items/{itemID}` | owner, editor | `{"version":n}` | 204, no body | 404; 403; 400; 410 `item_gone`; 409 `version_conflict` |
 
 PUT is a full replacement: an absent optional field is cleared, except `time_zone`, which keeps the stored zone. A body
@@ -151,8 +153,8 @@ An idea is a maybe-plan: a type (`food`, `activity`, `rest`, `explore` or `custo
 | `POST /api/trips/{tripID}/ideas` | any member (viewer too) | the idea fields | 201 `{"idea":...}` (version 1, author = the caller) | 404; 400 `invalid_type`, `invalid_title`, `invalid_detail`, `invalid_attachment`, `invalid_date`, `outside_trip_dates`; 409 `anchor_gone`, `too_many_ideas` |
 | `PUT /api/trips/{tripID}/ideas/{ideaID}` | the author, an editor or the owner | the idea fields (a full replacement; this is how an idea moves between an item, a day and Anytime) and `version` | 200 `{"idea":...}` (version + 1) | 404; 403 `role_denied`; 400 as above plus `invalid_version`; 410 `item_gone`; 409 `version_conflict` (with `"current":idea`), `anchor_gone` |
 | `DELETE /api/trips/{tripID}/ideas/{ideaID}` | the author, an editor or the owner | `{"version":n}` | 204, no body | 404; 403; 400 `invalid_version`; 410 `item_gone`; 409 `version_conflict` |
-| `POST /api/trips/{tripID}/ideas/{ideaID}/add-to-plan` | an editor or the owner | `{"version":n}`, plus `start_date` (required) and `slot` (`morning`, `afternoon`, `evening` or null) for an Anytime idea only | 201 `{"item":...}`; the idea is deleted | 404; 403 `role_denied`; 400 `invalid_version`, `invalid_attachment` (start_date or slot sent for a day or item idea), `invalid_date`, `invalid_slot`, `outside_trip_dates`; 410 `item_gone`; 409 `version_conflict`, `anchor_gone`, `too_many_items` |
-| `POST /api/trips/{tripID}/items/{itemID}/undo-add-to-plan` | an editor or the owner | `{}` | 200 `{"idea":...}` (the original id and author, version + 1); the item is deleted | 404; 403 `role_denied`; 410 `item_gone`; 409 `undo_unavailable`, `too_many_ideas` |
+| `POST /api/trips/{tripID}/ideas/{ideaID}/add-to-plan` | an editor or the owner | `{"version":n}`, plus `start_date` (required) and `slot` (`morning`, `afternoon`, `evening` or null) for an Anytime idea only | 201 `{"item":...,"cleared_marks":n}`; the idea is deleted (`cleared_marks` counts the current members' "I'm in" marks it carried) | 404; 403 `role_denied`; 400 `invalid_version`, `invalid_attachment` (start_date or slot sent for a day or item idea), `invalid_date`, `invalid_slot`, `outside_trip_dates`; 410 `item_gone`; 409 `version_conflict`, `anchor_gone`, `too_many_items` |
+| `POST /api/trips/{tripID}/items/{itemID}/undo-add-to-plan` | an editor or the owner | `{}` | 200 `{"idea":...}` (the original id and author, version + 1); the item is deleted | 404; 403 `role_denied`; 410 `item_gone`; 409 `undo_unavailable`, `undo_in_choice` (the new plan was put in a choice since; checked right after the 410), `too_many_ideas` |
 
 - Add to plan runs in one transaction: it inserts the item (the shared item insert: custom type, trip dates, the 500-item
   cap), writes an `idea_conversions` record (the idea's fields, its anchor and the new item's version) and deletes the idea.
@@ -180,6 +182,47 @@ An idea is a maybe-plan: a type (`food`, `activity`, `rest`, `explore` or `custo
   that change refused, never both and never an orphan.
 - Body limits: 64 KiB for idea POST, PUT and DELETE (one shared guard with the item routes).
 
+### Choices
+
+A choice groups 2 to 6 plans that share a start day and a part of day (a slot, else the start time: before 12:00 morning, 12:00
+to 16:59 afternoon, 17:00 and later evening; neither is "any time", which groups only with other any-time plans). Stays and
+travel cannot be options. Creating, changing or ungrouping a choice never changes an item's version.
+
+| Route | Who | Body | Success | Failures |
+|---|---|---|---|---|
+| `POST /api/trips/{tripID}/choices` | an editor or the owner | `{"item_ids":[…]}` | 201 `{"choice":{id,version,item_ids}}` (`item_ids` in timeline order) | 404; 403 `role_denied`; 400 `invalid_options` (not an array of positive integers, or duplicates), `too_few_options`, `too_many_options`; 409 `option_gone`, `option_type`, `item_in_choice` (each `{error, ids}` naming every offending id), `options_not_together` |
+| `PUT /api/trips/{tripID}/choices/{choiceID}` | an editor or the owner | `{"version":n,"item_ids":[…]}` (the full new option set) | 200 `{"choice":…}` (version + 1 when the set changed) | as POST (a plan already in this choice is allowed), plus 400 `invalid_version`; 410 `item_gone`; 409 `version_conflict` with `"current":choice` |
+| `DELETE /api/trips/{tripID}/choices/{choiceID}` | an editor or the owner | `{"version":n}` | 204, no body | 404; 403; 400 `invalid_version`; 410 `item_gone`; 409 `version_conflict` |
+
+- Check order, POST: shape, count, existence, type, membership in another choice, togetherness. PUT: shape (`item_ids`, then
+  `version`), count, choice gone (410), version (409), then the same four checks. DELETE: `invalid_version`, gone, version.
+- A change deletes the marks on every option that left; an ungroup deletes the marks on every former option. Idea marks, marks
+  on other choices and the items stay.
+- Every write takes the trip-row lock, so two people grouping the same plan cannot both succeed (the second gets
+  `item_in_choice`). Body limit: 4 KiB. A non-canonical `{choiceID}` answers 410 `item_gone`.
+- Item edits: after the version check, `PUT /items/{itemID}` on a plan in a choice answers 409 `item_in_choice`
+  `{error, choice:{id, titles}}` (`titles` are the other options' titles in timeline order) when the new `start_date` or
+  part of day differs, or the type becomes stay or travel from one that is neither. Title, notes and a time within the same
+  part of day are allowed, as is any edit of a plan an older image already turned into a stay or travel.
+- Item deletes (and the delete inside Undo): when the choice would keep fewer than two options it is deleted with the marks
+  on the remaining option (that plan's own version does not change); otherwise the choice version is bumped.
+
+### I'm in (marks)
+
+| Route | Who | Body | Success | Failures |
+|---|---|---|---|---|
+| `PUT /api/trips/{tripID}/marks` | any member (viewer too) | `{"kind":"option"\|"idea","id":n,"in":true\|false}` | 200 `{"kind","id","marks":[{"name","mine"}]}` (that target's marks after the write) | 404; 403 `role_denied` (unknown role); 400 `invalid_mark` (bad `kind`, `id` or a missing or non-boolean `in`); 410 `item_gone` (plan or idea gone); 409 `not_markable` (`in: true` on a plan that is in no choice) |
+
+- Idempotent both ways: `in: true` twice keeps one mark, `in: false` when not marked is still 200. The mark belongs to the
+  caller's lowercased email. `name` is the display name, else the part of the email before the `@`; marks are ordered by
+  creation time. A take-back (`in: false`) skips the `not_markable` check: on a plan that left its choice it is a no-op 200.
+- Only marks of current members of the trip are listed or counted (an older image leaves a removed person's marks behind).
+- Check order: authorize (trip lock), shape, then existence and choice membership, then the write.
+- `GET /api/trips/{tripID}/view` returns two more lists, never null: `choices` (`[{id, version, item_ids}]`, options in
+  timeline order; a degenerate choice is still listed and the client treats its plans as plain) and `marks`
+  (`[{kind:"option"|"idea", id, name, mine}]`; an option mark shows only while its plan is in a choice).
+- A viewer can now say "I'm in" but still cannot change a choice, an item or a type.
+
 ## Ideas storage
 
 Migration `00005_ideas.sql` adds `ideas` (maybe-plans attached to an item, a day or neither, the "Anytime" list),
@@ -190,6 +233,25 @@ shown as "former member"); a display name belongs to the person and is kept.
 **Roll forward only.** Once ideas exist, rolling back to the previous image is not safe: there, deleting an item that
 has ideas fails (the `NO ACTION` foreign key from `ideas` to `items`, a 500) and deleting a custom type used only by an
 idea fails at commit. Fix forward; if a rollback is unavoidable, clear the affected ideas by hand first.
+
+## Choices and marks storage
+
+Migration `00006_choices.sql` (expand-only) adds three tables and a unique key on `ideas (id, trip_id)`:
+
+- `choices` (`id`, `trip_id`, `version`, timestamps): a group of plans at the same time of day. Deleting it deletes its options.
+- `choice_options` (`item_id` primary key, `choice_id`, `trip_id`): the plans in a choice. The primary key means a plan is in at
+  most one choice; both foreign keys are composite with `trip_id`, so an option cannot point at another trip's row.
+  Deleting a plan deletes its option row.
+- `marks` (`id`, `trip_id`, lowercase non-empty `email`, exactly one of `item_id` or `idea_id`, `created_at`): "I'm in" on a
+  plan or an idea, at most one per person and target. Deleting a plan or idea deletes its marks; removing a person from a
+  trip deletes their marks there (`deleteMemberData`).
+
+**Rolling back to the previous image is safe, with two leftovers.** The old image knows nothing of these tables: it deletes
+an item or idea through the cascades, and it can move a grouped plan out of its day or part of the day, or turn it into a stay
+or travel. That can leave a degenerate choice (fewer than two options, options that are not together, or a stay or travel
+option); the view treats it as plain items, still returns it, and editors can ungroup it. The old image also leaves behind the
+marks of a person it removes from a trip, so every mark listing and count returns only marks whose email is a current member
+of the trip.
 
 ## Development
 

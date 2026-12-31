@@ -116,12 +116,12 @@ func (s *Server) handleIdeaAddToPlan(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	it, err := s.Ideas.AddToPlan(r.Context(), email, tripID, ideaID, req)
+	it, cleared, err := s.Ideas.AddToPlan(r.Context(), email, tripID, ideaID, req)
 	if err != nil {
 		s.writeItemError(w, r, "add idea to plan", err)
 		return
 	}
-	writeJSON(w, http.StatusCreated, map[string]itemOut{"item": itemJSON(it)})
+	writeJSON(w, http.StatusCreated, map[string]any{"item": itemJSON(it), "cleared_marks": cleared})
 }
 
 func (s *Server) handleItemUndoAddToPlan(w http.ResponseWriter, r *http.Request) {

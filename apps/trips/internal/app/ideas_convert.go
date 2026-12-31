@@ -15,6 +15,9 @@ import (
 // errUndoUnavailable is an Undo with no conversion record behind the item, or for an item changed since it was converted.
 var errUndoUnavailable = errors.New("undo unavailable")
 
+// errUndoInChoice is an Undo of a plan that has been put in a choice since: it stays in the plan.
+var errUndoInChoice = errors.New("undo in choice")
+
 // addToPlanRequest is the raw body of "Add to plan". start_date and slot belong to an Anytime idea only.
 type addToPlanRequest struct {
 	Version   json.RawMessage `json:"version"`
@@ -73,8 +76,9 @@ func resolveConversionTarget(ctx context.Context, q db.Querier, trip db.Trip, id
 // AddToPlan turns an idea into an item in one transaction: authorize (edit-plan right, trip row locked), version syntax,
 // load (410), version (409), the target, the shared item insert (custom type, trip dates, cap), the conversion record that
 // Undo reads, then the idea's delete. Any failure rolls all of it back.
-func (s *ideaService) AddToPlan(ctx context.Context, actor string, tripID, ideaID int64, req addToPlanRequest) (db.Item, error) {
+func (s *ideaService) AddToPlan(ctx context.Context, actor string, tripID, ideaID int64, req addToPlanRequest) (db.Item, int64, error) {
 	var out db.Item
+	var cleared int64
 	err := s.tx.InTx(ctx, func(q db.Querier) error {
 		acc, err := authorize(ctx, q, actor, tripID, actEditPlan, true)
 		if err != nil {
@@ -110,17 +114,23 @@ func (s *ideaService) AddToPlan(ctx context.Context, actor string, tripID, ideaI
 			AuthorEmail: idea.AuthorEmail}); err != nil {
 			return err
 		}
+		// Count the current members' marks before the delete cascades them away.
+		marks, err := q.CountIdeaMarks(ctx, db.CountIdeaMarksParams{TripID: tripID, IdeaID: pgInt8(idea.ID)})
+		if err != nil {
+			return err
+		}
 		// The idea was peeked under the trip lock above, so the delete cannot miss it.
 		if _, err := q.DeleteIdea(ctx, db.DeleteIdeaParams{ID: idea.ID, TripID: tripID}); err != nil {
 			return err
 		}
 		out = it
+		cleared = marks
 		return nil
 	})
 	if err != nil {
-		return db.Item{}, s.settle(ctx, actor, err)
+		return db.Item{}, 0, s.settle(ctx, actor, err)
 	}
-	return out, nil
+	return out, cleared, nil
 }
 
 // restoredPlacement is where an Undone idea goes back: its original anchor item while that exists, else the anchor's day
@@ -174,6 +184,14 @@ func (s *ideaService) UndoAddToPlan(ctx context.Context, actor string, tripID, i
 		}
 		if !found {
 			return errItemGone
+		}
+		_, inChoice, err := choiceOfItem(ctx, q, tripID, itemID)
+		if err != nil {
+			return err
+		}
+		if inChoice {
+			s.logger().Info("undo refused", "trip_id", tripID, "item_id", itemID, "reason", "in_choice")
+			return errUndoInChoice
 		}
 		conv, err := q.GetIdeaConversion(ctx, db.GetIdeaConversionParams{TripID: tripID, ItemID: itemID})
 		if errors.Is(err, pgx.ErrNoRows) {
