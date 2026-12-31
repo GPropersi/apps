@@ -48,6 +48,7 @@ const (
 	actDelete
 	actEditPlan      // custom types and items, owner and editor
 	actManageMembers // add, re-role and remove people, owner only
+	actAddIdea       // add an idea, and change or remove one's own: every member (owner, editor, viewer)
 )
 
 // allows is the one role table. Fail closed: only the pairs listed here are true; an unknown role or action is false.
@@ -55,17 +56,17 @@ func (r role) allows(a tripAction) bool {
 	switch r {
 	case roleOwner:
 		switch a {
-		case actRead, actEdit, actDelete, actEditPlan, actManageMembers:
+		case actRead, actEdit, actDelete, actEditPlan, actManageMembers, actAddIdea:
 			return true
 		}
 	case roleEditor:
 		switch a {
-		case actRead, actEdit, actEditPlan:
+		case actRead, actEdit, actEditPlan, actAddIdea:
 			return true
 		}
 	case roleViewer:
 		switch a {
-		case actRead:
+		case actRead, actAddIdea:
 			return true
 		}
 	}
@@ -357,7 +358,7 @@ func (s *tripService) Get(ctx context.Context, actor string, tripID int64) (trip
 }
 
 // Update checks, in order: authorize (trip row locked), parse (invalid body wins), version compare (stale beats strand),
-// strand check (409 dates_strand_items naming the items the new dates would leave outside), then the versioned update.
+// strand check (409 dates_strand_items naming the items and day ideas the new dates would leave outside), then the versioned update.
 func (s *tripService) Update(ctx context.Context, actor string, tripID int64, req tripRequest) (tripView, error) {
 	var out tripView
 	err := s.tx.InTx(ctx, func(q db.Querier) error {
@@ -377,13 +378,22 @@ func (s *tripService) Update(ctx context.Context, actor string, tripID int64, re
 		if err != nil {
 			return err
 		}
-		if len(stranded) > 0 {
-			s.log.Info("trip dates strand items", "trip_id", tripID, "count", len(stranded))
+		strandedIdeas, err := q.ListIdeasOutsideDates(ctx, db.ListIdeasOutsideDatesParams{TripID: tripID,
+			StartDate: pgDate(in.Start), EndDate: pgDate(in.End)})
+		if err != nil {
+			return err
+		}
+		if len(stranded) > 0 || len(strandedIdeas) > 0 {
+			s.log.Info("trip dates strand items", "trip_id", tripID, "count", len(stranded), "ideas", len(strandedIdeas))
 			refs := make([]itemRef, 0, len(stranded))
 			for _, u := range stranded {
 				refs = append(refs, itemRef{ID: u.ID, Title: u.Title, StartDate: u.StartDate, EndDate: u.EndDate})
 			}
-			return &recordsInUseError{code: "dates_strand_items", items: refs}
+			ideas := make([]ideaRef, 0, len(strandedIdeas))
+			for _, u := range strandedIdeas {
+				ideas = append(ideas, ideaRef{ID: u.ID, Title: u.Title, Day: u.Day})
+			}
+			return &recordsInUseError{code: "dates_strand_items", items: refs, ideas: ideas}
 		}
 		t, err := q.UpdateTripVersioned(ctx, db.UpdateTripVersionedParams{Name: in.Name, StartDate: pgDate(in.Start),
 			EndDate: pgDate(in.End), TimeZone: in.TimeZone, ID: tripID, ExpectedVersion: expected})

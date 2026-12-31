@@ -17,6 +17,8 @@ import (
 	"testing"
 
 	"github.com/go-chi/chi/v5"
+
+	"github.com/gpropersi/apps/apps/trips/internal/app/db"
 )
 
 // wantResp is one persona's expected answer; code "" means a success (no error key in the body).
@@ -40,7 +42,7 @@ var matrixPersonas = []persona{
 	{"draft editor", pEditor, true},
 }
 
-type matrixIDs struct{ trip, draft, typ, item int64 }
+type matrixIDs struct{ trip, draft, typ, item, idea int64 }
 
 // matrixRow is the contract of one trip-scoped route.
 type matrixRow struct {
@@ -90,6 +92,14 @@ func matrixRows() []matrixRow {
 		{"POST", "/api/trips/{tripID}/items", constBody(body(food())), wants(201, true, false)},
 		{"PUT", "/api/trips/{tripID}/items/{itemID}", constBody(itemBody), wants(200, true, false)},
 		{"DELETE", "/api/trips/{tripID}/items/{itemID}", constBody(versionBody), wants(204, true, false)},
+		// Any member may add an idea; changing one needs authorship or the edit right, and the seeded idea is the owner's.
+		{"POST", "/api/trips/{tripID}/ideas", constBody(body(ideaBase())), wants(201, true, true)},
+		{"PUT", "/api/trips/{tripID}/ideas/{ideaID}", constBody(body(ideaBase(), "version", 1)), wants(200, true, false)},
+		{"DELETE", "/api/trips/{tripID}/ideas/{ideaID}", constBody(versionBody), wants(204, true, false)},
+		// Conversion and Undo need the edit-plan right: a viewer is role_denied even on its own idea. The seeded item carries
+		// a conversion record at its current version, so Undo succeeds for the roles that may.
+		{"POST", "/api/trips/{tripID}/ideas/{ideaID}/add-to-plan", constBody(`{"version":1,"start_date":"2027-03-03"}`), wants(201, true, false)},
+		{"POST", "/api/trips/{tripID}/items/{itemID}/undo-add-to-plan", constBody(`{}`), wants(200, true, false)},
 	}
 }
 
@@ -233,11 +243,14 @@ func seedMatrix(hn *harness) matrixIDs {
 	ids.draft = seedTripDates(hn.store, "draft", "2027-03-01", "2027-03-10", "Europe/Lisbon")
 	ids.typ = seedType(hn.store, ids.trip, "Sauna", 1)
 	ids.item = seedFood(hn.store, ids.trip, "Dinner", "2027-03-02", 1)
+	ids.idea = seedIdeaBy(hn.store, ids.trip, pOwner, "Tapas")
+	hn.store.seedConversion(db.IdeaConversion{ItemID: ids.item, TripID: ids.trip, ItemVersion: 1, IdeaID: 9000, IdeaVersion: 1,
+		Type: "food", Title: "Tapas", WasAnytime: true})
 	return ids
 }
 
 func fillPath(pattern string, trip int64, ids matrixIDs) string {
-	return strings.NewReplacer("{tripID}", fmt.Sprint(trip), "{typeID}", fmt.Sprint(ids.typ), "{itemID}", fmt.Sprint(ids.item)).Replace(pattern)
+	return strings.NewReplacer("{tripID}", fmt.Sprint(trip), "{typeID}", fmt.Sprint(ids.typ), "{itemID}", fmt.Sprint(ids.item), "{ideaID}", fmt.Sprint(ids.idea)).Replace(pattern)
 }
 
 func errorCode(t *testing.T, label, body string) string {

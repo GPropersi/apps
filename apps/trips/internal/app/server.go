@@ -64,6 +64,7 @@ type Server struct {
 	Items *itemService // the only path to custom type and item reads and writes
 
 	Members *memberService // the only path to a trip's member writes (owner only)
+	Ideas   *ideaService   // the only path to idea writes
 
 	limiterOnce sync.Once
 	limiter     *platform.TestLimiter
@@ -118,6 +119,11 @@ func (s *Server) Handler() http.Handler {
 		api.With(s.stateChangingItems).Post("/trips/{tripID}/items", s.handleItemCreate)
 		api.With(s.stateChangingItems).Put("/trips/{tripID}/items/{itemID}", s.handleItemUpdate)
 		api.With(s.stateChanging).Delete("/trips/{tripID}/items/{itemID}", s.handleItemDelete)
+		api.With(s.stateChangingItems).Post("/trips/{tripID}/ideas", s.handleIdeaCreate)
+		api.With(s.stateChangingItems).Put("/trips/{tripID}/ideas/{ideaID}", s.handleIdeaUpdate)
+		api.With(s.stateChangingItems).Delete("/trips/{tripID}/ideas/{ideaID}", s.handleIdeaDelete)
+		api.With(s.stateChangingItems).Post("/trips/{tripID}/ideas/{ideaID}/add-to-plan", s.handleIdeaAddToPlan)
+		api.With(s.stateChangingItems).Post("/trips/{tripID}/items/{itemID}/undo-add-to-plan", s.handleItemUndoAddToPlan)
 	})
 
 	r.Handle("/*", spaHandler{files: s.Static})
@@ -164,7 +170,8 @@ func (s *Server) requestLog(next http.Handler) http.Handler {
 // stateChanging guards the POST, PUT, PATCH and DELETE routes with the 4 KiB body cap (see writeGuard).
 func (s *Server) stateChanging(next http.Handler) http.Handler { return writeGuard(maxBody, next) }
 
-// stateChangingItems is stateChanging with the 64 KiB cap; only the item create and update routes use it.
+// stateChangingItems is stateChanging with the 64 KiB cap; the item create and update routes and every idea write use it
+// (a 500-rune note can exceed 4 KiB once JSON-escaped).
 func (s *Server) stateChangingItems(next http.Handler) http.Handler {
 	return writeGuard(maxItemBody, next)
 }

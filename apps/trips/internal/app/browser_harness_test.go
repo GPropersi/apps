@@ -33,11 +33,12 @@ func TestBrowserHarness(t *testing.T) {
 	trip, empty, stays := seedBrowserTrips(store)
 	edit, editEmpty := seedEditingTrips(store)
 	share, shareDraft := seedSharingTrips(store)
+	ideas := seedIdeasTrip(store)
 	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
 	srv := &Server{Store: store, Queue: &fakeQueue{}, Jobs: http.NotFoundHandler(), Static: os.DirFS(static), Logger: logger,
 		Auth: fakeAuth.Middleware, EmailOf: fakeAuth.EmailOf, Tx: store,
 		Trips: newTripService(store, store, logger), Items: newItemService(store, store, logger),
-		Members: newMemberService(store, store, logger)}
+		Members: newMemberService(store, store, logger), Ideas: newIdeaService(store, store, logger)}
 	ts := httptest.NewUnstartedServer(srv.Handler())
 	ts.StartTLS()
 	defer ts.Close()
@@ -47,7 +48,7 @@ func TestBrowserHarness(t *testing.T) {
 		t.Fatalf("listener address is %T, want *net.TCPAddr", ts.Listener.Addr())
 	}
 	body, err := json.Marshal(map[string]any{"port": addr.Port, "trip": trip, "empty": empty, "stays": stays,
-		"edit": edit, "editEmpty": editEmpty, "share": share, "shareDraft": shareDraft})
+		"edit": edit, "editEmpty": editEmpty, "share": share, "shareDraft": shareDraft, "ideas": ideas})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -138,6 +139,25 @@ func seedSharingTrips(st *fakeStore) (share, shareDraft int64) {
 	st.seedTripMember(shareDraft, pOwner, "owner")
 	st.seedMembers("pat.combo@x.y", "pam.combo@x.y")
 	return share, shareDraft
+}
+
+// seedIdeasTrip seeds the one trip only the ideas spec uses ("Ideas": owner@x.y owns, editor@x.y edits, viewer@x.y views):
+// a stay with one idea, a timed item with two, a day idea, and two Anytime ideas (one authored by viewer@x.y, one by a
+// former member). The other trips are untouched. Scenarios create and remove their own ideas beside these fixed ones.
+func seedIdeasTrip(st *fakeStore) int64 {
+	id := seedTripWithMembers(st, "Ideas", "2027-05-01", "2027-05-07")
+	st.seedTripMember(id, pEditor, "editor")
+	stay := st.seedItem(db.Item{TripID: id, Type: "stay", Title: "Ideas hotel", StartDate: dateOf("2027-05-02"), StartTime: tmOf(15, 0),
+		EndDate: dateOf("2027-05-05"), EndTime: tmOf(11, 0), Address: "Rua do Alecrim 1, Lisbon", Version: 1, TimeZone: "Europe/Lisbon"})
+	tour := st.seedItem(db.Item{TripID: id, Type: "activity", Title: "Ideas castle tour", StartDate: dateOf("2027-05-03"), StartTime: tmOf(10, 0),
+		EndTime: tmOf(12, 0), Version: 1, TimeZone: "Europe/Lisbon"})
+	st.seedIdea(db.Idea{TripID: id, Type: "food", Title: "Rooftop bar near the hotel", ItemID: pgInt8(stay), AuthorEmail: textOf(pOwner)})
+	st.seedIdea(db.Idea{TripID: id, Type: "explore", Title: "Queue tip for the castle", Note: "Go before nine", ItemID: pgInt8(tour), AuthorEmail: textOf(pOwner)})
+	st.seedIdea(db.Idea{TripID: id, Type: "activity", Title: "Audio guide for the castle", ItemID: pgInt8(tour), AuthorEmail: textOf(pOwner)})
+	st.seedIdea(db.Idea{TripID: id, Type: "activity", Title: "Day trip to Sintra", Day: dateOf("2027-05-04"), AuthorEmail: textOf(pEditor)})
+	st.seedIdea(db.Idea{TripID: id, Type: "rest", Title: "Bookshop browse", AuthorEmail: textOf(pViewer)})
+	st.seedIdea(db.Idea{TripID: id, Type: "food", Title: "Fado night", Note: "Book ahead"})
+	return id
 }
 
 // seedEditingTrips seeds the two trips only the editor spec writes to: "Editing" (a few fixed items, one custom type used

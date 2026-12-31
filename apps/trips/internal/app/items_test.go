@@ -326,7 +326,7 @@ func TestTypeDeleteInUseNamesTheItems(t *testing.T) {
 	if rec.Code != 409 {
 		t.Fatalf("delete = %d %q", rec.Code, rec.Body.String())
 	}
-	want := fmt.Sprintf(`{"error":"type_in_use","items":[{"id":%d,"title":"Early soak","start_date":"2027-01-01","end_date":"2027-01-03"},`+
+	want := fmt.Sprintf(`{"error":"type_in_use","ideas":[],"items":[{"id":%d,"title":"Early soak","start_date":"2027-01-01","end_date":"2027-01-03"},`+
 		`{"id":%d,"title":"Late massage","start_date":"2027-01-02","end_date":null}]}`, early, late)
 	if got := strings.TrimSpace(rec.Body.String()); got != want {
 		t.Fatalf("body = %s\nwant   %s", got, want)

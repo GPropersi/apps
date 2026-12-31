@@ -16,6 +16,7 @@ type viewResp struct {
 	Trip  tripOut   `json:"trip"`
 	Items []itemOut `json:"items"`
 	Types []typeOut `json:"types"`
+	Ideas []ideaOut `json:"ideas"`
 	// Members is a pointer to a slice so a missing key differs from an empty list.
 	Members *[]memberOut `json:"members"`
 }
@@ -81,7 +82,7 @@ func TestTripViewEmptyTripHasEmptyArrays(t *testing.T) {
 	id := seedFull(hn.store, "active", 1)
 	rec := hn.as(pViewer, req{method: "GET", path: viewURL(id)})
 	body := rec.Body.String()
-	if rec.Code != 200 || rec.Header().Get("Content-Type") != viewTypeJSON || !strings.Contains(body, `"items":[]`) || !strings.Contains(body, `"types":[]`) {
+	if rec.Code != 200 || rec.Header().Get("Content-Type") != viewTypeJSON || !strings.Contains(body, `"items":[]`) || !strings.Contains(body, `"types":[]`) || !strings.Contains(body, `"ideas":[]`) {
 		t.Fatalf("empty view = %d %q", rec.Code, body)
 	}
 }
@@ -112,6 +113,8 @@ func TestTripViewStoreFailuresAre500WithPlainJSON(t *testing.T) {
 		{"trip store", func(s *fakeStore) { s.failTripStore = errBoom }},
 		{"item store", func(s *fakeStore) { s.failItemStore = errBoom }},
 		{"type store", func(s *fakeStore) { s.failCustomTypeStore = errBoom }},
+		{"idea store", func(s *fakeStore) { s.failIdeaStore = errBoom }},
+		{"idea author names", func(s *fakeStore) { s.failIdeaAuthorNames = errBoom }},
 	} {
 		hn := newHarness(t)
 		id := seedFull(hn.store, "active", 1)
