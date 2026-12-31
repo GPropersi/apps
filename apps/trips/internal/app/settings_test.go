@@ -69,7 +69,7 @@ func TestMeSettingsReadFailureKeepsPhoneSection(t *testing.T) {
 func TestSettingsPatchSavesAndIsPerPerson(t *testing.T) {
 	hn := newHarness(t)
 	rec := hn.do(req{method: "PATCH", path: "/api/settings", json: true, body: `{"color_scheme":"candle"}`})
-	if rec.Code != 200 || strings.TrimSpace(rec.Body.String()) != `{"color_scheme":"candle"}` {
+	if rec.Code != 200 || strings.TrimSpace(rec.Body.String()) != `{"color_scheme":"candle","display_name":""}` {
 		t.Fatalf("patch = %d %s", rec.Code, rec.Body.String())
 	}
 	if got := hn.schemeOf(testEmail); got != "candle" {
@@ -85,24 +85,85 @@ func TestSettingsPatchSavesAndIsPerPerson(t *testing.T) {
 	}
 }
 
+func (hn *harness) nameOf(email string) string {
+	hn.t.Helper()
+	rec := hn.as(email, req{method: "GET", path: "/api/me"})
+	var got meSettings
+	decode(hn.t, rec.Body.String(), &got)
+	return got.Settings.DisplayName
+}
+
+func TestSettingsPatchDisplayName(t *testing.T) {
+	hn := newHarness(t)
+	patch := func(body string) string {
+		rec := hn.do(req{method: "PATCH", path: "/api/settings", json: true, body: body})
+		if rec.Code != 200 {
+			t.Fatalf("patch %s = %d %s", body, rec.Code, rec.Body.String())
+		}
+		return strings.TrimSpace(rec.Body.String())
+	}
+	// Trimmed, and read back from /api/me.
+	if got := patch(`{"display_name":"  Ann Lee \t"}`); got != `{"color_scheme":"confetti","display_name":"Ann Lee"}` {
+		t.Fatalf("set = %s", got)
+	}
+	if got := hn.nameOf(testEmail); got != "Ann Lee" {
+		t.Fatalf("me name = %q", got)
+	}
+	// A colour-only patch keeps the name; a name-only patch keeps the colour.
+	if got := patch(`{"color_scheme":"candle"}`); got != `{"color_scheme":"candle","display_name":"Ann Lee"}` {
+		t.Fatalf("colour only = %s", got)
+	}
+	if got := patch(`{"display_name":"Ann"}`); got != `{"color_scheme":"candle","display_name":"Ann"}` {
+		t.Fatalf("name only = %s", got)
+	}
+	// Both together; exactly 40 runes is allowed.
+	forty := strings.Repeat("é", 40)
+	if got := patch(`{"color_scheme":"frosting","display_name":"` + forty + `"}`); got != `{"color_scheme":"frosting","display_name":"`+forty+`"}` {
+		t.Fatalf("both = %s", got)
+	}
+	// Accented and CJK names are fine.
+	if got := patch(`{"display_name":"Zoë 李"}`); got != `{"color_scheme":"frosting","display_name":"Zoë 李"}` {
+		t.Fatalf("unicode = %s", got)
+	}
+	// An empty string clears it.
+	if got := patch(`{"display_name":""}`); got != `{"color_scheme":"frosting","display_name":""}` {
+		t.Fatalf("clear = %s", got)
+	}
+	if got := hn.nameOf(testEmail); got != "" {
+		t.Fatalf("me name after clear = %q", got)
+	}
+}
+
 func TestSettingsPatchRefusals(t *testing.T) {
 	for name, c := range map[string]struct {
 		body   string
 		status int
 		code   string
 	}{
-		"empty object":     {`{}`, 400, "empty"},
-		"null value":       {`{"color_scheme":null}`, 400, "empty"},
-		"unknown key":      {`{"x":1}`, 400, "empty"},
-		"unknown scheme":   {`{"color_scheme":"neon"}`, 400, "invalid_setting"},
-		"wrong type":       {`{"color_scheme":7}`, 400, "invalid_setting"},
-		"array":            {`[]`, 400, "invalid_body"},
-		"string":           {`"candle"`, 400, "invalid_body"},
-		"null body":        {`null`, 400, "invalid_body"},
-		"empty body":       {``, 400, "invalid_body"},
-		"truncated":        {`{"color_scheme":`, 400, "invalid_body"},
-		"trailing data":    {`{"color_scheme":"candle"} x`, 400, "invalid_body"},
-		"oversized chunks": {`{"color_scheme":"` + strings.Repeat("a", 5000) + `"}`, 413, "too_large"},
+		"empty object":          {`{}`, 400, "empty"},
+		"null value":            {`{"color_scheme":null}`, 400, "empty"},
+		"both null":             {`{"color_scheme":null,"display_name":null}`, 400, "empty"},
+		"name 41 runes":         {`{"display_name":"` + strings.Repeat("é", 41) + `"}`, 400, "invalid_display_name"},
+		"name newline":          {`{"display_name":"a\nb"}`, 400, "invalid_display_name"},
+		"name tab":              {`{"display_name":"a\tb"}`, 400, "invalid_display_name"},
+		"name NUL":              {`{"display_name":"a\u0000b"}`, 400, "invalid_display_name"},
+		"name line separator":   {`{"display_name":"a\u2028b"}`, 400, "invalid_display_name"},
+		"name zero-width only":  {`{"display_name":"\u200b"}`, 400, "invalid_display_name"},
+		"name RTL override":     {`{"display_name":"a\u202eb"}`, 400, "invalid_display_name"},
+		"name replacement char": {`{"display_name":"a\ufffdb"}`, 400, "invalid_display_name"},
+		"name wrong type":       {`{"display_name":7}`, 400, "invalid_setting"},
+		"bad name, good colour": {`{"color_scheme":"candle","display_name":"` + strings.Repeat("a", 41) + `"}`, 400, "invalid_display_name"},
+		"good name, bad colour": {`{"color_scheme":"neon","display_name":"Ann"}`, 400, "invalid_setting"},
+		"unknown key":           {`{"x":1}`, 400, "empty"},
+		"unknown scheme":        {`{"color_scheme":"neon"}`, 400, "invalid_setting"},
+		"wrong type":            {`{"color_scheme":7}`, 400, "invalid_setting"},
+		"array":                 {`[]`, 400, "invalid_body"},
+		"string":                {`"candle"`, 400, "invalid_body"},
+		"null body":             {`null`, 400, "invalid_body"},
+		"empty body":            {``, 400, "invalid_body"},
+		"truncated":             {`{"color_scheme":`, 400, "invalid_body"},
+		"trailing data":         {`{"color_scheme":"candle"} x`, 400, "invalid_body"},
+		"oversized chunks":      {`{"color_scheme":"` + strings.Repeat("a", 5000) + `"}`, 413, "too_large"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			hn := newHarness(t)
