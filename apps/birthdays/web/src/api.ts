@@ -319,14 +319,28 @@ function isDestination(v: unknown): v is Destination {
   );
 }
 
-export type Me = { email: string; settings: Settings };
+export type CutoverKind = "owner" | "recipient" | "both";
+export type Me = { email: string; settings: Settings; cutover_notice: CutoverKind | null; cutover_dropped: boolean };
+
+// Fail closed: a missing or unknown notice kind shows nothing and never fails the sign-in.
+function toCutoverKind(v: unknown): CutoverKind | null {
+  return v === "owner" || v === "recipient" || v === "both" ? v : null;
+}
 
 export const validateMe: Validate<Me> = (b) => {
   if (!isRecord(b) || typeof b.email !== "string" || b.email === "") {
     return null;
   }
   const settings = toSettings(b.settings);
-  return settings === null ? null : { email: b.email, settings };
+  if (settings === null) {
+    return null;
+  }
+  return {
+    email: b.email,
+    settings,
+    cutover_notice: toCutoverKind(b.cutover_notice),
+    cutover_dropped: b.cutover_dropped === true,
+  };
 };
 
 export type NtfyMode = "off" | "main" | "own";
@@ -753,6 +767,10 @@ const NO_BODY: Validate<undefined> = () => undefined;
 
 export function getMe(): Promise<ApiResult<Me>> {
   return get("/api/me", validateMe);
+}
+
+export function postDismissCutoverNotice(): Promise<ApiResult<undefined>> {
+  return send("POST", "/api/me/cutover-notice/dismiss", {}, NO_BODY);
 }
 
 export function patchSettings(patch: Partial<Prefs>): Promise<ApiResult<Settings>> {

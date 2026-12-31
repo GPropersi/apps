@@ -2,6 +2,8 @@ import { useEffect, useRef, useState } from "react";
 import { BIRTHDAY_KIND_ID, KIND_PILL_MAX, OTHER_KINDS_ID } from "./api";
 import type { ApiResult, Birthday, CalendarZoom, Failure, KindWithCount, KindsInfo, ListView, Settings } from "./api";
 import { CalendarView } from "./CalendarView";
+import { CutoverNotice } from "./CutoverNotice";
+import type { CutoverState } from "./CutoverNotice";
 import { MONTHS, parseDate } from "./dates";
 import {
   compareNames,
@@ -226,7 +228,11 @@ export function BirthdaysTab({
   onListStale,
   routingInfo,
   onDatesAdded,
+  cutover,
+  onCutoverDismissed,
 }: {
+  cutover: CutoverState | null;
+  onCutoverDismissed: () => void;
   routingInfo: RoutingInfo;
   onSessionFailure: (f: Failure) => void;
   onListStale: () => void;
@@ -564,6 +570,15 @@ export function BirthdaysTab({
             Try again
           </button>
         </div>
+      )}
+      {cutover !== null && (
+        <CutoverNotice
+          state={cutover}
+          headingRef={headingRef}
+          onDismissed={onCutoverDismissed}
+          onNotice={onNotice}
+          onSessionFailure={onSessionFailure}
+        />
       )}
       <IncomingSection
         headingRef={headingRef}

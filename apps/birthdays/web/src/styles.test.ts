@@ -613,3 +613,21 @@ describe("linked with styles", () => {
     }
   });
 });
+
+describe("cutover notice styles", () => {
+  it("uses token colours only and a 2.75rem Got it button", () => {
+    const body = bodyOf("section.cutover");
+    expect(decl(body, "background")).toBe("var(--accent-soft)");
+    expect(decl(body, "border")).toBe("1px solid var(--border)");
+    expect(decl(body, "color")).toBe("var(--text)");
+    expect(decl(body, "border-radius")).toBe("0.875rem");
+    expect(decl(body, "padding")).toBe("0.875rem");
+    expect(decl(body, "margin")).toBe("0.75rem 0 0");
+    expect(decl(body, "gap")).toBe("0.5rem");
+    expect(/#[0-9a-fA-F]{3,8}\b|rgb\(|hsl\(|box-shadow/.test(body)).toBe(false);
+    expect(decl(bodyOf("section.cutover p"), "font-size")).toBe("0.9375rem");
+    expect(decl(bodyOf("section.cutover p"), "color")).toBe("var(--text)");
+    expect(decl(bodyOf("section.cutover .actions button"), "min-height")).toBe("2.75rem");
+    expect(PAIRS.some(([fg, bg]) => fg === "--text" && bg === "--accent-soft")).toBe(true);
+  });
+});

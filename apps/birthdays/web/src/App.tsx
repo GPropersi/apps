@@ -5,6 +5,7 @@ import type { ApiResult, Birthday, ColorScheme, Failure, KindWithCount, KindsInf
 import { AddTab } from "./AddTab";
 import { APP_NAME } from "./appName";
 import { BirthdaysTab } from "./BirthdaysTab";
+import type { CutoverState } from "./CutoverNotice";
 import { todayISO } from "./dates";
 import { Detail } from "./Detail";
 import { EMPTY_DRAFT, clearEditDraft, draftTag, loadDraft, saveDraft, saveEditDraft } from "./draft";
@@ -112,6 +113,7 @@ export function App() {
   const [page, setPage] = useState<Page>("normal");
   const [me, setMe] = useState<MeState>({ s: "loading" });
   const [settings, setSettings] = useState<Settings | null>(null);
+  const [cutover, setCutover] = useState<CutoverState | null>(null);
   const [route, setRoute] = useState<Route>(readRoute);
   const [today, setToday] = useState(() => todayISO());
   const [keyboardOpen, setKeyboardOpen] = useState(false);
@@ -355,6 +357,7 @@ export function App() {
           setDraft({ ...stored, remind: stored.remind ?? s.auto_remind });
         }
         setSettings(s);
+        setCutover(res.data.cutover_notice === null ? null : { kind: res.data.cutover_notice, dropped: res.data.cutover_dropped });
         setMe({ s: "ok", email });
       } else if (!sessionFailure(res)) {
         setMe({ s: "unavailable" });
@@ -759,6 +762,8 @@ export function App() {
           goAdd={() => goTab("add")}
           cal={cal}
           onBulkKind={onBulkKind}
+          cutover={cutover}
+          onCutoverDismissed={() => setCutover(null)}
           onNotice={onNotice}
           onSessionFailure={sessionFailure}
           onListStale={() => void fetchList(false)}

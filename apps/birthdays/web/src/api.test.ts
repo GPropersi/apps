@@ -31,6 +31,7 @@ import {
   postDateTest,
   postDestination,
   postDestinationTest,
+  postDismissCutoverNotice,
   postGift,
   postKind,
   postNtfy,
@@ -328,13 +329,47 @@ describe("api payloads", () => {
     respond(JSON.stringify({ email: "a@example.com", settings: SETTINGS }), 200, JSON_CT);
     expect(await getMe()).toEqual({
       kind: "ok",
-      data: { email: "a@example.com", settings: SETTINGS },
+      data: { email: "a@example.com", settings: SETTINGS, cutover_notice: null, cutover_dropped: false },
     });
     respond(JSON.stringify(BIRTHDAY), 201, JSON_CT);
     expect(await postBirthday({ name: "Sam Rivera", month: 7, day: 4, year: 1990, offsets: [14, 7, 1] })).toEqual({
       kind: "ok",
       data: BIRTHDAY,
     });
+  });
+
+  it.each([
+    ["owner", "owner"],
+    ["recipient", "recipient"],
+    ["both", "both"],
+    ["missing", undefined],
+    ["null", null],
+    ["unknown string", "everyone"],
+    ["non-string", 3],
+  ])("maps cutover_notice %s", async (_n, raw) => {
+    respond(JSON.stringify({ email: "a@example.com", settings: SETTINGS, cutover_notice: raw }), 200, JSON_CT);
+    const res = await getMe();
+    const known = raw === "owner" || raw === "recipient" || raw === "both";
+    expect(res.kind === "ok" && res.data.cutover_notice).toBe(known ? raw : null);
+  });
+
+  it.each([
+    [true, true],
+    [false, false],
+    [undefined, false],
+    ["yes", false],
+    [1, false],
+  ])("maps cutover_dropped %s to %s", async (raw, want) => {
+    respond(JSON.stringify({ email: "a@example.com", settings: SETTINGS, cutover_dropped: raw }), 200, JSON_CT);
+    const res = await getMe();
+    expect(res.kind === "ok" && res.data.cutover_dropped).toBe(want);
+  });
+
+  it("sends the dismissal as a bodiless-result POST", async () => {
+    const f = respond(null, 204, {});
+    expect(await postDismissCutoverNotice()).toEqual({ kind: "ok", data: undefined });
+    const [path, init] = f.mock.calls[0] as [string, RequestInit];
+    expect([path, init.method, init.body]).toEqual(["/api/me/cutover-notice/dismiss", "POST", "{}"]);
   });
 
   it("softens an unknown enum value in S to its default", async () => {
