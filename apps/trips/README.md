@@ -30,9 +30,9 @@ A `trip` is `{id, name, start_date, end_date, time_zone, status, version, role, 
 | `GET /api/trips/{tripID}` | any member (a draft: owner only) | none | 200 `{"trip":...}` | 404 `trip_not_found` |
 | `PUT /api/trips/{tripID}` | owner, editor | the four fields plus `version` | 200 `{"trip":...}` (version + 1) | 404; 403 `role_denied`; 400; 409 `version_conflict`, `dates_strand_items` |
 | `DELETE /api/trips/{tripID}` | owner | `{"version":n}` | 204, no body | 404; 403 `role_denied`; 400 `invalid_body`, `invalid_version`; 409 `version_conflict` |
-| `PATCH /api/settings` | anyone | `{"color_scheme"?}` (`confetti`, `frosting`, `candle`) | 200 `{"color_scheme":...}` (the full settings object) | 400 `empty`, `invalid_setting`, `invalid_body`; 413 `too_large` |
+| `PATCH /api/settings` | anyone | `{"color_scheme"?, "display_name"?}` (`confetti`, `frosting`, `candle`; a name is trimmed, 0-40 runes, no control characters, `""` clears it; at least one field must be non-null) | 200 `{"color_scheme":...,"display_name":...}` (the full settings object) | 400 `empty`, `invalid_setting`, `invalid_display_name`, `invalid_body`; 413 `too_large` |
 
-`GET /api/me` also returns `"settings":{"color_scheme":...}`, the default (`confetti`) for anyone who never picked one.
+`GET /api/me` also returns `"settings":{"color_scheme":...,"display_name":...}`, the defaults (`confetti`, `""` for no name) for anyone who never set them.
 
 | Role | Read | Edit trip fields | Delete |
 |---|---|---|---|
@@ -52,9 +52,10 @@ Validation codes (400, first failure in this order): `invalid_body`, `status_not
 Version rule: PUT and DELETE carry the `version` they read. A stale one is 409 `{"error":"version_conflict","current":trip}`
 with the stored record, and nothing changes.
 
-Date changes: a trip PUT whose new dates would leave items outside them is 409
-`{"error":"dates_strand_items","items":[{id,title,start_date,end_date}…]}` naming every stranded item (item-list order);
-nothing changes. Check order on the PUT: role/membership, body validation (400), version compare (409 `version_conflict`),
+Date changes: a trip PUT whose new dates would leave items or day ideas outside them is 409
+`{"error":"dates_strand_items","items":[{id,title,start_date,end_date}…],"ideas":[{id,title,day}…]}` naming every stranded
+item (item-list order) and every stranded day idea (by day, id; both arrays always present, maybe empty; item-attached and
+Anytime ideas never block a date change); nothing changes. Check order on the PUT: role/membership, body validation (400), version compare (409 `version_conflict`),
 strand check (409 `dates_strand_items`), update. So an invalid body beats a stale one, and a stale one beats a strand. A
 name-only or zone-only change never strands items.
 
@@ -79,14 +80,17 @@ or absent `name`, `icon`, `tint` or `version` is that field's own code, so a typ
 - `item_gone` (410) answers a PUT or DELETE of a type that does not exist in this trip: deleted, never existed, another
   trip's, or an id that is not canonical decimal (`01`, `+1`). It is the one gone code for every record kind.
 - `version_conflict` (409) carries `"current":type`, the stored record. A stale save or delete changes nothing.
-- `type_in_use` (409) refuses deleting a type any item uses: `{"error":"type_in_use","items":[{id,title,start_date,end_date}]}`,
-  ordered like the item list, and nothing is deleted.
+- `type_in_use` (409) refuses deleting a type any item or idea uses:
+  `{"error":"type_in_use","items":[{id,title,start_date,end_date}],"ideas":[{id,title,day}]}` (`day` null for an item or
+  Anytime idea; both arrays always present, maybe empty), items ordered like the item list, and nothing is deleted.
+- Deleting an item moves its ideas to the item's start day (check-in or departure day for a stay or travel) in the same
+  transaction, bumping each idea's version; a failed delete moves none.
 - `duplicate_type` (409): the trimmed name equals another type of the trip or a built-in label (Travel, Stay, Food,
   Activity, Rest, Explore), ignoring case. A type may keep its own name or change only its case.
 - Check order on every type write: write guard (403, 415, 413), identity (401), trip id (404), body is an object (400),
   **record id (410, before authorize, so a viewer with a malformed id gets 410 and not 403)**, role (404, 403), field
   validation (400), load the record (410), version (409), rule checks (409), write.
-- Body limits: 4 KiB for every write except the item create and update routes, which allow 64 KiB.
+- Body limits: 4 KiB for every write except the item create and update routes and the idea routes, which allow 64 KiB.
 - Duplicate detection is case-insensitive using Unicode lower-casing; it may be stricter than the database's unique index
   for non-ASCII names, and the index still backstops a race.
 
@@ -135,6 +139,57 @@ those first.
 - Check order on every item write is the custom types' (guard, identity, trip id, body, record id, role, validation,
   custom-type existence, load, version, rule checks, write). Every write takes the trip-row lock.
 - Body limits: 64 KiB for item POST and PUT, 4 KiB for item DELETE.
+
+### Ideas
+
+An idea is a maybe-plan: a type (`food`, `activity`, `rest`, `explore` or `custom` with a `custom_type_id`), a `title`
+(1-120 runes, trimmed, no NUL), an optional `note` (up to 500 runes) and at most one attachment, an `item_id` or a `day`
+(neither means Anytime). A trip holds 500 ideas. The trip view carries them as `ideas` (`[]` when none).
+
+| Route | Who | Body | Success | Errors |
+|---|---|---|---|---|
+| `POST /api/trips/{tripID}/ideas` | any member (viewer too) | the idea fields | 201 `{"idea":...}` (version 1, author = the caller) | 404; 400 `invalid_type`, `invalid_title`, `invalid_detail`, `invalid_attachment`, `invalid_date`, `outside_trip_dates`; 409 `anchor_gone`, `too_many_ideas` |
+| `PUT /api/trips/{tripID}/ideas/{ideaID}` | the author, an editor or the owner | the idea fields (a full replacement; this is how an idea moves between an item, a day and Anytime) and `version` | 200 `{"idea":...}` (version + 1) | 404; 403 `role_denied`; 400 as above plus `invalid_version`; 410 `item_gone`; 409 `version_conflict` (with `"current":idea`), `anchor_gone` |
+| `DELETE /api/trips/{tripID}/ideas/{ideaID}` | the author, an editor or the owner | `{"version":n}` | 204, no body | 404; 403; 400 `invalid_version`; 410 `item_gone`; 409 `version_conflict` |
+| `POST /api/trips/{tripID}/ideas/{ideaID}/add-to-plan` | an editor or the owner | `{"version":n}`, plus `start_date` (required) and `slot` (`morning`, `afternoon`, `evening` or null) for an Anytime idea only | 201 `{"item":...}`; the idea is deleted | 404; 403 `role_denied`; 400 `invalid_version`, `invalid_attachment` (start_date or slot sent for a day or item idea), `invalid_date`, `invalid_slot`, `outside_trip_dates`; 410 `item_gone`; 409 `version_conflict`, `anchor_gone`, `too_many_items` |
+| `POST /api/trips/{tripID}/items/{itemID}/undo-add-to-plan` | an editor or the owner | `{}` | 200 `{"idea":...}` (the original id and author, version + 1); the item is deleted | 404; 403 `role_denied`; 410 `item_gone`; 409 `undo_unavailable`, `too_many_ideas` |
+
+- Add to plan runs in one transaction: it inserts the item (the shared item insert: custom type, trip dates, the 500-item
+  cap), writes an `idea_conversions` record (the idea's fields, its anchor and the new item's version) and deletes the idea.
+  A day idea becomes an item on its day; an item idea on the anchor's start day with the anchor's slot (none if it has
+  none) and time zone; an Anytime idea on the body's day. The item's notes are the idea's note.
+- Undo reads only that record, never client data. It needs the item still at the version recorded at conversion (any edit
+  makes it `undo_unavailable`, as does an item that was never converted). Ideas attached to the item since move to its day
+  first, then the item goes and the idea returns under its original id: on its original anchor item if that still exists,
+  else on the anchor's day when that is within the trip's dates, else in Anytime; a custom type that is gone becomes
+  `explore`. The idea cap is checked first (`too_many_ideas`).
+- An idea renders as `{id, type, custom_type_id, title, note, item_id, day, author_email, author_name, can_edit, version,
+  updated_at}`. `author_email` is null for a former member; `author_name` is the author's current display name, or null.
+  `can_edit` is the server's own edit check for the caller (the author, or the edit-plan right), so a viewer sees it true
+  only on their own ideas, and a former member's idea is editable by editors and the owner only.
+- A failed author-name lookup after a committed create or update still answers 201 or 200 with `author_name: null` (and
+  logs it), and a 409 still carries `current` with a null name. In the trip view the lookup is part of the read, so a
+  failure fails the view (500).
+- Check order on every idea write: write guard, identity, trip id, body is an object, record id (410 before authorize),
+  role (404, or 403 for an unknown role) with the trip-row lock, field validation (400: type, title, note, attachment,
+  day, version), load (410), version (409), edit right (403), attachment rules (400 `outside_trip_dates`, 409
+  `anchor_gone`), cap (409), write. A stale version therefore beats a 403 and the attachment rules; a viewer on someone
+  else's idea with a stale version learns the current record.
+- Races: every write takes the trip-row lock, so a create racing an item delete either lands (and the delete moves it onto
+  the item's start day) or gets `anchor_gone`; a create racing a date change or a custom type delete is refused or makes
+  that change refused, never both and never an orphan.
+- Body limits: 64 KiB for idea POST, PUT and DELETE (one shared guard with the item routes).
+
+## Ideas storage
+
+Migration `00005_ideas.sql` adds `ideas` (maybe-plans attached to an item, a day or neither, the "Anytime" list),
+`idea_conversions` (the server-side record behind "Add to plan" and its Undo) and `person_settings.display_name`.
+Removing a person from a trip clears their email from the ideas and conversion records they wrote there (the rows stay,
+shown as "former member"); a display name belongs to the person and is kept.
+
+**Roll forward only.** Once ideas exist, rolling back to the previous image is not safe: there, deleting an item that
+has ideas fails (the `NO ACTION` foreign key from `ideas` to `items`, a 500) and deleting a custom type used only by an
+idea fails at commit. Fix forward; if a rollback is unavoidable, clear the affected ideas by hand first.
 
 ## Development
 
