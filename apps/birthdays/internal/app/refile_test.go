@@ -50,7 +50,7 @@ func (hn *harness) sharedDate(to ...string) bday {
 	hn.t.Helper()
 	d := hn.create(bob, sam)
 	for _, e := range to {
-		hn.share(bob, d.ID, e)
+		hn.share(d.ID, e)
 		hn.wantStatus(hn.as(e, "GET", "/api/me", ""), 200, "") // makes the user exist
 	}
 	return d
@@ -110,7 +110,7 @@ func TestRefileBeatsNameMatchAndClearReturnsToDefault(t *testing.T) {
 	bobPets := hn.mkKind(bob, "Pets", 0)
 	d := hn.create(bob, sam)
 	hn.setKind(d.ID, bobPets.ID)
-	hn.share(bob, d.ID, alice)
+	hn.share(d.ID, alice)
 	alicePets := hn.mkKind(alice, "Pets", 0)
 	hn.wantView(alice, d.ID, alicePets.ID, "default") // name-match
 
@@ -179,8 +179,8 @@ func TestRefileTwoRecipientsAreIndependentAndOwnerDeleteKeepsWinner(t *testing.T
 	bobPets := hn.mkKind(bob, "Pets", 0)
 	d := hn.create(bob, sam)
 	hn.setKind(d.ID, bobPets.ID)
-	hn.share(bob, d.ID, alice)
-	hn.share(bob, d.ID, carol)
+	hn.share(d.ID, alice)
+	hn.share(d.ID, carol)
 	hn.mkKind(alice, "Pets", 0)
 	hn.mkKind(carol, "x", 0)
 	hn.wantStatus(hn.refile(alice, d.ID, kindAnniversaryID), 200, "")

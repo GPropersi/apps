@@ -275,7 +275,7 @@ func TestSendHourOnEveryDateResponse(t *testing.T) {
 		t.Errorf("kind change send_hour = %v, want 6", kc.Birthday.SendHour)
 	}
 	// A viewer with no override sees null in the PUT response of the same shape: the recipient's kind change.
-	hn.share(alice, d.ID, bob)
+	hn.share(d.ID, bob)
 	hn.wantStatus(hn.as(bob, "GET", "/api/me", ""), 200, "")
 	rec = hn.refile(bob, d.ID, kindBirthdayID)
 	hn.wantStatus(rec, 200, "")

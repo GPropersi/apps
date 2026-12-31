@@ -65,7 +65,7 @@ type Server struct {
 	testLimiter *platform.TestLimiter // test-send cooldown per person+target, see limiter()
 
 	memberLimiterOnce sync.Once
-	memberLimiter     *platform.WindowLimiter // recipient search budget per viewer, see memberLimit()
+	memberLimiter     *platform.WindowLimiter // member search limiter per viewer, see memberLimit()
 
 	sendLimiterOnce sync.Once
 	sendLimiter     *platform.WindowLimiter // send budget per viewer, see sendLimit()

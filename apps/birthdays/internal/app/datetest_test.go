@@ -142,7 +142,7 @@ func TestDateTestSendsTheRealReminderToOneDevice(t *testing.T) {
 func TestDateTestOwnerAndSharedViewerEachTestTheirOwnDevice(t *testing.T) {
 	hn, dateID, aliceDev := dateTestFx(t)
 	bobDev := hn.addWebPush(bob)
-	hn.share(alice, dateID, bob)
+	hn.share(dateID, bob)
 
 	hn.wantStatus(hn.dateTest(alice, dateID, aliceDev), 204, "")
 	hn.wantStatus(hn.dateTest(bob, dateID, bobDev), 204, "")

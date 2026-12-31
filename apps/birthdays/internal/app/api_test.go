@@ -96,8 +96,8 @@ func (hn *harness) detail(email string, id int64) (detail, int) {
 	return d, rec.Code
 }
 
-// share seeds a share row directly (the share routes are retired; the access rule still reads these rows until Step 9).
-func (hn *harness) share(_ string, id int64, to string) {
+// share seeds a share row directly (the share routes are retired; the access rule still reads these rows).
+func (hn *harness) share(id int64, to string) {
 	hn.t.Helper()
 	hn.store.shares = append(hn.store.shares, fShare{BirthdayID: id, Email: to})
 }
@@ -295,7 +295,7 @@ func TestDismissCutoverNoticeFailureIs500(t *testing.T) {
 func TestMixedCaseIdentityIsLowercasedAndMatchesAShare(t *testing.T) {
 	hn := newHarness(t)
 	b := hn.create(alice, sam)
-	hn.share(alice, b.ID, "sam@example.com")
+	hn.share(b.ID, "sam@example.com")
 	rec := hn.as("Sam@Example.com", "GET", "/api/birthdays", "")
 	var got struct{ Birthdays []bday }
 	decode(t, rec.Body.String(), &got)
@@ -305,7 +305,6 @@ func TestMixedCaseIdentityIsLowercasedAndMatchesAShare(t *testing.T) {
 	if _, ok := hn.store.users["sam@example.com"]; !ok || len(hn.store.users) != 2 {
 		t.Fatalf("users = %v, want the lowercase address", hn.store.users)
 	}
-	// A share typed in mixed case is stored lowercase too.
 }
 
 func TestCreateRemindMatrix(t *testing.T) {
@@ -387,7 +386,7 @@ func TestCreateValidation(t *testing.T) {
 func TestPutBirthdayAndOwnerOnlyRule(t *testing.T) {
 	hn := newHarness(t)
 	b := hn.create(alice, sam)
-	hn.share(alice, b.ID, bob)
+	hn.share(b.ID, bob)
 	path := fmt.Sprintf("/api/birthdays/%d", b.ID)
 
 	hn.wantStatus(hn.as(bob, "PUT", path, `{"name":"X","month":1,"day":1,"year":null}`), 403, "not_owner")
@@ -443,8 +442,8 @@ func TestStrangerGets404OnEveryPerIDRoute(t *testing.T) {
 func TestGiftVisibility(t *testing.T) {
 	hn := newHarness(t)
 	b := hn.create(alice, sam)
-	hn.share(alice, b.ID, bob)
-	hn.share(alice, b.ID, carol)
+	hn.share(b.ID, bob)
+	hn.share(b.ID, carol)
 	hn.addGift(alice, b.ID, "a-private", false)
 	hn.addGift(alice, b.ID, "a-shared", true)
 	hn.wantStatus(hn.as(alice, "PUT", fmt.Sprintf("/api/birthdays/%d/reminders", b.ID), `{"offsets":[1]}`), 200, "")
@@ -698,7 +697,7 @@ func TestListBirthdaysLabelsOwnedAndShared(t *testing.T) {
 	hn := newHarness(t)
 	own := hn.create(bob, `{"name":"Mine","month":1,"day":2,"remind":true}`)
 	theirs := hn.create(alice, sam)
-	hn.share(alice, theirs.ID, bob)
+	hn.share(theirs.ID, bob)
 	rec := hn.as(bob, "GET", "/api/birthdays", "")
 	var list struct{ Birthdays []bday }
 	decode(t, rec.Body.String(), &list)

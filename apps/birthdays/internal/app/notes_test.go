@@ -119,8 +119,8 @@ func TestNoteValidation(t *testing.T) {
 func TestNoteVisibilityAndAuthorOnlyWrites(t *testing.T) {
 	hn := newHarness(t)
 	b := hn.create(alice, sam)
-	hn.share(alice, b.ID, bob)
-	hn.share(alice, b.ID, carol)
+	hn.share(b.ID, bob)
+	hn.share(b.ID, carol)
 	hn.putNote(alice, b.ID, `{"text":"a-private"}`)
 	hn.putNote(bob, b.ID, `{"text":"b-shared","shared":true}`)
 	hn.putNote(carol, b.ID, `{"text":"c-private"}`)
@@ -153,8 +153,8 @@ func TestNoteVisibilityAndAuthorOnlyWrites(t *testing.T) {
 func TestDetailNotesOrderOwnFirstThenByAuthorEmail(t *testing.T) {
 	hn := newHarness(t)
 	b := hn.create(bob, sam)
-	hn.share(bob, b.ID, alice)
-	hn.share(bob, b.ID, carol)
+	hn.share(b.ID, alice)
+	hn.share(b.ID, carol)
 	// Creation order carol, bob; the author emails sort bob < carol, and alice (the viewer) is first regardless.
 	hn.putNote(carol, b.ID, `{"text":"c","shared":true}`)
 	hn.putNote(bob, b.ID, `{"text":"b","shared":true}`)
@@ -219,7 +219,7 @@ func TestHiddenNotesFollowRefile(t *testing.T) {
 func TestSectionsFollowEachViewersOwnToggles(t *testing.T) {
 	hn := newHarness(t)
 	b := hn.create(alice, sam)
-	hn.share(alice, b.ID, bob)
+	hn.share(b.ID, bob)
 	hn.wantStatus(hn.as(bob, "GET", "/api/me", ""), 200, "")
 	hn.addGift(alice, b.ID, "g", true)
 	hn.putNote(alice, b.ID, `{"text":"n","shared":true}`)

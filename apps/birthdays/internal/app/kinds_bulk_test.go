@@ -57,7 +57,7 @@ func TestBulkKindRefusalsChangeNothing(t *testing.T) {
 	mine := hn.create(alice, sam)
 	theirs := hn.create(bob, sam) // alice has no access
 	shared := hn.create(bob, sam)
-	hn.share(bob, shared.ID, alice)
+	hn.share(shared.ID, alice)
 	cases := []struct {
 		name   string
 		ids    []int64
@@ -135,7 +135,7 @@ func TestBulkKindBodyShapeAndOrder(t *testing.T) {
 func TestBulkKindTargetOtherAndForeignWithSharedID(t *testing.T) {
 	hn := newHarness(t)
 	shared := hn.create(bob, sam)
-	hn.share(bob, shared.ID, alice)
+	hn.share(shared.ID, alice)
 	foreign := hn.mkKind(bob, "Cats", 0)
 	hn.wantStatus(hn.as(alice, "POST", bulkPath, bulkBody(kindOtherID, shared.ID)), 400, "invalid_kind_target")
 	hn.wantStatus(hn.as(alice, "POST", bulkPath, bulkBody(foreign.ID, shared.ID)), 400, "invalid_kind_target")

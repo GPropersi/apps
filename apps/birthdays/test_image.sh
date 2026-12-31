@@ -2124,6 +2124,21 @@ expect_eq "cutover: the flags are exactly the specified ones" \
   "$(dbq "SELECT string_agg(substr(email, 5, length(email) - 11) || ':' || coalesce(cutover_notice, '-') || ':' || cutover_dropped, ',' ORDER BY email) FROM users WHERE email LIKE 'cut-%'")" \
   "big:recipient:false,both:both:false,o1:owner:false,o2:owner:true,o3:owner:true,o4:-:false,r1:recipient:false,r2:recipient:false,r3:recipient:false,r4:recipient:false"
 expect_eq "cutover: every other user is unflagged" "$(dbq "SELECT count(*) FROM users WHERE email NOT LIKE 'cut-%' AND (cutover_notice IS NOT NULL OR cutover_dropped)")" 0
+# The shipped ClearCutoverNotice statement (sql/queries.sql), run for one flagged user: that user is cleared, another stays flagged.
+cu_clear_sql="$(awk '/^-- name: ClearCutoverNotice :exec$/ { f = 1; next } f { print; exit }' "$here/sql/queries.sql")"
+[ -n "$cu_clear_sql" ] || { echo "FAIL: ClearCutoverNotice not found in sql/queries.sql"; exit 1; }
+cu_o2_id="$(dbq "SELECT id FROM users WHERE email = 'cut-o2@t.test'")"
+cu_o3_id="$(dbq "SELECT id FROM users WHERE email = 'cut-o3@t.test'")"
+dml "${cu_clear_sql//\$1/$cu_o2_id}"
+expect_eq "cutover: ClearCutoverNotice clears the notice and the dropped flag of that user" \
+  "$(dbq "SELECT coalesce(cutover_notice, '-') || ':' || cutover_dropped FROM users WHERE id = $cu_o2_id")" "-:false"
+expect_eq "cutover: ClearCutoverNotice leaves another flagged user unchanged" \
+  "$(dbq "SELECT cutover_notice || ':' || cutover_dropped FROM users WHERE id = $cu_o3_id")" "owner:true"
+expect_eq "cutover: users_cutover_notice_check rejects a value outside owner, recipient, both" \
+  "$(dbq "UPDATE users SET cutover_notice = 'everyone' WHERE id = $cu_o3_id" | grep -c 'users_cutover_notice_check')" 1
+expect_eq "cutover: the rejected update left the row unchanged" \
+  "$(dbq "SELECT cutover_notice FROM users WHERE id = $cu_o3_id")" "owner"
+dml "UPDATE users SET cutover_notice = 'owner', cutover_dropped = true WHERE id = $cu_o2_id"
 cu_snap1="$(cu_snapshot)"
 db < "$cu_block" > "$T_TMP/cu-run2.out" 2>&1
 expect_eq "cutover: a second run changes nothing" "$(cu_snapshot)" "$cu_snap1"

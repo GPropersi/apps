@@ -230,7 +230,7 @@ func (f *linkedFx) groupOf(id int64) int64 {
 func TestLiveShareViewerGets404OnLinkWrites(t *testing.T) {
 	f := newLinkedFx(t)
 	f.hn.viewerOf(dave)
-	f.hn.share(alice, f.a, dave)
+	f.hn.share(f.a, dave)
 	f.hn.wantSendError(f.hn.as(dave, "PUT", linkedWithPath(f.a), cutBody(bob, false)), 404, "not_found")
 	f.hn.wantSendError(f.hn.as(dave, "DELETE", unlinkPath(f.a), ""), 404, "not_found")
 	f.wantCuts()

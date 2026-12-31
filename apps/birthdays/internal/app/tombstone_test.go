@@ -20,7 +20,7 @@ func TestRetiredRoutesAnswerGone(t *testing.T) {
 		"foreign origin":  {body: `{}`, json: true, header: map[string]string{"Origin": "https://evil.example"}},
 	}
 	for _, p := range paths {
-		for _, m := range []string{"GET", "POST", "PUT", "DELETE", "PATCH"} {
+		for _, m := range []string{"GET", "HEAD", "OPTIONS", "POST", "PUT", "DELETE", "PATCH"} {
 			for name, v := range variants {
 				v.method, v.path = m, p
 				rec := hn.do(v)
@@ -56,7 +56,7 @@ func TestRecipientRoutesStillWork(t *testing.T) {
 func TestDetailHasNoSharesKey(t *testing.T) {
 	hn := newHarness(t)
 	b := hn.create(alice, sam)
-	hn.share(alice, b.ID, bob)
+	hn.share(b.ID, bob)
 	for _, who := range []string{alice, bob} {
 		if _, has := hn.rawDetail(who, b.ID)["shares"]; has {
 			t.Errorf("%s: the detail still carries a shares key", who)
@@ -67,7 +67,7 @@ func TestDetailHasNoSharesKey(t *testing.T) {
 func TestNonOwnerDeleteIs403AndDeletesNothing(t *testing.T) {
 	hn := newHarness(t)
 	b := hn.create(alice, sam)
-	hn.share(alice, b.ID, bob)
+	hn.share(b.ID, bob)
 	hn.addGift(bob, b.ID, "b-idea", true)
 	path := fmt.Sprintf("/api/birthdays/%d", b.ID)
 	hn.wantStatus(hn.as(bob, "DELETE", path, `{}`), 403, "not_owner")

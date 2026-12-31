@@ -93,7 +93,6 @@ const JO_NOTE: Note = {
 function detail(members: LinkedMember[], withJo: boolean) {
   return json({
     birthday: SAM,
-   
     gifts: withJo ? [JO_GIFT] : [],
     notes: withJo ? [JO_NOTE] : [],
     linked_with: members,

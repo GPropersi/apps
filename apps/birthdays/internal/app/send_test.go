@@ -122,7 +122,7 @@ func TestSendRefusalsBeforeLimiterConsumeNoBudget(t *testing.T) {
 	hn.viewerOf(bob)
 	mine := hn.create(alice, sam)
 	sharedToMe := hn.create(bob, sam)
-	hn.share(bob, sharedToMe.ID, alice)
+	hn.share(sharedToMe.ID, alice)
 	over := make([]int64, maxBulkIDs+1)
 	for i := range over {
 		over[i] = int64(i + 1)
@@ -161,7 +161,7 @@ func TestSendNotFoundWinsOverNotOwned(t *testing.T) {
 	hn.viewerOf(bob)
 	foreign := hn.create(carol, sam)
 	shared := hn.create(bob, sam)
-	hn.share(bob, shared.ID, alice)
+	hn.share(shared.ID, alice)
 	hn.wantSend(a, sendBody(bob, false, foreign.ID, shared.ID), sendNotFound)
 	hn.wantSend(a, sendBody(bob, false, 0, shared.ID), sendNotFound)
 	hn.wantSend(a, sendBody(bob, false, shared.ID), sendNotOwned)

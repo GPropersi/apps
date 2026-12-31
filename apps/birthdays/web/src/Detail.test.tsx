@@ -295,6 +295,17 @@ describe("owner and recipient controls", () => {
     expect(screen.getByTestId("app-notice")).toHaveTextContent("Removed Zed Young from your list.");
     await waitFor(() => expect(screen.queryByRole("link", { name: "Zed Young" })).not.toBeInTheDocument());
   });
+
+  it("a Remove answered 403 not_owner shows the failure text and the page stays usable", async () => {
+    go("#/b/3");
+    const { user } = mount({ ...RECIPIENT_DETAIL, "DELETE /api/birthdays/3": () => json({ error: "not_owner" }, 403) });
+    await user.click(await trigger("Remove from my list"));
+    await user.click(screen.getByRole("button", { name: "Yes, remove" }));
+    expect(await screen.findByText("Only the person who added this date can change it.")).toBeInTheDocument();
+    expect(window.location.hash).toBe("#/b/3");
+    expect(screen.getByRole("heading", { level: 2, name: "Zed Young" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Remove from my list" })).toBeEnabled();
+  });
 });
 
 describe("gift ideas", () => {

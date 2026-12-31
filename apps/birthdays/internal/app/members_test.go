@@ -64,7 +64,7 @@ func TestSearchRecipientsExcludesOnlyViewerAndIsLiteral(t *testing.T) {
 	hn := newHarness(t)
 	b := hn.create(alice, sam)
 	hn.store.seedUsers("ab@x.test", "abc@x.test", "a_b@x.test", "a%b@x.test", `a\b@x.test`, "aa-shared@x.test", "zz@x.test")
-	hn.share(alice, b.ID, "aa-shared@x.test") // already shared: still suggested
+	hn.share(b.ID, "aa-shared@x.test") // already shared: still suggested
 	if got := decodeMembers(t, recipientsAs(hn, alice, "AB")); !reflect.DeepEqual(got, []string{"ab@x.test", "abc@x.test"}) {
 		t.Errorf("ab = %v", got)
 	}
