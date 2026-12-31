@@ -30,6 +30,34 @@ function decl(body: string, prop: string): string | undefined {
 
 const rootTokens = bodyOf(":root");
 
+describe("This device row styles", () => {
+  it("gives the row status a full line with no margin", () => {
+    const body = bodyOf("ul.items.dests > li > .status");
+    expect(decl(body, "flex")).toBe("1 1 100%");
+    expect(decl(body, "margin")).toBe("0");
+  });
+
+  it("hides an empty row status visually while keeping it in the page", () => {
+    const body = bodyOf("ul.items.dests > li > .status:empty");
+    expect(decl(body, "position")).toBe("absolute");
+    expect(decl(body, "clip-path")).toBe("inset(50%)");
+    expect(decl(body, "display")).toBeUndefined();
+  });
+
+  it("styles the iOS step list without margin and with an indent", () => {
+    const body = bodyOf(".ntfysetup ol.hint");
+    expect(decl(body, "margin")).toBe("0");
+    expect(decl(body, "padding-left")).toBe("1.25rem");
+  });
+
+  it("reserves the settled row's height on the checking row, desktop and narrow", () => {
+    const body = bodyOf("ul.items.dests > li.devcheck");
+    expect(decl(body, "min-height")).toBe("calc(4.25rem + 1px)");
+    expect(decl(body, "box-sizing")).toBe("border-box");
+    expect(css).toMatch(/@media \(max-width: 39\.99rem\)\s*\{\s*ul\.items\.dests > li\.devcheck \{ min-height: 5\.5rem; \}/);
+  });
+});
+
 describe("combobox styles", () => {
   it("styles input[type=email] with the same border, radius and touch target as input[type=text]", () => {
     const text = bodyOf("input[type=text]");
