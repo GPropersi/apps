@@ -565,6 +565,26 @@ describe("Combobox announcements and hint", () => {
     expect(screen.getByText(NO_MATCH)).toBeInTheDocument();
   });
 
+  it("Escape on the no-match hint dismisses it and does not reach an ancestor; the next Escape does", async () => {
+    const ps = pendingSearch();
+    const onAncestorKeyDown = vi.fn();
+    const ctx = setup({ search: ps.search, onAncestorKeyDown });
+    await ctx.user.type(ctx.input, "zz");
+    await waitFor(() => expect(ps.search).toHaveBeenCalledTimes(1));
+    await ps.resolve(0, ok([]));
+    expect(screen.queryByText(NO_MATCH) !== null).toBe(true);
+    onAncestorKeyDown.mockClear();
+    const first = new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true });
+    await act(async () => {
+      ctx.input.dispatchEvent(first);
+    });
+    expect(first.defaultPrevented).toBe(true);
+    expect(screen.queryByText(NO_MATCH)).toBeNull();
+    expect(onAncestorKeyDown).not.toHaveBeenCalled();
+    await ctx.user.keyboard("{Escape}");
+    expect(onAncestorKeyDown).toHaveBeenCalledTimes(1);
+  });
+
   it("announces no-match again after a close", async () => {
     const ps = pendingSearch();
     const announce = vi.fn();
