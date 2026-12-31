@@ -1,12 +1,19 @@
 // Pure layout logic for the trip page: which rows fall on which day, which overlap, and which nights have nowhere to
 // stay. No React, no fetching; buildTimeline only reads the TripView it is given.
 
-import type { Idea, Item, Slot, TripView } from "./api";
+import type { Choice, Idea, Item, Slot, TripView } from "./api";
+import { isLiveChoice, partOfDay } from "./choices";
+import type { PartOfDay } from "./choices";
 import { shortLabel, timeLabel, timeRangeLabel, tripDays, zonedInstant } from "./dates";
 
-type RowKind = "item" | "checkin" | "checkout";
+type RowKind = "item" | "checkin" | "checkout" | "fork";
+// One option of a fork: the plan, its time label, the titles it overlaps with outside the choice and its own ideas.
+export type ForkOption = { item: Item; label: string; overlaps: string[]; ideas: Idea[] };
+// A live choice drawn as one row: its options in timeline order.
+export type Fork = { choice: Choice; part: PartOfDay; options: ForkOption[] };
 // ideas: the ideas attached to the row's item. Only an item row or a stay's check-in row carries them, never a check-out.
-export type Row = { kind: RowKind; item: Item; overlaps: string[]; label: string; ideas: Idea[] };
+// A fork row takes the first option as its item and carries its options (and their ideas) in `fork`.
+export type Row = { kind: RowKind; item: Item; overlaps: string[]; label: string; ideas: Idea[]; fork: Fork | null };
 
 // index is 1-based for a trip day. The trailing group of rows that fall outside the trip's dates has outside true,
 // index 0, gapAfter false, and the date of its earliest row or day idea. dayIdeas are the ideas attached to the day.
@@ -71,6 +78,18 @@ function labelFor(row: Row, tripZone: string): string {
   return `${base} (${zoneCity(row.item.time_zone)})`;
 }
 
+const PLAIN: Pick<Row, "kind" | "overlaps" | "label" | "ideas" | "fork"> = { kind: "item", overlaps: [], label: "", ideas: [], fork: null };
+
+// A plan's timeline position within its day (the same key the timeline sorts by) and its time text, for lists that
+// show plans outside a timeline row (the choice dialog).
+export function itemSortKey(item: Item): number {
+  return sortKey({ ...PLAIN, item });
+}
+
+export function itemTimeLabel(item: Item, tripZone: string): string {
+  return labelFor({ ...PLAIN, item }, tripZone);
+}
+
 function makeRows(item: Item, tripZone: string): Placed[] {
   const specs: { date: string; kind: RowKind }[] =
     item.type === "stay"
@@ -80,13 +99,13 @@ function makeRows(item: Item, tripZone: string): Placed[] {
         ]
       : [{ date: item.start_date, kind: "item" }];
   return specs.map(({ date, kind }) => {
-    const row: Row = { kind, item, overlaps: [], label: "", ideas: [] };
+    const row: Row = { kind, item, overlaps: [], label: "", ideas: [], fork: null };
     row.label = labelFor(row, tripZone);
     return { date, key: sortKey(row), row };
   });
 }
 
-const KIND_ORDER: Record<RowKind, number> = { checkout: 0, item: 1, checkin: 1 };
+const KIND_ORDER: Record<RowKind, number> = { checkout: 0, item: 1, checkin: 1, fork: 1 };
 
 function comparePlaced(a: Placed, b: Placed): number {
   if (a.date !== b.date) {
@@ -126,8 +145,9 @@ function itemsOverlap(a: Item, b: Item): boolean {
   return x !== null && y !== null && x[0] < y[1] && y[0] < x[1];
 }
 
-// Fills each row's overlaps with the other items' titles, in global row order. Check-out rows stay empty.
-function markOverlaps(ordered: Placed[]): void {
+// Fills each row's overlaps with the other items' titles, in global row order. Check-out rows stay empty. Two plans in
+// the same live choice (`choiceOf`: item id to choice id) never list each other: overlapping is the point of a choice.
+function markOverlaps(ordered: Placed[], choiceOf: Map<number, number>): void {
   const items = new Map<number, Item>();
   const position = new Map<number, number>();
   ordered.forEach((p, i) => {
@@ -144,8 +164,9 @@ function markOverlaps(ordered: Placed[]): void {
       continue;
     }
     const me = p.row.item;
+    const mine = choiceOf.get(me.id);
     p.row.overlaps = list
-      .filter((o) => o.id !== me.id && itemsOverlap(me, o))
+      .filter((o) => o.id !== me.id && !(mine !== undefined && choiceOf.get(o.id) === mine) && itemsOverlap(me, o))
       .sort((a, b) => (position.get(a.id) ?? 0) - (position.get(b.id) ?? 0))
       .map((o) => o.title);
   }
@@ -240,17 +261,68 @@ export function anytimeIdeas(view: TripView): Idea[] {
   return view.ideas.filter((idea) => idea.day === null && (idea.item_id === null || !known.has(idea.item_id)));
 }
 
-export function buildTimeline(view: TripView): Day[] {
+// Replaces each live choice's option rows with one fork row at its earliest option. A choice that is not live (fewer
+// than two options, options apart, a stay or travel option) leaves its plans as plain rows.
+function foldForks(placed: Placed[], live: Choice[], byItem: Map<number, Idea[]>): Placed[] {
+  const choiceOf = new Map<number, Choice>();
+  for (const c of live) {
+    c.item_ids.forEach((id) => choiceOf.set(id, c));
+  }
+  const first = new Set<number>();
+  const options = new Map<number, Placed[]>();
+  for (const p of placed) {
+    const c = choiceOf.get(p.row.item.id);
+    if (c === undefined) {
+      continue;
+    }
+    options.set(c.id, [...(options.get(c.id) ?? []), p]);
+  }
+  for (const list of options.values()) {
+    first.add(list[0].row.item.id);
+  }
+  return placed.flatMap((p): Placed[] => {
+    const c = choiceOf.get(p.row.item.id);
+    if (c === undefined) {
+      return [p];
+    }
+    if (!first.has(p.row.item.id)) {
+      return [];
+    }
+    const members = options.get(c.id) ?? [p];
+    const fork: Fork = {
+      choice: c,
+      part: partOfDay(p.row.item),
+      options: members.map((m) => ({ item: m.row.item, label: m.row.label, overlaps: m.row.overlaps, ideas: byItem.get(m.row.item.id) ?? [] })),
+    };
+    return [{ date: p.date, key: p.key, row: { ...p.row, ideas: [], fork, kind: "fork", overlaps: [] } }];
+  });
+}
+
+export function buildTimeline(view: Pick<TripView, "trip" | "items" | "ideas" | "types" | "members"> & Partial<Pick<TripView, "choices">>): Day[] {
   const { trip, items, ideas } = view;
   const days = tripDays(trip.start_date, trip.end_date);
-  const placed = items.flatMap((it) => makeRows(it, trip.time_zone)).sort(comparePlaced);
-  markOverlaps(placed);
+  // A choice sharing a plan with an earlier live one (an old image or a stale view) draws as plain rows.
+  const taken = new Set<number>();
+  const live = (view.choices ?? []).filter((c) => {
+    if (!isLiveChoice(view, c) || c.item_ids.some((id) => taken.has(id))) {
+      return false;
+    }
+    c.item_ids.forEach((id) => taken.add(id));
+    return true;
+  });
+  const choiceOf = new Map<number, number>();
+  for (const c of live) {
+    c.item_ids.forEach((id) => choiceOf.set(id, c.id));
+  }
+  const sorted = items.flatMap((it) => makeRows(it, trip.time_zone)).sort(comparePlaced);
+  markOverlaps(sorted, choiceOf);
   const byItem = ideasByItem(ideas, items);
-  for (const p of placed) {
+  for (const p of sorted) {
     if (p.row.kind !== "checkout") {
       p.row.ideas = byItem.get(p.row.item.id) ?? [];
     }
   }
+  const placed = foldForks(sorted, live, byItem);
   const dayIdeas = ideas.filter((idea) => idea.day !== null);
 
   const inTrip = new Set(days);

@@ -73,6 +73,17 @@ const BY_KIND: Record<Failure["kind"], string> = {
   invalid_attachment: "Pick one place for this idea.",
   anchor_gone: "That plan was removed; pick another place for this idea.",
   undo_unavailable: "That plan was changed since, so it stays in the plan.",
+  undo_in_choice: "That plan is part of a choice now, so it stays in the plan.",
+  options_not_together: "Those plans aren't at the same time of day any more.",
+  too_few_options: "Pick at least two.",
+  too_many_options: "A choice can have up to six options.",
+  not_markable: "That plan isn't part of a choice any more.",
+  invalid_options: MSG_GENERIC,
+  invalid_mark: MSG_GENERIC,
+  option_gone: "One of those plans was removed.",
+  option_type: "Stays and travel can't be part of a choice.",
+  // The choice-route text; an item edit's refusal has its own (itemInChoiceText), see failureMessage.
+  item_in_choice: "One of those plans is already in another choice.",
   dates_strand_items: "Some plans on this trip fall outside the new dates. Move or delete them first, or keep the old dates.",
   trip_not_found: MSG_TRIP_GONE,
   session_expired: "Your sign-in has expired. Reload the page to sign in again.",
@@ -100,7 +111,7 @@ const BY_KIND: Record<Failure["kind"], string> = {
 
 // Access changes (a role refetch or a lost trip while a dialog was open).
 export const MSG_UNSHARED = "This trip is no longer shared with you.";
-export const MSG_VIEW_ONLY = "You can now only view this trip and add ideas.";
+export const MSG_VIEW_ONLY = "You can now only view this trip, add ideas and say you're in.";
 const CANT_SAVE = "so this change can't be saved. Your text is still here to copy.";
 export const MSG_VIEW_ONLY_REASON = `${MSG_VIEW_ONLY.slice(0, -1)}, ${CANT_SAVE}`;
 export const MSG_LOST_REASON = `${MSG_UNSHARED.slice(0, -1)}, ${CANT_SAVE} Closing goes back to your trips.`;
@@ -129,7 +140,7 @@ export function sharedText(email: string): string {
 }
 
 export function roleChangedText(email: string, role: string): string {
-  return role === "editor" ? `${email} can now edit this trip.` : `${email} can now only view this trip and add ideas.`;
+  return role === "editor" ? `${email} can now edit this trip.` : `${email} can now only view this trip, add ideas and say they're in.`;
 }
 
 export function removedText(email: string): string {
@@ -142,7 +153,7 @@ export function memberGoneText(email: string): string {
 
 // A failed role change: the select went back to the stored role, and the text says which one that is.
 export function roleFailedText(email: string, role: string, failure: string): string {
-  return `${failure} ${email} can still ${role === "editor" ? "edit this trip" : "only view this trip and add ideas"}.`;
+  return `${failure} ${email} can still ${role === "editor" ? "edit this trip" : "only view this trip, add ideas and say they're in"}.`;
 }
 
 export function removeFailedText(email: string, failure: string): string {
@@ -169,6 +180,49 @@ export function shareFieldText(kind: Failure["kind"], email: string): string | n
 
 export function failureText(kind: Failure["kind"]): string {
   return BY_KIND[kind] ?? MSG_GENERIC;
+}
+
+// Choice texts (Contracts, Web texts). Titles sit inside curly quotes where they name one plan.
+export const MSG_CHOICE_GONE = "That choice was ungrouped.";
+export const MSG_CHOICE_MADE = "Choice made.";
+export const MSG_CHOICE_SAVED = "Choice saved.";
+export const MSG_UNGROUPED = "Ungrouped.";
+export const MSG_KEPT_NEWER_CHOICE = "Kept the newer version of the choice.";
+export const MSG_CHOICE_NOT_REFRESHED = "This choice was changed somewhere else. Reload the page, then try again.";
+export function clearedMarksText(n: number): string {
+  return n === 1 ? "Its 1 “I'm in” mark was cleared." : `Its ${n} “I'm in” marks were cleared.`;
+}
+export function inChoiceHintText(titles: string[]): string {
+  const ungroup = "To move it to another day or part of the day, ungroup the choice first.";
+  return titles.length === 0 ? `In a choice. ${ungroup}` : `In a choice with ${titles.join(", ")}. ${ungroup}`;
+}
+export function deleteDissolvesText(otherTitle: string, marks: number): string {
+  let cleared = `its ${marks} “I'm in” marks are cleared`;
+  if (marks === 0) {
+    cleared = "its “I'm in” marks are cleared";
+  } else if (marks === 1) {
+    cleared = "its 1 “I'm in” mark is cleared";
+  }
+  return `This also ungroups “${otherTitle}”, and ${cleared}.`;
+}
+export function undoInChoiceText(title: string): string {
+  return `“${title}” is part of a choice now, so it stays in the plan.`;
+}
+
+// An item edit refused because the plan is in a choice: the other options' titles when known.
+export function itemInChoiceText(titles: string[]): string {
+  return titles.length === 0
+    ? "This plan is in a choice. Ungroup the choice first to change that."
+    : `This plan is in a choice with ${titles.join(", ")}. Ungroup the choice first to change that.`;
+}
+
+// The text for a failure, using the item-edit wording for an item_in_choice that names its choice.
+export function failureMessage(f: Failure): string {
+  // A choice-route refusal lists ids; an item edit's names the choice, or (malformed body) lists nothing.
+  if (f.kind === "item_in_choice" && (f.choice !== null || f.ids.length === 0)) {
+    return itemInChoiceText(f.choice?.titles ?? []);
+  }
+  return failureText(f.kind);
 }
 
 // The page message after "Use theirs" and after "Keep it" on a trip conflict.

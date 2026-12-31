@@ -208,13 +208,21 @@ describe("adding, changing and removing people", () => {
     const { user } = await mountShare({ [PUT]: () => json({ error: "unavailable" }, 503) });
     await openShare(user);
     fireEvent.change(sel(LEO.email), { target: { value: "editor" } });
-    await waitFor(() => expect(slot()).toContain("leo@example.com can still only view this trip and add ideas."));
+    await waitFor(() => expect(slot()).toContain("leo@example.com can still only view this trip, add ideas and say they're in."));
     expect(sel(LEO.email).value).toBe("viewer");
     expect(focusName()).toBe("Role for leo@example.com");
   });
 
   it("Remove asks first; Yes sends DELETE, updates the list and the line, and focuses the People heading", async () => {
-    const { user } = await mountShare({ [DEL]: people([OWNER, ANA, LEO]) });
+    // The page's quiet refetch after a removal reads the server's new list.
+    let left = THREE;
+    const { user } = await mountShare({
+      [DEL]: () => {
+        left = [OWNER, ANA, LEO];
+        return json({ members: left });
+      },
+      [VIEW]: () => viewJson({ trip: { ...LISBON, role: "owner", status: "active" }, items: [WALK], types: [], members: left }),
+    });
     await openShare(user);
     await user.click(dlg().getByRole("button", { name: "Remove sam@example.com" }));
     expect(dlg().getByText("Remove sam@example.com from this trip?") !== null).toBe(true);
@@ -226,6 +234,20 @@ describe("adding, changing and removing people", () => {
     expect(dlg().queryByRole("button", { name: "Remove sam@example.com" }) === null).toBe(true);
     expect(focusName()).toBe("People on this trip");
     expect(sharedLine()).toBe("Shared with ana@example.com, leo@example.com");
+  });
+
+  it("a successful Remove makes exactly one more view request and keeps the dialog open; a role change makes none", async () => {
+    const { user } = await mountShare({ [DEL]: people([OWNER, ANA, LEO]), [PUT]: people([OWNER, ANA, { ...LEO, role: "editor" }, SAM]) });
+    await openShare(user);
+    const before = count(VIEW);
+    fireEvent.change(sel("leo@example.com"), { target: { value: "editor" } });
+    await waitFor(() => expect(slot()).toBe("leo@example.com can now edit this trip."));
+    expect(count(VIEW)).toBe(before);
+    await user.click(dlg().getByRole("button", { name: "Remove sam@example.com" }));
+    await user.click(dlgBtn("Yes, remove"));
+    await waitFor(() => expect(slot()).toBe("Removed sam@example.com."));
+    await waitFor(() => expect(count(VIEW)).toBe(before + 1));
+    expect(dialog() !== null).toBe(true);
   });
 
   it("a failed Remove closes the confirm and returns focus to that row's Remove button", async () => {

@@ -60,6 +60,13 @@ const TRIP_CODES = [
   "anchor_gone",
   "invalid_attachment",
   "undo_unavailable",
+  "undo_in_choice",
+  "options_not_together",
+  "too_few_options",
+  "too_many_options",
+  "not_markable",
+  "invalid_options",
+  "invalid_mark",
 ] as const;
 export type TripCode = (typeof TRIP_CODES)[number];
 
@@ -82,7 +89,15 @@ export type Failure =
   | { kind: "dates_strand_items"; items: ItemRef[]; ideas: IdeaRef[] }
   | { kind: "version_conflict"; current: Current | null }
   | { kind: "item_gone" }
-  | { kind: "type_in_use"; items: ItemRef[]; ideas: IdeaRef[] };
+  | { kind: "type_in_use"; items: ItemRef[]; ideas: IdeaRef[] }
+  // From an item edit the body names the choice (`choice`, null when malformed); from a choice route it lists the
+  // offending ids. Each is parsed apart, so a malformed one gives null or [] and never breaks the failure.
+  | { kind: "item_in_choice"; choice: ChoiceRef | null; ids: number[] }
+  | { kind: "option_gone"; ids: number[] }
+  | { kind: "option_type"; ids: number[] };
+
+// The choice an item edit was refused for: its id and the other options' titles in timeline order.
+export type ChoiceRef = { id: number; titles: string[] };
 
 export const ITEM_TYPES = ["travel", "stay", "food", "activity", "rest", "explore", "custom"] as const;
 export type ItemType = (typeof ITEM_TYPES)[number];
@@ -139,10 +154,25 @@ export type IdeaInput = {
 };
 // For an Anytime idea the caller chooses the day and slot; for a day or item idea both stay null.
 export type AddToPlanInput = { start_date: string | null; slot: Slot | null };
-export type TripView = { trip: Trip; items: Item[]; types: CustomType[]; members: TripMember[]; ideas: Idea[] };
+// Two to six plans of one day and part of day, drawn as one fork. item_ids are in timeline order.
+export type Choice = { id: number; version: number; item_ids: number[] };
+// One person's "I'm in" on an option (an item in a choice) or an idea, as the viewer sees it.
+export type MarkKind = "option" | "idea";
+export type Mark = { kind: MarkKind; id: number; name: string; mine: boolean };
+// A mark write's answer: that target's marks after the write.
+export type MarkResult = { kind: MarkKind; id: number; marks: { name: string; mine: boolean }[] };
+export type TripView = {
+  trip: Trip;
+  items: Item[];
+  types: CustomType[];
+  members: TripMember[];
+  ideas: Idea[];
+  choices: Choice[];
+  marks: Mark[];
+};
 
 // What a version_conflict's `current` can be.
-type Current = Trip | Item | CustomType | Idea;
+type Current = Trip | Item | CustomType | Idea | Choice;
 
 export const COLOR_SCHEMES = ["confetti", "frosting", "candle"] as const;
 export type ColorScheme = (typeof COLOR_SCHEMES)[number];
@@ -180,6 +210,11 @@ export function asType(current: Current | null): CustomType | null {
 // A conflict's `current` narrowed to an Idea (an idea write can only be answered with an idea), else null.
 export function asIdea(current: Current | null): Idea | null {
   return current !== null && "can_edit" in current && "note" in current && "author_email" in current ? current : null;
+}
+
+// A conflict's `current` narrowed to a Choice (a choice write can only be answered with a choice), else null.
+export function asChoice(current: Current | null): Choice | null {
+  return current !== null && "item_ids" in current && "version" in current ? current : null;
 }
 
 export type ItemInput = {
@@ -421,6 +456,46 @@ function toCustomType(v: unknown): CustomType | null {
   return { id: v.id, name: v.name, icon: v.icon, tint: v.tint, version: v.version, updated_at: v.updated_at };
 }
 
+function toChoice(v: unknown): Choice | null {
+  if (
+    !isRecord(v) ||
+    typeof v.id !== "number" ||
+    typeof v.version !== "number" ||
+    !Array.isArray(v.item_ids) ||
+    !v.item_ids.every((n) => typeof n === "number")
+  ) {
+    return null;
+  }
+  return { id: v.id, version: v.version, item_ids: v.item_ids as number[] };
+}
+
+function toMark(v: unknown): Mark | null {
+  if (
+    !isRecord(v) ||
+    (v.kind !== "option" && v.kind !== "idea") ||
+    typeof v.id !== "number" ||
+    typeof v.name !== "string" ||
+    typeof v.mine !== "boolean"
+  ) {
+    return null;
+  }
+  return { kind: v.kind, id: v.id, name: v.name, mine: v.mine };
+}
+
+function toMarkResult(v: unknown): MarkResult | null {
+  if (!isRecord(v) || (v.kind !== "option" && v.kind !== "idea") || typeof v.id !== "number" || !Array.isArray(v.marks)) {
+    return null;
+  }
+  const marks: MarkResult["marks"] = [];
+  for (const m of v.marks) {
+    if (!isRecord(m) || typeof m.name !== "string" || typeof m.mine !== "boolean") {
+      return null;
+    }
+    marks.push({ name: m.name, mine: m.mine });
+  }
+  return { kind: v.kind, id: v.id, marks };
+}
+
 function mapAll<T>(raw: unknown, conv: (v: unknown) => T | null): T[] | null {
   if (!Array.isArray(raw)) {
     return null;
@@ -447,9 +522,11 @@ export const validateTripView: Validate<TripView> = (b) => {
   // An absent list is an empty one (an older server); a present one must be valid.
   const members = b.members === undefined ? [] : mapAll(b.members, toMember);
   const ideas = b.ideas === undefined ? [] : mapAll(b.ideas, toIdea);
-  return trip === null || items === null || types === null || members === null || ideas === null
+  const choices = b.choices === undefined ? [] : mapAll(b.choices, toChoice);
+  const marks = b.marks === undefined ? [] : mapAll(b.marks, toMark);
+  return trip === null || items === null || types === null || members === null || ideas === null || choices === null || marks === null
     ? null
-    : { trip, items, types, members, ideas };
+    : { trip, items, types, members, ideas, choices, marks };
 };
 
 function toMember(v: unknown): TripMember | null {
@@ -580,6 +657,22 @@ function namedIdeas(body: unknown): IdeaRef[] {
   return ideas;
 }
 
+// The ids a choice-route refusal names; a missing or malformed list is empty.
+function namedIds(body: unknown): number[] {
+  const raw = isRecord(body) && Array.isArray(body.ids) ? body.ids : [];
+  return raw.every((n) => typeof n === "number") ? (raw as number[]) : [];
+}
+
+// The choice an item edit's item_in_choice names; missing or malformed is null, and a bad titles list is empty.
+function namedChoice(body: unknown): ChoiceRef | null {
+  const c = isRecord(body) ? body.choice : undefined;
+  if (!isRecord(c) || typeof c.id !== "number") {
+    return null;
+  }
+  const titles = Array.isArray(c.titles) && c.titles.every((t) => typeof t === "string") ? (c.titles as string[]) : [];
+  return { id: c.id, titles };
+}
+
 // The newer record of a version_conflict, or null when it is missing, invalid, or the route supplies no validator.
 function conflictCurrent(body: unknown, conflict?: Validate<Current>): Current | null {
   if (conflict === undefined || !isRecord(body)) {
@@ -655,6 +748,12 @@ async function request<T>(
   }
   if (code === "item_gone") {
     return { kind: "item_gone" };
+  }
+  if (code === "item_in_choice") {
+    return { kind: "item_in_choice", choice: namedChoice(body), ids: namedIds(body) };
+  }
+  if (code === "option_gone" || code === "option_type") {
+    return { kind: code, ids: namedIds(body) };
   }
   if (code === "version_conflict") {
     return { kind: "version_conflict", current: conflictCurrent(body, conflict) };
@@ -794,14 +893,46 @@ export function deleteIdea(tripId: number, ideaId: number, version: number): Pro
   return write("DELETE", `/api/trips/${tripId}/ideas/${ideaId}`, { version }, NO_BODY, toIdea);
 }
 
+// The add-to-plan answer: the new item and how many current members' marks the idea's conversion removed.
+export type AddedPlan = { item: Item; cleared_marks: number };
+
+const validateAddedPlan: Validate<AddedPlan> = (b) => {
+  const item = validateItemBody(b);
+  if (item === null || !isRecord(b)) {
+    return null;
+  }
+  const n = b.cleared_marks;
+  return { item, cleared_marks: typeof n === "number" && Number.isInteger(n) && n > 0 ? n : 0 };
+};
+
 // Turns an idea into a plan; the answer is the new item. A conflict's `current` is the idea.
-export function addToPlan(tripId: number, ideaId: number, version: number, input: AddToPlanInput): Promise<ApiResult<Item>> {
-  return write("POST", `/api/trips/${tripId}/ideas/${ideaId}/add-to-plan`, { version, ...input }, validateItemBody, toIdea);
+export function addToPlan(tripId: number, ideaId: number, version: number, input: AddToPlanInput): Promise<ApiResult<AddedPlan>> {
+  return write("POST", `/api/trips/${tripId}/ideas/${ideaId}/add-to-plan`, { version, ...input }, validateAddedPlan, toIdea);
 }
 
 // Undo of an add-to-plan: the plan is deleted and the idea comes back.
 export function undoAddToPlan(tripId: number, itemId: number): Promise<ApiResult<Idea>> {
   return write("POST", `/api/trips/${tripId}/items/${itemId}/undo-add-to-plan`, {}, validateIdeaBody);
+}
+
+const validateChoiceBody: Validate<Choice> = (b) => (isRecord(b) ? toChoice(b.choice) : null);
+
+export function createChoice(tripId: number, itemIds: number[]): Promise<ApiResult<Choice>> {
+  return write("POST", `/api/trips/${tripId}/choices`, { item_ids: itemIds }, validateChoiceBody);
+}
+
+// The full new option set; a conflict's `current` is the choice.
+export function updateChoice(tripId: number, choiceId: number, itemIds: number[], version: number): Promise<ApiResult<Choice>> {
+  return write("PUT", `/api/trips/${tripId}/choices/${choiceId}`, { version, item_ids: itemIds }, validateChoiceBody, toChoice);
+}
+
+export function deleteChoice(tripId: number, choiceId: number, version: number): Promise<ApiResult<true>> {
+  return write("DELETE", `/api/trips/${tripId}/choices/${choiceId}`, { version }, NO_BODY, toChoice);
+}
+
+// "I'm in" on an option (an item in a choice) or an idea; idempotent.
+export function setMark(tripId: number, kind: MarkKind, id: number, isIn: boolean): Promise<ApiResult<MarkResult>> {
+  return write("PUT", `/api/trips/${tripId}/marks`, { kind, id, in: isIn }, toMarkResult);
 }
 
 export function createType(tripId: number, input: TypeInput): Promise<ApiResult<CustomType>> {

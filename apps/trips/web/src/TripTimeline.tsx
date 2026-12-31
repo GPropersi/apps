@@ -1003,6 +1003,7 @@ function TripScreen({ id, onDialogOpenChange }: { id: number; onDialogOpenChange
     gone: tripGone,
     heading: ideaHeading,
     pageHeading: () => headingRef.current,
+    focusUnmoved,
   };
   const conversion = usePlanConversion(planScreen, id);
   undoBusyRef.current = conversion.undoBusy;
@@ -1312,6 +1313,7 @@ function TripScreen({ id, onDialogOpenChange }: { id: number; onDialogOpenChange
           trip={load.view.trip}
           members={load.view.members}
           onMembers={patchMembers}
+          onRemoved={() => void refetchQuiet()}
           fallbackFocus={shareRef}
           accessFocus={headingRef}
           onClose={() => (tripAccess.isLost(id) ? leaveLost() : flushSync(() => setShareOpen(false)))}
@@ -1338,7 +1340,7 @@ function TripScreen({ id, onDialogOpenChange }: { id: number; onDialogOpenChange
           fallbackFocus={fallbackRef}
           accessFocus={headingRef}
           onSubmit={conversion.submitAdd}
-          onAdded={(item, detail) => conversion.pickerAdded(planDlg.idea, item, detail)}
+          onAdded={(item, detail, cleared) => conversion.pickerAdded(planDlg.idea, item, detail, cleared)}
           onStale={() => conversion.pickerStale(planDlg.idea)}
           onRefetch={() => conversion.pickerRefetch(planDlg.idea)}
           onClose={() => (tripAccess.isLost(id) ? leaveLost() : flushSync(() => setPlanDlg(null)))}
