@@ -85,11 +85,12 @@ if [[ "$app_notifs_id" =~ ^[a-z][a-z0-9]{9}$ ]]; then _pass; else
 if [ -n "$tmpl_notifs_id" ] && [ "$app_notifs_id" != "$tmpl_notifs_id" ]; then _pass; else
   _fail "the scaffolded notifs_id differs from the template's" "app '$app_notifs_id', template '$tmpl_notifs_id'"; fi
 
-# "Must be true": the scaffold passes the repo lints once git add-ed. Same three lints that read tracked files, on a
-# scratch git work tree of the scratch repo (the real go toolchain vets and formats the scaffold, digest included).
+# "Must be true": the scaffold passes the repo lints once git add-ed. The lints that read tracked files (including the
+# public-hygiene check, which needs the allowlist lines app-new appended), on a scratch git work tree of the scratch repo
+# (the real go toolchain vets and formats the scaffold, digest included).
 git -C "$S" init -q || { echo "FAIL: git init in the scratch repo"; exit 1; }
 git -C "$S" add -A || { echo "FAIL: git add in the scratch repo"; exit 1; }
-for lint in check-apps check-template-copies check-go; do
+for lint in check-apps check-template-copies check-go check-public-hygiene; do
   run_cmd "$S/platform/lint/$lint.sh" --root "$S"
   expect_rc "the scaffold passes $lint" 0
 done

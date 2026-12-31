@@ -30,6 +30,7 @@ cp -- "$root/platform/scaffold/app-new.sh" "$S/platform/scaffold/"
 cp -- "$root/platform/registry/validate-app-yaml.sh" "$root/platform/registry/reserved-names.txt" "$S/platform/registry/"
 cp -- "$root/platform/lib/yaml-subset.sh" "$S/platform/lib/"
 cp -- "$root/platform/lint/check-apps.sh" "$root/platform/lint/check-template-copies.sh" "$root/platform/lint/check-python.sh" "$root/platform/lint/check-node.sh" "$S/platform/lint/"
+cp -- "$root/platform/lint/hygiene-allow.txt" "$S/platform/lint/"
 cp -- "$root/Makefile" "$S/Makefile"
 tar -C "$root/templates/go-react" --exclude=node_modules --exclude=./web/dist -cf - . | tar -C "$S/templates/go-react" -xf -
 mkdir -p "$S/templates/go-htmx"
@@ -82,6 +83,8 @@ expect_eq "demo: no placeholder in any file" "$(grep -rIl -- "$placeholder" "$S/
 expect_eq "demo: no placeholder in any path" "$(find "$S/apps/demo" -name "*$placeholder*" | tr '\n' ' ')" ""
 expect_eq "demo: APP_NAME" "$(sed -n 's/^export const APP_NAME = //p' "$S/apps/demo/web/src/appName.ts")" '"demo";'
 expect_eq "demo: page title" "$(sed -n 's#.*<title>\(.*\)</title>.*#\1#p' "$S/apps/demo/web/index.html")" "demo"
+expect_eq "demo: manifest name" "$(sed -n 's/^  "name": //p' "$S/apps/demo/web/public/manifest.webmanifest")" '"demo",'
+expect_eq "demo: manifest short_name" "$(sed -n 's/^  "short_name": //p' "$S/apps/demo/web/public/manifest.webmanifest")" '"demo",'
 expect_eq "demo: module path" "$(sed -n 's/^module //p' "$S/apps/demo/go.mod")" "github.com/gpropersi/apps/apps/demo"
 expect_eq "demo: Go package identifier" "$(sed -n 's/^package //p' "$S/apps/demo/appmeta.go")" "app_demo"
 expect_out_has_text "$(cat "$S/apps/demo/internal/app/run.go")" '"github.com/gpropersi/apps/apps/demo/internal/platform"' "demo: import path rewritten"
@@ -94,6 +97,29 @@ expect_eq "demo: the template's sample id was replaced" "$(grep -c 'a0b0c0d0e0' 
 expect_eq "demo: display_name defaults to the name" "$(sed -n 's/^display_name: //p' "$S/apps/demo/app.yaml")" "demo"
 expect_eq "demo: exactly one notifs_id line" "$(grep -c '^notifs_id:' "$S/apps/demo/app.yaml")" "1"
 expect_out_has "demo: the output names the permanent id" "notifs_id $demo_id"
+
+# The template's hygiene allowlist lines are repeated for the new app, and the next steps stage the allowlist file.
+allow="$S/platform/lint/hygiene-allow.txt"
+expect_out_has "demo: git add names the allowlist file" "git add apps/demo platform/lint/hygiene-allow.txt && make lint"
+expect_eq "demo: allowlist entry for webpush-util.test.ts" "$(grep -cxF 'apps/demo/web/src/webpush-util.test.ts ipv4' "$allow")" "1"
+expect_eq "demo: allowlist entry for webpush-contract.json" "$(grep -cxF 'apps/demo/internal/platform/testdata/webpush-contract.json ipv4' "$allow")" "1"
+allow_before="$(md5sum < "$allow")"
+run_cmd "$app_new" demo --purpose "Demo app for tests"
+expect_rc "demo again: refused" 1
+expect_eq "demo again: the allowlist is byte-identical" "$(md5sum < "$allow")" "$allow_before"
+
+# Allowlist edge cases: no trailing newline in the file, and a template line repeated. The file stays well-formed.
+allow_orig="$T_TMP/hygiene-allow.orig"
+cp -- "$allow" "$allow_orig"
+tpl_allow="$(grep -m1 -- '^templates/go-react/' "$allow")"
+printf '%s\n%s' "$(cat "$allow_orig")" "$tpl_allow" > "$allow"
+run_cmd "$app_new" allowedge --purpose "Allowlist edge cases"
+expect_rc "allowlist edge: scaffolded" 0
+expect_eq "allowlist edge: no blank line or glued entries" "$(grep -c -E '^$|[^ ]+ [a-z0-9_-]+ +apps/' "$allow")" "0"
+expect_eq "allowlist edge: no duplicate lines among the new app's entries" "$(grep -- '^apps/allowedge/' "$allow" | sort | uniq -d | wc -l | tr -d ' ')" "0"
+expect_eq "allowlist edge: the new app's entry was added once" "$(grep -cxF -- "apps/allowedge/${tpl_allow#templates/go-react/}" "$allow")" "1"
+rm -r "$S/apps/allowedge"
+cp -- "$allow_orig" "$allow"
 
 # A second app gets its own id; a forced collision with an existing id is regenerated; --display-name is honored.
 run_cmd env APP_NEW_TEST=1 "APP_NEW_ID_CANDIDATES=$demo_id zz9yy8xx7w" "$app_new" idcollide --purpose "Id collision" --display-name "Id Collide"

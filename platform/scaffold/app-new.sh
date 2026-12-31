@@ -25,7 +25,8 @@
 #      scaffolded template's family is copied in too (go-react for go-*, fastapi-react for fastapi-react and flask,
 #      node-hono for itself plus go-react for its web pair; any other template is refused): it holds the helper package
 #      that check-template-copies.sh compares against;
-#   5. rename the temp dir to apps/<name>/.
+#   5. rename the temp dir to apps/<name>/, then append `apps/<name>/<rel> <rule>` to platform/lint/hygiene-allow.txt for
+#      every `templates/<template>/<rel> <rule>` line there (the only file besides apps/<name>/ this script edits).
 set -uo pipefail
 
 # The scratch work tree must not inherit the caller's git environment (a hook or `git rebase --exec` would point git at
@@ -61,7 +62,7 @@ while [ $# -gt 0 ]; do
     --owner) [ $# -ge 2 ] || usage; owner="$2"; shift 2 ;;
     --purpose) [ $# -ge 2 ] || usage; purpose="$2"; have_purpose=1; shift 2 ;;
     --display-name) [ $# -ge 2 ] || usage; display_name="$2"; shift 2 ;;
-    -h | --help) sed -n '2,32p' "$0"; exit 0 ;;
+    -h | --help) sed -n '2,33p' "$0"; exit 0 ;;
     -*) echo "app-new: unknown argument: $1" >&2; usage ;;
     *) [ -z "$name" ] || usage; name="$1"; shift ;;
   esac
@@ -326,12 +327,37 @@ mv -T -- "$tmpapp" "$apps/$name" || die "renaming into apps/$name failed"
 tmpapp=""
 claimed=""
 
+# A template file the public-hygiene check allowlists (a `templates/<template>/<rel> <rule>` line of hygiene-allow.txt)
+# is allowlisted for the new app's copy too: append `apps/<name>/<rel> <rule>`, skipping exact duplicates.
+allow_file="$repo/platform/lint/hygiene-allow.txt"
+allow_added=0
+if [ -f "$allow_file" ]; then
+  allow_new="$(mktemp)" || die "cannot create a temp file"
+  # shellcheck disable=SC2094 # the loop only reads $allow_file (grep); it appends to $allow_new alone
+  while IFS= read -r allow_line; do
+    case "$allow_line" in "templates/$template/"*) ;; *) continue ;; esac
+    allow_rest="${allow_line#"templates/$template/"}"
+    allow_entry="apps/$name/$allow_rest"
+    grep -qxF -- "$allow_entry" "$allow_file" "$allow_new" && continue
+    printf '%s\n' "$allow_entry" >> "$allow_new"
+  done < "$allow_file"
+  if [ -s "$allow_new" ]; then
+    # keep the file newline-terminated before appending
+    if [ -n "$(tail -c 1 "$allow_file")" ]; then printf '\n' >> "$allow_file"; fi
+    cat "$allow_new" >> "$allow_file"
+    allow_added=1
+  fi
+  rm -f "$allow_new"
+fi
+git_add="apps/$name"
+[ "$allow_added" -eq 0 ] || git_add="apps/$name platform/lint/hygiene-allow.txt"
+
 cat << EOF
 app-new: created apps/$name/ from templates/$template (owner $owner, display name '$display_name', notifs_id $notifs_id).
 The notifs_id is permanent: never edit it (make lint refuses a change). It is the hub id apps_$notifs_id if the app ever sets notifs: true.
 Next steps:
   1. make test-app APP=$name                 run the new app's own tests
-  2. git add apps/$name && make lint         the lints read tracked files only
+  2. git add $git_add && make lint        the lints read tracked files only
   3. open a PR; CI creates the database and Redis ACL on the first deploy (app-new never calls platform new-db)
   4. once per host: create /etc/platform/access.env with the Access team domain and audience tag (see
      templates/$template/README.md); an app without them refuses to start
