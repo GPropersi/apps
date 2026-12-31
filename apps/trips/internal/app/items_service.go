@@ -49,6 +49,14 @@ func (e *recordConflictError) Error() string { return e.kind + " version conflic
 type recordsInUseError struct {
 	code  string
 	items []itemRef
+	ideas []ideaRef
+}
+
+// ideaRef names an idea in a refusal body; day is invalid for an item or Anytime idea.
+type ideaRef struct {
+	ID    int64
+	Title string
+	Day   pgtype.Date
 }
 
 func (e *recordsInUseError) Error() string { return e.code }
@@ -127,6 +135,10 @@ type tripViewData struct {
 	Types []db.CustomType
 	// Members is the people list, owner first, read in the same transaction as the role.
 	Members []memberOut
+	// Ideas are the trip's ideas in creation order; AuthorNames maps a lower-cased author email to its display name
+	// (only authors with a name). Both are read in the same transaction as the role.
+	Ideas       []db.Idea
+	AuthorNames map[string]string
 }
 
 // View authorizes once and then reads the custom types and the items in one transaction. The transaction is READ
@@ -150,7 +162,16 @@ func (s *itemService) View(ctx context.Context, actor string, tripID int64) (tri
 		if err != nil {
 			return err
 		}
-		out = tripViewData{Trip: tripView{Trip: acc.trip, Role: acc.role}, Items: items, Types: types, Members: members}
+		ideas, err := q.ListIdeas(ctx, tripID)
+		if err != nil {
+			return err
+		}
+		names, err := authorNameMap(ctx, q, tripID)
+		if err != nil {
+			return err
+		}
+		out = tripViewData{Trip: tripView{Trip: acc.trip, Role: acc.role}, Items: items, Types: types, Members: members,
+			Ideas: ideas, AuthorNames: names}
 		return nil
 	})
 	if err != nil {
@@ -294,12 +315,20 @@ func (s *itemService) DeleteType(ctx context.Context, actor string, tripID, type
 		if err != nil {
 			return err
 		}
-		if len(using) > 0 {
+		usingIdeas, err := q.ListIdeasUsingType(ctx, db.ListIdeasUsingTypeParams{TripID: tripID, CustomTypeID: pgInt8(typeID)})
+		if err != nil {
+			return err
+		}
+		if len(using) > 0 || len(usingIdeas) > 0 {
 			refs := make([]itemRef, 0, len(using))
 			for _, u := range using {
 				refs = append(refs, itemRef{ID: u.ID, Title: u.Title, StartDate: u.StartDate, EndDate: u.EndDate})
 			}
-			return &recordsInUseError{code: "type_in_use", items: refs}
+			ideas := make([]ideaRef, 0, len(usingIdeas))
+			for _, u := range usingIdeas {
+				ideas = append(ideas, ideaRef{ID: u.ID, Title: u.Title, Day: u.Day})
+			}
+			return &recordsInUseError{code: "type_in_use", items: refs, ideas: ideas}
 		}
 		n, err := q.DeleteCustomType(ctx, db.DeleteCustomTypeParams{ID: typeID, TripID: tripID})
 		if err != nil {
@@ -618,11 +647,11 @@ func (s *itemService) ListItems(ctx context.Context, actor string, tripID int64)
 }
 
 // requireCustomType is the existence check for an item of type custom: the type must belong to this trip.
-func requireCustomType(ctx context.Context, q db.Querier, tripID int64, in itemInput) error {
-	if in.Type != itemTypeCustom {
+func requireCustomType(ctx context.Context, q db.Querier, tripID int64, typ string, customTypeID pgtype.Int8) error {
+	if typ != itemTypeCustom {
 		return nil
 	}
-	_, err := q.GetCustomType(ctx, db.GetCustomTypeParams{TripID: tripID, ID: in.CustomTypeID.Int64})
+	_, err := q.GetCustomType(ctx, db.GetCustomTypeParams{TripID: tripID, ID: customTypeID.Int64})
 	if errors.Is(err, pgx.ErrNoRows) {
 		return invalid("invalid_type")
 	}
@@ -640,24 +669,7 @@ func (s *itemService) CreateItem(ctx context.Context, actor string, tripID int64
 		if err != nil {
 			return err
 		}
-		if err := requireCustomType(ctx, q, tripID, in); err != nil {
-			return err
-		}
-		if !itemWithinTrip(in, acc.trip) {
-			return invalid(errOutsideTripCode)
-		}
-		n, err := q.CountItems(ctx, tripID)
-		if err != nil {
-			return err
-		}
-		if n >= maxItemsPerTrip {
-			s.logger().Info("item cap reached", "trip_id", tripID, "count", maxItemsPerTrip)
-			return errTooManyItems
-		}
-		it, err := q.InsertItem(ctx, db.InsertItemParams{TripID: tripID, Type: in.Type, CustomTypeID: in.CustomTypeID, Title: in.Title,
-			StartDate: in.StartDate, StartTime: in.StartTime, Slot: in.Slot, TimeZone: in.TimeZone, EndDate: in.EndDate,
-			EndTime: in.EndTime, EndTimeZone: in.EndTimeZone, ConfirmationNumber: in.ConfirmationNumber, Address: in.Address,
-			Link: in.Link, Cost: in.Cost, Notes: in.Notes})
+		it, err := insertItemBody(ctx, q, s.logger(), acc.trip, in)
 		if err != nil {
 			return err
 		}
@@ -668,6 +680,30 @@ func (s *itemService) CreateItem(ctx context.Context, actor string, tripID int64
 		return db.Item{}, err
 	}
 	return out, nil
+}
+
+// insertItemBody stores a validated item inside the caller's transaction (trip row already locked): the custom type must
+// belong to the trip, the item must sit within the trip's dates, and the trip must be under the item cap. CreateItem and
+// the idea conversion share it.
+func insertItemBody(ctx context.Context, q db.Querier, log *slog.Logger, trip db.Trip, in itemInput) (db.Item, error) {
+	if err := requireCustomType(ctx, q, trip.ID, in.Type, in.CustomTypeID); err != nil {
+		return db.Item{}, err
+	}
+	if !itemWithinTrip(in, trip) {
+		return db.Item{}, invalid(errOutsideTripCode)
+	}
+	n, err := q.CountItems(ctx, trip.ID)
+	if err != nil {
+		return db.Item{}, err
+	}
+	if n >= maxItemsPerTrip {
+		log.Info("item cap reached", "trip_id", trip.ID, "count", maxItemsPerTrip)
+		return db.Item{}, errTooManyItems
+	}
+	return q.InsertItem(ctx, db.InsertItemParams{TripID: trip.ID, Type: in.Type, CustomTypeID: in.CustomTypeID, Title: in.Title,
+		StartDate: in.StartDate, StartTime: in.StartTime, Slot: in.Slot, TimeZone: in.TimeZone, EndDate: in.EndDate,
+		EndTime: in.EndTime, EndTimeZone: in.EndTimeZone, ConfirmationNumber: in.ConfirmationNumber, Address: in.Address,
+		Link: in.Link, Cost: in.Cost, Notes: in.Notes})
 }
 
 // itemConflict is the 409 for an item whose stored version differs from the one the caller sent.
@@ -707,7 +743,7 @@ func (s *itemService) UpdateItem(ctx context.Context, actor string, tripID, item
 		if err != nil {
 			return err
 		}
-		if err := requireCustomType(ctx, q, tripID, in); err != nil {
+		if err := requireCustomType(ctx, q, tripID, in.Type, in.CustomTypeID); err != nil {
 			return err
 		}
 		if !found {
@@ -757,15 +793,24 @@ func (s *itemService) DeleteItem(ctx context.Context, actor string, tripID, item
 		if cur.Version != expected {
 			return itemConflict(cur, expected)
 		}
-		n, err := q.DeleteItem(ctx, db.DeleteItemParams{ID: itemID, TripID: tripID})
-		if err != nil {
-			return err
-		}
-		if n == 0 { // unreachable under the trip lock
-			return errItemGone
-		}
-		return nil
+		return deleteItemBody(ctx, q, tripID, cur)
 	})
+}
+
+// deleteItemBody deletes a loaded item inside the caller's transaction: its ideas move to the item's start day first
+// (the NO ACTION foreign key refuses the delete otherwise), so a failed delete rolls the move back with it.
+func deleteItemBody(ctx context.Context, q db.Querier, tripID int64, item db.Item) error {
+	if _, err := q.ReattachItemIdeas(ctx, db.ReattachItemIdeasParams{StartDate: item.StartDate, TripID: tripID, ItemID: pgInt8(item.ID)}); err != nil {
+		return err
+	}
+	n, err := q.DeleteItem(ctx, db.DeleteItemParams{ID: item.ID, TripID: tripID})
+	if err != nil {
+		return err
+	}
+	if n == 0 { // unreachable under the trip lock
+		return errItemGone
+	}
+	return nil
 }
 
 func (s *itemService) logger() *slog.Logger {

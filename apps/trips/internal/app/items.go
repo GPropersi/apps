@@ -167,6 +167,8 @@ type tripViewOut struct {
 	Types []typeOut `json:"types"`
 	// Members is every person on the trip, owner first, for every role that can read it.
 	Members []memberOut `json:"members"`
+	// Ideas is every idea of the trip in creation order, never null; can_edit is for the caller.
+	Ideas []ideaOut `json:"ideas"`
 }
 
 // writeTripViewJSON writes the 200 body with the trip-view content type; an encode failure is the plain 500 of writeJSON.
@@ -195,9 +197,13 @@ func (s *Server) handleTripView(w http.ResponseWriter, r *http.Request) {
 		s.writeTripError(w, r, "view trip", err)
 		return
 	}
-	out := tripViewOut{Trip: tripJSON(v.Trip), Items: make([]itemOut, 0, len(v.Items)), Types: make([]typeOut, 0, len(v.Types)), Members: v.Members}
+	out := tripViewOut{Trip: tripJSON(v.Trip), Items: make([]itemOut, 0, len(v.Items)), Types: make([]typeOut, 0, len(v.Types)), Members: v.Members,
+		Ideas: make([]ideaOut, 0, len(v.Ideas))}
 	if out.Members == nil {
 		out.Members = []memberOut{}
+	}
+	for _, i := range v.Ideas {
+		out.Ideas = append(out.Ideas, ideaOutFor(i, v.Trip.Role, email, v.AuthorNames))
 	}
 	for _, it := range v.Items {
 		out.Items = append(out.Items, itemJSON(it))
@@ -396,13 +402,30 @@ func (s *Server) handleItemDelete(w http.ResponseWriter, r *http.Request) {
 
 // ---- errors ----------------------------------------------------------------------------------------------------------------
 
-// writeRecordsInUse answers 409 with the refusal code and the items it names. writeTripError uses it too, for a trip delete refused by items.
+// ideaRefOut is the contract's ideaRef JSON; day is null for an item or Anytime idea.
+type ideaRefOut struct {
+	ID    int64   `json:"id"`
+	Title string  `json:"title"`
+	Day   *string `json:"day"`
+}
+
+// writeRecordsInUse answers 409 with the refusal code and the items and ideas it names (both arrays always present).
+// writeTripError uses it too, for a trip PUT refused by stranded items or ideas.
 func writeRecordsInUse(w http.ResponseWriter, e *recordsInUseError) {
 	refs := make([]itemRefOut, 0, len(e.items))
 	for _, it := range e.items {
 		refs = append(refs, itemRefJSON(it))
 	}
-	writeJSON(w, http.StatusConflict, map[string]any{"error": e.code, "items": refs})
+	ideas := make([]ideaRefOut, 0, len(e.ideas))
+	for _, i := range e.ideas {
+		out := ideaRefOut{ID: i.ID, Title: i.Title}
+		if i.Day.Valid {
+			day := i.Day.Time.Format(dateLayout)
+			out.Day = &day
+		}
+		ideas = append(ideas, out)
+	}
+	writeJSON(w, http.StatusConflict, map[string]any{"error": e.code, "items": refs, "ideas": ideas})
 }
 
 // writeItemError maps an item or type service error to its status and code and falls back to writeTripError for the rest
@@ -417,6 +440,12 @@ func (s *Server) writeItemError(w http.ResponseWriter, r *http.Request, op strin
 		writeError(w, http.StatusConflict, "too_many_types")
 	case errors.Is(err, errTooManyItems):
 		writeError(w, http.StatusConflict, "too_many_items")
+	case errors.Is(err, errTooManyIdeas):
+		writeError(w, http.StatusConflict, "too_many_ideas")
+	case errors.Is(err, errUndoUnavailable):
+		writeError(w, http.StatusConflict, "undo_unavailable")
+	case errors.Is(err, errAnchorGone):
+		writeError(w, http.StatusConflict, "anchor_gone")
 	case errors.Is(err, errDuplicateType):
 		writeError(w, http.StatusConflict, "duplicate_type")
 	case errors.As(err, &rc):

@@ -34,13 +34,16 @@ func (hn *harness) as(email string, r req) *httptest.ResponseRecorder {
 func tripURL(id int64) string { return fmt.Sprintf("/api/trips/%d", id) }
 
 func snapshot(st *fakeStore) string {
-	return fmt.Sprintf("%v|%v|%v|%v", st.tripRows(), st.tripMemberRows(), st.customTypeRows(), st.itemRows())
+	return fmt.Sprintf("%v|%v|%v|%v|%v|%v", st.tripRows(), st.tripMemberRows(), st.customTypeRows(), st.itemRows(), st.ideaRows(), st.conversionRows())
 }
 
 func wantCode(t *testing.T, label string, rec *httptest.ResponseRecorder, status int, code string) {
 	t.Helper()
 	if rec.Code != status {
 		t.Errorf("%s = %d %q, want %d %s", label, rec.Code, rec.Body.String(), status, code)
+		return
+	}
+	if code == "-" { // a success: only the status is checked (a 204 has no body)
 		return
 	}
 	wantError(t, rec.Code, rec.Body.String(), code, rec)
@@ -431,6 +434,8 @@ func TestEveryTripRouteIsNoStore(t *testing.T) {
 		{"GET", tripURL(id) + "/items", ""}, {"POST", tripURL(id) + "/items", itemGoodBody},
 		{"PUT", tripURL(id) + "/items/1", itemGoodBody}, {"DELETE", tripURL(id) + "/items/1", `{"version":1}`},
 		{"PUT", tripURL(id) + "/items/01", itemGoodBody},
+		{"POST", tripURL(id) + "/ideas", `{"type":"food","title":"t"}`}, {"PUT", tripURL(id) + "/ideas/1", `{"type":"food","title":"t","version":1}`},
+		{"DELETE", tripURL(id) + "/ideas/1", `{"version":1}`}, {"PUT", tripURL(id) + "/ideas/01", `{"version":1}`},
 		{"POST", tripURL(id) + "/members", `{"email":"new@x.y"}`}, {"PUT", tripURL(id) + "/members", `{"email":"viewer@x.y","role":"editor"}`},
 		{"DELETE", tripURL(id) + "/members", `{"email":"viewer@x.y"}`},
 	} {
@@ -451,6 +456,8 @@ func TestEveryTripWriteRouteHasTheWriteGuard(t *testing.T) {
 		{"PATCH", "/api/settings", maxBody}, {"POST", "/api/trips/1/types", maxBody}, {"PUT", "/api/trips/1/types/1", maxBody},
 		{"DELETE", "/api/trips/1/types/1", maxBody}, {"POST", "/api/trips/1/items", maxItemBody},
 		{"PUT", "/api/trips/1/items/1", maxItemBody}, {"DELETE", "/api/trips/1/items/1", maxBody},
+		{"POST", "/api/trips/1/ideas", maxItemBody}, {"PUT", "/api/trips/1/ideas/1", maxItemBody}, {"DELETE", "/api/trips/1/ideas/1", maxItemBody},
+		{"POST", "/api/trips/1/ideas/1/add-to-plan", maxItemBody}, {"POST", "/api/trips/1/items/1/undo-add-to-plan", maxItemBody},
 		{"POST", "/api/trips/1/members", maxBody}, {"PUT", "/api/trips/1/members", maxBody}, {"DELETE", "/api/trips/1/members", maxBody}}
 	for _, w := range realWrites {
 		hn := newHarness(t)
