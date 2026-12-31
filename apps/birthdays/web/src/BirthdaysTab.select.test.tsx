@@ -112,6 +112,8 @@ function Harness({ list, view, filter, today = TODAY, pastOpen = false, onBulkKi
         setPastOpen={() => undefined}
         onBulkKind={onBulkKind ?? (() => Promise.resolve({ kind: "ok" as const, data: undefined }))}
         onNotice={onNotice ?? (() => undefined)}
+        onSessionFailure={() => undefined}
+        onListStale={() => undefined}
         routingInfo={ROUTING}
       />
     </>
@@ -126,7 +128,7 @@ function setup(props: Props) {
 
 const status = () => screen.getByTestId("select-status");
 const box = (name: string) => screen.getByRole("checkbox", { name });
-const hasBar = () => screen.queryByRole("region", { name: "Change kind for selected dates" }) !== null;
+const hasBar = () => screen.queryByRole("region", { name: "Actions for selected dates" }) !== null;
 
 describe("select all cap, rendered", () => {
   it("Select all shown keeps the first rows in display order, shows the count and the second-pass message, and stays offered", async () => {

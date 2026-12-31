@@ -142,6 +142,8 @@ function Tab({ list, filter = new Set(), onNotice, onDatesAdded, onBulkKind }: T
       setPastOpen={() => undefined}
       onBulkKind={onBulkKind ?? (() => Promise.resolve({ kind: "ok" as const, data: undefined }))}
       onNotice={onNotice ?? (() => undefined)}
+      onSessionFailure={() => undefined}
+      onListStale={() => undefined}
       onDatesAdded={onDatesAdded}
       routingInfo={routingStub([])}
     />
