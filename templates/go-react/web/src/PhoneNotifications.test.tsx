@@ -3,6 +3,33 @@ import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { App } from "./App";
 import type { Destination, Phone } from "./api";
+import { appWebPushServer } from "./webpush-app";
+import type * as WebPushApp from "./webpush-app";
+import { createWebPush } from "./webpush";
+import type {
+  DeviceRecord,
+  DeviceState,
+  PrepareResult,
+  PushEnv,
+  PushRegistrationLike,
+  PushSubscriptionLike,
+  Row,
+  WebPush,
+} from "./webpush";
+import { failureText } from "./messages";
+import { endpointFingerprint } from "./webpush-util";
+import * as copy from "./webpushCopy";
+
+// Tests that need a scripted module set `inject.factory`; every other test builds the real adapter.
+const inject = vi.hoisted(() => ({ factory: null as null | ((...args: unknown[]) => unknown) }));
+vi.mock("./webpush-app", async (orig) => {
+  const real = await orig<typeof WebPushApp>();
+  return {
+    ...real,
+    appWebPush: (...args: Parameters<typeof real.appWebPush>) =>
+      inject.factory === null ? real.appWebPush(...args) : (inject.factory(...args) as WebPush),
+  };
+});
 
 type Handler = (init?: RequestInit) => Response | Promise<Response>;
 type Routes = Record<string, Handler>;
@@ -50,6 +77,8 @@ function mount(routes: Routes = {}, phone: Phone | null = P_OFF, notifs: boolean
     "GET /api/me": () => json(meBody(phone, notifs)),
     "GET /api/items": () => json({ items: [] }),
     "GET /api/notify/destinations": LIST([]),
+    // A server without the web push routes: the JSON 404 keeps the This device flow absent.
+    "GET /api/notify/webpush-key": () => json({ error: "not_found" }, 404),
     ...routes,
   };
   vi.stubGlobal(
@@ -77,6 +106,7 @@ async function ready() {
 }
 
 afterEach(() => {
+  inject.factory = null;
   vi.unstubAllGlobals();
   vi.restoreAllMocks();
 });
@@ -324,7 +354,7 @@ describe("tests and busy state", () => {
     await ready();
     await user.click(btn("Send test to Team"));
     await waitFor(() => expect(btn("Check again: Team")).toHaveFocus());
-    expect(testStatus()).toHaveTextContent("marked stale");
+    await waitFor(() => expect(testStatus()).toHaveTextContent("marked stale"));
     expect(count("GET /api/me")).toBe(2);
     expect(count("GET /api/notify/destinations")).toBe(2);
     // The guard is released: a second test works.
@@ -347,7 +377,7 @@ describe("tests and busy state", () => {
     stale = false;
     await user.click(btn("Check again: Old"));
     await waitFor(() => expect(btn("Send test to Old")).toHaveFocus());
-    expect(destStatus()).toHaveTextContent("Old is deliverable again");
+    await waitFor(() => expect(destStatus()).toHaveTextContent("Old is deliverable again"));
   });
 });
 
@@ -948,5 +978,1092 @@ describe("page-level session failure", () => {
     if (c.post !== "") {
       expect(count(c.post)).toBe(1);
     }
+  });
+});
+
+// ---- This device (the web push flow) ----
+
+const FP = "9a1c4e7f0b2d3a5c6e8f1a2b3c4d5e6f";
+const KEY_PATH = "GET /api/notify/webpush-key";
+const LIST_PATH = "GET /api/notify/destinations";
+const KEY_OK: Handler = () => json({ state: "enabled", public_key: "BKEY" });
+const NONE: DeviceState = { s: "none" };
+const ON: DeviceState = { s: "on", rowId: 101 };
+const EXPIRED: DeviceState = { s: "expired", rowId: 101 };
+const TURN_ON_NAME = "Turn on notifications for this device";
+const SEND_OWN = "Send test to this device";
+
+function wdest(id: number, over: Partial<Destination> = {}): Destination {
+  const expired = over.expired === true || over.stale === true;
+  return { id, kind: "webpush", label: "Chrome on Android", hint: "9a1c", stale: expired, fingerprint: FP, expired, ...over };
+}
+
+function fakeWebPush(over: Partial<WebPush> = {}): WebPush {
+  return {
+    support: vi.fn(() => "supported" as const),
+    prepare: vi.fn(() => Promise.resolve({ ok: true } as PrepareResult)),
+    turnOn: vi.fn(() => Promise.resolve({ ok: true as const, rowId: 101 })),
+    turnOff: vi.fn(() => Promise.resolve({ ok: true as const })),
+    retryUnsubscribe: vi.fn(() => Promise.resolve({ ok: true as const })),
+    forgetRow: vi.fn(),
+    reconcile: vi.fn(() => Promise.resolve(NONE)),
+    runOperation: vi.fn(),
+    snapshot: vi.fn(() => ({ s: "unknown" as const })),
+    ...over,
+  } as WebPush;
+}
+
+function useModule(wp: WebPush): WebPush {
+  inject.factory = () => wp;
+  return wp;
+}
+
+const thisDevice = () => screen.getByTestId("this-device");
+const turnOnBtn = () => screen.getByRole("button", { name: TURN_ON_NAME });
+const sendOwn = () => screen.getByRole("button", { name: SEND_OWN });
+const rowStatus = () => within(thisDevice()).getByRole("status");
+const listCalls = () => count(LIST_PATH);
+
+// A reconcile whose answers the test resolves by hand.
+function heldReconcile() {
+  const pending: ((s: DeviceState) => void)[] = [];
+  const fn = vi.fn(
+    (_rows: Row[]) =>
+      new Promise<DeviceState>((resolve) => {
+        pending.push(resolve);
+      }),
+  );
+  return { fn, pending };
+}
+
+describe("This device: key probe", () => {
+  it("renders nothing and makes no web push call on a JSON 404 probe, and lists webpush rows as ordinary rows", async () => {
+    mount({ [LIST_PATH]: LIST([wdest(5, { label: "Phone B" })]) });
+    await ready();
+    await screen.findByText("Phone B");
+    expect(screen.queryByTestId("this-device")).not.toBeInTheDocument();
+    expect(calls.filter((c) => c.includes("webpush"))).toEqual([KEY_PATH]);
+    expect(screen.getByText("browser · 9a1c")).toBeInTheDocument();
+  });
+
+  it("renders nothing and hides webpush rows while the probe is pending", async () => {
+    const key = deferred();
+    mount({ [KEY_PATH]: () => key.promise, [LIST_PATH]: LIST([wdest(5, { label: "Phone B" })]) });
+    await ready();
+    expect(screen.queryByTestId("this-device")).not.toBeInTheDocument();
+    expect(screen.queryByText("Phone B")).not.toBeInTheDocument();
+    expect(screen.getByText("Not set up yet")).toBeInTheDocument();
+    await act(async () => {
+      key.resolve(json({ error: "not_found" }, 404));
+    });
+    await screen.findByText("Phone B");
+    expect(screen.queryByTestId("this-device")).not.toBeInTheDocument();
+  });
+
+  it("makes no /api/notify call when notifs is off", async () => {
+    mount({}, P_OFF, false);
+    await screen.findByText("Signed in as", { exact: false });
+    expect(calls.some((c) => c.includes("/api/notify"))).toBe(false);
+  });
+
+  it.each([
+    ["a 5xx", () => json({ error: "x" }, 503)],
+    ["a network failure", () => Promise.reject(new TypeError("down")) as unknown as Response],
+  ])("%s still renders the list, builds the module with the failed probe and shows the retry row", async (_n, answer) => {
+    let seen: unknown = null;
+    inject.factory = (_email, probe) => {
+      seen = probe;
+      return fakeWebPush({ prepare: vi.fn(() => Promise.resolve({ ok: false, kind: "webpush_unavailable" } as PrepareResult)) });
+    };
+    mount({ [KEY_PATH]: answer, [LIST_PATH]: LIST([dest(1, "Team")]) });
+    await ready();
+    await screen.findByText("Team");
+    await screen.findByRole("button", { name: "Retry reaching the notification service" });
+    expect(seen).toEqual({ kind: "unavailable" });
+  });
+
+  it("a session-failed probe reaches onSessionFailure (the Reload banner)", async () => {
+    mount({ [KEY_PATH]: () => json({ error: "unauthenticated" }, 401) });
+    await screen.findByText("We couldn't confirm your sign-in.");
+    expect(screen.queryByTestId("this-device")).not.toBeInTheDocument();
+  });
+
+  it("a session_ended prepare reaches onSessionFailure", async () => {
+    useModule(fakeWebPush({ prepare: vi.fn(() => Promise.resolve({ ok: false, kind: "session_ended" } as PrepareResult)) }));
+    mount({ [KEY_PATH]: KEY_OK });
+    await screen.findByText(/Your sign-in has expired/);
+  });
+});
+
+describe("This device: states and reconcile", () => {
+  it("T1: shows Turn on after the first reconcile, which gets only the webpush rows", async () => {
+    const wp = useModule(fakeWebPush());
+    mount({ [KEY_PATH]: KEY_OK, [LIST_PATH]: LIST([dest(1, "Team"), wdest(5, { label: "Phone B" })]) });
+    await screen.findByRole("button", { name: TURN_ON_NAME });
+    expect(wp.reconcile).toHaveBeenCalledTimes(1);
+    expect(vi.mocked(wp.reconcile).mock.calls[0][0].map((r) => r.id)).toEqual([5]);
+    expect(thisDevice()).toHaveTextContent(copy.WP_IDLE_META);
+    // The own row comes first, the other device's row is listed, Team stays.
+    expect(screen.getByText("Phone B")).toBeInTheDocument();
+    expect(screen.getByText("Team")).toBeInTheDocument();
+  });
+
+  it("holds the checking row until the first reconcile, then swaps it in place", async () => {
+    const held = heldReconcile();
+    useModule(fakeWebPush({ reconcile: held.fn }));
+    mount({ [KEY_PATH]: KEY_OK });
+    await waitFor(() => expect(held.pending).toHaveLength(1));
+    expect(thisDevice()).toHaveTextContent(copy.WP_CHECKING);
+    expect(thisDevice().tagName).toBe("LI");
+    await act(async () => held.pending[0](NONE));
+    await screen.findByRole("button", { name: TURN_ON_NAME });
+    expect(thisDevice()).not.toHaveTextContent(copy.WP_CHECKING);
+  });
+
+  it("shows the not-checked row after a failed list and never reconciles it, also after an Add that follows", async () => {
+    const wp = useModule(fakeWebPush());
+    const { user } = mount({
+      [KEY_PATH]: KEY_OK,
+      [LIST_PATH]: () => json({ error: "internal" }, 500),
+      "POST /api/notify/destinations": () => json({ destination: dest(3, "Hook"), signing_secret: null, phone: P_OFF }, 201),
+    });
+    await screen.findByText(copy.WP_NOT_CHECKED);
+    await user.type(screen.getByLabelText("Label"), "Hook");
+    await user.type(screen.getByLabelText("Address"), "https://hooks.example.test/x");
+    await user.click(btn("Add destination"));
+    await waitFor(() => expect(destStatus()).toHaveTextContent("Added Hook"));
+    expect(wp.reconcile).not.toHaveBeenCalled();
+  });
+
+  it("re-runs the reconcile after a list change and on window focus", async () => {
+    const wp = useModule(fakeWebPush());
+    const { user } = mount({
+      [KEY_PATH]: KEY_OK,
+      "POST /api/notify/destinations": () => json({ destination: dest(3, "Hook"), signing_secret: null, phone: P_OFF }, 201),
+    });
+    await screen.findByRole("button", { name: TURN_ON_NAME });
+    expect(wp.reconcile).toHaveBeenCalledTimes(1);
+    await user.type(screen.getByLabelText("Label"), "Hook");
+    await user.type(screen.getByLabelText("Address"), "https://hooks.example.test/x");
+    await user.click(btn("Add destination"));
+    await waitFor(() => expect(wp.reconcile).toHaveBeenCalledTimes(2));
+    act(() => {
+      window.dispatchEvent(new Event("focus"));
+    });
+    await waitFor(() => expect(wp.reconcile).toHaveBeenCalledTimes(3));
+  });
+
+  it("drops a stale reconcile result", async () => {
+    const held = heldReconcile();
+    useModule(fakeWebPush({ reconcile: held.fn }));
+    mount({ [KEY_PATH]: KEY_OK, [LIST_PATH]: LIST([wdest(101)]) });
+    await waitFor(() => expect(held.pending).toHaveLength(1));
+    act(() => {
+      window.dispatchEvent(new Event("focus"));
+    });
+    await waitFor(() => expect(held.pending).toHaveLength(2));
+    await act(async () => held.pending[1](ON));
+    await screen.findByRole("button", { name: SEND_OWN });
+    await act(async () => held.pending[0](NONE));
+    expect(sendOwn()).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: TURN_ON_NAME })).not.toBeInTheDocument();
+  });
+
+  it("hides webpush rows until the first reconcile settles", async () => {
+    const held = heldReconcile();
+    useModule(fakeWebPush({ reconcile: held.fn }));
+    mount({ [KEY_PATH]: KEY_OK, [LIST_PATH]: LIST([wdest(101), wdest(202, { label: "Laptop" })]) });
+    await waitFor(() => expect(held.pending).toHaveLength(1));
+    expect(screen.queryByText("Laptop")).not.toBeInTheDocument();
+    expect(screen.queryByText("Chrome on Android", { selector: "strong" })).not.toBeInTheDocument();
+    await act(async () => held.pending[0](ON));
+    await screen.findByText("Laptop");
+    // The own row is rendered once, by the new component.
+    expect(screen.getAllByText("Chrome on Android", { selector: "strong" })).toHaveLength(1);
+  });
+
+  it("an open Remove confirm leaves the own row's Turn on aria-disabled", async () => {
+    useModule(fakeWebPush());
+    const { user } = mount({ [KEY_PATH]: KEY_OK, [LIST_PATH]: LIST([wdest(202, { label: "Laptop" })]) });
+    await screen.findByRole("button", { name: TURN_ON_NAME });
+    await user.click(btn("Remove destination Laptop"));
+    expect(turnOnBtn()).toHaveAttribute("aria-disabled", "true");
+  });
+
+  it("announces a reconnect and reloads the list once", async () => {
+    const reconcile = vi
+      .fn()
+      .mockResolvedValueOnce({ s: "reconnected", rowId: 101 })
+      .mockResolvedValue(ON) as unknown as WebPush["reconcile"];
+    useModule(fakeWebPush({ reconcile }));
+    mount({ [KEY_PATH]: KEY_OK, [LIST_PATH]: LIST([wdest(101)]) });
+    await waitFor(() => expect(destStatus()).toHaveTextContent(copy.WP_RECONNECTED));
+    await waitFor(() => expect(listCalls()).toBe(2));
+    await act(async () => {
+      await Promise.resolve();
+    });
+    expect(listCalls()).toBe(2);
+    expect(sendOwn()).toBeInTheDocument();
+  });
+});
+
+describe("This device: operations", () => {
+  const turnOnOk = (state: { listed: boolean }) =>
+    vi.fn(() => {
+      state.listed = true;
+      return Promise.resolve({ ok: true as const, rowId: 101 });
+    });
+  const reconcileByRows = () => vi.fn((rows: Row[]) => Promise.resolve<DeviceState>(rows.some((r) => r.id === 101) ? ON : NONE));
+  const listByState = (state: { listed: boolean }): Handler => () => json({ destinations: state.listed ? [wdest(101)] : [] });
+
+  it("Turn on calls the module in the click's synchronous prefix once, focuses Send test only after the result renders, and never shows the ntfy prompt", async () => {
+    const state = { listed: false };
+    const held = heldReconcile();
+    const wp = useModule(
+      fakeWebPush({
+        turnOn: turnOnOk(state),
+        reconcile: vi.fn((rows: Row[]) => (rows.length === 0 ? Promise.resolve(NONE) : held.fn(rows))),
+      }),
+    );
+    mount({ [KEY_PATH]: KEY_OK, [LIST_PATH]: listByState(state) }, P_ON);
+    await screen.findByRole("button", { name: TURN_ON_NAME });
+    fireEvent.click(turnOnBtn());
+    expect(wp.turnOn).toHaveBeenCalledTimes(1);
+    await waitFor(() => expect(held.pending).toHaveLength(1));
+    // The post-operation window is open: busy, a second tap does nothing, focus has not moved.
+    const busy = screen.getByRole("button", { name: /Turning on/ });
+    expect(busy).toHaveAttribute("aria-disabled", "true");
+    fireEvent.click(busy);
+    expect(wp.turnOn).toHaveBeenCalledTimes(1);
+    expect(screen.queryByRole("button", { name: SEND_OWN })).not.toBeInTheDocument();
+    expect(heading()).not.toHaveFocus();
+    await act(async () => held.pending[0](ON));
+    await waitFor(() => expect(sendOwn()).toHaveFocus());
+    await waitFor(() => expect(rowStatus()).toHaveTextContent(copy.WP_TURNED_ON));
+    // The template has no ntfy prompt to show after a Turn on (Dates asks to set ntfy up here); the row has no such text.
+    expect(within(thisDevice()).queryByText(/ntfy/i)).not.toBeInTheDocument();
+    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+  });
+
+  it("a Turn on reload superseded by Remove of another row never reconciles the old list", async () => {
+    const wp = useModule(fakeWebPush({ reconcile: reconcileByRows() }));
+    let n = 0;
+    const first = deferred();
+    const { user } = mount({
+      [KEY_PATH]: KEY_OK,
+      [LIST_PATH]: () => {
+        n += 1;
+        if (n === 1) {
+          return json({ destinations: [wdest(202, { label: "Laptop" })] });
+        }
+        return n === 2 ? first.promise : json({ destinations: [wdest(101)] });
+      },
+      "DELETE /api/notify/destinations/202": () => json({ phone: P_OFF }),
+    });
+    await screen.findByRole("button", { name: TURN_ON_NAME });
+    await user.click(turnOnBtn());
+    await waitFor(() => expect(listCalls()).toBe(2));
+    await user.click(btn("Remove destination Laptop"));
+    await user.click(btn("Yes, remove"));
+    await waitFor(() => expect(listCalls()).toBe(3));
+    await act(async () => {
+      first.resolve(json({ destinations: [wdest(202, { label: "Laptop" }), wdest(101)] }));
+    });
+    await screen.findByRole("button", { name: SEND_OWN });
+    const lists = vi.mocked(wp.reconcile).mock.calls.slice(1).map((c) => c[0].map((r) => r.id));
+    expect(lists.length).toBeGreaterThan(0);
+    expect(lists.every((ids) => ids.includes(101))).toBe(true);
+  });
+
+  it("another row's action during the post-op reload leaves the own row not busy once the re-issued list is reconciled", async () => {
+    const state = { listed: false };
+    useModule(fakeWebPush({ turnOn: turnOnOk(state), reconcile: reconcileByRows() }));
+    const first = deferred();
+    let n = 0;
+    const { user } = mount({
+      [KEY_PATH]: KEY_OK,
+      [LIST_PATH]: () => {
+        n += 1;
+        if (n === 1) {
+          return json({ destinations: [wdest(202, { label: "Laptop" })] });
+        }
+        return n === 2 ? first.promise : json({ destinations: [wdest(101), wdest(202, { label: "Laptop" })] });
+      },
+      "POST /api/notify/destinations/202/test": () => json({ phone: P_OFF }),
+    });
+    await screen.findByRole("button", { name: TURN_ON_NAME });
+    await user.click(turnOnBtn());
+    await waitFor(() => expect(listCalls()).toBe(2));
+    await user.click(btn("Send test to Laptop"));
+    await waitFor(() => expect(listCalls()).toBe(3));
+    await act(async () => {
+      first.resolve(json({ destinations: [wdest(101)] }));
+    });
+    await screen.findByRole("button", { name: SEND_OWN });
+    expect(sendOwn()).not.toHaveAttribute("aria-busy");
+    expect(sendOwn()).not.toHaveAttribute("aria-disabled");
+  });
+
+  it("a denied-state Turn on re-attempts, and the module's session_ended reaches onSessionFailure", async () => {
+    const turnOn = vi
+      .fn()
+      .mockResolvedValueOnce({ ok: false, kind: "denied" })
+      .mockResolvedValueOnce({ ok: false, kind: "session_ended" }) as unknown as WebPush["turnOn"];
+    useModule(fakeWebPush({ turnOn }));
+    const { user } = mount({ [KEY_PATH]: KEY_OK });
+    await screen.findByRole("button", { name: TURN_ON_NAME });
+    await user.click(turnOnBtn());
+    await waitFor(() => expect(rowStatus()).toHaveTextContent(copy.WP_DENIED));
+    await user.click(turnOnBtn());
+    expect(turnOn).toHaveBeenCalledTimes(2);
+    await screen.findByText(/Your sign-in has expired/);
+  });
+
+  it("Turn off focuses Turn on once the result renders", async () => {
+    const state = { listed: true };
+    const rec = { reconciled: ON as DeviceState };
+    const wp = useModule(
+      fakeWebPush({
+        turnOff: vi.fn(() => {
+          state.listed = false;
+          rec.reconciled = NONE;
+          return Promise.resolve({ ok: true as const });
+        }),
+        reconcile: vi.fn(() => Promise.resolve(rec.reconciled)),
+      }),
+    );
+    const { user } = mount({ [KEY_PATH]: KEY_OK, [LIST_PATH]: listByState(state) });
+    await screen.findByRole("button", { name: SEND_OWN });
+    await user.click(screen.getByRole("button", { name: "Turn off notifications for this device" }));
+    await waitFor(() => expect(turnOnBtn()).toHaveFocus());
+    expect(wp.turnOff).toHaveBeenCalledTimes(1);
+    await waitFor(() => expect(rowStatus()).toHaveTextContent(copy.WP_TURNED_OFF));
+  });
+});
+
+describe("This device: single flight, probe timeout and focus rescue", () => {
+  it("a second tap on Turn off before the result renders does not call turnOff again", async () => {
+    const held = heldReconcile();
+    let first = true;
+    const wp = useModule(
+      fakeWebPush({
+        reconcile: vi.fn((rows: Row[]) => {
+          if (first) {
+            first = false;
+            return Promise.resolve(ON);
+          }
+          return held.fn(rows);
+        }),
+      }),
+    );
+    mount({ [KEY_PATH]: KEY_OK, [LIST_PATH]: LIST([wdest(101)]) });
+    await screen.findByRole("button", { name: SEND_OWN });
+    const off = screen.getByRole("button", { name: "Turn off notifications for this device" });
+    fireEvent.click(off);
+    fireEvent.click(off);
+    expect(wp.turnOff).toHaveBeenCalledTimes(1);
+    await waitFor(() => expect(held.pending).toHaveLength(1));
+    fireEvent.click(screen.getByRole("button", { name: /Turning off/ }));
+    expect(wp.turnOff).toHaveBeenCalledTimes(1);
+    await act(async () => held.pending[0](NONE));
+    await screen.findByRole("button", { name: TURN_ON_NAME });
+  });
+
+  it("a second tap on the own row's Send test sends one request", async () => {
+    useModule(fakeWebPush({ reconcile: vi.fn(() => Promise.resolve(ON)) }));
+    const gate = deferred();
+    mount({
+      [KEY_PATH]: KEY_OK,
+      [LIST_PATH]: LIST([wdest(101)]),
+      "POST /api/notify/destinations/101/test": () => gate.promise,
+    });
+    await screen.findByRole("button", { name: SEND_OWN });
+    const send = sendOwn();
+    fireEvent.click(send);
+    fireEvent.click(send);
+    await waitFor(() => expect(count("POST /api/notify/destinations/101/test")).toBe(1));
+    await act(async () => {
+      gate.resolve(json({ phone: P_OFF }));
+    });
+    await waitFor(() => expect(rowStatus()).toHaveTextContent(copy.WP_TEST_OWN));
+    expect(count("POST /api/notify/destinations/101/test")).toBe(1);
+  });
+
+  it("an open Remove confirm leaves the own row's Turn off aria-disabled", async () => {
+    useModule(fakeWebPush({ reconcile: vi.fn(() => Promise.resolve(ON)) }));
+    const { user } = mount({ [KEY_PATH]: KEY_OK, [LIST_PATH]: LIST([wdest(101), wdest(202, { label: "Laptop" })]) });
+    await screen.findByRole("button", { name: SEND_OWN });
+    await user.click(btn("Remove destination Laptop"));
+    expect(screen.getByRole("button", { name: "Turn off notifications for this device" })).toHaveAttribute("aria-disabled", "true");
+  });
+
+  it("a probe that times out still renders the list and the retry row", async () => {
+    const ctl = new AbortController();
+    vi.spyOn(AbortSignal, "timeout").mockReturnValue(ctl.signal);
+    inject.factory = () =>
+      fakeWebPush({ prepare: vi.fn(() => Promise.resolve({ ok: false, kind: "webpush_unavailable" } as PrepareResult)) });
+    mount({
+      [KEY_PATH]: (init) =>
+        new Promise<Response>((_resolve, reject) => {
+          init?.signal?.addEventListener("abort", () => reject(new DOMException("timed out", "TimeoutError")));
+        }),
+      [LIST_PATH]: LIST([dest(1, "Team")]),
+    });
+    await screen.findByText("Team");
+    expect(screen.queryByTestId("this-device")).not.toBeInTheDocument();
+    act(() => {
+      ctl.abort();
+    });
+    await screen.findByRole("button", { name: "Retry reaching the notification service" });
+    expect(screen.getByText("Team")).toBeInTheDocument();
+    expect(AbortSignal.timeout).toHaveBeenCalledWith(20_000);
+  });
+
+  it("a session failure while the post-op list is held never reconciles the held list", async () => {
+    const state = { listed: false };
+    const wp = useModule(
+      fakeWebPush({
+        turnOn: vi.fn(() => {
+          state.listed = true;
+          return Promise.resolve({ ok: true as const, rowId: 101 });
+        }),
+        reconcile: vi.fn(() => Promise.resolve(NONE)),
+      }),
+    );
+    const gate = deferred();
+    let n = 0;
+    const { user } = mount({
+      [KEY_PATH]: KEY_OK,
+      [LIST_PATH]: () => {
+        n += 1;
+        return n === 2 ? gate.promise : json({ destinations: state.listed ? [wdest(101)] : [] });
+      },
+    });
+    await screen.findByRole("button", { name: TURN_ON_NAME });
+    const before = vi.mocked(wp.reconcile).mock.calls.length;
+    await user.click(turnOnBtn());
+    await waitFor(() => expect(listCalls()).toBe(2));
+    // Page-level failure from another request while the held list is pending.
+    await act(async () => {
+      window.dispatchEvent(new Event("focus"));
+    });
+    await act(async () => {
+      gate.resolve(json({ error: "unauthenticated" }, 401));
+    });
+    await screen.findByText("We couldn't confirm your sign-in.");
+    expect(vi.mocked(wp.reconcile).mock.calls.length).toBe(before);
+  });
+
+  it("a successful Check again on another device's row focuses that row's Send test and leaves the own row alone", async () => {
+    const wp = useModule(fakeWebPush({ reconcile: vi.fn(() => Promise.resolve(ON)) }));
+    const { user } = mount({
+      [KEY_PATH]: KEY_OK,
+      [LIST_PATH]: LIST([wdest(101), wdest(202, { label: "Laptop", expired: true, stale: true })]),
+      "POST /api/notify/destinations/202/check": () => json({ destination: wdest(202, { label: "Laptop" }), phone: P_OFF }),
+    });
+    await screen.findByRole("button", { name: SEND_OWN });
+    await user.click(btn("Check again: Laptop"));
+    await waitFor(() => expect(btn("Send test to Laptop")).toHaveFocus());
+    expect(wp.turnOn).not.toHaveBeenCalled();
+    expect(sendOwn()).not.toHaveAttribute("aria-busy");
+  });
+
+  it("Remove of a webpush row that is already gone (not_found) still forgets the row", async () => {
+    const wp = useModule(fakeWebPush({ reconcile: vi.fn(() => Promise.resolve(ON)) }));
+    const { user } = mount({
+      [KEY_PATH]: KEY_OK,
+      [LIST_PATH]: LIST([wdest(101), wdest(202, { label: "Laptop" })]),
+      "DELETE /api/notify/destinations/202": () => json({ error: "not_found" }, 404),
+    });
+    await screen.findByRole("button", { name: SEND_OWN });
+    await user.click(btn("Remove destination Laptop"));
+    await user.click(btn("Yes, remove"));
+    await waitFor(() => expect(wp.forgetRow).toHaveBeenCalledWith(202));
+  });
+
+  it("moves focus to Turn on when a background reconcile removes the focused control", async () => {
+    const reconcile = vi.fn().mockResolvedValueOnce(ON).mockResolvedValue(NONE) as unknown as WebPush["reconcile"];
+    useModule(fakeWebPush({ reconcile }));
+    mount({ [KEY_PATH]: KEY_OK, [LIST_PATH]: LIST([wdest(101)]) });
+    await screen.findByRole("button", { name: SEND_OWN });
+    sendOwn().focus();
+    expect(sendOwn()).toHaveFocus();
+    act(() => {
+      window.dispatchEvent(new Event("focus"));
+    });
+    await waitFor(() => expect(turnOnBtn()).toHaveFocus());
+  });
+});
+
+describe("This device: Send test, Check again and Remove", () => {
+  it("own-row Send test shows its sentence in the row status only; another device's row uses test-status", async () => {
+    useModule(fakeWebPush({ reconcile: vi.fn(() => Promise.resolve(ON)) }));
+    const { user } = mount({
+      [KEY_PATH]: KEY_OK,
+      [LIST_PATH]: LIST([wdest(101), wdest(202, { label: "Laptop" })]),
+      "POST /api/notify/destinations/101/test": () => json({ phone: P_OFF }),
+      "POST /api/notify/destinations/202/test": () => json({ phone: P_OFF }),
+    });
+    await screen.findByRole("button", { name: SEND_OWN });
+    await user.click(sendOwn());
+    await waitFor(() => expect(rowStatus()).toHaveTextContent(copy.WP_TEST_OWN));
+    expect(testStatus().textContent).toBe("");
+    // A second own test makes a new result object, so the row shows it again.
+    await user.click(sendOwn());
+    await waitFor(() => expect(count("POST /api/notify/destinations/101/test")).toBe(2));
+    await waitFor(() => expect(rowStatus()).toHaveTextContent(copy.WP_TEST_OWN));
+    await user.click(btn("Send test to Laptop"));
+    await waitFor(() => expect(testStatus()).toHaveTextContent(copy.WP_TEST_OTHER));
+  });
+
+  it("an expiry on another device's row says so, announces it, reloads and focuses its Remove", async () => {
+    useModule(fakeWebPush({ reconcile: vi.fn(() => Promise.resolve(ON)) }));
+    let stale = false;
+    const { user } = mount({
+      [KEY_PATH]: KEY_OK,
+      [LIST_PATH]: () => json({ destinations: [wdest(101), wdest(202, { label: "Laptop", stale })] }),
+      "POST /api/notify/destinations/202/test": () => {
+        stale = true;
+        return json({ error: "destination_stale" }, 409);
+      },
+    });
+    await screen.findByRole("button", { name: SEND_OWN });
+    await user.click(btn("Send test to Laptop"));
+    await waitFor(() => expect(testStatus()).toHaveTextContent(copy.WP_EXPIRED_AFTER_TEST));
+    expect(destStatus()).toHaveTextContent(copy.WP_EXPIRED_AFTER_TEST);
+    await waitFor(() => expect(btn("Remove destination Laptop")).toHaveFocus());
+    expect(screen.getByText(copy.WP_OTHER_EXPIRED_HINT)).toBeInTheDocument();
+    expect(screen.getByText("browser · 9a1c · expired, not used")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Check again: Laptop" })).toBeInTheDocument();
+  });
+
+  it("an own-row expiry moves focus to Turn on only when the refreshed list's reconcile has rendered, once", async () => {
+    const held = heldReconcile();
+    let expired = false;
+    useModule(
+      fakeWebPush({
+        reconcile: vi.fn((rows: Row[]) => (rows[0]?.expired === true ? held.fn(rows) : Promise.resolve(ON))),
+      }),
+    );
+    const { user } = mount({
+      [KEY_PATH]: KEY_OK,
+      [LIST_PATH]: () => json({ destinations: [wdest(101, { expired })] }),
+      "POST /api/notify/destinations/101/test": () => {
+        expired = true;
+        return json({ error: "destination_stale" }, 409);
+      },
+    });
+    await screen.findByRole("button", { name: SEND_OWN });
+    await user.click(sendOwn());
+    await waitFor(() => expect(held.pending).toHaveLength(1));
+    expect(heading()).not.toHaveFocus();
+    expect(screen.queryByRole("button", { name: TURN_ON_NAME })).not.toBeInTheDocument();
+    await act(async () => held.pending[0](EXPIRED));
+    await waitFor(() => expect(turnOnBtn()).toHaveFocus());
+    heading().focus();
+    act(() => {
+      window.dispatchEvent(new Event("focus"));
+    });
+    await waitFor(() => expect(held.pending).toHaveLength(2));
+    await act(async () => held.pending[1](EXPIRED));
+    expect(heading()).toHaveFocus();
+  });
+
+  it("an own-row Check again focuses Send test only when the refreshed list's reconcile has rendered", async () => {
+    const held = heldReconcile();
+    let expired = true;
+    useModule(
+      fakeWebPush({
+        reconcile: vi.fn((rows: Row[]) => (rows[0]?.expired === true ? Promise.resolve(EXPIRED) : held.fn(rows))),
+      }),
+    );
+    const { user } = mount({
+      [KEY_PATH]: KEY_OK,
+      [LIST_PATH]: () => json({ destinations: [wdest(101, { expired })] }),
+      "POST /api/notify/destinations/101/check": () => {
+        expired = false;
+        return json({ destination: wdest(101), phone: P_OFF });
+      },
+    });
+    await screen.findByRole("button", { name: "Check again: Chrome on Android" });
+    await user.click(btn("Check again: Chrome on Android"));
+    await waitFor(() => expect(held.pending.length).toBeGreaterThan(0));
+    expect(heading()).not.toHaveFocus();
+    expect(screen.queryByRole("button", { name: SEND_OWN })).not.toBeInTheDocument();
+    await act(async () => held.pending[held.pending.length - 1](ON));
+    await waitFor(() => expect(sendOwn()).toHaveFocus());
+  });
+
+  it("Remove of a webpush row names the device note, forgets the row and moves focus to the heading", async () => {
+    const wp = useModule(fakeWebPush({ reconcile: vi.fn(() => Promise.resolve(ON)) }));
+    const { user } = mount({
+      [KEY_PATH]: KEY_OK,
+      [LIST_PATH]: LIST([wdest(101), wdest(202, { label: "Laptop" })]),
+      "DELETE /api/notify/destinations/202": () => json({ phone: P_OFF }),
+    });
+    await screen.findByRole("button", { name: SEND_OWN });
+    await user.click(btn("Remove destination Laptop"));
+    expect(
+      screen.getByText("That device stops getting notifications. To get them there again, open the app on that device and tap Turn on."),
+    ).toBeInTheDocument();
+    await user.click(btn("Yes, remove"));
+    await waitFor(() => expect(wp.forgetRow).toHaveBeenCalledWith(202));
+    await waitFor(() => expect(screen.queryByText("Laptop")).not.toBeInTheDocument());
+    expect(heading()).toHaveFocus();
+  });
+
+  it("a discord row keeps its address note", async () => {
+    useModule(fakeWebPush());
+    const { user } = mount({ [KEY_PATH]: KEY_OK, [LIST_PATH]: LIST([dest(1, "Team")]) });
+    await screen.findByRole("button", { name: TURN_ON_NAME });
+    await user.click(btn("Remove destination Team"));
+    expect(screen.getByText(/This app doesn't store the address/)).toBeInTheDocument();
+  });
+});
+
+// The real module, adapter and fetch stubs: a fake browser environment and in-memory stores.
+describe("This device: through the real module", () => {
+  function memoryStore(initial: DeviceRecord | null) {
+    let rec = initial;
+    return {
+      read: () => rec,
+      write: (r: DeviceRecord) => {
+        rec = r;
+      },
+      clear: () => {
+        rec = null;
+      },
+    };
+  }
+  const memoryOwner = () => ({ owns: () => true, heldByOther: () => false, claim: () => undefined, release: () => undefined });
+
+  function subscription(endpoint: string, unsubscribe: () => Promise<boolean>): PushSubscriptionLike {
+    return { endpoint, toJSON: () => ({ endpoint, keys: { p256dh: "pk", auth: "ak" } }), unsubscribe };
+  }
+
+  function useRealModule(reg: PushRegistrationLike, initial: DeviceRecord | null) {
+    const env: PushEnv = {
+      userAgent: "Mozilla/5.0 (X11; Linux x86_64) Chrome/120.0",
+      maxTouchPoints: 0,
+      standalone: false,
+      hasPush: true,
+      permission: () => "granted",
+      requestPermission: () => Promise.resolve("granted"),
+      registration: () => Promise.resolve(reg),
+      now: () => Date.now(),
+      registrationTimeoutMs: 2000,
+    };
+    inject.factory = (_email, probe, keyGone) =>
+      createWebPush({
+        server: appWebPushServer(20_000, probe as never, keyGone as never),
+        store: memoryStore(initial),
+        owner: memoryOwner(),
+        env,
+        userKey: "u",
+      });
+  }
+
+  const ENDPOINT = "https://push.example.test/abc";
+  const OWN_FP = endpointFingerprint(ENDPOINT);
+
+  it("Turn on of an expired own row sends replaces", async () => {
+    const old = subscription(ENDPOINT, () => Promise.resolve(true));
+    const fresh = subscription("https://push.example.test/new", () => Promise.resolve(true));
+    useRealModule(
+      { pushManager: { getSubscription: () => Promise.resolve(old), subscribe: () => Promise.resolve(fresh) } },
+      { user: "u", rowId: 101, fingerprint: OWN_FP },
+    );
+    const { user } = mount({
+      [KEY_PATH]: KEY_OK,
+      [LIST_PATH]: LIST([wdest(101, { fingerprint: OWN_FP, expired: true })]),
+      "POST /api/notify/webpush": () =>
+        json({ destination: wdest(101, { fingerprint: endpointFingerprint("https://push.example.test/new") }), signing_secret: null, phone: P_OFF }, 201),
+    });
+    await user.click(await screen.findByRole("button", { name: TURN_ON_NAME }));
+    await waitFor(() => expect(count("POST /api/notify/webpush")).toBe(1));
+    expect(JSON.parse(bodies["POST /api/notify/webpush"][0]).replaces).toBe(101);
+  });
+
+  it("a Turn off whose browser unsubscribe fails leaves only the unsubscribe Try again, focused; a failed retry keeps it and a good one shows Turn on", async () => {
+    let unsubscribeOk = false;
+    const sub = subscription(ENDPOINT, () => Promise.resolve(unsubscribeOk));
+    useRealModule(
+      { pushManager: { getSubscription: () => Promise.resolve(sub), subscribe: () => Promise.resolve(sub) } },
+      { user: "u", rowId: 101, fingerprint: OWN_FP },
+    );
+    let listed = true;
+    const { user } = mount({
+      [KEY_PATH]: KEY_OK,
+      [LIST_PATH]: () => json({ destinations: listed ? [wdest(101, { fingerprint: OWN_FP })] : [] }),
+      "DELETE /api/notify/destinations/101": () => {
+        listed = false;
+        return json({ phone: P_OFF });
+      },
+    });
+    await user.click(await screen.findByRole("button", { name: "Turn off notifications for this device" }));
+    const retry = () => screen.getByRole("button", { name: "Finish turning off this browser" });
+    await waitFor(() => expect(retry()).toHaveFocus());
+    expect(screen.queryByRole("button", { name: TURN_ON_NAME })).not.toBeInTheDocument();
+    await user.click(retry());
+    await waitFor(() => expect(retry()).not.toHaveAttribute("aria-busy"));
+    expect(retry()).toBeInTheDocument();
+    unsubscribeOk = true;
+    await user.click(retry());
+    await waitFor(() => expect(turnOnBtn()).toHaveFocus());
+    expect(screen.queryByRole("button", { name: "Finish turning off this browser" })).not.toBeInTheDocument();
+  });
+
+  it("a register 404 not_found with replaces is retried once without replaces", async () => {
+    const old = subscription(ENDPOINT, () => Promise.resolve(true));
+    const fresh = subscription("https://push.example.test/new", () => Promise.resolve(true));
+    useRealModule(
+      { pushManager: { getSubscription: () => Promise.resolve(old), subscribe: () => Promise.resolve(fresh) } },
+      { user: "u", rowId: 101, fingerprint: OWN_FP },
+    );
+    let posts = 0;
+    const { user } = mount({
+      [KEY_PATH]: KEY_OK,
+      [LIST_PATH]: LIST([wdest(101, { fingerprint: OWN_FP, expired: true })]),
+      "POST /api/notify/webpush": () => {
+        posts += 1;
+        return posts === 1
+          ? json({ error: "not_found" }, 404)
+          : json({ destination: wdest(102, { fingerprint: endpointFingerprint("https://push.example.test/new") }), signing_secret: null, phone: P_OFF }, 201);
+      },
+    });
+    await user.click(await screen.findByRole("button", { name: TURN_ON_NAME }));
+    await waitFor(() => expect(count("POST /api/notify/webpush")).toBe(2));
+    const sent = bodies["POST /api/notify/webpush"].map((b) => JSON.parse(b) as { replaces?: number });
+    expect(sent[0].replaces).toBe(101);
+    expect(sent[1].replaces).toBeUndefined();
+    await waitFor(() => expect(rowStatus()).toHaveTextContent(copy.WP_TURNED_ON));
+    await act(async () => {
+      await Promise.resolve();
+    });
+    expect(count("POST /api/notify/webpush")).toBe(2);
+  });
+
+  it("a Turn off whose delete fails keeps the row as needs attention with Turn off kept", async () => {
+    const sub = subscription(ENDPOINT, () => Promise.resolve(true));
+    useRealModule(
+      { pushManager: { getSubscription: () => Promise.resolve(sub), subscribe: () => Promise.resolve(sub) } },
+      { user: "u", rowId: 101, fingerprint: OWN_FP },
+    );
+    const { user } = mount({
+      [KEY_PATH]: KEY_OK,
+      [LIST_PATH]: LIST([wdest(101, { fingerprint: OWN_FP })]),
+      "DELETE /api/notify/destinations/101": () => json({ error: "unavailable" }, 503),
+    });
+    await user.click(await screen.findByRole("button", { name: "Turn off notifications for this device" }));
+    await waitFor(() => expect(count("DELETE /api/notify/destinations/101")).toBe(1));
+    await waitFor(() => expect(rowStatus()).toHaveTextContent(copy.turnOffFailText("delete_failed")));
+    // The next reconcile reads the kept record and shows the needs-attention line, still offering Turn off.
+    act(() => {
+      window.dispatchEvent(new Event("focus"));
+    });
+    await waitFor(() => expect(thisDevice()).toHaveTextContent(copy.WP_TURN_OFF_FAILED));
+    expect(screen.getByRole("button", { name: "Turn off notifications for this device" })).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Finish turning off this browser" })).not.toBeInTheDocument();
+  });
+
+  it("a relay retry answered by the JSON 404 removes the row and falls back to the heading", async () => {
+    const reg: PushRegistrationLike = {
+      pushManager: { getSubscription: () => Promise.resolve(null), subscribe: () => Promise.reject(new Error("no")) },
+    };
+    useRealModule(reg, null);
+    let n = 0;
+    const { user } = mount({
+      [KEY_PATH]: () => (++n === 1 ? json({ error: "x" }, 503) : json({ error: "not_found" }, 404)),
+    });
+    const retry = await screen.findByRole("button", { name: "Retry reaching the notification service" });
+    await user.click(retry);
+    await waitFor(() => expect(screen.queryByTestId("this-device")).not.toBeInTheDocument());
+    await waitFor(() => expect(heading()).toHaveFocus());
+    expect(count(KEY_PATH)).toBe(2);
+  });
+});
+
+describe("This device: refusals", () => {
+  const refused = (kind: string) =>
+    useModule(fakeWebPush({ turnOn: vi.fn(() => Promise.resolve({ ok: false as const, kind })) as unknown as WebPush["turnOn"] }));
+
+  it.each(["webpush_limit", "too_many_destinations", "invalid_subscription", "not_webpush"] as const)(
+    "Turn on refused with %s shows its own text in the row status",
+    async (kind) => {
+      refused(kind);
+      const { user } = mount({ [KEY_PATH]: KEY_OK });
+      await user.click(await screen.findByRole("button", { name: TURN_ON_NAME }));
+      await waitFor(() => expect(rowStatus()).toHaveTextContent(failureText(kind)));
+      expect(turnOnBtn()).toBeInTheDocument();
+    },
+  );
+
+  it.each([
+    ["invalid_endpoint", copy.WP_INVALID_ENDPOINT],
+    ["webpush_disabled", copy.WP_RELAY_DISABLED],
+    ["webpush_unavailable", copy.WP_RETRY],
+  ] as const)("Turn on refused with %s shows its text in the row status", async (kind, text) => {
+    refused(kind);
+    const { user } = mount({ [KEY_PATH]: KEY_OK });
+    await user.click(await screen.findByRole("button", { name: TURN_ON_NAME }));
+    await waitFor(() => expect(rowStatus()).toHaveTextContent(text));
+  });
+
+  it("the silent reconnect register does not retry and ends in needs attention", async () => {
+    const reconcile = vi.fn(() => Promise.resolve({ s: "needs_attention", reason: "reconnect_failed", rowId: 101 } as DeviceState));
+    const wp = useModule(fakeWebPush({ reconcile: reconcile as unknown as WebPush["reconcile"] }));
+    mount({ [KEY_PATH]: KEY_OK, [LIST_PATH]: LIST([wdest(101)]) });
+    await waitFor(() => expect(thisDevice()).toHaveTextContent(copy.WP_RECONNECT_FAILED));
+    expect(wp.turnOn).not.toHaveBeenCalled();
+    expect(turnOnBtn()).toBeInTheDocument();
+  });
+});
+
+describe("This device: 409 destination_changed", () => {
+  const ROWS = LIST([wdest(101), wdest(202, { label: "Laptop" })]);
+  const EXPIRED_OTHER = LIST([wdest(101), wdest(202, { label: "Laptop", expired: true })]);
+  const CHANGED = (): Response => json({ error: "destination_changed" }, 409);
+
+  async function expectReloadedOnce(before: number, route: string) {
+    await waitFor(() => expect(destStatus()).toHaveTextContent(copy.WP_REPLACED));
+    await waitFor(() => expect(listCalls()).toBe(before + 1));
+    await act(async () => {
+      await Promise.resolve();
+    });
+    expect(listCalls()).toBe(before + 1);
+    expect(count(route)).toBe(1);
+    expect(heading()).toHaveFocus();
+  }
+
+  it("Remove of another row reloads once, announces the replacement and focuses the heading", async () => {
+    useModule(fakeWebPush({ reconcile: vi.fn(() => Promise.resolve(ON)) }));
+    const route = "DELETE /api/notify/destinations/202";
+    const { user } = mount({ [KEY_PATH]: KEY_OK, [LIST_PATH]: ROWS, [route]: CHANGED });
+    await screen.findByRole("button", { name: SEND_OWN });
+    const before = listCalls();
+    await user.click(btn("Remove destination Laptop"));
+    await user.click(btn("Yes, remove"));
+    await expectReloadedOnce(before, route);
+  });
+
+  it("Check again on another row reloads once, announces the replacement and focuses the heading", async () => {
+    useModule(fakeWebPush({ reconcile: vi.fn(() => Promise.resolve(ON)) }));
+    const route = "POST /api/notify/destinations/202/check";
+    const { user } = mount({ [KEY_PATH]: KEY_OK, [LIST_PATH]: EXPIRED_OTHER, [route]: CHANGED });
+    await screen.findByRole("button", { name: SEND_OWN });
+    const before = listCalls();
+    await user.click(btn("Check again: Laptop"));
+    await expectReloadedOnce(before, route);
+  });
+
+  it("Send test on another row reloads once, announces the replacement and focuses the heading", async () => {
+    useModule(fakeWebPush({ reconcile: vi.fn(() => Promise.resolve(ON)) }));
+    const route = "POST /api/notify/destinations/202/test";
+    const { user } = mount({ [KEY_PATH]: KEY_OK, [LIST_PATH]: ROWS, [route]: CHANGED });
+    await screen.findByRole("button", { name: SEND_OWN });
+    const before = listCalls();
+    await user.click(btn("Send test to Laptop"));
+    await expectReloadedOnce(before, route);
+  });
+
+  it("Send test on the own row reloads once, announces the replacement and focuses the heading", async () => {
+    useModule(fakeWebPush({ reconcile: vi.fn(() => Promise.resolve(ON)) }));
+    const route = "POST /api/notify/destinations/101/test";
+    const { user } = mount({ [KEY_PATH]: KEY_OK, [LIST_PATH]: ROWS, [route]: CHANGED });
+    await screen.findByRole("button", { name: SEND_OWN });
+    const before = listCalls();
+    await user.click(sendOwn());
+    await expectReloadedOnce(before, route);
+  });
+
+  it("Remove of the own row reloads once, announces the replacement and focuses the heading", async () => {
+    // The own row offers Remove only once it is expired.
+    const wp = useModule(fakeWebPush({ reconcile: vi.fn(() => Promise.resolve(EXPIRED)) }));
+    const route = "DELETE /api/notify/destinations/101";
+    const { user } = mount({
+      [KEY_PATH]: KEY_OK,
+      [LIST_PATH]: LIST([wdest(101, { expired: true }), wdest(202, { label: "Laptop" })]),
+      [route]: CHANGED,
+    });
+    await screen.findByRole("button", { name: "Remove destination Chrome on Android" });
+    const before = listCalls();
+    await user.click(btn("Remove destination Chrome on Android"));
+    await user.click(btn("Yes, remove"));
+    await expectReloadedOnce(before, route);
+    // A replaced row is not the saved record: the module is not told to forget it.
+    expect(wp.forgetRow).not.toHaveBeenCalled();
+  });
+
+  it("Check again on the own row reloads once, announces the replacement and focuses the heading", async () => {
+    useModule(fakeWebPush({ reconcile: vi.fn(() => Promise.resolve(EXPIRED)) }));
+    const route = "POST /api/notify/destinations/101/check";
+    const { user } = mount({ [KEY_PATH]: KEY_OK, [LIST_PATH]: LIST([wdest(101, { expired: true })]), [route]: CHANGED });
+    await screen.findByRole("button", { name: "Check again: Chrome on Android" });
+    const before = listCalls();
+    await user.click(btn("Check again: Chrome on Android"));
+    await expectReloadedOnce(before, route);
+  });
+
+  it("Turn off reloads once, announces the replacement and focuses the heading, without a retry", async () => {
+    const turnOff = vi.fn(() => Promise.resolve({ ok: false as const, kind: "destination_changed" })) as unknown as WebPush["turnOff"];
+    useModule(fakeWebPush({ turnOff, reconcile: vi.fn(() => Promise.resolve(ON)) }));
+    const { user } = mount({ [KEY_PATH]: KEY_OK, [LIST_PATH]: ROWS });
+    await screen.findByRole("button", { name: SEND_OWN });
+    const before = listCalls();
+    await user.click(screen.getByRole("button", { name: "Turn off notifications for this device" }));
+    await waitFor(() => expect(destStatus()).toHaveTextContent(copy.WP_REPLACED));
+    await waitFor(() => expect(listCalls()).toBe(before + 1));
+    await act(async () => {
+      await Promise.resolve();
+    });
+    expect(listCalls()).toBe(before + 1);
+    expect(turnOff).toHaveBeenCalledTimes(1);
+    expect(heading()).toHaveFocus();
+  });
+});
+
+describe("This device: failed operations and session end", () => {
+  it("a failed post-op reload leaves the controls not busy and the previous state in place", async () => {
+    const turnOff = vi.fn(() => Promise.resolve({ ok: false as const, kind: "destination_changed" })) as unknown as WebPush["turnOff"];
+    useModule(fakeWebPush({ turnOff, reconcile: vi.fn(() => Promise.resolve(ON)) }));
+    let n = 0;
+    const { user } = mount({
+      [KEY_PATH]: KEY_OK,
+      [LIST_PATH]: () => (++n === 1 ? json({ destinations: [wdest(101)] }) : json({ error: "internal" }, 500)),
+    });
+    await screen.findByRole("button", { name: SEND_OWN });
+    await user.click(screen.getByRole("button", { name: "Turn off notifications for this device" }));
+    await waitFor(() => expect(listCalls()).toBe(2));
+    await waitFor(() => expect(destStatus()).toHaveTextContent(copy.WP_REPLACED));
+    const off = screen.getByRole("button", { name: "Turn off notifications for this device" });
+    expect(off).not.toHaveAttribute("aria-busy");
+    expect(off).not.toHaveAttribute("aria-disabled");
+    expect(off).not.toBeDisabled();
+    // The previous state is kept: the own row still shows as on.
+    expect(sendOwn()).toBeInTheDocument();
+  });
+
+
+  it("session_ended from Turn off reaches onSessionFailure", async () => {
+    const turnOff = vi.fn(() => Promise.resolve({ ok: false as const, kind: "session_ended" })) as unknown as WebPush["turnOff"];
+    useModule(fakeWebPush({ turnOff, reconcile: vi.fn(() => Promise.resolve(ON)) }));
+    const { user } = mount({ [KEY_PATH]: KEY_OK, [LIST_PATH]: LIST([wdest(101)]) });
+    await screen.findByRole("button", { name: SEND_OWN });
+    await user.click(screen.getByRole("button", { name: "Turn off notifications for this device" }));
+    await screen.findByText(/Your sign-in has expired/);
+    expect(turnOff).toHaveBeenCalledTimes(1);
+  });
+
+  const UNAUTH = (): Response => json({ error: "unauthenticated" }, 401);
+
+  it("a session failure from the own row's Send test reaches onSessionFailure", async () => {
+    useModule(fakeWebPush({ reconcile: vi.fn(() => Promise.resolve(ON)) }));
+    const { user } = mount({
+      [KEY_PATH]: KEY_OK,
+      [LIST_PATH]: LIST([wdest(101)]),
+      "POST /api/notify/destinations/101/test": UNAUTH,
+    });
+    await screen.findByRole("button", { name: SEND_OWN });
+    await user.click(sendOwn());
+    await screen.findByText("We couldn't confirm your sign-in.");
+    expect(screen.queryByTestId("this-device")).not.toBeInTheDocument();
+  });
+
+  it("a session failure from another device's Send test reaches onSessionFailure", async () => {
+    useModule(fakeWebPush({ reconcile: vi.fn(() => Promise.resolve(ON)) }));
+    const { user } = mount({
+      [KEY_PATH]: KEY_OK,
+      [LIST_PATH]: LIST([wdest(101), wdest(202, { label: "Laptop" })]),
+      "POST /api/notify/destinations/202/test": UNAUTH,
+    });
+    await screen.findByRole("button", { name: SEND_OWN });
+    await user.click(btn("Send test to Laptop"));
+    await screen.findByText("We couldn't confirm your sign-in.");
+    expect(screen.queryByTestId("this-device")).not.toBeInTheDocument();
+  });
+
+  it("a session failure from Remove of a webpush row reaches onSessionFailure", async () => {
+    useModule(fakeWebPush({ reconcile: vi.fn(() => Promise.resolve(ON)) }));
+    const { user } = mount({
+      [KEY_PATH]: KEY_OK,
+      [LIST_PATH]: LIST([wdest(101), wdest(202, { label: "Laptop" })]),
+      "DELETE /api/notify/destinations/202": UNAUTH,
+    });
+    await screen.findByRole("button", { name: SEND_OWN });
+    await user.click(btn("Remove destination Laptop"));
+    await user.click(btn("Yes, remove"));
+    await screen.findByText("We couldn't confirm your sign-in.");
+    expect(screen.queryByTestId("this-device")).not.toBeInTheDocument();
+  });
+
+  it("a reload after a session failure probes the key afresh and builds a new module", async () => {
+    useModule(fakeWebPush({ prepare: vi.fn(() => Promise.resolve({ ok: false, kind: "session_ended" } as PrepareResult)) }));
+    const first = mount({ [KEY_PATH]: KEY_OK });
+    await screen.findByText(/Your sign-in has expired/);
+    expect(count(KEY_PATH)).toBe(1);
+    first.unmount();
+    // The page reload: a fresh mount whose server session is valid again.
+    useModule(fakeWebPush());
+    mount({ [KEY_PATH]: KEY_OK });
+    await screen.findByRole("button", { name: TURN_ON_NAME });
+    expect(count(KEY_PATH)).toBe(1);
+    expect(screen.queryByText(/Your sign-in has expired/)).not.toBeInTheDocument();
+  });
+});
+
+describe("This device: rendered states through the full component", () => {
+  it("T5: relay disabled hides Turn on, says why, and lists the expired other device with its hint and Check again", async () => {
+    useModule(
+      fakeWebPush({
+        prepare: vi.fn(() => Promise.resolve({ ok: false, kind: "webpush_disabled" } as PrepareResult)),
+        reconcile: vi.fn(() => Promise.resolve(NONE)),
+      }),
+    );
+    mount({ [KEY_PATH]: KEY_OK, [LIST_PATH]: LIST([wdest(202, { label: "Laptop", expired: true, stale: true })]) });
+    await screen.findByText("Laptop");
+    await waitFor(() => expect(thisDevice()).toHaveTextContent(copy.WP_RELAY_DISABLED));
+    expect(screen.queryByRole("button", { name: TURN_ON_NAME })).not.toBeInTheDocument();
+    expect(screen.getByText(copy.WP_OTHER_EXPIRED_HINT)).toBeInTheDocument();
+    expect(screen.getByText("browser · 9a1c · expired, not used")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Check again: Laptop" })).toBeInTheDocument();
+  });
+
+  it("T7: a blocked permission keeps Turn on aria-disabled, describes it by the blocked text and shows that text", async () => {
+    const turnOn = vi.fn(() => Promise.resolve({ ok: false as const, kind: "denied" })) as unknown as WebPush["turnOn"];
+    useModule(fakeWebPush({ turnOn }));
+    const { user } = mount({ [KEY_PATH]: KEY_OK });
+    await screen.findByRole("button", { name: TURN_ON_NAME });
+    await user.click(turnOnBtn());
+    await waitFor(() => expect(rowStatus()).toHaveTextContent(copy.WP_DENIED));
+    const on = turnOnBtn();
+    expect(on).toHaveAttribute("aria-disabled", "true");
+    expect(on).not.toBeDisabled();
+    expect(on.getAttribute("aria-describedby")).toBe(rowStatus().id);
+  });
+
+  it("T9: an unsupported browser shows the not-available row with no controls", async () => {
+    useModule(
+      fakeWebPush({
+        prepare: vi.fn(() => Promise.resolve({ ok: false, kind: "unsupported" } as PrepareResult)),
+        reconcile: vi.fn(() => Promise.resolve({ s: "unsupported" } as DeviceState)),
+      }),
+    );
+    mount({ [KEY_PATH]: KEY_OK });
+    await waitFor(() => expect(thisDevice()).toHaveTextContent(copy.WP_NOT_AVAILABLE));
+    expect(within(thisDevice()).queryByRole("button")).not.toBeInTheDocument();
+  });
+
+  it("T3: an iPhone Safari tab shows the Home Screen steps with no controls", async () => {
+    useModule(
+      fakeWebPush({
+        prepare: vi.fn(() => Promise.resolve({ ok: false, kind: "ios_tab" } as PrepareResult)),
+        reconcile: vi.fn(() => Promise.resolve({ s: "ios_tab" } as DeviceState)),
+      }),
+    );
+    mount({ [KEY_PATH]: KEY_OK });
+    await waitFor(() => expect(thisDevice()).toHaveTextContent(copy.WP_IOS_TAB_META));
+    expect(within(thisDevice()).getByRole("group", { name: copy.WP_IOS_HEADING })).toBeInTheDocument();
+    expect(within(thisDevice()).getByText(copy.WP_IOS_HINT)).toBeInTheDocument();
+    expect(within(thisDevice()).queryByRole("button")).not.toBeInTheDocument();
   });
 });

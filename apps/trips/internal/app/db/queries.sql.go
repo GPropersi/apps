@@ -11,6 +11,26 @@ import (
 	"github.com/jackc/pgx/v5/pgtype"
 )
 
+const bumpChoiceVersioned = `-- name: BumpChoiceVersioned :execrows
+UPDATE choices SET version = version + 1, updated_at = now()
+WHERE id = $1 AND trip_id = $2 AND version = $3
+`
+
+type BumpChoiceVersionedParams struct {
+	ID              int64
+	TripID          int64
+	ExpectedVersion int64
+}
+
+// Optimistic concurrency: 0 rows means the expected version is stale (or the choice is gone).
+func (q *Queries) BumpChoiceVersioned(ctx context.Context, arg BumpChoiceVersionedParams) (int64, error) {
+	result, err := q.db.Exec(ctx, bumpChoiceVersioned, arg.ID, arg.TripID, arg.ExpectedVersion)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
 const clearIdeaAuthor = `-- name: ClearIdeaAuthor :one
 WITH cleared_ideas AS (
     UPDATE ideas SET author_email = NULL
@@ -49,6 +69,26 @@ func (q *Queries) CountDestinations(ctx context.Context, email string) (int64, e
 	return column_1, err
 }
 
+const countIdeaMarks = `-- name: CountIdeaMarks :one
+SELECT count(*)::bigint
+FROM marks m
+JOIN trip_members tm ON tm.trip_id = m.trip_id AND tm.email = m.email
+WHERE m.trip_id = $1 AND m.idea_id = $2
+`
+
+type CountIdeaMarksParams struct {
+	TripID int64
+	IdeaID pgtype.Int8
+}
+
+// The marks of current members on one idea.
+func (q *Queries) CountIdeaMarks(ctx context.Context, arg CountIdeaMarksParams) (int64, error) {
+	row := q.db.QueryRow(ctx, countIdeaMarks, arg.TripID, arg.IdeaID)
+	var column_1 int64
+	err := row.Scan(&column_1)
+	return column_1, err
+}
+
 const countIdeas = `-- name: CountIdeas :one
 SELECT count(*)::bigint FROM ideas WHERE trip_id = $1
 `
@@ -80,6 +120,40 @@ func (q *Queries) CountOwnedTrips(ctx context.Context, email string) (int64, err
 	var column_1 int64
 	err := row.Scan(&column_1)
 	return column_1, err
+}
+
+const deleteChoice = `-- name: DeleteChoice :execrows
+DELETE FROM choices WHERE id = $1 AND trip_id = $2
+`
+
+type DeleteChoiceParams struct {
+	ID     int64
+	TripID int64
+}
+
+func (q *Queries) DeleteChoice(ctx context.Context, arg DeleteChoiceParams) (int64, error) {
+	result, err := q.db.Exec(ctx, deleteChoice, arg.ID, arg.TripID)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
+const deleteChoiceOption = `-- name: DeleteChoiceOption :execrows
+DELETE FROM choice_options WHERE item_id = $1 AND trip_id = $2
+`
+
+type DeleteChoiceOptionParams struct {
+	ItemID int64
+	TripID int64
+}
+
+func (q *Queries) DeleteChoiceOption(ctx context.Context, arg DeleteChoiceOptionParams) (int64, error) {
+	result, err := q.db.Exec(ctx, deleteChoiceOption, arg.ItemID, arg.TripID)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
 }
 
 const deleteCustomType = `-- name: DeleteCustomType :execrows
@@ -133,6 +207,67 @@ func (q *Queries) DeleteItem(ctx context.Context, arg DeleteItemParams) (int64, 
 	return result.RowsAffected(), nil
 }
 
+const deleteItemMarks = `-- name: DeleteItemMarks :execrows
+DELETE FROM marks WHERE trip_id = $1 AND item_id = $2
+`
+
+type DeleteItemMarksParams struct {
+	TripID int64
+	ItemID pgtype.Int8
+}
+
+func (q *Queries) DeleteItemMarks(ctx context.Context, arg DeleteItemMarksParams) (int64, error) {
+	result, err := q.db.Exec(ctx, deleteItemMarks, arg.TripID, arg.ItemID)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
+const deleteMark = `-- name: DeleteMark :execrows
+DELETE FROM marks
+WHERE trip_id = $1 AND email = $2
+  AND item_id IS NOT DISTINCT FROM $3 AND idea_id IS NOT DISTINCT FROM $4
+`
+
+type DeleteMarkParams struct {
+	TripID int64
+	Email  string
+	ItemID pgtype.Int8
+	IdeaID pgtype.Int8
+}
+
+func (q *Queries) DeleteMark(ctx context.Context, arg DeleteMarkParams) (int64, error) {
+	result, err := q.db.Exec(ctx, deleteMark,
+		arg.TripID,
+		arg.Email,
+		arg.ItemID,
+		arg.IdeaID,
+	)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
+const deleteMemberMarks = `-- name: DeleteMemberMarks :execrows
+DELETE FROM marks WHERE trip_id = $1 AND email = lower($2::text)
+`
+
+type DeleteMemberMarksParams struct {
+	TripID int64
+	Email  string
+}
+
+// Removing a person from a trip clears their marks there.
+func (q *Queries) DeleteMemberMarks(ctx context.Context, arg DeleteMemberMarksParams) (int64, error) {
+	result, err := q.db.Exec(ctx, deleteMemberMarks, arg.TripID, arg.Email)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
 const deleteOwnDestination = `-- name: DeleteOwnDestination :execrows
 DELETE FROM destinations WHERE id = $1 AND email = $2
 `
@@ -179,6 +314,44 @@ func (q *Queries) DeleteTripMember(ctx context.Context, arg DeleteTripMemberPara
 		return 0, err
 	}
 	return result.RowsAffected(), nil
+}
+
+const getChoice = `-- name: GetChoice :one
+SELECT id, trip_id, version, created_at, updated_at FROM choices WHERE trip_id = $1 AND id = $2
+`
+
+type GetChoiceParams struct {
+	TripID int64
+	ID     int64
+}
+
+func (q *Queries) GetChoice(ctx context.Context, arg GetChoiceParams) (Choice, error) {
+	row := q.db.QueryRow(ctx, getChoice, arg.TripID, arg.ID)
+	var i Choice
+	err := row.Scan(
+		&i.ID,
+		&i.TripID,
+		&i.Version,
+		&i.CreatedAt,
+		&i.UpdatedAt,
+	)
+	return i, err
+}
+
+const getChoiceOfItem = `-- name: GetChoiceOfItem :one
+SELECT choice_id FROM choice_options WHERE trip_id = $1 AND item_id = $2
+`
+
+type GetChoiceOfItemParams struct {
+	TripID int64
+	ItemID int64
+}
+
+func (q *Queries) GetChoiceOfItem(ctx context.Context, arg GetChoiceOfItemParams) (int64, error) {
+	row := q.db.QueryRow(ctx, getChoiceOfItem, arg.TripID, arg.ItemID)
+	var choice_id int64
+	err := row.Scan(&choice_id)
+	return choice_id, err
 }
 
 const getCustomType = `-- name: GetCustomType :one
@@ -451,6 +624,41 @@ func (q *Queries) GetTripForMemberForUpdate(ctx context.Context, arg GetTripForM
 		&i.Role,
 	)
 	return i, err
+}
+
+const insertChoice = `-- name: InsertChoice :one
+
+INSERT INTO choices (trip_id) VALUES ($1) RETURNING id, trip_id, version, created_at, updated_at
+`
+
+// ---------------------------------------------------------------- choices and their options (every query scoped by trip_id)
+func (q *Queries) InsertChoice(ctx context.Context, tripID int64) (Choice, error) {
+	row := q.db.QueryRow(ctx, insertChoice, tripID)
+	var i Choice
+	err := row.Scan(
+		&i.ID,
+		&i.TripID,
+		&i.Version,
+		&i.CreatedAt,
+		&i.UpdatedAt,
+	)
+	return i, err
+}
+
+const insertChoiceOption = `-- name: InsertChoiceOption :exec
+INSERT INTO choice_options (item_id, choice_id, trip_id)
+VALUES ($1, $2, $3)
+`
+
+type InsertChoiceOptionParams struct {
+	ItemID   int64
+	ChoiceID int64
+	TripID   int64
+}
+
+func (q *Queries) InsertChoiceOption(ctx context.Context, arg InsertChoiceOptionParams) error {
+	_, err := q.db.Exec(ctx, insertChoiceOption, arg.ItemID, arg.ChoiceID, arg.TripID)
+	return err
 }
 
 const insertCustomType = `-- name: InsertCustomType :one
@@ -748,6 +956,35 @@ func (q *Queries) InsertItem(ctx context.Context, arg InsertItemParams) (Item, e
 	return i, err
 }
 
+const insertMark = `-- name: InsertMark :execrows
+
+INSERT INTO marks (trip_id, email, item_id, idea_id)
+VALUES ($1, $2, $3, $4)
+ON CONFLICT DO NOTHING
+`
+
+type InsertMarkParams struct {
+	TripID int64
+	Email  string
+	ItemID pgtype.Int8
+	IdeaID pgtype.Int8
+}
+
+// ---------------------------------------------------------------- marks: "I'm in" (every query scoped by trip_id)
+// Idempotent: a second mark of the same person on the same target changes nothing (0 rows).
+func (q *Queries) InsertMark(ctx context.Context, arg InsertMarkParams) (int64, error) {
+	result, err := q.db.Exec(ctx, insertMark,
+		arg.TripID,
+		arg.Email,
+		arg.ItemID,
+		arg.IdeaID,
+	)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
 const insertTrip = `-- name: InsertTrip :one
 
 INSERT INTO trips (name, start_date, end_date, time_zone)
@@ -834,6 +1071,94 @@ func (q *Queries) ListActiveTripsForMember(ctx context.Context, email string) ([
 			&i.Trip.CreatedAt,
 			&i.Trip.UpdatedAt,
 			&i.Role,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listChoiceItems = `-- name: ListChoiceItems :many
+SELECT item_id FROM choice_options WHERE trip_id = $1 AND choice_id = $2 ORDER BY item_id
+`
+
+type ListChoiceItemsParams struct {
+	TripID   int64
+	ChoiceID int64
+}
+
+func (q *Queries) ListChoiceItems(ctx context.Context, arg ListChoiceItemsParams) ([]int64, error) {
+	rows, err := q.db.Query(ctx, listChoiceItems, arg.TripID, arg.ChoiceID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []int64
+	for rows.Next() {
+		var item_id int64
+		if err := rows.Scan(&item_id); err != nil {
+			return nil, err
+		}
+		items = append(items, item_id)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listChoiceOptions = `-- name: ListChoiceOptions :many
+SELECT choice_id, item_id FROM choice_options WHERE trip_id = $1 ORDER BY choice_id, item_id
+`
+
+type ListChoiceOptionsRow struct {
+	ChoiceID int64
+	ItemID   int64
+}
+
+func (q *Queries) ListChoiceOptions(ctx context.Context, tripID int64) ([]ListChoiceOptionsRow, error) {
+	rows, err := q.db.Query(ctx, listChoiceOptions, tripID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListChoiceOptionsRow
+	for rows.Next() {
+		var i ListChoiceOptionsRow
+		if err := rows.Scan(&i.ChoiceID, &i.ItemID); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listChoices = `-- name: ListChoices :many
+SELECT id, trip_id, version, created_at, updated_at FROM choices WHERE trip_id = $1 ORDER BY id
+`
+
+func (q *Queries) ListChoices(ctx context.Context, tripID int64) ([]Choice, error) {
+	rows, err := q.db.Query(ctx, listChoices, tripID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []Choice
+	for rows.Next() {
+		var i Choice
+		if err := rows.Scan(
+			&i.ID,
+			&i.TripID,
+			&i.Version,
+			&i.CreatedAt,
+			&i.UpdatedAt,
 		); err != nil {
 			return nil, err
 		}
@@ -1200,6 +1525,105 @@ func (q *Queries) ListItemsUsingType(ctx context.Context, arg ListItemsUsingType
 			&i.Title,
 			&i.StartDate,
 			&i.EndDate,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listMarks = `-- name: ListMarks :many
+SELECT m.id, m.email, m.item_id, m.idea_id, coalesce(ps.display_name, '')::text AS name, m.created_at
+FROM marks m
+JOIN trip_members tm ON tm.trip_id = m.trip_id AND tm.email = m.email
+LEFT JOIN person_settings ps ON ps.email = m.email
+WHERE m.trip_id = $1
+ORDER BY m.created_at, m.id
+`
+
+type ListMarksRow struct {
+	ID        int64
+	Email     string
+	ItemID    pgtype.Int8
+	IdeaID    pgtype.Int8
+	Name      string
+	CreatedAt pgtype.Timestamptz
+}
+
+// Only marks of current members of the trip; name is the person's display name, ” when none.
+func (q *Queries) ListMarks(ctx context.Context, tripID int64) ([]ListMarksRow, error) {
+	rows, err := q.db.Query(ctx, listMarks, tripID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListMarksRow
+	for rows.Next() {
+		var i ListMarksRow
+		if err := rows.Scan(
+			&i.ID,
+			&i.Email,
+			&i.ItemID,
+			&i.IdeaID,
+			&i.Name,
+			&i.CreatedAt,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listTargetMarks = `-- name: ListTargetMarks :many
+SELECT m.id, m.email, m.item_id, m.idea_id, coalesce(ps.display_name, '')::text AS name, m.created_at
+FROM marks m
+JOIN trip_members tm ON tm.trip_id = m.trip_id AND tm.email = m.email
+LEFT JOIN person_settings ps ON ps.email = m.email
+WHERE m.trip_id = $1
+  AND m.item_id IS NOT DISTINCT FROM $2 AND m.idea_id IS NOT DISTINCT FROM $3
+ORDER BY m.created_at, m.id
+`
+
+type ListTargetMarksParams struct {
+	TripID int64
+	ItemID pgtype.Int8
+	IdeaID pgtype.Int8
+}
+
+type ListTargetMarksRow struct {
+	ID        int64
+	Email     string
+	ItemID    pgtype.Int8
+	IdeaID    pgtype.Int8
+	Name      string
+	CreatedAt pgtype.Timestamptz
+}
+
+// One target's marks (an item or an idea), same rules as ListMarks.
+func (q *Queries) ListTargetMarks(ctx context.Context, arg ListTargetMarksParams) ([]ListTargetMarksRow, error) {
+	rows, err := q.db.Query(ctx, listTargetMarks, arg.TripID, arg.ItemID, arg.IdeaID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListTargetMarksRow
+	for rows.Next() {
+		var i ListTargetMarksRow
+		if err := rows.Scan(
+			&i.ID,
+			&i.Email,
+			&i.ItemID,
+			&i.IdeaID,
+			&i.Name,
+			&i.CreatedAt,
 		); err != nil {
 			return nil, err
 		}

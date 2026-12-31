@@ -2,13 +2,16 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   addMember,
   addToPlan,
+  asChoice,
   asIdea,
   asItem,
   checkDestination,
+  createChoice,
   createIdea,
   createItem,
   createTrip,
   createType,
+  deleteChoice,
   deleteDestination,
   deleteIdea,
   deleteItem,
@@ -25,10 +28,12 @@ import {
   postNtfyTest,
   removeMember,
   saveSettings,
+  setMark,
   setMemberRole,
   searchMembers,
   tripFieldFor,
   undoAddToPlan,
+  updateChoice,
   updateIdea,
   updateItem,
   updateTrip,
@@ -621,7 +626,7 @@ describe("members", () => {
 describe("getTrip", () => {
   it("returns the trip, items and types and calls the view route", async () => {
     const f = respond(JSON.stringify(VIEW), 200, VIEW_CT);
-    expect(await getTrip(3)).toEqual({ kind: "ok", data: VIEW });
+    expect(await getTrip(3)).toEqual({ kind: "ok", data: { ...VIEW, choices: [], marks: [] } });
     expect(f.mock.calls[0][0]).toBe("/api/trips/3/view");
   });
 
@@ -917,7 +922,7 @@ describe("ideas", () => {
 
   it("addToPlan posts version and Anytime fields, returns the item, and a conflict gives the idea", async () => {
     const h = respond(JSON.stringify({ item: ITEM }), 201, JSON_CT);
-    expect(await addToPlan(3, 21, 2, { start_date: "2027-03-03", slot: "evening" })).toEqual({ kind: "ok", data: ITEM });
+    expect(await addToPlan(3, 21, 2, { start_date: "2027-03-03", slot: "evening" })).toEqual({ kind: "ok", data: { item: ITEM, cleared_marks: 0 } });
     expect(h.mock.calls[0][0]).toBe("/api/trips/3/ideas/21/add-to-plan");
     expect(JSON.parse((h.mock.calls[0][1] as RequestInit).body as string)).toEqual({ version: 2, start_date: "2027-03-03", slot: "evening" });
     respond(JSON.stringify({ error: "version_conflict", current: IDEA }), 409, JSON_CT);
@@ -936,5 +941,124 @@ describe("ideas", () => {
     expect(await createIdea(3, IDEA_INPUT)).toEqual({ kind: code });
     respond(JSON.stringify({ error: code }), 409, JSON_CT);
     expect(await undoAddToPlan(3, 11)).toEqual({ kind: code });
+  });
+});
+
+describe("choices and marks", () => {
+  const CHOICE = { id: 7, version: 2, item_ids: [11, 12] };
+  const MARK = { kind: "option", id: 11, name: "Ana", mine: false };
+
+  it("getTrip defaults absent choices and marks to [] and reads present ones", async () => {
+    respond(JSON.stringify({ trip: T, items: [ITEM], types: [CTYPE], members: MEMBERS }), 200, VIEW_CT);
+    expect(await getTrip(3)).toMatchObject({ kind: "ok", data: { choices: [], marks: [] } });
+    respond(JSON.stringify({ ...VIEW, choices: [CHOICE], marks: [MARK] }), 200, VIEW_CT);
+    expect(await getTrip(3)).toMatchObject({ kind: "ok", data: { choices: [CHOICE], marks: [MARK] } });
+  });
+
+  it("getTrip fails closed on a malformed choice or mark", async () => {
+    respond(JSON.stringify({ ...VIEW, choices: [{ id: 1, version: 1, item_ids: ["x"] }] }), 200, VIEW_CT);
+    expect(await getTrip(3)).toEqual({ kind: "generic" });
+    respond(JSON.stringify({ ...VIEW, marks: [{ ...MARK, kind: "plan" }] }), 200, VIEW_CT);
+    expect(await getTrip(3)).toEqual({ kind: "generic" });
+    respond(JSON.stringify({ ...VIEW, marks: [{ ...MARK, mine: "yes" }] }), 200, VIEW_CT);
+    expect(await getTrip(3)).toEqual({ kind: "generic" });
+  });
+
+  it("createChoice posts item_ids and returns the choice", async () => {
+    const h = respond(JSON.stringify({ choice: CHOICE }), 201, JSON_CT);
+    expect(await createChoice(3, [11, 12])).toEqual({ kind: "ok", data: CHOICE });
+    expect(h.mock.calls[0][0]).toBe("/api/trips/3/choices");
+    expect((h.mock.calls[0][1] as RequestInit).method).toBe("POST");
+    expect(JSON.parse((h.mock.calls[0][1] as RequestInit).body as string)).toEqual({ item_ids: [11, 12] });
+  });
+
+  it("updateChoice sends the version and the full set, and a conflict gives the choice", async () => {
+    const h = respond(JSON.stringify({ choice: CHOICE }), 200, JSON_CT);
+    expect(await updateChoice(3, 7, [11, 12], 2)).toEqual({ kind: "ok", data: CHOICE });
+    expect(h.mock.calls[0][0]).toBe("/api/trips/3/choices/7");
+    expect((h.mock.calls[0][1] as RequestInit).method).toBe("PUT");
+    expect(JSON.parse((h.mock.calls[0][1] as RequestInit).body as string)).toEqual({ version: 2, item_ids: [11, 12] });
+    respond(JSON.stringify({ error: "version_conflict", current: CHOICE }), 409, JSON_CT);
+    expect(await updateChoice(3, 7, [11, 12], 1)).toEqual({ kind: "version_conflict", current: CHOICE });
+    respond('{"error":"item_gone"}', 410, JSON_CT);
+    expect(await updateChoice(3, 7, [11, 12], 1)).toEqual({ kind: "item_gone" });
+  });
+
+  it("deleteChoice sends the version and answers 204", async () => {
+    const h = respond(null, 204, {});
+    expect(await deleteChoice(3, 7, 2)).toEqual({ kind: "ok", data: true });
+    expect(h.mock.calls[0][0]).toBe("/api/trips/3/choices/7");
+    expect((h.mock.calls[0][1] as RequestInit).method).toBe("DELETE");
+    expect((h.mock.calls[0][1] as RequestInit).body).toBe('{"version":2}');
+    respond(JSON.stringify({ error: "version_conflict", current: CHOICE }), 409, JSON_CT);
+    expect(await deleteChoice(3, 7, 1)).toEqual({ kind: "version_conflict", current: CHOICE });
+    respond('{"error":"item_gone"}', 410, JSON_CT);
+    expect(await deleteChoice(3, 7, 1)).toEqual({ kind: "item_gone" });
+  });
+
+  it("asChoice narrows a choice conflict and rejects other records", () => {
+    expect(asChoice(CHOICE)).toEqual(CHOICE);
+    expect(asChoice(null)).toBe(null);
+    expect(asChoice(ITEM as never)).toBe(null);
+    expect(asItem(CHOICE)).toBe(null);
+    expect(asIdea(CHOICE)).toBe(null);
+  });
+
+  it("setMark puts kind, id and in, and returns that target's marks", async () => {
+    const h = respond(JSON.stringify({ kind: "option", id: 11, marks: [{ name: "Ana", mine: true }] }), 200, JSON_CT);
+    expect(await setMark(3, "option", 11, true)).toEqual({ kind: "ok", data: { kind: "option", id: 11, marks: [{ name: "Ana", mine: true }] } });
+    expect(h.mock.calls[0][0]).toBe("/api/trips/3/marks");
+    expect((h.mock.calls[0][1] as RequestInit).method).toBe("PUT");
+    expect(JSON.parse((h.mock.calls[0][1] as RequestInit).body as string)).toEqual({ kind: "option", id: 11, in: true });
+    respond(JSON.stringify({ kind: "option", id: 11, marks: [{ name: 5 }] }), 200, JSON_CT);
+    expect(await setMark(3, "option", 11, false)).toEqual({ kind: "generic" });
+  });
+
+  it("addToPlan reads cleared_marks, and an absent or bad count is 0", async () => {
+    respond(JSON.stringify({ item: ITEM, cleared_marks: 3 }), 201, JSON_CT);
+    expect(await addToPlan(3, 21, 2, { start_date: null, slot: null })).toEqual({ kind: "ok", data: { item: ITEM, cleared_marks: 3 } });
+    respond(JSON.stringify({ item: ITEM, cleared_marks: "x" }), 201, JSON_CT);
+    expect(await addToPlan(3, 21, 2, { start_date: null, slot: null })).toEqual({ kind: "ok", data: { item: ITEM, cleared_marks: 0 } });
+  });
+
+  it.each([
+    ["undo_in_choice", 409],
+    ["options_not_together", 409],
+    ["too_few_options", 400],
+    ["too_many_options", 400],
+    ["not_markable", 409],
+    ["invalid_options", 400],
+    ["invalid_mark", 400],
+  ] as const)("maps the %s code to its own kind", async (code, status) => {
+    respond(JSON.stringify({ error: code }), status, JSON_CT);
+    expect(await createChoice(3, [1, 2])).toEqual({ kind: code });
+  });
+
+  it("item_in_choice from an item edit carries the choice, and a malformed body still fails with it", async () => {
+    respond(JSON.stringify({ error: "item_in_choice", choice: { id: 7, titles: ["Walk", "Museum"] } }), 409, JSON_CT);
+    expect(await updateItem(3, 11, ITEM_INPUT as ItemInput, 1)).toEqual({
+      kind: "item_in_choice",
+      choice: { id: 7, titles: ["Walk", "Museum"] },
+      ids: [],
+    });
+    respond(JSON.stringify({ error: "item_in_choice", choice: { id: 7, titles: [1] } }), 409, JSON_CT);
+    expect(await updateItem(3, 11, ITEM_INPUT as ItemInput, 1)).toEqual({ kind: "item_in_choice", choice: { id: 7, titles: [] }, ids: [] });
+    respond(JSON.stringify({ error: "item_in_choice", choice: "bad" }), 409, JSON_CT);
+    expect(await updateItem(3, 11, ITEM_INPUT as ItemInput, 1)).toEqual({ kind: "item_in_choice", choice: null, ids: [] });
+    respond(JSON.stringify({ error: "item_in_choice" }), 409, JSON_CT);
+    expect(await updateItem(3, 11, ITEM_INPUT as ItemInput, 1)).toEqual({ kind: "item_in_choice", choice: null, ids: [] });
+  });
+
+  it("item_in_choice, option_gone and option_type from a choice route carry their ids; a malformed list is empty", async () => {
+    respond(JSON.stringify({ error: "item_in_choice", ids: [4, 5] }), 409, JSON_CT);
+    expect(await createChoice(3, [4, 5])).toEqual({ kind: "item_in_choice", choice: null, ids: [4, 5] });
+    respond(JSON.stringify({ error: "option_gone", ids: [4] }), 409, JSON_CT);
+    expect(await createChoice(3, [4, 5])).toEqual({ kind: "option_gone", ids: [4] });
+    respond(JSON.stringify({ error: "option_type", ids: [5] }), 409, JSON_CT);
+    expect(await createChoice(3, [4, 5])).toEqual({ kind: "option_type", ids: [5] });
+    respond(JSON.stringify({ error: "option_type", ids: ["x", 5] }), 409, JSON_CT);
+    expect(await createChoice(3, [4, 5])).toEqual({ kind: "option_type", ids: [] });
+    respond(JSON.stringify({ error: "option_gone", ids: "nope" }), 409, JSON_CT);
+    expect(await createChoice(3, [4, 5])).toEqual({ kind: "option_gone", ids: [] });
   });
 });

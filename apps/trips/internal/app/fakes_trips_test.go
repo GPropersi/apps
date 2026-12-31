@@ -285,8 +285,10 @@ func (s *fakeStore) deleteTripLocked(id int64) (int64, undo, error) {
 			}
 		}
 		s.conversions = keptConvs
+		undoChoiceData := s.cascadeTripDeleteLocked(id) // choices, options and marks cascade too
 		s.removeTripLocked(id)
 		return 1, func() {
+			undoChoiceData()
 			s.ideas = append(s.ideas, goneIdeas...)
 			s.conversions = append(s.conversions, goneConvs...)
 			s.trips = append(s.trips, t)

@@ -66,6 +66,8 @@ type Server struct {
 	Members *memberService // the only path to a trip's member writes (owner only)
 	Ideas   *ideaService   // the only path to idea writes
 
+	Choices *choiceService // the only path to choice writes
+
 	limiterOnce sync.Once
 	limiter     *platform.TestLimiter
 
@@ -124,6 +126,10 @@ func (s *Server) Handler() http.Handler {
 		api.With(s.stateChangingItems).Delete("/trips/{tripID}/ideas/{ideaID}", s.handleIdeaDelete)
 		api.With(s.stateChangingItems).Post("/trips/{tripID}/ideas/{ideaID}/add-to-plan", s.handleIdeaAddToPlan)
 		api.With(s.stateChangingItems).Post("/trips/{tripID}/items/{itemID}/undo-add-to-plan", s.handleItemUndoAddToPlan)
+		api.With(s.stateChanging).Post("/trips/{tripID}/choices", s.handleChoiceCreate)
+		api.With(s.stateChanging).Put("/trips/{tripID}/choices/{choiceID}", s.handleChoiceUpdate)
+		api.With(s.stateChanging).Delete("/trips/{tripID}/choices/{choiceID}", s.handleChoiceDelete)
+		api.With(s.stateChanging).Put("/trips/{tripID}/marks", s.handleMarkSet)
 	})
 
 	r.Handle("/*", spaHandler{files: s.Static})

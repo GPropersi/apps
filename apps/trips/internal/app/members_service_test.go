@@ -305,6 +305,46 @@ func TestMemberRemoveClearsTheirIdeaAuthorship(t *testing.T) {
 	}
 }
 
+// Removing a person deletes their marks in that trip (any case of the email); other people's marks and the same person's
+// marks in another trip stay.
+func TestMemberRemoveDeletesTheirMarksOnly(t *testing.T) {
+	s, st := newMemberSvc(t)
+	id := seedFull(st, "active", 1)
+	other := seedFull(st, "active", 1)
+	item := pgtype.Int8{Int64: 1, Valid: true}
+	idea := pgtype.Int8{Int64: 2, Valid: true}
+	st.seedMark(db.Mark{TripID: id, Email: pViewer, ItemID: item})
+	st.seedMark(db.Mark{TripID: id, Email: pViewer, IdeaID: idea})
+	keptOwner := st.seedMark(db.Mark{TripID: id, Email: pOwner, ItemID: item})
+	keptElsewhere := st.seedMark(db.Mark{TripID: other, Email: pViewer, ItemID: item})
+
+	if _, err := s.Remove(context.Background(), pOwner, id, "Viewer@X.y"); err != nil {
+		t.Fatalf("Remove = %v", err)
+	}
+	rows := st.markRows()
+	if len(rows) != 2 || rows[0].ID != keptOwner || rows[1].ID != keptElsewhere {
+		t.Errorf("marks after the removal = %v, want only the owner's and the other trip's", rows)
+	}
+}
+
+// A removal that fails after the marks are deleted puts them back.
+func TestMemberRemoveRestoresMarksOnLaterFailure(t *testing.T) {
+	s, st := newMemberSvc(t)
+	id := seedFull(st, "active", 1)
+	st.seedMark(db.Mark{TripID: id, Email: pViewer, ItemID: pgtype.Int8{Int64: 1, Valid: true}})
+	before := snapshot(st)
+	boom := errors.New("read failed")
+	st.mu.Lock()
+	st.failListAfterDelete = boom
+	st.mu.Unlock()
+	if _, err := s.Remove(context.Background(), pOwner, id, pViewer); !errors.Is(err, boom) {
+		t.Fatalf("err = %v, want the injected read failure", err)
+	}
+	if after := snapshot(st); after != before {
+		t.Errorf("rollback left changes:\nbefore %s\nafter  %s", before, after)
+	}
+}
+
 // A removal that fails after the author is cleared puts the authorship back.
 func TestMemberRemoveRestoresIdeaAuthorshipOnLaterFailure(t *testing.T) {
 	s, st := newMemberSvc(t)

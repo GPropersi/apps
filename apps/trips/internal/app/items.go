@@ -169,6 +169,10 @@ type tripViewOut struct {
 	Members []memberOut `json:"members"`
 	// Ideas is every idea of the trip in creation order, never null; can_edit is for the caller.
 	Ideas []ideaOut `json:"ideas"`
+	// Choices is every choice of the trip, never null; a degenerate one is still listed (the client treats it as plain plans).
+	Choices []choiceOut `json:"choices"`
+	// Marks is every "I'm in" of a current member on an option or an idea, never null.
+	Marks []viewMarkOut `json:"marks"`
 }
 
 // writeTripViewJSON writes the 200 body with the trip-view content type; an encode failure is the plain 500 of writeJSON.
@@ -198,7 +202,13 @@ func (s *Server) handleTripView(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	out := tripViewOut{Trip: tripJSON(v.Trip), Items: make([]itemOut, 0, len(v.Items)), Types: make([]typeOut, 0, len(v.Types)), Members: v.Members,
-		Ideas: make([]ideaOut, 0, len(v.Ideas))}
+		Ideas: make([]ideaOut, 0, len(v.Ideas)), Choices: v.Choices, Marks: v.Marks}
+	if out.Choices == nil {
+		out.Choices = []choiceOut{}
+	}
+	if out.Marks == nil {
+		out.Marks = []viewMarkOut{}
+	}
 	if out.Members == nil {
 		out.Members = []memberOut{}
 	}
@@ -433,7 +443,17 @@ func writeRecordsInUse(w http.ResponseWriter, e *recordsInUseError) {
 func (s *Server) writeItemError(w http.ResponseWriter, r *http.Request, op string, err error) {
 	var rc *recordConflictError
 	var ru *recordsInUseError
+	var ic *itemInChoiceError
 	switch {
+	case errors.Is(err, errUndoInChoice):
+		writeError(w, http.StatusConflict, "undo_in_choice")
+	case errors.As(err, &ic):
+		titles := ic.titles
+		if titles == nil {
+			titles = []string{}
+		}
+		writeJSON(w, http.StatusConflict, map[string]any{"error": "item_in_choice",
+			"choice": map[string]any{"id": ic.choiceID, "titles": titles}})
 	case errors.Is(err, errItemGone):
 		writeError(w, http.StatusGone, "item_gone")
 	case errors.Is(err, errTooManyTypes):

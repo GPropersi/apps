@@ -1,7 +1,21 @@
 import { describe, expect, it } from "vitest";
 
 import type { Failure } from "./api";
-import { failureText, MSG_GENERIC, MSG_TRIP_REFRESHED, strandText, typeInUseText } from "./messages";
+import {
+  failureMessage,
+  failureText,
+  itemInChoiceText,
+  MSG_CHOICE_GONE,
+  MSG_CHOICE_MADE,
+  MSG_CHOICE_SAVED,
+  MSG_GENERIC,
+  MSG_KEPT_NEWER_CHOICE,
+  MSG_TRIP_REFRESHED,
+  MSG_UNGROUPED,
+  strandText,
+  typeInUseText,
+  undoInChoiceText,
+} from "./messages";
 
 // Every notify code the server can answer; each must have its own message, not the generic fallback.
 const SPECIFIC_KINDS: Array<Failure["kind"]> = [
@@ -47,6 +61,14 @@ const SPECIFIC_KINDS: Array<Failure["kind"]> = [
   "invalid_attachment",
   "anchor_gone",
   "undo_unavailable",
+  "undo_in_choice",
+  "options_not_together",
+  "too_few_options",
+  "too_many_options",
+  "not_markable",
+  "option_gone",
+  "option_type",
+  "item_in_choice",
 ];
 
 describe("failureText", () => {
@@ -90,6 +112,43 @@ describe("failureText", () => {
     expect(failureText("invalid_attachment")).toBe("Pick one place for this idea.");
     expect(failureText("anchor_gone")).toBe("That plan was removed; pick another place for this idea.");
     expect(failureText("undo_unavailable")).toBe("That plan was changed since, so it stays in the plan.");
+  });
+
+  it("every choice code maps to its stated text", () => {
+    expect(failureText("options_not_together")).toBe("Those plans aren't at the same time of day any more.");
+    expect(failureText("option_type")).toBe("Stays and travel can't be part of a choice.");
+    expect(failureText("option_gone")).toBe("One of those plans was removed.");
+    expect(failureText("too_few_options")).toBe("Pick at least two.");
+    expect(failureText("too_many_options")).toBe("A choice can have up to six options.");
+    expect(failureText("not_markable")).toBe("That plan isn't part of a choice any more.");
+    expect(failureText("item_in_choice")).toBe("One of those plans is already in another choice.");
+    expect(failureText("undo_in_choice").length > 0).toBe(true);
+    expect(undoInChoiceText("Walk")).toBe("“Walk” is part of a choice now, so it stays in the plan.");
+    expect(MSG_CHOICE_GONE).toBe("That choice was ungrouped.");
+    expect(MSG_CHOICE_MADE).toBe("Choice made.");
+    expect(MSG_CHOICE_SAVED).toBe("Choice saved.");
+    expect(MSG_UNGROUPED).toBe("Ungrouped.");
+    expect(MSG_KEPT_NEWER_CHOICE).toBe("Kept the newer version of the choice.");
+  });
+
+  it("invalid_options and invalid_mark are the generic message", () => {
+    expect(failureText("invalid_options")).toBe(MSG_GENERIC);
+    expect(failureText("invalid_mark")).toBe(MSG_GENERIC);
+  });
+
+  it("item_in_choice from an item edit names the other options, or none", () => {
+    expect(itemInChoiceText(["Walk", "Museum"])).toBe(
+      "This plan is in a choice with Walk, Museum. Ungroup the choice first to change that.",
+    );
+    expect(itemInChoiceText([])).toBe("This plan is in a choice. Ungroup the choice first to change that.");
+    const fromEdit: Failure = { kind: "item_in_choice", choice: { id: 1, titles: ["Walk"] }, ids: [] };
+    expect(failureMessage(fromEdit)).toBe("This plan is in a choice with Walk. Ungroup the choice first to change that.");
+    const fromRoute: Failure = { kind: "item_in_choice", choice: null, ids: [4] };
+    expect(failureMessage(fromRoute)).toBe("One of those plans is already in another choice.");
+    const malformedEdit: Failure = { kind: "item_in_choice", choice: null, ids: [] };
+    expect(failureMessage(malformedEdit)).toBe("This plan is in a choice. Ungroup the choice first to change that.");
+    expect(failureMessage({ kind: "generic" })).toBe(MSG_GENERIC);
+    expect(failureText("undo_in_choice")).toBe("That plan is part of a choice now, so it stays in the plan.");
   });
 
   it("uses record-neutral conflict and gone wording", () => {

@@ -74,6 +74,13 @@ type fakeStore struct {
 	nextIdeaID    int64
 	failIdeaStore error // every idea and conversion query returns this when set
 
+	choices         []db.Choice       // stored choices rows (fakes_choices_test.go)
+	choiceOptions   []db.ChoiceOption // stored choice_options rows
+	marks           []db.Mark         // stored marks rows
+	nextChoiceID    int64
+	nextMarkID      int64
+	failChoiceStore error // every choice, option and mark query returns this when set
+
 	failInsertConversion error // only InsertIdeaConversion returns this (a conversion failing after its item insert)
 	failDeleteIdea       error // only DeleteIdea returns this (a conversion failing at its last write)
 	failInsertIdeaWithID error // only InsertIdeaWithID returns this (an Undo failing after the item delete)
@@ -211,7 +218,8 @@ func buildHarness(t *testing.T, captureLogs bool, tweak func(*Server)) *harness 
 	srv := &Server{Store: store, Queue: queue, Jobs: jobs, Static: testStatic, Logger: logger,
 		Auth: fakeAuth.Middleware, EmailOf: fakeAuth.EmailOf, Tx: store,
 		Trips: newTripService(store, store, logger), Items: newItemService(store, store, logger),
-		Members: newMemberService(store, store, logger), Ideas: newIdeaService(store, store, logger)}
+		Members: newMemberService(store, store, logger), Ideas: newIdeaService(store, store, logger),
+		Choices: newChoiceService(store, store, logger)}
 	if tweak != nil {
 		tweak(srv)
 	}

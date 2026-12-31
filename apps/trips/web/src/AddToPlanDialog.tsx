@@ -32,7 +32,7 @@ export function AddToPlanDialog({
   idea: Idea;
   onSubmit: (idea: Idea, input: { start_date: string; slot: Slot | null }) => Promise<AddOutcome>;
   // The write succeeded; `detail` is the submit click's detail (0 for a keyboard click).
-  onAdded: (item: Item, detail: number) => void;
+  onAdded: (item: Item, detail: number, cleared: number) => void;
   // The idea changed or was removed: the page closes the dialog, says so and refetches.
   onStale: () => void;
   // Asks the page for a silent refetch of the view (nothing is announced).
@@ -120,7 +120,7 @@ export function AddToPlanDialog({
     }
     if (out.kind === "ok") {
       // The write happened: the page announces it even if the dialog was unmounted meanwhile.
-      onAdded(out.item, detail);
+      onAdded(out.item, detail, out.cleared);
       return;
     }
     if (!mountedRef.current) {

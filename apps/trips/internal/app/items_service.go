@@ -139,6 +139,9 @@ type tripViewData struct {
 	// (only authors with a name). Both are read in the same transaction as the role.
 	Ideas       []db.Idea
 	AuthorNames map[string]string
+	// Choices and Marks are read in the same transaction; Marks are those of current members, "mine" computed for the actor.
+	Choices []choiceOut
+	Marks   []viewMarkOut
 }
 
 // View authorizes once and then reads the custom types and the items in one transaction. The transaction is READ
@@ -170,8 +173,12 @@ func (s *itemService) View(ctx context.Context, actor string, tripID int64) (tri
 		if err != nil {
 			return err
 		}
+		choices, marks, err := viewChoices(ctx, q, tripID, actor, items)
+		if err != nil {
+			return err
+		}
 		out = tripViewData{Trip: tripView{Trip: acc.trip, Role: acc.role}, Items: items, Types: types, Members: members,
-			Ideas: ideas, AuthorNames: names}
+			Ideas: ideas, AuthorNames: names, Choices: choices, Marks: marks}
 		return nil
 	})
 	if err != nil {
@@ -755,6 +762,9 @@ func (s *itemService) UpdateItem(ctx context.Context, actor string, tripID, item
 		if !itemWithinTrip(in, acc.trip) {
 			return invalid(errOutsideTripCode)
 		}
+		if err := refuseLeavingChoice(ctx, q, tripID, cur, in); err != nil {
+			return err
+		}
 		it, err := q.UpdateItemVersioned(ctx, db.UpdateItemVersionedParams{Type: in.Type, CustomTypeID: in.CustomTypeID,
 			Title: in.Title, StartDate: in.StartDate, StartTime: in.StartTime, Slot: in.Slot, TimeZone: in.TimeZone,
 			EndDate: in.EndDate, EndTime: in.EndTime, EndTimeZone: in.EndTimeZone, ConfirmationNumber: in.ConfirmationNumber,
@@ -797,9 +807,13 @@ func (s *itemService) DeleteItem(ctx context.Context, actor string, tripID, item
 	})
 }
 
-// deleteItemBody deletes a loaded item inside the caller's transaction: its ideas move to the item's start day first
-// (the NO ACTION foreign key refuses the delete otherwise), so a failed delete rolls the move back with it.
+// deleteItemBody deletes a loaded item inside the caller's transaction: a choice it belongs to is dissolved or bumped
+// first, then its ideas move to the item's start day (the NO ACTION foreign key refuses the delete otherwise), so a
+// failed delete rolls all of it back.
 func deleteItemBody(ctx context.Context, q db.Querier, tripID int64, item db.Item) error {
+	if err := leaveChoiceBeforeDelete(ctx, q, tripID, item.ID); err != nil {
+		return err
+	}
 	if _, err := q.ReattachItemIdeas(ctx, db.ReattachItemIdeasParams{StartDate: item.StartDate, TripID: tripID, ItemID: pgInt8(item.ID)}); err != nil {
 		return err
 	}

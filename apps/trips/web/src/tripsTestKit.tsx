@@ -5,7 +5,7 @@ import userEvent from "@testing-library/user-event";
 import type { UserEvent } from "@testing-library/user-event";
 import { vi } from "vitest";
 import { App } from "./App";
-import type { CustomType, Idea, Item, Trip } from "./api";
+import type { Choice, CustomType, Idea, Item, Mark, Trip } from "./api";
 
 export type Handler = (init?: RequestInit) => Response | Promise<Response>;
 export type Routes = Record<string, Handler>;
@@ -117,9 +117,11 @@ export function ideaFx(over: Partial<Idea> & { id: number }): Idea {
   };
 }
 
-// A GET /api/trips/<id>/view handler returning the trip, its items, its custom types and its ideas.
-export const viewOf = (t: Trip, items: Item[] = [], types: CustomType[] = [], ideas: Idea[] = []) => () =>
-  viewJson({ trip: t, items, types, ideas });
+// A GET /api/trips/<id>/view handler returning the trip, its items, its custom types, its ideas, its choices and marks.
+export const viewOf =
+  (t: Trip, items: Item[] = [], types: CustomType[] = [], ideas: Idea[] = [], choices: Choice[] = [], marks: Mark[] = []) =>
+  () =>
+    viewJson({ trip: t, items, types, ideas, choices, marks });
 
 export const listOf = (trips: unknown[]) => () => json({ trips });
 export const count = (key: string) => rec.calls.filter((c) => c === key).length;

@@ -35,7 +35,7 @@ export function attachValueOf(idea: Pick<Idea, "day" | "item_id">): string {
   return idea.item_id !== null ? `item:${idea.item_id}` : "any";
 }
 
-type OptionView = Pick<TripView, "trip" | "items" | "ideas" | "types" | "members">;
+type OptionView = Pick<TripView, "trip" | "items" | "ideas" | "types" | "members"> & Partial<Pick<TripView, "choices">>;
 
 // For each day "Day N · <date> (the whole day)", then that day's plans by title (a stay on its check-in day only), then
 // Anytime. `keep` adds the idea's own day when it lies outside the trip dates (so an edit does not silently move it).
@@ -47,7 +47,11 @@ export function attachOptions(view: OptionView, keep?: Pick<Idea, "day" | "item_
     }
     out.push({ value: `day:${day.date}`, label: `Day ${day.index} · ${dayShortLabel(day.date)} (the whole day)` });
     for (const row of day.rows) {
-      if (row.kind !== "checkout") {
+      if (row.fork !== null) {
+        for (const o of row.fork.options) {
+          out.push({ value: `item:${o.item.id}`, label: `\u00a0\u00a0${o.item.title}` });
+        }
+      } else if (row.kind !== "checkout") {
         out.push({ value: `item:${row.item.id}`, label: `\u00a0\u00a0${row.item.title}` });
       }
     }

@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useLayoutEffect, useRef, useState } from "react";
 import type { KeyboardEvent } from "react";
 import { announce } from "./messages";
 
@@ -99,6 +99,8 @@ export function SecretPanel({
 
 // An inline confirm. It focuses Cancel when it mounts (so a stray Enter cancels) and Escape cancels. The owner keeps
 // one confirm state, so mounting a new prompt replaces the old one; give each prompt a distinct `key` so focus follows.
+// Focus is taken in a layout effect, so the focus-driven scroll of a scrolling list (the share dialog's people list on a
+// phone) finishes in the same commit that shows the prompt: a press aimed at Yes can never see the buttons move after it.
 export function ConfirmPrompt({
   question,
   note,
@@ -117,7 +119,7 @@ export function ConfirmPrompt({
   onCancel: () => void;
 }) {
   const cancelRef = useRef<HTMLButtonElement>(null);
-  useEffect(() => {
+  useLayoutEffect(() => {
     cancelRef.current?.focus();
   }, []);
   return (
