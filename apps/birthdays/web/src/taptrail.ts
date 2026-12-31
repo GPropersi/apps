@@ -3,7 +3,9 @@
 // one writer: `arrived` (sw.js push handler), `tapped` (sw.js notificationclick handler), `opened` (the page at start,
 // recordOpened.ts). Times and path+hash only; nothing is sent anywhere.
 
-export const TRAIL_CACHE = "dates-taptrail";
+export const TRAIL_CACHE = "push-taptrail";
+// The app-specific name the trail used before it became neutral; the page deletes it once, best effort.
+export const LEGACY_TRAIL_CACHE = "dates-taptrail";
 export const TRAIL_KEY_PREFIX = "/__taptrail/";
 export const TRAIL_NAMES = ["arrived", "tapped", "opened"] as const;
 export type TrailName = (typeof TRAIL_NAMES)[number];
@@ -114,13 +116,29 @@ async function readEntry(cache: Cache, name: TrailName): Promise<unknown> {
 // The Cache Storage implementation of both interfaces. Every failure is swallowed: reading yields an empty trail,
 // clearing quietly does nothing, so the trail can never break the page.
 export class CacheTrail implements TrailReader, TrailStore {
+  private legacyDeleted = false;
+
   constructor(private readonly store: CacheStorage | undefined) {}
+
+  // Delete the old cache name once per reader; errors (or a store without delete) are ignored.
+  private async deleteLegacy(store: CacheStorage): Promise<void> {
+    if (this.legacyDeleted) {
+      return;
+    }
+    this.legacyDeleted = true;
+    try {
+      await store.delete(LEGACY_TRAIL_CACHE);
+    } catch {
+      // best effort
+    }
+  }
 
   async read(): Promise<Trail> {
     try {
       if (this.store === undefined) {
         return EMPTY_TRAIL;
       }
+      await this.deleteLegacy(this.store);
       const cache = await this.store.open(TRAIL_CACHE);
       const [a, t, o] = await Promise.all(TRAIL_NAMES.map((n) => readEntry(cache, n)));
       return { arrived: parseArrived(a), tapped: parseTapped(t), opened: parseOpened(o) };

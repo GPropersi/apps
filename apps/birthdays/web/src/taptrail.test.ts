@@ -65,6 +65,26 @@ describe("CacheTrail", () => {
     expect(mem.deleted.length).toBe(3);
   });
 
+  it("deletes the old dates-taptrail cache once and reads the push-taptrail cache", async () => {
+    const mem = memoryCaches();
+    const t = new CacheTrail(mem.store);
+    await t.read();
+    await t.read();
+    expect(mem.droppedCaches).toEqual(["dates-taptrail"]);
+    expect(mem.openedCaches.every((n) => n === "push-taptrail")).toBe(true);
+    expect(mem.openedCaches.length).toBe(2);
+  });
+
+  it("ignores a failing legacy cache delete", async () => {
+    const mem = memoryCaches();
+    const failing = {
+      open: mem.store.open.bind(mem.store),
+      delete: () => Promise.reject(new Error("x")),
+    } as unknown as CacheStorage;
+    mem.entries.set("/__taptrail/opened", JSON.stringify(opened(T2)));
+    expect((await new CacheTrail(failing).read()).opened?.at).toBe(T2);
+  });
+
   it("reads an empty trail from a missing, throwing or garbled cache", async () => {
     expect((await new CacheTrail(undefined).read()).arrived).toBe(null);
     const boom = {

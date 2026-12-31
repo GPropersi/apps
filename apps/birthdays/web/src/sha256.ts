@@ -1,4 +1,4 @@
-// Dependency-free SHA-256 as lowercase hex, shared by the draft tag and the web push endpoint fingerprint.
+// Dependency-free SHA-256 as lowercase hex, shared by the web push endpoint fingerprint and the hashed user key.
 // Standard test vectors live in sha256.test.ts.
 
 const PRIMES: number[] = [];
@@ -15,7 +15,7 @@ const INITIAL_H = PRIMES.slice(0, 8).map((p) => frac32(Math.sqrt(p)));
 const rotr = (x: number, n: number): number => (x >>> n) | (x << (32 - n));
 
 // SHA-256 as lowercase hex of the UTF-8 bytes. Synchronous on purpose (WebCrypto is async and absent from some test
-// environments), and checked against the standard test vectors in draft.test.ts.
+// environments), and checked against the standard test vectors in sha256.test.ts.
 export function sha256Hex(text: string): string {
   const data = new TextEncoder().encode(text);
   const bits = data.length * 8;

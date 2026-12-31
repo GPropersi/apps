@@ -3,7 +3,7 @@ import swSource from "../public/sw.js?raw";
 import { sha256Hex } from "./sha256";
 import { memoryCaches } from "./test-caches";
 
-const ORIGIN = "https://dates.example.com";
+const ORIGIN = "https://app.example.com";
 const FIXTURE_ENDPOINT = "https://fcm.googleapis.com/fcm/send/fixture-token-0001";
 const FIXTURE_FP = "3d2f8d29d0444eebbae1ab6eabf476fa";
 
