@@ -131,6 +131,42 @@ describe("entry and list", () => {
     expect(focusName()).toBe("Add type");
   });
 
+  it("the list counts ideas too, and a type used only by ideas does not read No items", async () => {
+    const idea = (id: number, typeId: number | null) => ({
+      id,
+      type: typeId === null ? "food" : "custom",
+      custom_type_id: typeId,
+      title: `Idea ${id}`,
+      note: "",
+      item_id: null,
+      day: null,
+      author_email: "a@example.com",
+      author_name: null,
+      can_edit: true,
+      version: 1,
+      updated_at: "2026-12-30T10:00:00Z",
+    });
+    const ideas = [idea(1, 8), idea(2, 7), idea(3, 7), idea(4, null)];
+    const { user } = await mountTypes({ [VIEW]: () => viewJson({ trip: LISBON, items: [WALK, ALFAMA], types: [PHOTO, CONCERT], ideas }) });
+    await openTypes(user);
+    const rows = Array.from(screen.getByRole("dialog").querySelectorAll(".typelist li")).map((li) => li.textContent);
+    expect(rows.join("|")).toBe("Photo walk1 item, 2 ideasEdit|Concert1 ideaEdit");
+  });
+
+  it("an ideas-only refusal names the ideas, with a no-day row, and a headline that mentions ideas", async () => {
+    const { view } = server([PHOTO], [WALK]);
+    const body = () =>
+      json({ error: "type_in_use", items: [], ideas: [{ id: 3, title: "Sunrise", day: "2027-06-07" }, { id: 4, title: "Boat", day: null }] }, 409);
+    const { user } = await mountTypes({ [VIEW]: view, [DEL(7)]: body });
+    await openEdit(user, "Photo walk");
+    await user.click(dlgBtn("Delete type…"));
+    await user.click(dlgBtn("Delete type"));
+    await waitFor(() => expect(slot()).toBe(typeInUseText(0, 2)));
+    expect(slot()).toContain("2 ideas use this type.");
+    const rows = Array.from(document.querySelectorAll("#type-strand li")).map((n) => n.textContent);
+    expect(rows.join("|")).toBe("Idea: Sunrise · Jun 7|Idea: Boat");
+  });
+
   it("a viewer has no Types button", async () => {
     await mountTypes({}, "viewer");
     expect(maybeBtn("Types") === null).toBe(true);
@@ -170,7 +206,7 @@ describe("pickers", () => {
     const { view } = server([]);
     const { user } = await mountTypes({
       [VIEW]: view,
-      "GET /api/me": () => json({ email: "alex@example.com", notifs: false, settings: { color_scheme: scheme } }),
+      "GET /api/me": () => json({ email: "alex@example.com", notifs: false, settings: { color_scheme: scheme, display_name: "" } }),
     });
     await waitFor(() => expect(document.documentElement.getAttribute("data-palette")).toBe(scheme));
     await openTypes(user);

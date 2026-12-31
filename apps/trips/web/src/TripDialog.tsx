@@ -3,7 +3,7 @@ import type { FormEvent, RefObject } from "react";
 import { flushSync } from "react-dom";
 import { AccessReason, reasonFor, writeProps } from "./accessUi";
 import { asTrip, tripFieldFor } from "./api";
-import type { Failure, ItemRef, Trip, TripField, TripInput } from "./api";
+import type { Failure, IdeaRef, ItemRef, Trip,TripField, TripInput } from "./api";
 import { formatRange, shortLabel, zoneLabel } from "./dates";
 import { Dialog } from "./Dialog";
 import {
@@ -46,6 +46,20 @@ const STRAND_ID = "trip-strand";
 export function strandDate(it: ItemRef): string {
   return it.end_date !== null && it.end_date !== it.start_date ? formatRange(it.start_date, it.end_date, it.start_date) : shortLabel(it.start_date);
 }
+
+// The refusal list: the plans, then the ideas. Keys carry a prefix so an idea and a plan with the same id never collide.
+export function strandRows(items: ItemRef[], ideas: IdeaRef[]): { key: string; text: string }[] {
+  return [
+    ...items.map((it) => ({ key: `item-${it.id}`, text: `${it.title} · ${strandDate(it)}` })),
+    ...ideas.map((i) => ({
+      key: `idea-${i.id}`,
+      text: i.day === null ? `Idea: ${i.title}` : `Idea: ${i.title} · ${shortLabel(i.day)}`,
+    })),
+  ];
+}
+
+type Strand = { items: ItemRef[]; ideas: IdeaRef[] };
+const NO_STRAND: Strand = { items: [], ideas: [] };
 
 function dateText(start: string, end: string): string {
   return start === "" || end === "" ? "" : formatRange(start, end, start);
@@ -91,7 +105,8 @@ export function TripDialog({
   const [busyText, setBusyText] = useState("");
   // The plans the server named in a date-change refusal; empty means no list. Held apart from `errors` so the alert
   // line stays visible while the date inputs carry aria-invalid.
-  const [strand, setStrand] = useState<ItemRef[]>([]);
+  const [strand, setStrand] = useState<Strand>(NO_STRAND);
+  const strandCount = strand.items.length + strand.ideas.length;
 
   const busyRef = useRef(false);
   const mountedRef = useRef(true);
@@ -147,9 +162,9 @@ export function TripDialog({
       setAlert(signIn);
       return;
     }
-    if (f.kind === "dates_strand_items" && f.items.length > 0) {
-      setStrand(f.items);
-      setAlert(strandText(f.items.length));
+    if (f.kind === "dates_strand_items" && f.items.length + f.ideas.length > 0) {
+      setStrand({ items: f.items, ideas: f.ideas });
+      setAlert(strandText(f.items.length, f.ideas.length));
       return;
     }
     setAlert(failureText(f.kind));
@@ -174,7 +189,7 @@ export function TripDialog({
     setBusyText(text);
     setAlert("");
     setErrors({});
-    setStrand([]);
+    setStrand(NO_STRAND);
     let r: SubmitResult;
     try {
       r = await onSubmit(action);
@@ -412,7 +427,7 @@ export function TripDialog({
 
   function errProps(field: TripField, id: string) {
     const msg = errors[field];
-    const stranded = (field === "start" || field === "end") && strand.length > 0;
+    const stranded = (field === "start" || field === "end") && strandCount > 0;
     const describedBy = [msg === undefined ? "" : id, stranded ? STRAND_ID : ""].filter((s) => s !== "").join(" ");
     return {
       "aria-invalid": msg === undefined && !stranded ? undefined : (true as const),
@@ -509,7 +524,7 @@ export function TripDialog({
                 {...errProps("start", "trip-start-err")}
                 onChange={(e) => {
                   setStart(e.target.value);
-                  setStrand([]);
+                  setStrand(NO_STRAND);
                   clear("start");
                 }}
               />
@@ -527,7 +542,7 @@ export function TripDialog({
                 {...errProps("end", "trip-end-err")}
                 onChange={(e) => {
                   setEnd(e.target.value);
-                  setStrand([]);
+                  setStrand(NO_STRAND);
                   clear("end");
                 }}
               />
@@ -536,10 +551,10 @@ export function TripDialog({
               </p>
             </div>
           </div>
-          {strand.length > 0 && (
+          {strandCount > 0 && (
             <ul className="strand" id={STRAND_ID} aria-labelledby="trip-alert" tabIndex={0}>
-              {strand.map((it) => (
-                <li key={it.id}>{`${it.title} · ${strandDate(it)}`}</li>
+              {strandRows(strand.items, strand.ideas).map((r) => (
+                <li key={r.key}>{r.text}</li>
               ))}
             </ul>
           )}

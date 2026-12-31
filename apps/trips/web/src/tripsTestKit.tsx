@@ -5,7 +5,7 @@ import userEvent from "@testing-library/user-event";
 import type { UserEvent } from "@testing-library/user-event";
 import { vi } from "vitest";
 import { App } from "./App";
-import type { CustomType, Item, Trip } from "./api";
+import type { CustomType, Idea, Item, Trip } from "./api";
 
 export type Handler = (init?: RequestInit) => Response | Promise<Response>;
 export type Routes = Record<string, Handler>;
@@ -31,7 +31,7 @@ export const rec: { calls: string[]; bodies: Record<string, string[]> } = { call
 const ME = {
   email: "alex@example.com",
   notifs: false,
-  settings: { color_scheme: "confetti" },
+  settings: { color_scheme: "confetti", display_name: "" },
 };
 
 export function mountTrips(routes: Routes = {}, hash = "#/trips"): { user: UserEvent } {
@@ -100,8 +100,26 @@ export function customTypeFx(over: Partial<CustomType> & { id: number }): Custom
   return { name: `Type ${over.id}`, icon: "star", tint: 0, version: 1, updated_at: "2026-12-01T00:00:00Z", ...over };
 }
 
-// A GET /api/trips/<id>/view handler returning the trip, its items and its custom types.
-export const viewOf = (t: Trip, items: Item[] = [], types: CustomType[] = []) => () => viewJson({ trip: t, items, types });
+export function ideaFx(over: Partial<Idea> & { id: number }): Idea {
+  return {
+    type: "explore",
+    custom_type_id: null,
+    title: `Idea ${over.id}`,
+    note: "",
+    item_id: null,
+    day: null,
+    author_email: "ana@example.com",
+    author_name: null,
+    can_edit: true,
+    version: 1,
+    updated_at: "2026-12-30T10:00:00Z",
+    ...over,
+  };
+}
+
+// A GET /api/trips/<id>/view handler returning the trip, its items, its custom types and its ideas.
+export const viewOf = (t: Trip, items: Item[] = [], types: CustomType[] = [], ideas: Idea[] = []) => () =>
+  viewJson({ trip: t, items, types, ideas });
 
 export const listOf = (trips: unknown[]) => () => json({ trips });
 export const count = (key: string) => rec.calls.filter((c) => c === key).length;

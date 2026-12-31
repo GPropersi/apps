@@ -1,7 +1,7 @@
 // The one place that decides what a lost or reduced role means. The provider owns each trip's current role and a `lost`
 // flag; whether a dialog is blocked is derived from them (access), never stored. Mounted by the trip page and by the
 // trips list, each with its own entries.
-import { createContext, useCallback, useContext, useMemo, useRef, useState } from "react";
+import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from "react";
 import type { ReactNode } from "react";
 import { getTrip } from "./api";
 import type { Failure, Trip, TripRole } from "./api";
@@ -119,6 +119,19 @@ export function TripAccessProvider({ children }: { children: ReactNode }) {
   runRef.current = run;
   const sayRef = useRef(say);
   sayRef.current = say;
+  // The provider unmounts with the trip screen: a role refetch that answers after that must say nothing.
+  const mountedRef = useRef(true);
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
+  const sayIfMounted = useCallback((text: string) => {
+    if (mountedRef.current) {
+      sayRef.current(text);
+    }
+  }, []);
 
   // The ref is the synchronous truth (handle reads it right after a refetch); state only triggers the render.
   const update = useCallback((fn: (e: Entries) => Entries) => {
@@ -208,21 +221,27 @@ export function TripAccessProvider({ children }: { children: ReactNode }) {
         const role = res.data.trip.role;
         update((e) => ({ ...e, roles: { ...e.roles, [tripId]: role } }));
         // View only means the role can no longer edit at all; an editor refused a delete-only action still can edit.
-        return allows(role, action) || allows(role, "edit_plan") ? ROLE_UNCHANGED : viewOnly(sayRef.current);
+        return allows(role, action) || allows(role, "edit_plan") ? ROLE_UNCHANGED : viewOnly(sayIfMounted);
       }
       if (res.kind === "trip_not_found") {
         return notFound(markLost, isOpen(tripId), tripId, ctx);
       }
       if (res.kind === "role_denied") {
         update((e) => ({ ...e, roles: { ...e.roles, [tripId]: "viewer" } }));
-        return viewOnly(sayRef.current);
+        return viewOnly(sayIfMounted);
+      }
+      // The refetch itself failed. When the stored role is already a viewer's, the result is `view_only` and the person
+      // must still be told once (a caller never posts anything for that state).
+      const state = stateOf(entriesRef.current, tripId, action);
+      if (state === "view_only") {
+        sayIfMounted(MSG_VIEW_ONLY);
       }
       if (isSessionFailure(res)) {
-        return sessionChanged(res, stateOf(entriesRef.current, tripId, action));
+        return sessionChanged(res, state);
       }
-      return { kind: "access_changed", state: stateOf(entriesRef.current, tripId, action), message: failureText(res.kind) };
+      return { kind: "access_changed", state, message: failureText(res.kind) };
     },
-    [update, markLost, isOpen],
+    [update, markLost, isOpen, sayIfMounted],
   );
 
   const value = useMemo<TripAccess>(

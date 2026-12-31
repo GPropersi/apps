@@ -208,7 +208,7 @@ describe("adding, changing and removing people", () => {
     const { user } = await mountShare({ [PUT]: () => json({ error: "unavailable" }, 503) });
     await openShare(user);
     fireEvent.change(sel(LEO.email), { target: { value: "editor" } });
-    await waitFor(() => expect(slot()).toContain("leo@example.com can still only view this trip."));
+    await waitFor(() => expect(slot()).toContain("leo@example.com can still only view this trip and add ideas."));
     expect(sel(LEO.email).value).toBe("viewer");
     expect(focusName()).toBe("Role for leo@example.com");
   });

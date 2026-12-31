@@ -103,7 +103,10 @@ export function MessageProvider({
       }
       return out;
     });
-    needsScroll.current = true;
+    // An action message is pinned to the bottom of the screen, so posting one never scrolls the page.
+    if (action === undefined) {
+      needsScroll.current = true;
+    }
   }, []);
 
   // A route change clears every message, then publishes what sayAfterRoute queued (once: the queue is emptied).

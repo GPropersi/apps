@@ -75,7 +75,7 @@ describe("message region", () => {
     say("three");
     say("four");
     say("five");
-    expect(region().join("|")).toBe("act|three|four|five");
+    expect(region().join("|")).toBe("three|four|five|act");
     expect(screen.getByRole("button", { name: "Undo" }).textContent).toBe("Undo");
   });
 
@@ -86,6 +86,32 @@ describe("message region", () => {
       store.flushRegionScroll();
     });
     expect(scrollSpy.mock.calls.length).toBe(1);
+  });
+
+  it("never scrolls for an action message, with focus on the body or on a page element", () => {
+    render(<Host />);
+    act(() => {
+      store.say("act", { label: "Undo", run: () => undefined });
+      store.flushRegionScroll();
+    });
+    expect(scrollSpy.mock.calls.length).toBe(0);
+    screen.getByRole("heading", { name: "Page" }).focus();
+    act(() => {
+      store.say("act two", { label: "Undo", run: () => undefined });
+      store.flushRegionScroll();
+    });
+    expect(scrollSpy.mock.calls.length).toBe(0);
+  });
+
+  it("puts an action message in the pinned region and ties its button to the message text", () => {
+    render(<Host />);
+    say("plain");
+    say("act", { label: "Undo", run: () => undefined });
+    expect(document.querySelectorAll("section.notices.pinned").length).toBe(1);
+    expect(document.querySelector("section.notices.pinned")?.textContent?.includes("act")).toBe(true);
+    const undo = screen.getByRole("button", { name: "Undo" });
+    const id = undo.getAttribute("aria-describedby") ?? "";
+    expect(document.getElementById(id)?.textContent).toBe("act");
   });
 
   it("clears every message on a route change", () => {

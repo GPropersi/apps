@@ -142,6 +142,53 @@ describe("strand list", () => {
     expect(document.getElementById("trip-strand") === null).toBe(true);
   });
 
+  it("a plan and an idea with the same id both show, the idea as an Idea row with no duplicate keys", async () => {
+    const errors: string[] = [];
+    const spy = vi.spyOn(console, "error").mockImplementation((...a: unknown[]) => void errors.push(String(a[0])));
+    const body = () =>
+      json(
+        {
+          error: "dates_strand_items",
+          items: [THREE[0]],
+          ideas: [
+            { id: 1, title: "Fado night", day: "2027-06-06" },
+            { id: 2, title: "Boat trip", day: null },
+          ],
+        },
+        409,
+      );
+    const { user } = await mountTimeline({ [PUT]: body });
+    await openAndSave(user);
+    const list = await screen.findByRole("list", { name: /fall outside/ });
+    expect([...list.querySelectorAll("li")].map((n) => n.textContent).join("|")).toBe(
+      "Walk · Jun 5|Idea: Fado night · Jun 6|Idea: Boat trip",
+    );
+    expect(document.getElementById("trip-alert")?.textContent?.startsWith("1 plan and 2 ideas fall outside the new dates.")).toBe(true);
+    expect(errors.filter((e) => e.includes("same key")).length).toBe(0);
+    spy.mockRestore();
+  });
+
+  it("an ideas-only refusal shows the list and headline and marks and describes the date fields", async () => {
+    const body = () => json({ error: "dates_strand_items", items: [], ideas: [{ id: 5, title: "Fado night", day: "2027-06-06" }] }, 409);
+    const { user } = await mountTimeline({ [PUT]: body });
+    await openAndSave(user);
+    const list = await screen.findByRole("list", { name: /idea falls outside/ });
+    expect([...list.querySelectorAll("li")].map((n) => n.textContent).join("|")).toBe("Idea: Fado night · Jun 6");
+    expect(document.getElementById("trip-alert")?.textContent?.startsWith("1 idea falls outside the new dates.")).toBe(true);
+    for (const id of ["trip-start", "trip-end"]) {
+      expect(attr(id, "aria-invalid")).toBe("true");
+      expect(attr(id, "aria-describedby")).toBe(list.id);
+    }
+  });
+
+  it("a malformed idea entry still lists the plans", async () => {
+    const body = () => json({ error: "dates_strand_items", items: [THREE[0]], ideas: [{ id: "x" }] }, 409);
+    const { user } = await mountTimeline({ [PUT]: body });
+    await openAndSave(user);
+    const list = await screen.findByRole("list", { name: /plan falls outside/ });
+    expect([...list.querySelectorAll("li")].map((n) => n.textContent).join("|")).toBe("Walk · Jun 5");
+  });
+
   it("an empty items array shows the fallback text and no list", async () => {
     const { user } = await mountTimeline({ [PUT]: strand([]) });
     await openAndSave(user);

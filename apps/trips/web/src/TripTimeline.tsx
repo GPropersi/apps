@@ -940,6 +940,7 @@ function TripScreen({ id, onDialogOpenChange }: { id: number; onDialogOpenChange
           tripId={id}
           types={load.view.types}
           items={load.view.items}
+          ideas={load.view.ideas}
           note={typeNote}
           fallbackFocus={typesRef}
           accessFocus={headingRef}

@@ -34,7 +34,7 @@ export function customInfo(t: CustomType): TypeInfo {
   return { name: t.name, icon: t.icon, tint: t.tint >= 0 && t.tint <= 5 ? t.tint : 0 };
 }
 
-export function typeInfo(item: Item, types: CustomType[]): TypeInfo {
+export function typeInfo(item: Pick<Item, "type" | "custom_type_id">, types: CustomType[]): TypeInfo {
   if (item.type !== "custom") {
     return BUILTIN[item.type];
   }
