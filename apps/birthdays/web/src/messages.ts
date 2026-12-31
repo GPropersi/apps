@@ -59,6 +59,12 @@ const BY_KIND: Record<Failure["kind"], string> = {
   gone: "This action is no longer available. Refresh the app.",
   date_passed: "This date has passed, so there is no reminder to test.",
   invalid_destination: MSG_GENERIC,
+  self_send: "You can't send dates to yourself.",
+  not_owned: "Some of these dates aren't yours to send any more. Close this and check your selection.",
+  unknown_recipient: "They need to open Dates once first.",
+  too_many_pending_pair:
+    "They already have too many sends waiting from you. Wait for an answer, or cancel one in Sent, waiting.",
+  too_many_pending: "You have too many sends waiting. Wait for answers, or cancel some in Sent, waiting.",
 };
 
 // Where a failure is shown, for codes whose wording depends on it.
@@ -75,6 +81,19 @@ const BY_CONTEXT: Partial<Record<Failure["kind"], Partial<Record<FailureContext,
 
 export function failureText(kind: Failure["kind"], context?: FailureContext): string {
   return (context === undefined ? undefined : BY_CONTEXT[kind]?.[context]) ?? BY_KIND[kind];
+}
+
+// A failure's text, with the wait from a rate limit's Retry-After when it has one.
+export function retryText(f: Failure): string {
+  const n = "retryAfter" in f ? f.retryAfter : undefined;
+  if (f.kind !== "rate_limited" || n === undefined || !Number.isInteger(n) || n < 1) {
+    return failureText(f.kind);
+  }
+  if (n >= 60) {
+    const m = Math.ceil(n / 60);
+    return `Too many sends. Try again in about ${m} ${m === 1 ? "minute" : "minutes"}.`;
+  }
+  return `Too many sends. Try again in ${n} ${n === 1 ? "second" : "seconds"}.`;
 }
 
 // Shown when a reminder destination no longer exists (a destination-specific string, not a server code).

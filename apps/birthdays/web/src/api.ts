@@ -143,6 +143,11 @@ const SERVER_CODES = [
   "gone",
   "invalid_destination",
   "date_passed",
+  "self_send",
+  "not_owned",
+  "unknown_recipient",
+  "too_many_pending_pair",
+  "too_many_pending",
 ] as const;
 export type ServerCode = (typeof SERVER_CODES)[number];
 
@@ -475,6 +480,28 @@ export const validateMembers: Validate<string[]> = (b) =>
   isRecord(b) && Array.isArray(b.members) && b.members.every((m) => typeof m === "string")
     ? (b.members as string[])
     : null;
+
+// A send's outcome: a 201 carries `batch_id`; a 200 with nothing created (every date already linked) has none.
+export type SendResult = { batchId: number | null; created: number; skipped: number };
+export const validateSend: Validate<SendResult> = (b) => {
+  if (!isRecord(b) || !Number.isInteger(b.created) || !Number.isInteger(b.skipped)) {
+    return null;
+  }
+  const created = b.created as number;
+  const skipped = b.skipped as number;
+  if (created < 0 || skipped < 0) {
+    return null;
+  }
+  // The two outcomes are told apart by body, not status: a batch id means at least one date was created;
+  // no batch id means nothing was created and at least one date was skipped.
+  if (b.batch_id === undefined) {
+    return created === 0 && skipped >= 1 ? { batchId: null, created, skipped } : null;
+  }
+  const batchId = b.batch_id;
+  return typeof batchId === "number" && Number.isInteger(batchId) && batchId >= 1 && created >= 1
+    ? { batchId, created, skipped }
+    : null;
+};
 
 export type NtfyResult = { user_id: string; setup_url: string; password: string | null; settings: Settings };
 export const validateNtfy: Validate<NtfyResult> = (b) => {
@@ -882,6 +909,19 @@ export function putReminders(id: number, offsets: number[]): Promise<ApiResult<{
 
 export function searchMembers(birthdayId: number, q: string): Promise<ApiResult<string[]>> {
   return get(`/api/members?q=${encodeURIComponent(q)}&birthday=${birthdayId}`, validateMembers);
+}
+
+// `request` treats a 204 as success with no data; these two calls always carry a body, so a 204 is an unexpected shape.
+function requireData<T>(res: ApiResult<T>): ApiResult<T> {
+  return res.kind === "ok" && res.data === undefined ? GENERIC : res;
+}
+
+export async function searchRecipients(q: string, signal?: AbortSignal): Promise<ApiResult<string[]>> {
+  return requireData(await get(`/api/members/recipients?q=${encodeURIComponent(q)}`, validateMembers, signal));
+}
+
+export async function postSend(body: { ids: number[]; email: string; link: boolean }): Promise<ApiResult<SendResult>> {
+  return requireData(await send("POST", "/api/birthdays/send", body, validateSend));
 }
 
 export function postShare(id: number, email: string): Promise<ApiResult<{ email: string }>> {

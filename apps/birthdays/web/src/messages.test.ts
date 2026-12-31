@@ -1,5 +1,24 @@
 import { describe, expect, it } from "vitest";
-import { MSG_GENERIC, failureText, goneText } from "./messages";
+import { MSG_GENERIC, failureText, goneText, retryText } from "./messages";
+
+describe("retryText", () => {
+  it.each([
+    [undefined, "Too many tries. Wait a minute and try again."],
+    [1, "Too many sends. Try again in 1 second."],
+    [42, "Too many sends. Try again in 42 seconds."],
+    [59, "Too many sends. Try again in 59 seconds."],
+    [60, "Too many sends. Try again in about 1 minute."],
+    [61, "Too many sends. Try again in about 2 minutes."],
+    [0, "Too many tries. Wait a minute and try again."],
+  ] as const)("rate_limited with retryAfter %s", (retryAfter, text) => {
+    expect(retryText({ kind: "rate_limited", retryAfter })).toBe(text);
+  });
+
+  it("ignores retryAfter for other failures", () => {
+    expect(retryText({ kind: "not_found", retryAfter: 30 })).toBe(failureText("not_found"));
+    expect(retryText({ kind: "generic" })).toBe(MSG_GENERIC);
+  });
+});
 
 describe("goneText", () => {
   it("names the label, says to add it again, and avoids internal terms", () => {
@@ -48,6 +67,14 @@ describe("failureText", () => {
     ["gone", "This action is no longer available. Refresh the app."],
     ["date_passed", "This date has passed, so there is no reminder to test."],
     ["invalid_destination", MSG_GENERIC],
+    ["self_send", "You can't send dates to yourself."],
+    ["not_owned", "Some of these dates aren't yours to send any more. Close this and check your selection."],
+    ["unknown_recipient", "They need to open Dates once first."],
+    [
+      "too_many_pending_pair",
+      "They already have too many sends waiting from you. Wait for an answer, or cancel one in Sent, waiting.",
+    ],
+    ["too_many_pending", "You have too many sends waiting. Wait for answers, or cancel some in Sent, waiting."],
   ] as const)("has the copy for %s", (kind, text) => {
     expect(failureText(kind)).toBe(text);
   });
