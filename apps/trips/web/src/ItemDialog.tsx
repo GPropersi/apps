@@ -3,7 +3,8 @@ import type { FormEvent, RefObject } from "react";
 import { flushSync } from "react-dom";
 import { AccessReason, reasonFor, writeProps } from "./accessUi";
 import { asItem, SLOTS } from "./api";
-import type { CustomType, Failure, Item, ItemInput, Slot, Trip } from "./api";
+import type { CustomType, Failure, Item, ItemInput, Slot, Trip, TripView } from "./api";
+import { choiceOfItem, dissolveWarning, otherTitles } from "./choices";
 import { zoneLabel } from "./dates";
 import { Dialog } from "./Dialog";
 import {
@@ -36,7 +37,9 @@ import {
   alreadyDeletedText,
   deletedBySomeoneText,
   deletedText,
+  failureMessage,
   failureText,
+  inChoiceHintText,
   isSessionFailure,
   keptText,
   keptTheirsText,
@@ -115,8 +118,39 @@ export function focusField(id: string) {
   target.scrollIntoView?.({ block: "center" });
 }
 
-function fieldCtl(errs: ItemErrors, field: ItemField, id: string) {
+// The control an item_in_choice refusal is about: a form field or the "When" group.
+type RefusedControl = ItemField | "when";
+
+const CHOICE_HINT_ID = "item-choice-hint";
+const WHEN_ID = "item-when";
+
+// The control that changed against the saved plan, the first of: the type (to stay or travel), the date, the "When" group
+// (time mode), the slot, the start time. Null when none of them differs (the alert alone then explains it).
+function refusedControl(saved: Item, input: ItemInput, form: ItemForm, tripZone: string): RefusedControl | null {
+  if ((input.type === "stay" || input.type === "travel") && saved.type !== "stay" && saved.type !== "travel") {
+    return "type";
+  }
+  if (input.start_date !== saved.start_date) {
+    return "start_date";
+  }
+  if (form.timeMode !== formFromItem(saved, tripZone).timeMode) {
+    return "when";
+  }
+  if (input.slot !== saved.slot) {
+    return "slot";
+  }
+  if (input.start_time !== saved.start_time) {
+    return "start_time";
+  }
+  return null;
+}
+
+function fieldCtl(errs: ItemErrors, field: ItemField, id: string, refused: RefusedControl | null = null) {
   const msg = errs[field];
+  if (refused === field) {
+    const own = msg === undefined ? "" : ` ${id}-err`;
+    return { id, "aria-invalid": true as const, "aria-describedby": `${CHOICE_HINT_ID} item-alert${own}` };
+  }
   return {
     id,
     "aria-invalid": msg === undefined ? undefined : (true as const),
@@ -201,6 +235,7 @@ function InputField({
   value,
   onChange,
   inputRef,
+  refused,
 }: {
   label: string;
   field: ItemField;
@@ -210,11 +245,12 @@ function InputField({
   value: string;
   onChange: (v: string) => void;
   inputRef?: RefObject<HTMLInputElement | null>;
+  refused?: RefusedControl | null;
 }) {
   return (
     <div className="field">
       <label htmlFor={id}>{label}</label>
-      <input {...fieldCtl(errs, field, id)} ref={inputRef} type={type} value={value} onChange={(e) => onChange(e.target.value)} />
+      <input {...fieldCtl(errs, field, id, refused)} ref={inputRef} type={type} value={value} onChange={(e) => onChange(e.target.value)} />
       <FieldError errs={errs} field={field} id={id} />
     </div>
   );
@@ -229,8 +265,14 @@ export function ItemDialog({
   onClose,
   fallbackFocus,
   accessFocus,
+  heldView,
+  onRefused,
 }: {
   trip: Trip;
+  // The page's held view (kept fresh by its refetches): where the choice hint and the delete warning come from.
+  heldView?: Pick<TripView, "items" | "choices" | "marks">;
+  // An item_in_choice refusal happened: the page refetches quietly, the dialog stays open.
+  onRefused?: () => void;
   types: CustomType[];
   // Absent for add.
   item?: Item;
@@ -262,6 +304,9 @@ export function ItemDialog({
   const [errors, setErrors] = useState<ItemErrors>({});
   const [alert, setAlert] = useState("");
   const [busyText, setBusyText] = useState("");
+  // Set by an item_in_choice refusal: the control that changed, and the other options' titles the refusal named.
+  const [refused, setRefused] = useState<RefusedControl | null>(null);
+  const [refusedTitles, setRefusedTitles] = useState<string[] | null>(null);
 
   const busyRef = useRef(false);
   const mountedRef = useRef(true);
@@ -311,7 +356,18 @@ export function ItemDialog({
     }
   }
 
+  // The choice the plan is in (live or degenerate) in the held view, and the titles of its other options.
+  const ownChoice = item === undefined || heldView === undefined ? undefined : choiceOfItem(heldView, item.id);
+  // The held view wins over the refusal's titles once it knows the choice.
+  const hintTitles: string[] | null =
+    ownChoice !== undefined && heldView !== undefined && item !== undefined ? otherTitles(heldView, ownChoice, item.id) : refusedTitles;
+  const dissolve: string | null =
+    ownChoice !== undefined && heldView !== undefined && item !== undefined ? dissolveWarning(heldView, ownChoice, item.id) : null;
+
   function change(patch: Partial<ItemForm>, ...cleared: ItemField[]) {
+    if (refused !== null && (refused === "when" ? "timeMode" in patch : cleared.includes(refused))) {
+      setRefused(null);
+    }
     setForm((f) => ({ ...f, ...patch }));
     if (cleared.some((f) => errors[f] !== undefined)) {
       setErrors((e) => {
@@ -328,6 +384,20 @@ export function ItemDialog({
     const signIn = sessionText(f);
     if (signIn !== null) {
       setAlert(signIn);
+      return;
+    }
+    if (f.kind === "item_in_choice") {
+      const saved = newerRef.current ?? item;
+      setAlert(failureMessage(f));
+      setRefusedTitles(f.choice?.titles ?? []);
+      if (saved !== undefined) {
+        const control = refusedControl(saved, input, form, trip.time_zone);
+        setRefused(control);
+        if (control !== null && control !== "details") {
+          focusField(control === "when" ? WHEN_ID : FIELD_ID[control]);
+        }
+      }
+      onRefused?.();
       return;
     }
     const text = f.kind === "invalid_type" && input.type === "custom" ? MSG_TYPE_DELETED : failureText(f.kind);
@@ -352,6 +422,7 @@ export function ItemDialog({
     setBusyText(text);
     setAlert("");
     setErrors({});
+    setRefused(null);
     let r: ItemOutcome;
     try {
       r = await onSubmit(action);
@@ -428,7 +499,7 @@ export function ItemDialog({
       flushSync(() => setView("form"));
     }
     takeFailure(r, input);
-    if (leaving && !isSessionFailure(r) && itemFieldFor(r.kind, input, trip) === null) {
+    if (leaving && !isSessionFailure(r) && r.kind !== "item_in_choice" && itemFieldFor(r.kind, input, trip) === null) {
       titleRef.current?.focus();
     }
   }
@@ -632,11 +703,19 @@ export function ItemDialog({
   );
 
   const choiceView = view === "conflict" || view === "deleted";
+  const noteParts: string[] = [];
+  if (shown !== null) {
+    noteParts.push(`The newer version is "${shown.title}", ${dateText(shown)}.`);
+  }
+  if (dissolve !== null) {
+    noteParts.push(dissolve);
+  }
+  const deleteNote = noteParts.length === 0 ? undefined : noteParts.join(" ");
 
   return (
     <Dialog
       labelledBy={view === "form" || choiceView ? "item-dlg-h" : "item-del-h"}
-      describedBy={view === "delete" ? "item-del-p" : undefined}
+      describedBy={view === "delete" ? (dissolve === null ? "item-del-p" : "item-del-p item-del-warn") : undefined}
       initialFocus={titleRef}
       onClose={onEscape}
       alertId="item-alert"
@@ -670,7 +749,7 @@ export function ItemDialog({
             key={`deleteConflict-${conflictSeq}`}
             heading={CONFLICT_HEADING}
             rows={null}
-            note={shown === null ? undefined : `The newer version is "${shown.title}", ${dateText(shown)}.`}
+            note={deleteNote}
             primaryLabel="Delete anyway"
             primaryClass="danger"
             secondaryLabel="Keep it"
@@ -686,10 +765,15 @@ export function ItemDialog({
         <form noValidate onSubmit={submitForm}>
           <h2 id="item-dlg-h">{heading}</h2>
           {recordGone && <p className="hint">{MSG_GONE_CUE}</p>}
+          {hintTitles !== null && (
+            <p className="inchoice" id={CHOICE_HINT_ID}>
+              {inChoiceHintText(hintTitles)}
+            </p>
+          )}
           <fieldset
             className="pickgroup"
             role="radiogroup"
-            {...fieldCtl(errs, "type", FIELD_ID.type)}
+            {...fieldCtl(errs, "type", FIELD_ID.type, refused)}
             aria-labelledby="item-type-l"
           >
             <legend id="item-type-l">Type</legend>
@@ -751,6 +835,7 @@ export function ItemDialog({
                 <InputField
                   label="Departs date"
                   field="start_date"
+                  refused={refused}
                   id="item-start-date"
                   errs={errs}
                   type="date"
@@ -760,6 +845,7 @@ export function ItemDialog({
                 <InputField
                   label="Departs time (optional)"
                   field="start_time"
+                  refused={refused}
                   id="item-start-time"
                   errs={errs}
                   type="time"
@@ -812,6 +898,7 @@ export function ItemDialog({
                 <InputField
                   label="Check-in date"
                   field="start_date"
+                  refused={refused}
                   id="item-start-date"
                   errs={errs}
                   type="date"
@@ -821,6 +908,7 @@ export function ItemDialog({
                 <InputField
                   label="Check-in time (optional)"
                   field="start_time"
+                  refused={refused}
                   id="item-start-time"
                   errs={errs}
                   type="time"
@@ -863,13 +951,21 @@ export function ItemDialog({
               <InputField
                 label="Date"
                 field="start_date"
+                refused={refused}
                 id="item-start-date"
                 errs={errs}
                 type="date"
                 value={form.startDate}
                 onChange={(v) => change({ startDate: v }, "start_date")}
               />
-              <fieldset className="pickgroup" role="radiogroup" aria-labelledby="item-when-l">
+              <fieldset
+                className="pickgroup"
+                role="radiogroup"
+                id={WHEN_ID}
+                aria-invalid={refused === "when" ? true : undefined}
+                aria-describedby={refused === "when" ? `${CHOICE_HINT_ID} item-alert` : undefined}
+                aria-labelledby="item-when-l"
+              >
                 <legend id="item-when-l">When</legend>
                 <div className="picks">
                   {TIME_MODES.map((m) => (
@@ -890,6 +986,7 @@ export function ItemDialog({
                     <InputField
                       label="Start time"
                       field="start_time"
+                      refused={refused}
                       id="item-start-time"
                       errs={errs}
                       type="time"
@@ -918,7 +1015,7 @@ export function ItemDialog({
                 </>
               )}
               {form.timeMode === "slot" && (
-                <fieldset className="pickgroup" role="radiogroup" {...fieldCtl(errs, "slot", FIELD_ID.slot)} aria-labelledby="item-slot-l">
+                <fieldset className="pickgroup" role="radiogroup" {...fieldCtl(errs, "slot", FIELD_ID.slot, refused)} aria-labelledby="item-slot-l">
                   <legend id="item-slot-l">Part of day</legend>
                   <div className="picks">
                     {SLOTS.map((s) => (
@@ -1018,6 +1115,11 @@ export function ItemDialog({
         <>
           <h2 id="item-del-h">{`Delete ${base?.title ?? "this item"}?`}</h2>
           <p id="item-del-p">This removes the plan for everyone on the trip. It can't be undone.</p>
+          {dissolve !== null && (
+            <p className="hint" id="item-del-warn">
+              {dissolve}
+            </p>
+          )}
           {alertLine}
           <div className="btns">
             <button className="danger" type="button" {...writeProps(blocked, reason, "item-alert")} onClick={confirmDelete}>

@@ -21,6 +21,8 @@ interface Props {
   alertUnderHeading?: boolean;
   // The wider dialog (a comparison table is shown).
   wide?: boolean;
+  // "alertdialog" for a confirm that asks before something is cleared; default "dialog".
+  role?: "dialog" | "alertdialog";
   // Where focus goes on close when the opener is gone (before document.body).
   fallbackFocus?: RefObject<HTMLElement | null>;
   children: ReactNode;
@@ -37,6 +39,7 @@ export function Dialog({
   alertHidden,
   alertUnderHeading,
   wide,
+  role = "dialog",
   fallbackFocus,
   children,
 }: Props) {
@@ -134,7 +137,7 @@ export function Dialog({
     <div className="backdrop" onMouseDown={(e) => e.target === e.currentTarget && e.preventDefault()}>
       <div
         className={["dialog", wide === true ? "wide" : "", alertUnderHeading === true ? "alertfirst" : ""].filter((c) => c !== "").join(" ")}
-        role="dialog"
+        role={role}
         aria-modal="true"
         tabIndex={-1}
         aria-labelledby={labelledBy}
