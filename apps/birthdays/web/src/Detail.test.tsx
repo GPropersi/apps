@@ -267,7 +267,8 @@ describe("owner and recipient controls", () => {
     expect(screen.queryByRole("form", { name: "Edit date" })).not.toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "Save" })).not.toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "Delete" })).not.toBeInTheDocument();
-    expect(screen.queryByRole("heading", { name: "Shared with" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("heading", { name: "Share live (being retired)" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("heading", { name: "Send a copy" })).not.toBeInTheDocument();
     expect(screen.queryByLabelText(/^Share with \(email/)).not.toBeInTheDocument();
     expect(screen.getByRole("heading", { name: "My reminders" })).toBeInTheDocument();
     expect(screen.getByRole("heading", { name: "My gift ideas" })).toBeInTheDocument();
@@ -373,7 +374,7 @@ describe("gift ideas", () => {
 });
 
 describe("sharing and confirms", () => {
-  it("Stop sharing shows the hint, confirms first, then focuses the Shared with heading and announces", async () => {
+  it("Stop sharing shows the hint, confirms first, then focuses the Share live heading and announces", async () => {
     go("#/b/1");
     const { user } = mount({ ...OWNER_DETAIL, "DELETE /api/birthdays/1/shares": noContent });
     const stop = await trigger("Stop sharing with pat@example.com");
@@ -384,7 +385,7 @@ describe("sharing and confirms", () => {
     expect(count("DELETE /api/birthdays/1/shares")).toBe(0);
     expect(live()).toHaveTextContent("Stop sharing with pat@example.com? Confirm or cancel.");
     await user.click(within(group).getByRole("button", { name: "Yes, stop sharing" }));
-    await waitFor(() => expect(screen.getByRole("heading", { name: "Shared with" })).toHaveFocus());
+    await waitFor(() => expect(screen.getByRole("heading", { name: "Share live (being retired)" })).toHaveFocus());
     expect(bodyOf("DELETE /api/birthdays/1/shares")).toEqual({ email: "pat@example.com" });
     expect(confirms()).toHaveLength(0);
     const list = screen.getByRole("list", { name: "People this date is shared with" });
@@ -518,6 +519,22 @@ describe("share box member suggestions", () => {
     expect(await screen.findByRole("button", { name: "Stop sharing with maya@example.com" })).toBeInTheDocument();
     expect(bodyOf("POST /api/birthdays/2/shares")).toEqual({ email: "maya@example.com" });
     expect(count(MA)).toBe(1);
+  });
+
+  it("Escape on the no-match hint only dismisses the hint and keeps the typed address", async () => {
+    go("#/b/2");
+    const { user } = mount({ ...ADA_DETAIL, "GET /api/members?q=zz&birthday=2": () => json({ members: [] }) });
+    const input = await shareBox();
+    await user.type(input, "zz");
+    const hints = () => screen.queryAllByText(/^No matching members/).filter((el) => el.classList.contains("hint")).length;
+    await waitFor(() => expect(hints()).toBe(1));
+    const ev = new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true });
+    await act(async () => {
+      input.dispatchEvent(ev);
+    });
+    expect(ev.defaultPrevented).toBe(true);
+    expect(hints()).toBe(0);
+    expect((input as HTMLInputElement).value).toBe("zz");
   });
 
   it("posts a typed full email that is not suggested, on Enter", async () => {

@@ -121,7 +121,9 @@ has not signed in; suggestions are only an aid.
 
 The web detail of a date you own shows a **Linked with** section: one row per person in the copy's link group with a
 per-person Sharing switch (`PUT /api/birthdays/{id}/linked-with`), and an "Unlink from everyone" button (set apart below the rows, with a line saying it stops sharing with everyone at once) behind an inline confirm
-(`DELETE /api/birthdays/{id}/link`). The send flow itself is not in the web yet.
+(`DELETE /api/birthdays/{id}/link`). The send flow (`POST /api/birthdays/send`) lives in
+the Dates tab's select bar (the "Send copies…" row) and in the date's own **Send a copy** section; both open the same
+send dialog. The old live-share section on the date is titled "Share live (being retired)".
 
 - `GET /api/members/recipients?q=<prefix>`: the recipient picker's search, not tied to one date. Same answer shape,
   `q` rules, 8-row byte-order cap, literal matching and logging as above, but it leaves out only the viewer (people
