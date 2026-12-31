@@ -181,6 +181,23 @@ func (s *fakeStore) UpdateSettings(_ context.Context, a db.UpdateSettingsParams)
 	return db.User{}, pgx.ErrNoRows
 }
 
+func (s *fakeStore) ClearCutoverNotice(_ context.Context, id int64) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.logCall("clear-cutover-notice")
+	if s.failClearCutover != nil {
+		return s.failClearCutover
+	}
+	for email, u := range s.users {
+		if u.ID == id {
+			u.CutoverNotice = pgtype.Text{}
+			u.CutoverDropped = false
+			s.users[email] = u
+		}
+	}
+	return nil
+}
+
 func (s *fakeStore) GetDestinationCounts(_ context.Context, userID int64) (db.GetDestinationCountsRow, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()

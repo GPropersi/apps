@@ -2,11 +2,14 @@ package app
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http/httptest"
 	"slices"
 	"strings"
 	"testing"
+
+	"github.com/jackc/pgx/v5/pgtype"
 )
 
 const (
@@ -125,7 +128,7 @@ const sam = `{"name":"Sam Rivera","month":11,"day":21,"year":1990}`
 var realWrites = []struct {
 	method, path string
 }{
-	{"PATCH", "/api/settings"}, {"POST", "/api/birthdays"}, {"PUT", "/api/birthdays/1"}, {"DELETE", "/api/birthdays/1"},
+	{"POST", "/api/me/cutover-notice/dismiss"}, {"PATCH", "/api/settings"}, {"POST", "/api/birthdays"}, {"PUT", "/api/birthdays/1"}, {"DELETE", "/api/birthdays/1"},
 	{"PUT", "/api/birthdays/1/reminders"}, {"POST", "/api/birthdays/1/shares"}, {"DELETE", "/api/birthdays/1/shares"},
 	{"PUT", "/api/birthdays/1/kind"}, {"DELETE", "/api/birthdays/1/kind"},
 	{"POST", "/api/birthdays/1/gifts"}, {"PATCH", "/api/gifts/1"}, {"DELETE", "/api/gifts/1"},
@@ -213,8 +216,80 @@ func TestMeReturnsSettings(t *testing.T) {
 	}
 	var keys map[string]any
 	decode(t, rec.Body.String(), &keys)
-	if len(keys) != 2 || keys["email"] == nil || keys["settings"] == nil {
-		t.Fatalf("me keys = %s, want exactly email and settings", rec.Body.String())
+	if len(keys) != 4 || keys["email"] == nil || keys["settings"] == nil {
+		t.Fatalf("me keys = %s, want exactly email, settings, cutover_notice and cutover_dropped", rec.Body.String())
+	}
+	if n, present := keys["cutover_notice"]; !present || n != nil || keys["cutover_dropped"] != false {
+		t.Fatalf("me = %s, want cutover_notice null and cutover_dropped false", rec.Body.String())
+	}
+}
+
+type meNotice struct {
+	Notice  *string `json:"cutover_notice"`
+	Dropped bool    `json:"cutover_dropped"`
+}
+
+func (hn *harness) meNotice(email string) meNotice {
+	hn.t.Helper()
+	rec := hn.as(email, "GET", "/api/me", "")
+	hn.wantStatus(rec, 200, "")
+	var got meNotice
+	decode(hn.t, rec.Body.String(), &got)
+	return got
+}
+
+func (hn *harness) setNotice(email, notice string, dropped bool) {
+	hn.t.Helper()
+	hn.as(email, "GET", "/api/me", "") // creates the user
+	hn.store.mu.Lock()
+	defer hn.store.mu.Unlock()
+	u := hn.store.users[email]
+	u.CutoverNotice = pgtype.Text{String: notice, Valid: true}
+	u.CutoverDropped = dropped
+	hn.store.users[email] = u
+}
+
+func TestMeReturnsEachCutoverNotice(t *testing.T) {
+	for _, notice := range []string{"owner", "recipient", "both"} {
+		hn := newHarness(t)
+		hn.setNotice(alice, notice, false)
+		if got := hn.meNotice(alice); got.Notice == nil || *got.Notice != notice || got.Dropped {
+			t.Errorf("notice %q: me = %+v", notice, got)
+		}
+	}
+	hn := newHarness(t)
+	hn.setNotice(alice, "owner", true)
+	if got := hn.meNotice(alice); got.Notice == nil || *got.Notice != "owner" || !got.Dropped {
+		t.Errorf("dropped: me = %+v", got)
+	}
+}
+
+func TestDismissCutoverNotice(t *testing.T) {
+	hn := newHarness(t)
+	hn.setNotice(alice, "both", true)
+	hn.setNotice("bob@example.com", "recipient", true)
+	for i := 0; i < 2; i++ {
+		rec := hn.as(alice, "POST", "/api/me/cutover-notice/dismiss", `{}`)
+		if rec.Code != 204 || rec.Body.Len() != 0 {
+			t.Fatalf("dismiss #%d = %d %q, want 204 with no body", i+1, rec.Code, rec.Body.String())
+		}
+		if got := hn.meNotice(alice); got.Notice != nil || got.Dropped {
+			t.Fatalf("after dismiss #%d me = %+v, want null/false", i+1, got)
+		}
+	}
+	if got := hn.meNotice("bob@example.com"); got.Notice == nil || *got.Notice != "recipient" || !got.Dropped {
+		t.Fatalf("another user's notice changed: %+v", got)
+	}
+}
+
+func TestDismissCutoverNoticeFailureIs500(t *testing.T) {
+	hn := newHarness(t)
+	hn.setNotice(alice, "owner", true)
+	hn.store.failClearCutover = errors.New("boom")
+	rec := hn.as(alice, "POST", "/api/me/cutover-notice/dismiss", `{}`)
+	hn.wantStatus(rec, 500, "internal")
+	if got := hn.meNotice(alice); got.Notice == nil {
+		t.Fatal("a failed dismiss cleared the notice")
 	}
 }
 

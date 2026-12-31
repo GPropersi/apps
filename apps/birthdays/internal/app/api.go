@@ -220,7 +220,26 @@ func (s *Server) handleMe(w http.ResponseWriter, r *http.Request) {
 		s.internal(w, r, "settings", err)
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"email": v.email, "settings": set})
+	var notice any // JSON null when the column is NULL
+	if v.user.CutoverNotice.Valid {
+		notice = v.user.CutoverNotice.String
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"email": v.email, "settings": set, "cutover_notice": notice, "cutover_dropped": v.user.CutoverDropped,
+	})
+}
+
+// handleDismissCutoverNotice clears the one-time share-cutover notice for the caller on every device. Idempotent.
+func (s *Server) handleDismissCutoverNotice(w http.ResponseWriter, r *http.Request) {
+	v, ok := s.ensureUser(w, r)
+	if !ok {
+		return
+	}
+	if err := s.Store.ClearCutoverNotice(r.Context(), v.user.ID); err != nil {
+		s.internal(w, r, "clear cutover notice", err)
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
 }
 
 // allowedOffset reports whether o is on the day (0), one day before (1) or a whole number of weeks, 1 to 52, before.

@@ -30,6 +30,15 @@ func (q *Queries) ClearBirthdayLinkGroup(ctx context.Context, arg ClearBirthdayL
 	return result.RowsAffected(), nil
 }
 
+const clearCutoverNotice = `-- name: ClearCutoverNotice :exec
+UPDATE users SET cutover_notice = NULL, cutover_dropped = false WHERE id = $1
+`
+
+func (q *Queries) ClearCutoverNotice(ctx context.Context, id int64) error {
+	_, err := q.db.Exec(ctx, clearCutoverNotice, id)
+	return err
+}
+
 const countCustomKinds = `-- name: CountCustomKinds :one
 SELECT count(*)::bigint FROM kinds WHERE user_id = $1::bigint
 `

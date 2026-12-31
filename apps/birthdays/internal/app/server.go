@@ -91,6 +91,7 @@ func (s *Server) Handler() http.Handler {
 		})
 		write := api.With(s.stateChanging)
 		api.Get("/me", s.handleMe)
+		write.Post("/me/cutover-notice/dismiss", s.handleDismissCutoverNotice)
 		write.Patch("/settings", s.handlePatchSettings)
 		api.Get("/birthdays", s.handleListBirthdays)
 		write.Post("/birthdays", s.handleCreateBirthday)

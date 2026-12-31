@@ -36,6 +36,9 @@ SET auto_remind     = COALESCE(sqlc.narg(auto_remind), auto_remind),
 WHERE id = sqlc.arg(user_id)
 RETURNING *;
 
+-- name: ClearCutoverNotice :exec
+UPDATE users SET cutover_notice = NULL, cutover_dropped = false WHERE id = $1;
+
 -- name: SetNtfyUser :exec
 UPDATE users SET ntfy_user_id = sqlc.arg(ntfy_user_id) WHERE id = sqlc.arg(user_id);
 

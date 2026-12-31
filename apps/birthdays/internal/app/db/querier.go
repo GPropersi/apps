@@ -13,6 +13,7 @@ import (
 type Querier interface {
 	// Does not touch updated_at: leaving a group is not an edit (mirrors SetBirthdayLinkGroup).
 	ClearBirthdayLinkGroup(ctx context.Context, arg ClearBirthdayLinkGroupParams) (int64, error)
+	ClearCutoverNotice(ctx context.Context, id int64) error
 	CountCustomKinds(ctx context.Context, userID int64) (int64, error)
 	CountDestinations(ctx context.Context, userID int64) (int64, error)
 	CountKindDates(ctx context.Context, arg CountKindDatesParams) (int64, error)

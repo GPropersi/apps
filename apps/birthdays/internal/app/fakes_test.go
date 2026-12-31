@@ -59,6 +59,7 @@ type fakeStore struct {
 	failUpsertRem            error     // UpsertViewerReminder returns this when set (after the birthday insert in a create)
 	failUpdSettings          error     // UpdateSettings returns this when set (after the reminder upsert in a create)
 	failAfterUpdSettings     error     // UpdateSettings applies the change, then returns this (the default write must still roll back)
+	failClearCutover         error     // ClearCutoverNotice returns this when set
 	calls                    *[]string // shared call log: "tx-begin", "lock", "provision", "tx-end" (nil = not recording)
 	searchUserCalls          int       // SearchUsersByEmailPrefix calls
 	failSearchUsers          error     // SearchUsersByEmailPrefix returns this when set
