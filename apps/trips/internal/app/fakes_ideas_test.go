@@ -253,8 +253,12 @@ func (s *fakeStore) deleteIdeaLocked(arg db.DeleteIdeaParams) (int64, undo, erro
 	}
 	for _, i := range s.ideas {
 		if i.ID == arg.ID && i.TripID == arg.TripID {
+			undoMarks := s.cascadeIdeaDeleteLocked(i.TripID, i.ID) // the idea's marks cascade with it
 			s.removeIdeaLocked(i.ID)
-			return 1, func() { s.ideas = append(s.ideas, i) }, nil
+			return 1, func() {
+				s.ideas = append(s.ideas, i)
+				undoMarks()
+			}, nil
 		}
 	}
 	return 0, nil, nil

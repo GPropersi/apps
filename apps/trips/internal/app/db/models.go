@@ -8,6 +8,20 @@ import (
 	"github.com/jackc/pgx/v5/pgtype"
 )
 
+type Choice struct {
+	ID        int64
+	TripID    int64
+	Version   int64
+	CreatedAt pgtype.Timestamptz
+	UpdatedAt pgtype.Timestamptz
+}
+
+type ChoiceOption struct {
+	ItemID   int64
+	ChoiceID int64
+	TripID   int64
+}
+
 type CustomType struct {
 	ID        int64
 	TripID    int64
@@ -83,6 +97,15 @@ type Item struct {
 	Version            int64
 	CreatedAt          pgtype.Timestamptz
 	UpdatedAt          pgtype.Timestamptz
+}
+
+type Mark struct {
+	ID        int64
+	TripID    int64
+	Email     string
+	ItemID    pgtype.Int8
+	IdeaID    pgtype.Int8
+	CreatedAt pgtype.Timestamptz
 }
 
 type Member struct {

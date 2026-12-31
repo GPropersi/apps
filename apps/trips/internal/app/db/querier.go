@@ -9,20 +9,32 @@ import (
 )
 
 type Querier interface {
+	// Optimistic concurrency: 0 rows means the expected version is stale (or the choice is gone).
+	BumpChoiceVersioned(ctx context.Context, arg BumpChoiceVersionedParams) (int64, error)
 	// Removing a person from a trip clears their email from the ideas and conversion records they wrote there; returns the
 	// number of rows cleared.
 	ClearIdeaAuthor(ctx context.Context, arg ClearIdeaAuthorParams) (int64, error)
 	CountDestinations(ctx context.Context, email string) (int64, error)
+	// The marks of current members on one idea.
+	CountIdeaMarks(ctx context.Context, arg CountIdeaMarksParams) (int64, error)
 	CountIdeas(ctx context.Context, tripID int64) (int64, error)
 	CountItems(ctx context.Context, tripID int64) (int64, error)
 	CountOwnedTrips(ctx context.Context, email string) (int64, error)
+	DeleteChoice(ctx context.Context, arg DeleteChoiceParams) (int64, error)
+	DeleteChoiceOption(ctx context.Context, arg DeleteChoiceOptionParams) (int64, error)
 	DeleteCustomType(ctx context.Context, arg DeleteCustomTypeParams) (int64, error)
 	DeleteIdea(ctx context.Context, arg DeleteIdeaParams) (int64, error)
 	DeleteItem(ctx context.Context, arg DeleteItemParams) (int64, error)
+	DeleteItemMarks(ctx context.Context, arg DeleteItemMarksParams) (int64, error)
+	DeleteMark(ctx context.Context, arg DeleteMarkParams) (int64, error)
+	// Removing a person from a trip clears their marks there.
+	DeleteMemberMarks(ctx context.Context, arg DeleteMemberMarksParams) (int64, error)
 	DeleteOwnDestination(ctx context.Context, arg DeleteOwnDestinationParams) (int64, error)
 	DeleteTrip(ctx context.Context, id int64) (int64, error)
 	// The owner row is never deleted here (only the trip's own delete cascades it).
 	DeleteTripMember(ctx context.Context, arg DeleteTripMemberParams) (int64, error)
+	GetChoice(ctx context.Context, arg GetChoiceParams) (Choice, error)
+	GetChoiceOfItem(ctx context.Context, arg GetChoiceOfItemParams) (int64, error)
 	GetCustomType(ctx context.Context, arg GetCustomTypeParams) (CustomType, error)
 	GetDestinationCounts(ctx context.Context, email string) (GetDestinationCountsRow, error)
 	GetIdea(ctx context.Context, arg GetIdeaParams) (Idea, error)
@@ -33,6 +45,9 @@ type Querier interface {
 	GetPersonSettings(ctx context.Context, email string) (PersonSetting, error)
 	GetTripForMember(ctx context.Context, arg GetTripForMemberParams) (GetTripForMemberRow, error)
 	GetTripForMemberForUpdate(ctx context.Context, arg GetTripForMemberForUpdateParams) (GetTripForMemberForUpdateRow, error)
+	// ---------------------------------------------------------------- choices and their options (every query scoped by trip_id)
+	InsertChoice(ctx context.Context, tripID int64) (Choice, error)
+	InsertChoiceOption(ctx context.Context, arg InsertChoiceOptionParams) error
 	InsertCustomType(ctx context.Context, arg InsertCustomTypeParams) (CustomType, error)
 	InsertDestination(ctx context.Context, arg InsertDestinationParams) (InsertDestinationRow, error)
 	// ---------------------------------------------------------------- ideas and their conversion records (every query scoped by trip_id)
@@ -41,10 +56,16 @@ type Querier interface {
 	// Undo restores a converted idea under its original id and a bumped version.
 	InsertIdeaWithID(ctx context.Context, arg InsertIdeaWithIDParams) (Idea, error)
 	InsertItem(ctx context.Context, arg InsertItemParams) (Item, error)
+	// ---------------------------------------------------------------- marks: "I'm in" (every query scoped by trip_id)
+	// Idempotent: a second mark of the same person on the same target changes nothing (0 rows).
+	InsertMark(ctx context.Context, arg InsertMarkParams) (int64, error)
 	// ---------------------------------------------------------------- trips, trip members and person settings
 	InsertTrip(ctx context.Context, arg InsertTripParams) (Trip, error)
 	InsertTripMember(ctx context.Context, arg InsertTripMemberParams) error
 	ListActiveTripsForMember(ctx context.Context, email string) ([]ListActiveTripsForMemberRow, error)
+	ListChoiceItems(ctx context.Context, arg ListChoiceItemsParams) ([]int64, error)
+	ListChoiceOptions(ctx context.Context, tripID int64) ([]ListChoiceOptionsRow, error)
+	ListChoices(ctx context.Context, tripID int64) ([]Choice, error)
 	// ---------------------------------------------------------------- custom types and items (every query scoped by trip_id)
 	// COLLATE "C" gives byte order whatever the database collation, so the test fake's Go sort is equivalent.
 	ListCustomTypes(ctx context.Context, tripID int64) ([]CustomType, error)
@@ -59,6 +80,10 @@ type Querier interface {
 	// The items a trip's new date range would strand: the mirror of the service's itemWithinTrip rule.
 	ListItemsOutsideDates(ctx context.Context, arg ListItemsOutsideDatesParams) ([]ListItemsOutsideDatesRow, error)
 	ListItemsUsingType(ctx context.Context, arg ListItemsUsingTypeParams) ([]ListItemsUsingTypeRow, error)
+	// Only marks of current members of the trip; name is the person's display name, '' when none.
+	ListMarks(ctx context.Context, tripID int64) ([]ListMarksRow, error)
+	// One target's marks (an item or an idea), same rules as ListMarks.
+	ListTargetMarks(ctx context.Context, arg ListTargetMarksParams) ([]ListTargetMarksRow, error)
 	// The owner first, then everyone else by email in byte order (COLLATE "C", so the test fake's Go sort is equivalent).
 	ListTripMembers(ctx context.Context, tripID int64) ([]ListTripMembersRow, error)
 	// ---------------------------------------------------------------- phone notifications (per person, keyed by email)

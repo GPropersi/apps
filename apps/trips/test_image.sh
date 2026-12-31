@@ -273,8 +273,8 @@ expect_eq "POST /api/notify/ntfy without a JWT is 401 (flag on, no notifs secret
   "$(curl -s -o /dev/null -w '%{http_code}' --max-time 5 -X POST -H 'Content-Type: application/json' -d '{}' "$base/api/notify/ntfy")" 401
 expect_eq "the phone-notifications migration ran (notifs_users and destinations exist)" \
   "$(pgsql -d "$pgrole" -c "select count(*) from information_schema.tables where table_schema = 'public' and table_name in ('notifs_users', 'destinations')" < /dev/null)" 2
-expect_eq "a fresh database has exactly the app's ten tables (goose's version table left out)" \
-  "$(pgsql -d "$pgrole" -c "select string_agg(table_name, ',' order by table_name collate \"C\") from information_schema.tables where table_schema = 'public' and table_type = 'BASE TABLE' and table_name <> 'goose_db_version'" < /dev/null)" "custom_types,destinations,idea_conversions,ideas,items,members,notifs_users,person_settings,trip_members,trips"
+expect_eq "a fresh database has exactly the app's thirteen tables (goose's version table left out)" \
+  "$(pgsql -d "$pgrole" -c "select string_agg(table_name, ',' order by table_name collate \"C\") from information_schema.tables where table_schema = 'public' and table_type = 'BASE TABLE' and table_name <> 'goose_db_version'" < /dev/null)" "choice_options,choices,custom_types,destinations,idea_conversions,ideas,items,marks,members,notifs_users,person_settings,trip_members,trips"
 
 # Trips declares no jobs, so the runner still guards the route: no bearer and a wrong bearer are 401, the right one is 404.
 jobs_url="$base/_jobs/anything"
@@ -697,6 +697,125 @@ expect_eq "GetIdeaConversion is scoped by trip" "$(mdb -c "$(gen_query getIdeaCo
 out="$(mdb -c "$(gen_query insertIdeaConversion "$iitem_s" 301 2 78 1 "'food'" NULL "'Again'" "''" NULL NULL false NULL)")"
 expect_out_has_text "$out" 'violates unique constraint "idea_conversions_pkey"' "a second conversion record for one item is refused"
 
+# ---- choices, options and marks (trips-choices Step 1): the constraints, the cascades and the shipped queries ----
+mdb -c "INSERT INTO trips (id, name, start_date, end_date, time_zone) VALUES (401, 'Choices', '2026-05-01', '2026-05-10', 'UTC'), (402, 'Choices other', '2026-05-01', '2026-05-10', 'UTC'), (403, 'Choices cascade', '2026-05-01', '2026-05-10', 'UTC')" > /dev/null
+mdb -c "INSERT INTO trip_members (trip_id, email, role) VALUES (401, 'o@t.test', 'owner'), (401, 'ann@t.test', 'viewer'), (401, 'bob@t.test', 'viewer'), (402, 'o@t.test', 'owner'), (403, 'o@t.test', 'owner')" > /dev/null
+c_a="$(new_item 401 activity 'Choice a' 2026-05-03 NULL NULL NULL)"
+c_b="$(new_item 401 activity 'Choice b' 2026-05-03 NULL NULL NULL)"
+c_c="$(new_item 401 activity 'Choice c' 2026-05-03 NULL NULL NULL)"
+c_other="$(new_item 402 activity 'Other trip plan' 2026-05-03 NULL NULL NULL)"
+new_idea() { mdb -c "WITH i AS (INSERT INTO ideas (trip_id, type, title) VALUES ($1, 'explore', '$2') RETURNING id) SELECT id FROM i"; }
+c_idea="$(new_idea 401 'Choice idea')"
+c_idea_other="$(new_idea 402 'Other trip idea')"
+expect_eq "the choice tables and the unique key marks reference on ideas exist" \
+  "$(mdb -c "select (select count(*) from pg_constraint where conname = 'ideas_id_trip_key' and contype = 'u') || '/' || (select count(*) from information_schema.tables where table_schema = 'public' and table_name in ('choices', 'choice_options', 'marks'))")" "1/3"
+
+choice_a="$(mdb -c "$(cte_of insertChoice 401) SELECT id FROM q")"
+choice_b="$(mdb -c "$(cte_of insertChoice 401) SELECT id FROM q")"
+choice_x="$(mdb -c "$(cte_of insertChoice 402) SELECT id FROM q")"
+expect_eq "InsertChoice starts a choice at version 1" "$(mdb -c "select version from choices where id = $choice_a")" 1
+out="$(mdb -c "INSERT INTO choices (trip_id, version) VALUES (401, 0)")"
+expect_out_has_text "$out" 'violates check constraint "choices_version_check"' "choice version 0 is refused"
+expect_eq "InsertChoiceOption adds a plan to a choice" "$(mdb -c "$(gen_query insertChoiceOption "$c_a" "$choice_a" 401)")" "INSERT 0 1"
+mdb -c "$(gen_query insertChoiceOption "$c_b" "$choice_a" 401)" > /dev/null
+out="$(mdb -c "$(gen_query insertChoiceOption "$c_a" "$choice_b" 401)")"
+expect_out_has_text "$out" 'violates unique constraint "choice_options_pkey"' "a plan in two choices is refused"
+out="$(mdb -c "$(gen_query insertChoiceOption "$c_other" "$choice_a" 401)")"
+expect_out_has_text "$out" 'violates foreign key constraint "choice_options_item_fkey"' "an option on a plan of another trip is refused"
+out="$(mdb -c "$(gen_query insertChoiceOption "$c_c" "$choice_x" 401)")"
+expect_out_has_text "$out" 'violates foreign key constraint "choice_options_choice_fkey"' "an option in a choice of another trip is refused"
+
+out="$(mdb -c "INSERT INTO marks (trip_id, email, item_id, idea_id) VALUES (401, 'ann@t.test', $c_a, $c_idea)")"
+expect_out_has_text "$out" 'violates check constraint "marks_target_check"' "a mark with both targets is refused"
+out="$(mdb -c "INSERT INTO marks (trip_id, email) VALUES (401, 'ann@t.test')")"
+expect_out_has_text "$out" 'violates check constraint "marks_target_check"' "a mark with no target is refused"
+out="$(mdb -c "INSERT INTO marks (trip_id, email, item_id) VALUES (401, 'Ann@T.test', $c_a)")"
+expect_out_has_text "$out" 'violates check constraint "marks_email_check"' "an uppercase mark email is refused"
+out="$(mdb -c "INSERT INTO marks (trip_id, email, item_id) VALUES (401, '', $c_a)")"
+expect_out_has_text "$out" 'violates check constraint "marks_email_check"' "an empty mark email is refused"
+out="$(mdb -c "INSERT INTO marks (trip_id, email, idea_id) VALUES (401, 'ann@t.test', $c_idea_other)")"
+expect_out_has_text "$out" 'violates foreign key constraint "marks_idea_fkey"' "a mark on an idea of another trip is refused"
+out="$(mdb -c "INSERT INTO marks (trip_id, email, item_id) VALUES (401, 'ann@t.test', $c_other)")"
+expect_out_has_text "$out" 'violates foreign key constraint "marks_item_fkey"' "a mark on a plan of another trip is refused"
+
+expect_eq "InsertMark marks a plan" "$(mdb -c "$(gen_query insertMark 401 "'ann@t.test'" "$c_a" NULL)")" "INSERT 0 1"
+expect_eq "InsertMark twice for one person and plan leaves one row (ON CONFLICT DO NOTHING)" "$(mdb -c "$(gen_query insertMark 401 "'ann@t.test'" "$c_a" NULL)")" "INSERT 0 0"
+expect_eq "the repeated InsertMark left one row" "$(mdb -c "select count(*) from marks where item_id = $c_a and email = 'ann@t.test'")" 1
+out="$(mdb -c "INSERT INTO marks (trip_id, email, item_id) VALUES (401, 'ann@t.test', $c_a)")"
+expect_out_has_text "$out" 'violates unique constraint "marks_item_email_key"' "a duplicate plan mark is refused by the unique index"
+mdb -c "$(gen_query insertMark 401 "'bob@t.test'" "$c_a" NULL)" > /dev/null
+mdb -c "$(gen_query insertMark 401 "'ann@t.test'" NULL "$c_idea")" > /dev/null
+expect_eq "InsertMark twice on an idea leaves one row" "$(mdb -c "$(gen_query insertMark 401 "'ann@t.test'" NULL "$c_idea")")" "INSERT 0 0"
+out="$(mdb -c "INSERT INTO marks (trip_id, email, idea_id) VALUES (401, 'ann@t.test', $c_idea)")"
+expect_out_has_text "$out" 'violates unique constraint "marks_idea_email_key"' "a duplicate idea mark is refused by the unique index"
+mdb -c "$(gen_query insertMark 401 "'carol@t.test'" NULL "$c_idea")" > /dev/null
+mdb -c "$(gen_query insertMark 402 "'ann@t.test'" "$c_other" NULL)" > /dev/null
+expect_eq "ListMarks returns current members' marks in order, with the display name ('' when none)" \
+  "$(mdb -c "$(gen_query listMarks 401)" | cut -d '|' -f 2,5 | paste -sd ',' -)" "ann@t.test|Ann,bob@t.test|,ann@t.test|Ann"
+expect_eq "ListTargetMarks returns one plan's member marks" \
+  "$(mdb -c "$(gen_query listTargetMarks 401 "$c_a" NULL)" | cut -d '|' -f 2,5 | paste -sd ',' -)" "ann@t.test|Ann,bob@t.test|"
+expect_eq "ListTargetMarks leaves out a mark whose email is not a member (carol)" \
+  "$(mdb -c "$(gen_query listTargetMarks 401 NULL "$c_idea")" | cut -d '|' -f 2,5 | paste -sd ',' -)" "ann@t.test|Ann"
+expect_eq "ListTargetMarks is scoped by trip" "$(mdb -c "$(gen_query listTargetMarks 402 "$c_a" NULL)")" ""
+expect_eq "CountIdeaMarks counts only current members' marks" "$(mdb -c "$(gen_query countIdeaMarks 401 "$c_idea")")" 1
+expect_eq "the non-member's mark is still stored" "$(mdb -c "select count(*) from marks where idea_id = $c_idea")" 2
+expect_eq "CountIdeaMarks is scoped by trip" "$(mdb -c "$(gen_query countIdeaMarks 402 "$c_idea")")" 0
+
+expect_eq "GetChoice returns the trip's own choice" "$(mdb -c "$(gen_query getChoice 401 "$choice_a")" | cut -d '|' -f 1,3)" "$choice_a|1"
+expect_eq "GetChoice is scoped by trip" "$(mdb -c "$(gen_query getChoice 402 "$choice_a")")" ""
+expect_eq "ListChoices lists only the trip's choices, by id" "$(mdb -c "$(gen_query listChoices 401)" | cut -d '|' -f 1 | paste -sd ',' -)" "$choice_a,$choice_b"
+expect_eq "ListChoiceOptions lists the trip's options" "$(mdb -c "$(gen_query listChoiceOptions 401)" | paste -sd ',' -)" "$choice_a|$c_a,$choice_a|$c_b"
+expect_eq "ListChoiceOptions is scoped by trip" "$(mdb -c "$(gen_query listChoiceOptions 402)")" ""
+expect_eq "ListChoiceItems lists one choice's plans" "$(mdb -c "$(gen_query listChoiceItems 401 "$choice_a")" | paste -sd ',' -)" "$c_a,$c_b"
+expect_eq "GetChoiceOfItem names the plan's choice" "$(mdb -c "$(gen_query getChoiceOfItem 401 "$c_a")")" "$choice_a"
+expect_eq "GetChoiceOfItem returns no row for a plan in no choice" "$(mdb -c "$(gen_query getChoiceOfItem 401 "$c_c")")" ""
+expect_eq "GetChoiceOfItem is scoped by trip" "$(mdb -c "$(gen_query getChoiceOfItem 402 "$c_a")")" ""
+expect_eq "BumpChoiceVersioned bumps one row at the expected version" "$(mdb -c "$(gen_query bumpChoiceVersioned "$choice_a" 401 1)")" "UPDATE 1"
+expect_eq "BumpChoiceVersioned changes 0 rows when the version is stale" "$(mdb -c "$(gen_query bumpChoiceVersioned "$choice_a" 401 1)")" "UPDATE 0"
+expect_eq "BumpChoiceVersioned is scoped by trip" "$(mdb -c "$(gen_query bumpChoiceVersioned "$choice_a" 402 2)")" "UPDATE 0"
+expect_eq "the choice is at version 2 after one bump" "$(mdb -c "select version from choices where id = $choice_a")" 2
+expect_eq "DeleteMark is scoped by trip" "$(mdb -c "$(gen_query deleteMark 402 "'bob@t.test'" "$c_a" NULL)")" "DELETE 0"
+expect_eq "DeleteMark deletes one person's mark on a plan" "$(mdb -c "$(gen_query deleteMark 401 "'bob@t.test'" "$c_a" NULL)")" "DELETE 1"
+expect_eq "DeleteMark for a missing mark deletes no row" "$(mdb -c "$(gen_query deleteMark 401 "'bob@t.test'" "$c_a" NULL)")" "DELETE 0"
+expect_eq "DeleteMark leaves the person's mark on the idea" "$(mdb -c "select count(*) from marks where email = 'ann@t.test' and idea_id = $c_idea")" 1
+
+# Cascades: a plan takes its option row and marks, an idea its marks, a choice its options (plans and marks stay).
+mdb -c "$(gen_query insertMark 401 "'ann@t.test'" "$c_b" NULL)" > /dev/null
+expect_eq "DeleteItem deletes a plan that is in a choice and has marks" "$(mdb -c "$(gen_query deleteItem "$c_b" 401)")" "DELETE 1"
+expect_eq "deleting a plan cascades its option row and marks, and keeps the choice and the other option" \
+  "$(mdb -c "select (select count(*) from choice_options where item_id = $c_b) || '/' || (select count(*) from marks where item_id = $c_b) || '/' || (select count(*) from choices where id = $choice_a) || '/' || (select count(*) from choice_options where item_id = $c_a)")" "0/0/1/1"
+expect_eq "DeleteIdea deletes an idea that has marks" "$(mdb -c "$(gen_query deleteIdea "$c_idea" 401)")" "DELETE 1"
+expect_eq "deleting an idea cascades its marks (members' and not)" "$(mdb -c "select count(*) from marks where idea_id = $c_idea")" 0
+expect_eq "DeleteChoice is scoped by trip" "$(mdb -c "$(gen_query deleteChoice "$choice_a" 402)")" "DELETE 0"
+expect_eq "DeleteChoice deletes the choice" "$(mdb -c "$(gen_query deleteChoice "$choice_a" 401)")" "DELETE 1"
+expect_eq "deleting a choice cascades its options and leaves the plans and their marks" \
+  "$(mdb -c "select (select count(*) from choice_options where choice_id = $choice_a) || '/' || (select count(*) from items where id = $c_a) || '/' || (select count(*) from marks where item_id = $c_a)")" "0/1/1"
+mdb -c "$(gen_query insertChoiceOption "$c_c" "$choice_b" 401)" > /dev/null
+expect_eq "DeleteChoiceOption is scoped by trip" "$(mdb -c "$(gen_query deleteChoiceOption "$c_c" 402)")" "DELETE 0"
+expect_eq "DeleteChoiceOption removes the option row" "$(mdb -c "$(gen_query deleteChoiceOption "$c_c" 401)")" "DELETE 1"
+expect_eq "DeleteChoiceOption for a missing row deletes no row" "$(mdb -c "$(gen_query deleteChoiceOption "$c_c" 401)")" "DELETE 0"
+expect_eq "DeleteItemMarks is scoped by trip" "$(mdb -c "$(gen_query deleteItemMarks 402 "$c_a")")" "DELETE 0"
+expect_eq "DeleteItemMarks deletes a plan's marks" "$(mdb -c "$(gen_query deleteItemMarks 401 "$c_a")")" "DELETE 1"
+mdb -c "$(gen_query insertMark 401 "'ann@t.test'" "$c_a" NULL)" > /dev/null
+mdb -c "$(gen_query insertMark 401 "'ann@t.test'" "$c_c" NULL)" > /dev/null
+mdb -c "$(gen_query insertMark 401 "'bob@t.test'" "$c_c" NULL)" > /dev/null
+expect_eq "DeleteMemberMarks ignores case and deletes the person's marks in that trip" "$(mdb -c "$(gen_query deleteMemberMarks 401 "'Ann@T.test'")")" "DELETE 2"
+expect_eq "DeleteMemberMarks left other people's marks and the same person's marks in another trip" \
+  "$(mdb -c "select (select count(*) from marks where trip_id = 401) || '/' || (select count(*) from marks where trip_id = 402)")" "1/1"
+
+# A trip delete takes its choices, options and both kinds of marks.
+d_a="$(new_item 403 activity 'Cascade a' 2026-05-03 NULL NULL NULL)"
+d_b="$(new_item 403 activity 'Cascade b' 2026-05-03 NULL NULL NULL)"
+d_idea="$(new_idea 403 'Cascade idea')"
+d_choice="$(mdb -c "$(cte_of insertChoice 403) SELECT id FROM q")"
+mdb -c "$(gen_query insertChoiceOption "$d_a" "$d_choice" 403)" > /dev/null
+mdb -c "$(gen_query insertChoiceOption "$d_b" "$d_choice" 403)" > /dev/null
+mdb -c "$(gen_query insertMark 403 "'ann@t.test'" "$d_a" NULL)" > /dev/null
+mdb -c "$(gen_query insertMark 403 "'ann@t.test'" NULL "$d_idea")" > /dev/null
+expect_eq "DeleteTrip succeeds for a trip with choices, options and both kinds of marks" "$(mdb -c "$(gen_query deleteTrip 403)")" "DELETE 1"
+expect_eq "the trip delete left no choices, options or marks" \
+  "$(mdb -c "select (select count(*) from choices where trip_id = 403) || '/' || (select count(*) from choice_options where trip_id = 403) || '/' || (select count(*) from marks where trip_id = 403) || '/' || (select count(*) from items where trip_id = 403)")" "0/0/0/0"
+
 # Member statements (trips-sharing Step 1): the owner row is guarded in SQL, the primary key refuses a duplicate.
 mdb -c "$(gen_query insertTripMember 101 "'a@t.test'" "'viewer'")" > /dev/null
 out="$(mdb -c "$(gen_query insertTripMember 101 "'a@t.test'" "'editor'")")"
@@ -716,9 +835,10 @@ expect_eq "DeleteTripMember for a missing email deletes no row" "$(mdb -c "$(gen
 # the idea tables are cleared by it instead.
 expect_eq "the email-bearing columns are exactly the classified set (a new one must be listed with why it stays or goes)" \
   "$(mdb -c "select string_agg(table_name || '.' || column_name, ',' order by table_name collate \"C\", column_name collate \"C\") from information_schema.columns where table_schema = 'public' and (column_name = 'email' or column_name like '%\_email')")" \
-  "destinations.email,idea_conversions.author_email,ideas.author_email,members.email,notifs_users.email,person_settings.email,trip_members.email"
+  "destinations.email,idea_conversions.author_email,ideas.author_email,marks.email,members.email,notifs_users.email,person_settings.email,trip_members.email"
 # destinations.email, notifs_users.email: kept: the person's own phone notification setup, not trip data.
 # ideas.author_email, idea_conversions.author_email: cleared by deleteMemberData (the rows stay, shown as "former member").
+# marks.email: cleared by deleteMemberData (DeleteMemberMarks deletes the person's marks in the trip).
 # members.email: kept: the sign-in record the member search reads, unrelated to any trip.
 # person_settings.email: kept: the person's own colour scheme and display name (the person's, not the trip's).
 # trip_members.email: removed by DeleteTripMember (the member row), then by deleteMemberData for later per-member data.
