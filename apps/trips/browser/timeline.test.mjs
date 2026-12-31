@@ -248,7 +248,9 @@ await step('keyboard', async () => {
   // App bar (3), back link, Add item, Types, Share (owner only), Edit trip, then every card's Edit button and Open in maps link.
   const ideaEdits = await page.locator('.ideaedit').count();
   const ideaAdds = await page.locator('.ideaadd').count();
-  const cardStops = (await page.locator('.cardedit').count()) + (await page.locator('a.maps').count()) + ideaEdits + ideaAdds;
+  // The editor's choice controls (Make a choice, Change, Ungroup) are link buttons: one stop each.
+  const linkButtons = await page.locator('button.link').count();
+  const cardStops = (await page.locator('.cardedit').count()) + (await page.locator('a.maps').count()) + ideaEdits + ideaAdds + linkButtons;
   for (let i = 0; i < 8 + cardStops; i++) {
     await page.keyboard.press('Tab');
     stops.push(await stop(page));
@@ -266,7 +268,12 @@ await step('keyboard', async () => {
     maps.length === 3 && maps[0].includes('Hotel Alfama') && maps[1].includes('Castle tour') && maps[2].includes('Casa Sintra'),
     maps.join(' ; '),
   );
-  rec('every card has an Edit button in the tab order', stops.slice(8).filter((s) => s === 'button|Edit').length === cardStops - 3 - ideaAdds, stops.slice(8).join(' ; '));
+  rec('every card has an Edit button in the tab order', stops.slice(8).filter((s) => s === 'button|Edit').length === cardStops - 3 - ideaAdds - linkButtons, stops.slice(8).join(' ; '));
+  rec(
+    'every Make a choice, Change and Ungroup link button is in the tab order',
+    linkButtons > 0 && stops.slice(8).filter((s) => s === 'button|Make a choice' || s === 'button|Change' || s === 'button|Ungroup').length === linkButtons,
+    stops.slice(8).join(' ; '),
+  );
   rec('every day heading and the Anytime header has an Add idea button in the tab order', ideaAdds > 0 && stops.slice(8).filter((s) => s.includes('Add idea')).length === ideaAdds, stops.slice(8).join(' ; '));
   rec('no day heading is a tab stop', !stops.some((s) => s.startsWith('h3|')));
   rec('day headings carry tabindex -1', await page.evaluate(() => [...document.querySelectorAll('.dayhead h3')].every((h) => h.getAttribute('tabindex') === '-1')));

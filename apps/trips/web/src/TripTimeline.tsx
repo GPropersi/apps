@@ -2,20 +2,25 @@ import { useEffect, useRef, useState } from "react";
 import type { ReactNode, RefObject } from "react";
 import { flushSync } from "react-dom";
 import { getTrip } from "./api";
-import type { CustomType, Failure, Idea, Item, Trip, TripMember, TripRole, TripView } from "./api";
+import type { Choice, CustomType, Failure, Idea, Item, Mark, MarkKind, Trip, TripMember, TripRole, TripView } from "./api";
+import { choiceOfItem, groupable, groupCandidates, optionMarkCount } from "./choices";
+import { forkLabel, joinTitles, whoLine } from "./choiceText";
 import { useApi } from "./apiContext";
 import { dayCount, dayLabel, dayShortLabel, formatRange, localISO, plural } from "./dates";
+import { isLost } from "./focusLost";
 import {
   announce,
+  failureMessage,
   failureText,
   isSessionFailure,
   itemChangedElsewhereRefreshFailedText,
   itemRefreshFailedText,
-  MSG_DRAFT_WHY,
   MSG_ADDING,
+  MSG_CHOICE_GONE,
+  MSG_CHOICE_NOT_REFRESHED,
+  MSG_DRAFT_WHY,
   MSG_IDEA_NOT_REFRESHED,
   MSG_ITEM_NOT_REFRESHED,
-  MSG_TYPE_NOT_REFRESHED,
   MSG_TRIP_CONFLICT_NOT_REFRESHED,
   MSG_TRIP_CONFLICT_REFRESH_FAILED,
   MSG_TRIP_DELETE_FAILED,
@@ -26,19 +31,25 @@ import {
   MSG_TRIP_SAVE_FAILED_NOT_REFRESHED,
   MSG_TRIP_SAVE_FAILED_REFRESH_FAILED,
   MSG_TRIP_SAVED_REFRESH_FAILED,
+  MSG_TYPE_NOT_REFRESHED,
+  MSG_UNGROUPED,
   MSG_UNSHARED,
+  sessionText,
 } from "./messages";
 import { mapsUrl } from "./maps";
 import { useMessages } from "./messageStore";
 import { Notices } from "./Notices";
 import { allows } from "./roles";
 import { hrefFor } from "./route";
-import { TripAccessProvider, useTripAccess } from "./tripAccess";
-import { anytimeIdeas, bandsFor, buildTimeline, travelLine, zoneCity } from "./timeline";
-import type { Band, Day, DayBands, Row } from "./timeline";
+import { MarkToggle } from "./MarkToggle";
+import { isAccessChanged, TripAccessProvider, useTripAccess } from "./tripAccess";
+import { anytimeIdeas, bandsFor, buildTimeline, itemSortKey, travelLine, zoneCity } from "./timeline";
+import type { Band, Day, DayBands, ForkOption, Row } from "./timeline";
 import { BUILTIN_ORDER, builtinInfo, customInfo, typeInfo } from "./typeInfo";
 import type { TypeInfo } from "./typeInfo";
 import { AddToPlanDialog } from "./AddToPlanDialog";
+import { ChoiceDialog } from "./ChoiceDialog";
+import type { ChoiceResult } from "./ChoiceDialog";
 import { IdeaDialog } from "./IdeaDialog";
 import type { IdeaResult } from "./IdeaDialog";
 import { ideaHeadingKey } from "./ideaForm";
@@ -49,6 +60,11 @@ import { TripDialog } from "./TripDialog";
 import { TypeIcon } from "./TypeIcon";
 import { TypesDialog } from "./TypesDialog";
 import type { TypeChange, TypeNote } from "./TypesDialog";
+import { UngroupConfirm } from "./UngroupConfirm";
+import type { UngroupResult } from "./UngroupConfirm";
+import { useChoiceWrites } from "./useChoiceWrites";
+import type { ChoiceOutcome } from "./useChoiceWrites";
+import { useMarkToggle } from "./useMarkToggle";
 import { useIdeaWrites } from "./useIdeaWrites";
 import type { IdeaPatch } from "./useIdeaWrites";
 import { useItemWrites } from "./useItemWrites";
@@ -57,7 +73,8 @@ import { useTypeWrites } from "./useTypeWrites";
 import type { TypePatch } from "./useTypeWrites";
 import { usePlanConversion } from "./usePlanConversion";
 import type { PlanScreen, QuietPark } from "./usePlanConversion";
-import { applyIdeaPatch, applyPatch, applyTypePatch, dayKey } from "./viewPatch";
+import { applyChoicePatch, applyIdeaPatch, applyPatch, applyTypePatch, dayKey } from "./viewPatch";
+import type { ChoicePatch } from "./viewPatch";
 import { useTripWrites } from "./useTripWrites";
 import type { WriteResult } from "./useTripWrites";
 
@@ -78,6 +95,21 @@ type PlanDlg = { idea: Idea; seq: number };
 // heading it sits under now and whether "Attach to" moved it.
 type IdeaFocus = { heading: string; newHeading: string; ideaId: number | null; moved: boolean };
 
+// The choice dialog that is open: `choice` is absent for Make a choice; `opener` fixes the day and part of day; `trigger`
+// is the selector of the control that opened it.
+type ChoiceDlg = { opener: Item; choice?: Choice; day: string; trigger: string; seq: number };
+
+// The Ungroup confirm that is open (asked only when someone has said they are in).
+type UngroupDlg = { choice: Choice; titles: string[]; marks: number; day: string; seq: number };
+
+// What the page does with focus after the refetch behind a choice flow settles ok. `change` is the fork's Change button
+// (after a save), `edit` a former option's Edit button (after an ungroup), `survive` the control the flow started from,
+// else the day's heading when the refresh removed it.
+type ChoiceFocus =
+  | { kind: "change"; choiceId: number | null; day: string }
+  | { kind: "edit"; itemId: number; day: string }
+  | { kind: "survive"; selector: string; day: string };
+
 // The unannounced outcome of the last write, parked until its refetch settles (trip, item and idea writes alike).
 type Parked = {
   message: string;
@@ -86,6 +118,7 @@ type Parked = {
   notRefreshed: string;
   focus: ItemFocus | null;
   ideaFocus: IdeaFocus | null;
+  choiceFocus?: ChoiceFocus;
 };
 
 type Load = { s: "loading" } | { s: "ok"; view: TripView } | { s: "gone" } | { s: "error"; failure: Failure };
@@ -121,8 +154,44 @@ function rowDate(row: Row): string {
   return row.kind === "checkout" ? (row.item.end_date ?? row.item.start_date) : row.item.start_date;
 }
 
-// Edit controls for the cards: absent for viewers (`onEdit` undefined).
-type CardEdit = { onEdit: ((item: Item) => void) | undefined; disabled: boolean };
+// What the editors' choice controls need; absent for viewers. `busy` is the choice whose Ungroup request is in flight.
+type ChoiceEdit = {
+  view: TripView;
+  busy: number | null;
+  onMake: (item: Item) => void;
+  onChange: (choice: Choice) => void;
+  onUngroup: (choice: Choice) => void;
+};
+
+// Edit controls for the cards: absent for viewers (`onEdit` and `choice` undefined).
+type CardEdit = { onEdit: ((item: Item) => void) | undefined; choice: ChoiceEdit | undefined; disabled: boolean };
+
+// The subject of a choice's settle text when nothing names it.
+const CHOICE_SUBJECT = "This choice";
+
+// The options of a choice the view holds, as Items in timeline order.
+function choiceItems(view: TripView, choice: Choice): Item[] {
+  return view.items.filter((i) => choice.item_ids.includes(i.id)).sort((a, b) => itemSortKey(a) - itemSortKey(b) || a.id - b.id);
+}
+
+function titlesOf(view: TripView, choice: Choice): string[] {
+  return choiceItems(view, choice).map((i) => i.title);
+}
+
+function UngroupButton({ choice, edit, ch }: { choice: Choice; edit: CardEdit; ch: ChoiceEdit }) {
+  return (
+    <button
+      className="link"
+      type="button"
+      aria-label={`Ungroup ${joinTitles(titlesOf(ch.view, choice), "or")}`}
+      aria-disabled={edit.disabled || ch.busy === choice.id ? "true" : undefined}
+      data-ungroup={choice.id}
+      onClick={() => ch.onUngroup(choice)}
+    >
+      Ungroup
+    </button>
+  );
+}
 
 function editName(row: Row): string {
   if (row.kind === "checkin") {
@@ -135,6 +204,11 @@ function PlanCard({ row, types, outside, edit }: { row: Row; types: CustomType[]
   const { item } = row;
   const onEdit = edit.onEdit;
   const hasMaps = row.kind !== "checkout" && item.address.trim() !== "";
+  const ch = edit.choice;
+  // A plain card is never a live fork option, so a choice that lists it is a degenerate one: editors can ungroup it.
+  const inChoice = ch === undefined ? undefined : choiceOfItem(ch.view, item.id);
+  const stuck = row.kind === "checkout" ? undefined : inChoice;
+  const makeChoice = ch !== undefined && row.kind === "item" && groupable(item) && inChoice === undefined && groupCandidates(ch.view, item.id).length > 0;
   const info = typeInfo(item, types);
   const timeText = item.type === "travel" ? travelLine(item) : row.label;
   const title = row.kind === "checkin" ? `Check in: ${item.title}` : row.kind === "checkout" ? `Check out: ${item.title}` : item.title;
@@ -165,7 +239,7 @@ function PlanCard({ row, types, outside, edit }: { row: Row; types: CustomType[]
           Overlaps with {row.overlaps.join(", ")}
         </p>
       )}
-      {(hasMaps || onEdit !== undefined) && (
+      {(hasMaps || onEdit !== undefined || makeChoice || stuck !== undefined) && (
         <div className="cardactions">
           {hasMaps && (
             <a className="maps" href={mapsUrl(item.address)} target="_blank" rel="noopener noreferrer">
@@ -174,6 +248,19 @@ function PlanCard({ row, types, outside, edit }: { row: Row; types: CustomType[]
               <span className="sr-only">: {item.title} (opens in a new tab)</span>
             </a>
           )}
+          {makeChoice && (
+            <button
+              className="link"
+              type="button"
+              aria-label={`Make a choice with ${item.title}`}
+              aria-disabled={edit.disabled ? "true" : undefined}
+              data-make-choice={item.id}
+              onClick={() => ch.onMake(item)}
+            >
+              Make a choice
+            </button>
+          )}
+          {stuck !== undefined && ch !== undefined && <UngroupButton choice={stuck} edit={edit} ch={ch} />}
           {onEdit !== undefined && (
             <button
               className="secondary cardedit"
@@ -206,10 +293,16 @@ type IdeaUi = {
   onPlan: ((idea: Idea, detail: number) => void) | undefined;
   adding: boolean;
   disabled: boolean;
+  // The marks of the held view; `onMark` is absent when the role cannot say it is in.
+  marks: Mark[];
+  onMark: ((kind: MarkKind, id: number, nextIn: boolean) => void) | undefined;
+  markBusy: (kind: MarkKind, id: number) => boolean;
 };
 
 function IdeaCard({ idea, types, ui }: { idea: Idea; types: CustomType[]; ui: IdeaUi }) {
   const info = typeInfo(idea, types);
+  const who = ui.marks.filter((m) => m.kind === "idea" && m.id === idea.id);
+  const whoId = `who-idea-${idea.id}`;
   return (
     <li className="idea">
       <span className="sr-only">Idea: </span>
@@ -220,8 +313,23 @@ function IdeaCard({ idea, types, ui }: { idea: Idea; types: CustomType[]; ui: Id
       <span className="t">{idea.title}</span>
       {idea.note !== "" && <span className="note">{idea.note}</span>}
       <span className="by">{addedBy(idea)}</span>
-      {(idea.can_edit || ui.onPlan !== undefined) && (
+      <span className={who.length > 0 ? "optwho" : "optwho none"} id={whoId}>
+        {whoLine(who)}
+      </span>
+      {(idea.can_edit || ui.onPlan !== undefined || ui.onMark !== undefined) && (
         <div className="ideaactions">
+          {ui.onMark !== undefined && (
+            <MarkToggle
+              kind="idea"
+              id={idea.id}
+              title={idea.title}
+              pressed={who.some((m) => m.mine)}
+              busy={ui.markBusy("idea", idea.id)}
+              disabled={ui.disabled}
+              whoId={whoId}
+              onToggle={ui.onMark}
+            />
+          )}
           {ui.onPlan !== undefined && (
             <button
               className="secondary ideaplan"
@@ -316,6 +424,138 @@ function PlanRow({
   );
 }
 
+// One option of a fork: time with its type icon, title, meta, the who line, the maps link, the overlap line (plans outside
+// the choice) and the editors' Edit button.
+function OptionCard({ option, types, marks, edit, ui }: { option: ForkOption; types: CustomType[]; marks: Mark[]; edit: CardEdit; ui: IdeaUi }) {
+  const { item } = option;
+  const onEdit = edit.onEdit;
+  const info = typeInfo(item, types);
+  const hasMaps = item.address.trim() !== "";
+  const who = marks.filter((m) => m.kind === "option" && m.id === item.id);
+  return (
+    <li className="card">
+      <div className="optline">
+        <span className={`opticon tint${info.tint}`} aria-hidden="true">
+          <TypeIcon name={info.icon} />
+        </span>
+        {option.label !== "" && <span className="time">{option.label}</span>}
+      </div>
+      <h4>
+        <span className="sr-only">{info.name}: </span>
+        {item.title}
+      </h4>
+      {item.notes.trim() !== "" && <p className="meta">{item.notes}</p>}
+      <p className={who.length > 0 ? "optwho" : "optwho none"} id={`who-${item.id}`}>
+        {whoLine(who)}
+      </p>
+      {option.overlaps.length > 0 && (
+        <p className="overlap">
+          <TypeIcon name="overlap" />
+          Overlaps with {option.overlaps.join(", ")}
+        </p>
+      )}
+      {(hasMaps || onEdit !== undefined || ui.onMark !== undefined) && (
+        <div className="cardactions">
+          {ui.onMark !== undefined && (
+            <MarkToggle
+              kind="option"
+              id={item.id}
+              title={item.title}
+              pressed={who.some((m) => m.mine)}
+              busy={ui.markBusy("option", item.id)}
+              disabled={ui.disabled}
+              whoId={`who-${item.id}`}
+              onToggle={ui.onMark}
+            />
+          )}
+          {onEdit !== undefined && (
+            <button
+              className="secondary cardedit"
+              type="button"
+              aria-label={`Edit ${item.title}`}
+              aria-disabled={edit.disabled ? "true" : undefined}
+              data-edit-item={item.id}
+              data-edit-row="item"
+              onClick={() => onEdit(item)}
+            >
+              Edit
+            </button>
+          )}
+          {hasMaps && (
+            <a className="maps" href={mapsUrl(item.address)} target="_blank" rel="noopener noreferrer">
+              <TypeIcon name="pin" />
+              Open in maps
+              <span className="sr-only">: {item.title} (opens in a new tab)</span>
+            </a>
+          )}
+        </div>
+      )}
+    </li>
+  );
+}
+
+// A live choice as one fork. Each option's ideas sit beside it (desktop) or below it (phones) under the option's name.
+function ForkRow({ row, band, types, marks, edit, ui }: { row: Row; band: Band; types: CustomType[]; marks: Mark[]; edit: CardEdit; ui: IdeaUi }) {
+  const fork = row.fork;
+  if (fork === null) {
+    return null;
+  }
+  const info = typeInfo(row.item, types);
+  const labelId = `fork-${fork.choice.id}`;
+  const withIdeas = fork.options.filter((o) => o.ideas.length > 0);
+  return (
+    <li className={withIdeas.length > 0 ? "r hasideas" : "r"}>
+      <div className={bandClass(band)} aria-hidden="true">
+        {band.label !== "" && <span>{band.label}</span>}
+      </div>
+      <div className="rail" aria-hidden="true">
+        <div className={`node tint${info.tint}`}>
+          <TypeIcon name={info.icon} />
+        </div>
+      </div>
+      <div className="main">
+        <div className="fork" role="group" aria-labelledby={labelId}>
+          <div className="forkhead">
+            <p id={labelId}>{forkLabel(fork.part)}</p>
+            {edit.choice !== undefined && (
+              <>
+                <button
+                  className="link"
+                  type="button"
+                  aria-label={`Change choice: ${joinTitles(fork.options.map((o) => o.item.title), "or")}`}
+                  aria-disabled={edit.disabled ? "true" : undefined}
+                  data-change-choice={fork.choice.id}
+                  onClick={() => edit.choice?.onChange(fork.choice)}
+                >
+                  Change
+                </button>
+                <UngroupButton choice={fork.choice} edit={edit} ch={edit.choice} />
+              </>
+            )}
+          </div>
+          <ul className="opts" role="list" aria-labelledby={labelId}>
+            {fork.options.map((o) => (
+              <OptionCard key={o.item.id} option={o} types={types} marks={marks} edit={edit} ui={ui} />
+            ))}
+          </ul>
+        </div>
+      </div>
+      {withIdeas.length > 0 && (
+        <div className="ideacol">
+          {withIdeas.map((o) => (
+            <div key={o.item.id} className="ideagroup">
+              <p className="ideahead" aria-hidden="true">
+                {o.item.title}
+              </p>
+              <IdeaList label={`Ideas for ${o.item.title}`} ideas={o.ideas} types={types} ui={ui} />
+            </div>
+          ))}
+        </div>
+      )}
+    </li>
+  );
+}
+
 function DayIdeasRow({ day, band, types, ui }: { day: Day; band: Band; types: CustomType[]; ui: IdeaUi }) {
   return (
     <li className="r dayideas hasideas">
@@ -342,7 +582,7 @@ function AuxRow({ kind, band, children }: { kind: "gap" | "clear"; band: Band; c
   );
 }
 
-function DayItem({ day, bands, types, edit, ui }: { day: Day; bands: DayBands; types: CustomType[]; edit: CardEdit; ui: IdeaUi }) {
+function DayItem({ day, bands, types, marks, edit, ui }: { day: Day; bands: DayBands; types: CustomType[]; marks: Mark[]; edit: CardEdit; ui: IdeaUi }) {
   return (
     <li className="day">
       <div className="dayhead">
@@ -364,9 +604,13 @@ function DayItem({ day, bands, types, edit, ui }: { day: Day; bands: DayBands; t
             Nothing planned.
           </AuxRow>
         )}
-        {day.rows.map((row, i) => (
-          <PlanRow key={`${row.kind}-${row.item.id}`} row={row} band={bands.rows[i] ?? bands.tail} types={types} outside={day.outside} edit={edit} ui={ui} />
-        ))}
+        {day.rows.map((row, i) =>
+          row.fork !== null ? (
+            <ForkRow key={`fork-${row.fork.choice.id}`} row={row} band={bands.rows[i] ?? bands.tail} types={types} marks={marks} edit={edit} ui={ui} />
+          ) : (
+            <PlanRow key={`${row.kind}-${row.item.id}`} row={row} band={bands.rows[i] ?? bands.tail} types={types} outside={day.outside} edit={edit} ui={ui} />
+          ),
+        )}
         {day.gapAfter && (
           <AuxRow kind="gap" band={bands.tail}>
             <p className="gapnote">
@@ -388,7 +632,7 @@ function Days({ view, edit, ui }: { view: TripView; edit: CardEdit; ui: IdeaUi }
       {days.map((day, i) => {
         const b = bands[i];
         return b === undefined ? null : (
-          <DayItem key={day.outside ? "outside" : day.date} day={day} bands={b} types={view.types} edit={edit} ui={ui} />
+          <DayItem key={day.outside ? "outside" : day.date} day={day} bands={b} types={view.types} marks={view.marks} edit={edit} ui={ui} />
         );
       })}
     </ol>
@@ -503,6 +747,16 @@ function TripScreen({ id, onDialogOpenChange }: { id: number; onDialogOpenChange
   const [ideaDlg, setIdeaDlg] = useState<IdeaDlg | null>(null);
   const [planDlg, setPlanDlg] = useState<PlanDlg | null>(null);
   const planSeqRef = useRef(0);
+  const [choiceDlg, setChoiceDlg] = useState<ChoiceDlg | null>(null);
+  const [ungroupDlg, setUngroupDlg] = useState<UngroupDlg | null>(null);
+  // The choice whose direct Ungroup request is in flight (its buttons are aria-disabled), and the same as a ref for the guard.
+  const [ungroupBusy, setUngroupBusy] = useState<number | null>(null);
+  const ungroupBusyRef = useRef<number | null>(null);
+  const choiceSeqRef = useRef(0);
+  const choiceDlgRef = useRef(choiceDlg);
+  const ungroupDlgRef = useRef(ungroupDlg);
+  // The record a successful choice write returned (or the id it removed), applied to the held view when the flow ends.
+  const choicePatchRef = useRef<ChoicePatch | null>(null);
   const [typesOpen, setTypesOpen] = useState(false);
   const [shareOpen, setShareOpen] = useState(false);
   // A text for the open Types dialog's slot (its refetch failed); a higher seq is newer.
@@ -538,8 +792,11 @@ function TripScreen({ id, onDialogOpenChange }: { id: number; onDialogOpenChange
   const undoBusyRef = useRef<() => boolean>(() => false);
   const onOpenChangeRef = useRef(onDialogOpenChange);
   // One flag for every trip-page dialog (trip, item, types, share): the focus steps and onDialogOpenChange read it.
-  const dialogOpen = tripDialogOpen || itemDlg !== null || ideaDlg !== null || planDlg !== null || typesOpen || shareOpen;
+  const dialogOpen =
+    tripDialogOpen || itemDlg !== null || ideaDlg !== null || planDlg !== null || choiceDlg !== null || ungroupDlg !== null || typesOpen || shareOpen;
   dialogRef.current = dialogOpen;
+  choiceDlgRef.current = choiceDlg;
+  ungroupDlgRef.current = ungroupDlg;
   typesOpenRef.current = typesOpen;
   loadRef.current = load;
   itemDlgRef.current = itemDlg;
@@ -549,6 +806,10 @@ function TripScreen({ id, onDialogOpenChange }: { id: number; onDialogOpenChange
   closeItemRef.current = closeItem;
   const closeIdeaRef = useRef(closeIdea);
   closeIdeaRef.current = closeIdea;
+  const closeChoiceRef = useRef(closeChoice);
+  closeChoiceRef.current = closeChoice;
+  const closeUngroupRef = useRef(closeUngroup);
+  closeUngroupRef.current = closeUngroup;
 
   useEffect(() => {
     mountedRef.current = true;
@@ -619,7 +880,7 @@ function TripScreen({ id, onDialogOpenChange }: { id: number; onDialogOpenChange
   // Focus still where the user left it: nothing focused, the h2, Edit trip or Try again.
   function focusUnmoved(): boolean {
     const a = document.activeElement;
-    return a === null || a === document.body || a === headingRef.current || a === editRef.current || a === tryAgainRef.current;
+    return isLost(a) || a === headingRef.current || a === editRef.current || a === tryAgainRef.current;
   }
 
   // After a settled refetch, a failed one and gone: Edit trip when rendered, else the h2 (always the h2 when gone).
@@ -637,6 +898,7 @@ function TripScreen({ id, onDialogOpenChange }: { id: number; onDialogOpenChange
     seqRef.current += 1;
     patchRef.current = null;
     ideaPatchRef.current = null;
+    choicePatchRef.current = null;
     typePatchRef.current = null;
   }
 
@@ -670,6 +932,8 @@ function TripScreen({ id, onDialogOpenChange }: { id: number; onDialogOpenChange
       setItemDlg(null);
       setIdeaDlg(null);
       setPlanDlg(null);
+      setChoiceDlg(null);
+      setUngroupDlg(null);
       setTypesOpen(false);
       setShareOpen(false);
     });
@@ -685,7 +949,7 @@ function TripScreen({ id, onDialogOpenChange }: { id: number; onDialogOpenChange
       return;
     }
     const a = document.activeElement;
-    const lost = a === null || a === document.body || !a.isConnected;
+    const lost = isLost(a);
     // With no plans left the empty-state button comes first, ahead of the day headings (which now always exist). The
     // dialog's own return lands on the old day heading, so that counts as focus not yet moved by the person.
     const held = loadRef.current;
@@ -732,7 +996,7 @@ function TripScreen({ id, onDialogOpenChange }: { id: number; onDialogOpenChange
       return;
     }
     const a = document.activeElement;
-    const lost = a === null || a === document.body || !a.isConnected;
+    const lost = isLost(a);
     if (f.moved && f.ideaId !== null) {
       if (!lost && a !== ideaHeading(f.heading)) {
         return;
@@ -776,6 +1040,9 @@ function TripScreen({ id, onDialogOpenChange }: { id: number; onDialogOpenChange
         }
         if (slot.ideaFocus !== null) {
           ideaFocusStep(slot.ideaFocus);
+        }
+        if (slot.choiceFocus !== undefined) {
+          choiceFocusStep(slot.choiceFocus);
         }
       }
       if (!undoBusyRef.current()) {
@@ -943,6 +1210,197 @@ function TripScreen({ id, onDialogOpenChange }: { id: number; onDialogOpenChange
     afterSilent(await fetchView("silent"), false);
   }
 
+  // After a choice flow's refetch settled ok: put focus where the person's work went. Never touches focus while a dialog is
+  // open, nor after the person moved it elsewhere in the page. Where the dialog's own return left it (the control it was
+  // opened from, or the day's heading) or where nothing has focus counts as not moved.
+  function choiceFocusStep(f: ChoiceFocus) {
+    if (!mountedRef.current || dialogRef.current) {
+      return;
+    }
+    const a = document.activeElement;
+    const lost = isLost(a);
+    const heading = dayHeading(f.day);
+    const onChoiceControl =
+      a instanceof HTMLElement && (a.hasAttribute("data-make-choice") || a.hasAttribute("data-change-choice") || a.hasAttribute("data-ungroup"));
+    const unmoved = lost || a === heading;
+    if (f.kind === "survive") {
+      if (document.querySelector(f.selector) !== null || !unmoved) {
+        return;
+      }
+    } else if (!unmoved && !onChoiceControl) {
+      return;
+    }
+    let target: HTMLElement | null = null;
+    if (f.kind === "change") {
+      target = f.choiceId === null ? null : document.querySelector<HTMLElement>(`[data-change-choice="${f.choiceId}"]`);
+    } else if (f.kind === "edit") {
+      target = document.querySelector<HTMLElement>(`[data-edit-item="${f.itemId}"]:not([data-edit-row="checkout"])`);
+    }
+    target = target ?? heading ?? document.querySelector<HTMLElement>("h3[data-day]") ?? headingRef.current;
+    if (target !== null) {
+      moveFocus(target);
+    }
+  }
+
+  // A choice flow that wrote (or learned the choice changed) ended: the held view takes the write's result in the flush
+  // that closes the dialogs, the outcome is parked and a silent refetch follows; afterSilent posts it and moves focus.
+  async function settleChoice(message: string, focus: ChoiceFocus, title: string) {
+    const dialogKey = currentDialogKey();
+    const patch = choicePatchRef.current;
+    choicePatchRef.current = null;
+    flushSync(() => {
+      if (patch !== null) {
+        setLoad((prev) => (prev.s === "ok" ? { s: "ok", view: applyChoicePatch(prev.view, patch) } : prev));
+      }
+      setChoiceDlg(null);
+      setUngroupDlg(null);
+    });
+    slotRef.current = {
+      message,
+      dialogKey,
+      refreshFailed: patch === null ? itemChangedElsewhereRefreshFailedText(title) : itemRefreshFailedText(title),
+      notRefreshed: patch === null ? MSG_CHOICE_NOT_REFRESHED : message,
+      focus: null,
+      ideaFocus: null,
+      choiceFocus: focus,
+    };
+    afterSilent(await fetchView("silent"), false);
+  }
+
+  // The choice dialog closed. Undefined (Cancel, Discard, Escape) just closes it.
+  async function closeChoice(result?: ChoiceResult) {
+    const dlg = choiceDlgRef.current;
+    if (tripAccess.isLost(id)) {
+      leaveLost();
+      return;
+    }
+    if (result === undefined || !result.refresh || dlg === null || loadRef.current.s !== "ok") {
+      flushSync(() => setChoiceDlg(null));
+      return;
+    }
+    const focus: ChoiceFocus =
+      result.how === "theirs" ? { kind: "survive", selector: dlg.trigger, day: dlg.day } : { kind: "change", choiceId: result.choiceId, day: dlg.day };
+    await settleChoice(result.message, focus, CHOICE_SUBJECT);
+  }
+
+  // The Ungroup confirm closed. Undefined (Keep the choice, Escape) just closes it; after a role change that removed the
+  // editor controls focus goes to the day's heading.
+  async function closeUngroup(result?: UngroupResult) {
+    const dlg = ungroupDlgRef.current;
+    const held = loadRef.current;
+    if (tripAccess.isLost(id)) {
+      leaveLost();
+      return;
+    }
+    if (dlg === null || held.s !== "ok") {
+      flushSync(() => setUngroupDlg(null));
+      return;
+    }
+    if (result === undefined) {
+      flushSync(() => setUngroupDlg(null));
+      if (!allows(tripAccess.roleFor(id, held.view.trip.role), "edit_plan")) {
+        const heading = dayHeading(dlg.day);
+        if (heading !== null) {
+          moveFocus(heading);
+        }
+      }
+      return;
+    }
+    const focus: ChoiceFocus =
+      result.kind === "done"
+        ? { kind: "edit", itemId: choiceItems(held.view, dlg.choice)[0]?.id ?? dlg.choice.item_ids[0], day: dlg.day }
+        : { kind: "survive", selector: `[data-ungroup="${dlg.choice.id}"]`, day: dlg.day };
+    await settleChoice(result.message, focus, CHOICE_SUBJECT);
+  }
+
+  // Ungroup with no marks to clear: no question, one request, a second press while it is in flight is ignored.
+  async function ungroupDirect(choice: Choice, day: string) {
+    if (ungroupBusyRef.current !== null || pageDown || loadRef.current.s !== "ok") {
+      return;
+    }
+    ungroupBusyRef.current = choice.id;
+    setUngroupBusy(choice.id);
+    choicePatchRef.current = null;
+    let r: ChoiceOutcome;
+    try {
+      r = await submitChoice({ kind: "delete", choice });
+    } catch {
+      r = { kind: "generic" };
+    }
+    ungroupBusyRef.current = null;
+    if (!mountedRef.current) {
+      return;
+    }
+    setUngroupBusy(null);
+    const survive: ChoiceFocus = { kind: "survive", selector: `[data-ungroup="${choice.id}"]`, day };
+    const heldNow = loadRef.current;
+    if (r.kind === "ok") {
+      const firstId = heldNow.s === "ok" ? (choiceItems(heldNow.view, choice)[0]?.id ?? choice.item_ids[0]) : choice.item_ids[0];
+      await settleChoice(MSG_UNGROUPED, { kind: "edit", itemId: firstId, day }, CHOICE_SUBJECT);
+    } else if (r.kind === "trip_not_found") {
+      tripGone();
+    } else if (isAccessChanged(r)) {
+      if (r.state === "view_only" || r.state === "ok") {
+        if (r.state === "ok") {
+          say(r.message);
+        }
+        await settleChoice("", survive, CHOICE_SUBJECT);
+      } else {
+        say(r.message);
+      }
+    } else if (r.kind === "item_gone") {
+      await settleChoice(MSG_CHOICE_GONE, survive, CHOICE_SUBJECT);
+    } else if (r.kind === "version_conflict") {
+      await settleChoice(failureMessage(r), survive, CHOICE_SUBJECT);
+    } else if (r.kind !== "gone") {
+      say(sessionText(r) ?? failureMessage(r));
+    }
+  }
+
+  function openMake(item: Item) {
+    const held = loadRef.current;
+    if (pageDown || held.s !== "ok") {
+      return;
+    }
+    openChoiceDialog(held.view, item, undefined, `[data-make-choice="${item.id}"]`);
+  }
+
+  // Open the choice dialog on `opener` (a change passes its choice); focus returns to `trigger` or the day's heading.
+  function openChoiceDialog(view: TripView, opener: Item, choice: Choice | undefined, trigger: string) {
+    const day = dayKey(opener, view.trip);
+    choicePatchRef.current = null;
+    fallbackRef.current = dayHeading(day);
+    choiceSeqRef.current += 1;
+    setChoiceDlg({ opener, ...(choice === undefined ? {} : { choice }), day, trigger, seq: choiceSeqRef.current });
+  }
+
+  function openChange(choice: Choice) {
+    const held = loadRef.current;
+    const opener = held.s === "ok" ? choiceItems(held.view, choice)[0] : undefined;
+    if (pageDown || held.s !== "ok" || opener === undefined) {
+      return;
+    }
+    openChoiceDialog(held.view, opener, choice, `[data-change-choice="${choice.id}"]`);
+  }
+
+  function openUngroup(choice: Choice) {
+    const held = loadRef.current;
+    const first = held.s === "ok" ? choiceItems(held.view, choice)[0] : undefined;
+    if (pageDown || held.s !== "ok" || first === undefined || ungroupBusyRef.current !== null) {
+      return;
+    }
+    const day = dayKey(first, held.view.trip);
+    fallbackRef.current = dayHeading(day);
+    const marks = optionMarkCount(held.view, choice.item_ids);
+    if (marks === 0) {
+      void ungroupDirect(choice, day);
+      return;
+    }
+    choicePatchRef.current = null;
+    choiceSeqRef.current += 1;
+    setUngroupDlg({ choice, titles: titlesOf(held.view, choice), marks, day, seq: choiceSeqRef.current });
+  }
+
   // A silent refetch that keeps the held view fresh while a dialog stays open (nothing is announced or focused).
   async function refetchQuiet() {
     if (!mountedRef.current) {
@@ -971,6 +1429,13 @@ function TripScreen({ id, onDialogOpenChange }: { id: number; onDialogOpenChange
     tripId: id,
     onWritten: (patch) => {
       patchRef.current = patch;
+    },
+  });
+
+  const { submit: submitChoice } = useChoiceWrites({
+    tripId: id,
+    onWritten: (patch) => {
+      choicePatchRef.current = patch;
     },
   });
 
@@ -1006,6 +1471,7 @@ function TripScreen({ id, onDialogOpenChange }: { id: number; onDialogOpenChange
     focusUnmoved,
   };
   const conversion = usePlanConversion(planScreen, id);
+  const marking = useMarkToggle(planScreen, id);
   undoBusyRef.current = conversion.undoBusy;
 
   // A conversion or an Undo posted its outcome already: park only what a failed refetch says, then run the silent refetch.
@@ -1164,13 +1630,19 @@ function TripScreen({ id, onDialogOpenChange }: { id: number; onDialogOpenChange
       );
     }
     const role = tripAccess.roleFor(load.view.trip.id, load.view.trip.role);
-    const edit: CardEdit = { onEdit: allows(role, "edit_plan") ? openItemEdit : undefined, disabled: pageDown };
+    const choiceEdit: ChoiceEdit | undefined = allows(role, "edit_plan")
+      ? { view: load.view, busy: ungroupBusy, onMake: openMake, onChange: openChange, onUngroup: openUngroup }
+      : undefined;
+    const edit: CardEdit = { onEdit: allows(role, "edit_plan") ? openItemEdit : undefined, choice: choiceEdit, disabled: pageDown };
     const ui: IdeaUi = {
       onAdd: allows(role, "add_idea") ? openIdeaAdd : undefined,
       onEdit: openIdeaEdit,
       onPlan: allows(role, "edit_plan") ? conversion.onPlan : undefined,
       adding: conversion.adding,
       disabled: pageDown,
+      marks: load.view.marks,
+      onMark: allows(role, "mark") ? marking.toggle : undefined,
+      markBusy: marking.isBusy,
     };
     if (load.view.items.length === 0) {
       return (
@@ -1346,12 +1818,40 @@ function TripScreen({ id, onDialogOpenChange }: { id: number; onDialogOpenChange
           onClose={() => (tripAccess.isLost(id) ? leaveLost() : flushSync(() => setPlanDlg(null)))}
         />
       )}
+      {choiceDlg !== null && load.s === "ok" && (
+        <ChoiceDialog
+          key={`choice-${choiceDlg.seq}`}
+          trip={load.view.trip}
+          view={load.view}
+          opener={choiceDlg.opener}
+          choice={choiceDlg.choice}
+          fallbackFocus={fallbackRef}
+          accessFocus={headingRef}
+          onSubmit={submitChoice}
+          onRefetch={() => void refetchQuiet()}
+          onClose={(r) => void closeChoiceRef.current(r)}
+        />
+      )}
+      {ungroupDlg !== null && load.s === "ok" && (
+        <UngroupConfirm
+          key={`ungroup-${ungroupDlg.seq}`}
+          trip={load.view.trip}
+          choice={ungroupDlg.choice}
+          titles={ungroupDlg.titles}
+          marks={ungroupDlg.marks}
+          fallbackFocus={fallbackRef}
+          onSubmit={submitChoice}
+          onClose={(r) => void closeUngroupRef.current(r)}
+        />
+      )}
       {itemDlg !== null && load.s === "ok" && (
         <ItemDialog
           key={`item-${itemDlg.seq}`}
           trip={load.view.trip}
           types={load.view.types}
           item={itemDlg.item}
+          heldView={load.view}
+          onRefused={() => void refetchQuiet()}
           fallbackFocus={fallbackRef}
           accessFocus={headingRef}
           onSubmit={submitItem}

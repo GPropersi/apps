@@ -236,7 +236,7 @@ describe("ideas on the timeline", () => {
     expect(lists()).toBe(1);
     expect(rowOfTitle("Lunch")?.querySelectorAll("ul.ideas").length).toBe(0);
     expect(rowOfTitle("Castle")?.querySelectorAll("ul.ideas").length).toBe(1);
-    expect(texts("li.idea")[0]).toBe("Idea: ExploreTram 28Go earlyAdded by Ana+ Add to planEdit");
+    expect(texts("li.idea")[0]).toBe("Idea: ExploreTram 28Go earlyAdded by AnaNobody yetI'm in+ Add to planEdit");
   });
 
   it("shows a stay's ideas once, on the check-in row", async () => {
