@@ -5,6 +5,8 @@ import {
   getDestinations,
   getItems,
   getMe,
+  getWebPushKey,
+  postWebPush,
   postDestination,
   postDestinationTest,
   postItem,
@@ -413,5 +415,99 @@ describe("write responses without phone", () => {
     expect(await postDestinationTest(7)).toEqual({ kind: "ok", data: { phone: null } });
     respond("{}", 200, JSON_CT);
     expect(await deleteDestination(7)).toEqual({ kind: "ok", data: { phone: null } });
+  });
+});
+
+describe("web push calls", () => {
+  const WP_DEST = {
+    id: 9,
+    kind: "webpush",
+    label: "Chrome on Android",
+    hint: "",
+    stale: false,
+    fingerprint: "3d2f8d29d0444eebbae1ab6eabf476fa",
+    expired: false,
+  };
+  const REG = { subscription: { endpoint: "https://e.example/x", keys: { p256dh: "pk", auth: "au" } }, device: "Chrome on Android" };
+  const PHONE = { ntfy: false, destinations: 1, stale_destinations: 0 };
+
+  it("getWebPushKey reads each of the three states", async () => {
+    respond(JSON.stringify({ state: "enabled", public_key: "KEY" }), 200, JSON_CT);
+    expect(await getWebPushKey()).toEqual({ kind: "ok", data: { state: "enabled", public_key: "KEY" } });
+    respond(JSON.stringify({ state: "disabled" }), 200, JSON_CT);
+    expect(await getWebPushKey()).toEqual({ kind: "ok", data: { state: "disabled" } });
+    respond(JSON.stringify({ state: "unavailable" }), 200, JSON_CT);
+    expect(await getWebPushKey()).toEqual({ kind: "ok", data: { state: "unavailable" } });
+  });
+
+  it("getWebPushKey never reports enabled without a key", async () => {
+    respond(JSON.stringify({ state: "enabled" }), 200, JSON_CT);
+    expect(await getWebPushKey()).toEqual({ kind: "generic" });
+    respond(JSON.stringify({ state: "enabled", public_key: "" }), 200, JSON_CT);
+    expect(await getWebPushKey()).toEqual({ kind: "generic" });
+    respond(JSON.stringify({ state: "other" }), 200, JSON_CT);
+    expect(await getWebPushKey()).toEqual({ kind: "generic" });
+  });
+
+  it("getWebPushKey maps a JSON 404 to not_found", async () => {
+    respond(JSON.stringify({ error: "not_found" }), 404, JSON_CT);
+    expect(await getWebPushKey()).toEqual({ kind: "not_found" });
+  });
+
+  it("getWebPushKey, getDestinations and deleteDestination forward the abort signal", async () => {
+    const ctl = new AbortController();
+    let f = respond(JSON.stringify({ state: "disabled" }), 200, JSON_CT);
+    await getWebPushKey(ctl.signal);
+    expect(f.mock.calls[0][0]).toBe("/api/notify/webpush-key");
+    expect(f.mock.calls[0][1].signal === ctl.signal).toBe(true);
+    f = respond(JSON.stringify({ destinations: [] }), 200, JSON_CT);
+    await getDestinations(ctl.signal);
+    expect(f.mock.calls[0][1].signal === ctl.signal).toBe(true);
+    f = respond("{}", 200, JSON_CT);
+    await deleteDestination(4, ctl.signal);
+    expect(f.mock.calls[0][0]).toBe("/api/notify/destinations/4");
+    expect(f.mock.calls[0][1].method).toBe("DELETE");
+    expect(f.mock.calls[0][1].signal === ctl.signal).toBe(true);
+  });
+
+  it("postWebPush sends the registration, omits replaces when not given and accepts a phone", async () => {
+    const f = respond(JSON.stringify({ destination: WP_DEST, phone: PHONE }), 201, JSON_CT);
+    expect(await postWebPush(REG)).toEqual({
+      kind: "ok",
+      data: { destination: WP_DEST, signing_secret: null, phone: PHONE },
+    });
+    expect(f.mock.calls[0][0]).toBe("/api/notify/webpush");
+    expect(f.mock.calls[0][1].method).toBe("POST");
+    const body = JSON.parse(f.mock.calls[0][1].body as string);
+    expect(body.device).toBe("Chrome on Android");
+    expect("replaces" in body).toBe(false);
+    respond(JSON.stringify({ destination: WP_DEST }), 201, JSON_CT);
+    expect(await postWebPush(REG)).toEqual({ kind: "ok", data: { destination: WP_DEST, signing_secret: null, phone: null } });
+  });
+
+  it("postWebPush sends replaces when given", async () => {
+    const f = respond(JSON.stringify({ destination: WP_DEST }), 200, JSON_CT);
+    await postWebPush({ ...REG, replaces: 3 });
+    expect(JSON.parse(f.mock.calls[0][1].body as string).replaces).toBe(3);
+  });
+
+  it("postWebPush maps server codes and rejects a non-webpush row", async () => {
+    respond(JSON.stringify({ error: "webpush_limit" }), 409, JSON_CT);
+    expect(await postWebPush(REG)).toEqual({ kind: "webpush_limit" });
+    respond(JSON.stringify({ destination: { ...WP_DEST, kind: "discord" }, phone: PHONE }), 201, JSON_CT);
+    expect(await postWebPush(REG)).toEqual({ kind: "generic" });
+  });
+
+  it.each([
+    "invalid_subscription",
+    "invalid_endpoint",
+    "not_webpush",
+    "webpush_disabled",
+    "webpush_limit",
+    "webpush_unavailable",
+    "destination_changed",
+  ])("maps the %s code to its own kind", async (code) => {
+    respond(JSON.stringify({ error: code }), 409, JSON_CT);
+    expect(await getDestinations()).toEqual({ kind: code });
   });
 });

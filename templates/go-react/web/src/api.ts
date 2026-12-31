@@ -21,6 +21,13 @@ const NOTIFY_CODES = [
   "invalid_label",
   "invalid_url",
   "url_not_public",
+  "destination_changed",
+  "invalid_subscription",
+  "invalid_endpoint",
+  "not_webpush",
+  "webpush_disabled",
+  "webpush_limit",
+  "webpush_unavailable",
 ] as const;
 export type NotifyCode = (typeof NOTIFY_CODES)[number];
 
@@ -251,8 +258,14 @@ export function postTask(): Promise<ApiResult<{ id: string }>> {
 
 // Every write route (POST and DELETE) goes through the server's stateChanging wrapper, which answers 415 unless the
 // request is JSON, so each write sends a JSON Content-Type and a body.
-function write<T>(method: "POST" | "DELETE", path: string, body: unknown, validate: Validate<T>): Promise<ApiResult<T>> {
-  return request(path, { method, headers: JSON_HEADERS, body: JSON.stringify(body) }, validate);
+function write<T>(
+  method: "POST" | "DELETE",
+  path: string,
+  body: unknown,
+  validate: Validate<T>,
+  signal?: AbortSignal,
+): Promise<ApiResult<T>> {
+  return request(path, { method, headers: JSON_HEADERS, body: JSON.stringify(body), signal }, validate);
 }
 
 export function postNtfy(): Promise<ApiResult<NtfyResult>> {
@@ -267,8 +280,37 @@ export function postNtfyTest(): Promise<ApiResult<{ phone: Phone | null }>> {
   return write("POST", "/api/notify/ntfy/test", {}, validatePhoneOnly);
 }
 
-export function getDestinations(): Promise<ApiResult<Destination[]>> {
-  return request("/api/notify/destinations", { method: "GET" }, validateDestinations);
+export function getDestinations(signal?: AbortSignal): Promise<ApiResult<Destination[]>> {
+  return request("/api/notify/destinations", { method: "GET", signal }, validateDestinations);
+}
+
+export type WebPushKey = { state: "enabled"; public_key: string } | { state: "disabled" } | { state: "unavailable" };
+const validateWebPushKey: Validate<WebPushKey> = (b) => {
+  if (!isRecord(b)) {
+    return null;
+  }
+  if (b.state === "enabled") {
+    return typeof b.public_key === "string" && b.public_key !== "" ? { state: "enabled", public_key: b.public_key } : null;
+  }
+  return b.state === "disabled" || b.state === "unavailable" ? { state: b.state } : null;
+};
+
+export function getWebPushKey(signal?: AbortSignal): Promise<ApiResult<WebPushKey>> {
+  return request("/api/notify/webpush-key", { method: "GET", signal }, validateWebPushKey);
+}
+
+export type WebPushRegistration = {
+  subscription: { endpoint: string; keys: { p256dh: string; auth: string } };
+  device: string;
+  replaces?: number;
+};
+const validateWebPushCreated: Validate<DestinationCreated> = (b) => {
+  const created = validateDestinationCreated(b);
+  return created !== null && created.destination.kind === "webpush" ? created : null;
+};
+
+export function postWebPush(b: WebPushRegistration, signal?: AbortSignal): Promise<ApiResult<DestinationCreated>> {
+  return write("POST", "/api/notify/webpush", b, validateWebPushCreated, signal);
 }
 
 export function postDestination(d: {
@@ -287,6 +329,6 @@ export function postDestinationTest(id: number): Promise<ApiResult<{ phone: Phon
   return write("POST", `/api/notify/destinations/${id}/test`, {}, validatePhoneOnly);
 }
 
-export function deleteDestination(id: number): Promise<ApiResult<{ phone: Phone | null }>> {
-  return write("DELETE", `/api/notify/destinations/${id}`, {}, validatePhoneOnly);
+export function deleteDestination(id: number, signal?: AbortSignal): Promise<ApiResult<{ phone: Phone | null }>> {
+  return write("DELETE", `/api/notify/destinations/${id}`, {}, validatePhoneOnly, signal);
 }

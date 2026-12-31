@@ -29,6 +29,13 @@ const BY_KIND: Partial<Record<Failure["kind"], string>> = {
   url_not_public: "That address isn't reachable from the internet.",
   too_many_destinations: "You have reached the limit of 10 notification destinations.",
   not_found: "That destination isn't available any more.",
+  invalid_subscription: "This browser sent incomplete notification details. Turn on notifications again.",
+  not_webpush: "That destination is not a browser device.",
+  webpush_disabled: "Web push is not turned on for this service yet.",
+  webpush_limit: "You have reached the limit of browser devices. Remove one to add another.",
+  webpush_unavailable: "Could not reach the notification service. Try again.",
+  invalid_endpoint: "This browser's push service is not supported.",
+  destination_changed: "That device was just replaced. The list below is current.",
 };
 
 export function failureText(kind: Failure["kind"]): string {
