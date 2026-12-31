@@ -17,7 +17,7 @@ func TestRetiredRoutesAnswerGone(t *testing.T) {
 		"20 KiB body":     {body: `{"x":"` + strings.Repeat("p", 20*1024) + `"}`, json: true},
 		"cross-site":      {body: `{}`, json: true, header: map[string]string{"Sec-Fetch-Site": "cross-site"}},
 		"chunked body":    {body: `{"x":"` + strings.Repeat("p", 20*1024) + `"}`, json: true, chunked: true},
-		"foreign origin": {body: `{}`, json: true, header: map[string]string{"Origin": "https://evil.example"}},
+		"foreign origin":  {body: `{}`, json: true, header: map[string]string{"Origin": "https://evil.example"}},
 	}
 	for _, p := range paths {
 		for _, m := range []string{"GET", "POST", "PUT", "DELETE", "PATCH"} {

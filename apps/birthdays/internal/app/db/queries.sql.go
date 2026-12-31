@@ -298,21 +298,6 @@ func (q *Queries) DeleteOwnGift(ctx context.Context, arg DeleteOwnGiftParams) (i
 	return result.RowsAffected(), nil
 }
 
-const deleteOwnGifts = `-- name: DeleteOwnGifts :exec
-DELETE FROM gift_ideas
-WHERE birthday_id = $1 AND author_id = $2
-`
-
-type DeleteOwnGiftsParams struct {
-	BirthdayID int64
-	ViewerID   int64
-}
-
-func (q *Queries) DeleteOwnGifts(ctx context.Context, arg DeleteOwnGiftsParams) error {
-	_, err := q.db.Exec(ctx, deleteOwnGifts, arg.BirthdayID, arg.ViewerID)
-	return err
-}
-
 const deleteOwnNote = `-- name: DeleteOwnNote :exec
 DELETE FROM date_notes
 WHERE birthday_id = $1 AND author_id = $2
@@ -326,55 +311,6 @@ type DeleteOwnNoteParams struct {
 func (q *Queries) DeleteOwnNote(ctx context.Context, arg DeleteOwnNoteParams) error {
 	_, err := q.db.Exec(ctx, deleteOwnNote, arg.BirthdayID, arg.ViewerID)
 	return err
-}
-
-const deleteOwnNotes = `-- name: DeleteOwnNotes :exec
-DELETE FROM date_notes
-WHERE birthday_id = $1 AND author_id = $2
-`
-
-type DeleteOwnNotesParams struct {
-	BirthdayID int64
-	ViewerID   int64
-}
-
-func (q *Queries) DeleteOwnNotes(ctx context.Context, arg DeleteOwnNotesParams) error {
-	_, err := q.db.Exec(ctx, deleteOwnNotes, arg.BirthdayID, arg.ViewerID)
-	return err
-}
-
-const deleteOwnReminders = `-- name: DeleteOwnReminders :exec
-DELETE FROM reminder_settings
-WHERE birthday_id = $1 AND user_id = $2
-`
-
-type DeleteOwnRemindersParams struct {
-	BirthdayID int64
-	ViewerID   int64
-}
-
-func (q *Queries) DeleteOwnReminders(ctx context.Context, arg DeleteOwnRemindersParams) error {
-	_, err := q.db.Exec(ctx, deleteOwnReminders, arg.BirthdayID, arg.ViewerID)
-	return err
-}
-
-const deleteOwnShare = `-- name: DeleteOwnShare :execrows
-DELETE FROM birthday_shares
-WHERE birthday_id = $1 AND email = $2
-`
-
-type DeleteOwnShareParams struct {
-	BirthdayID  int64
-	ViewerEmail string
-}
-
-// A recipient removing the birthday from their own list: their share row, then their own reminders and gifts.
-func (q *Queries) DeleteOwnShare(ctx context.Context, arg DeleteOwnShareParams) (int64, error) {
-	result, err := q.db.Exec(ctx, deleteOwnShare, arg.BirthdayID, arg.ViewerEmail)
-	if err != nil {
-		return 0, err
-	}
-	return result.RowsAffected(), nil
 }
 
 const deleteOwnedBirthday = `-- name: DeleteOwnedBirthday :execrows
@@ -411,78 +347,6 @@ func (q *Queries) DeleteOwnedKind(ctx context.Context, arg DeleteOwnedKindParams
 	return result.RowsAffected(), nil
 }
 
-const deleteOwnedShare = `-- name: DeleteOwnedShare :execrows
-DELETE FROM birthday_shares s
-USING birthdays b
-WHERE s.birthday_id = b.id AND b.id = $1 AND b.owner_id = $2
-  AND s.email = $3
-`
-
-type DeleteOwnedShareParams struct {
-	BirthdayID int64
-	OwnerID    int64
-	Email      string
-}
-
-func (q *Queries) DeleteOwnedShare(ctx context.Context, arg DeleteOwnedShareParams) (int64, error) {
-	result, err := q.db.Exec(ctx, deleteOwnedShare, arg.BirthdayID, arg.OwnerID, arg.Email)
-	if err != nil {
-		return 0, err
-	}
-	return result.RowsAffected(), nil
-}
-
-const deleteRecipientDateRoute = `-- name: DeleteRecipientDateRoute :exec
-DELETE FROM date_routes dr
-USING users u
-WHERE dr.user_id = u.id AND u.email = $1 AND dr.birthday_id = $2
-`
-
-type DeleteRecipientDateRouteParams struct {
-	Email      string
-	BirthdayID int64
-}
-
-// The date rule of the recipient with this email on one date.
-func (q *Queries) DeleteRecipientDateRoute(ctx context.Context, arg DeleteRecipientDateRouteParams) error {
-	_, err := q.db.Exec(ctx, deleteRecipientDateRoute, arg.Email, arg.BirthdayID)
-	return err
-}
-
-const deleteRecipientKindOverride = `-- name: DeleteRecipientKindOverride :exec
-DELETE FROM kind_overrides ko
-USING users u
-WHERE ko.user_id = u.id AND u.email = $1 AND ko.birthday_id = $2
-`
-
-type DeleteRecipientKindOverrideParams struct {
-	Email      string
-	BirthdayID int64
-}
-
-// The re-file of the recipient with this email on one date (an unshare or a recipient's self-removal).
-func (q *Queries) DeleteRecipientKindOverride(ctx context.Context, arg DeleteRecipientKindOverrideParams) error {
-	_, err := q.db.Exec(ctx, deleteRecipientKindOverride, arg.Email, arg.BirthdayID)
-	return err
-}
-
-const deleteRecipientSendHour = `-- name: DeleteRecipientSendHour :exec
-DELETE FROM date_send_hours dh
-USING users u
-WHERE dh.user_id = u.id AND u.email = $1 AND dh.birthday_id = $2
-`
-
-type DeleteRecipientSendHourParams struct {
-	Email      string
-	BirthdayID int64
-}
-
-// The per-date send-hour override of the recipient with this email on one date.
-func (q *Queries) DeleteRecipientSendHour(ctx context.Context, arg DeleteRecipientSendHourParams) error {
-	_, err := q.db.Exec(ctx, deleteRecipientSendHour, arg.Email, arg.BirthdayID)
-	return err
-}
-
 const deleteSentBatch = `-- name: DeleteSentBatch :execrows
 DELETE FROM send_batches WHERE id = $1::bigint AND sender_id = $2::bigint
 `
@@ -499,60 +363,6 @@ func (q *Queries) DeleteSentBatch(ctx context.Context, arg DeleteSentBatchParams
 		return 0, err
 	}
 	return result.RowsAffected(), nil
-}
-
-const deleteSharedPersonGifts = `-- name: DeleteSharedPersonGifts :exec
-DELETE FROM gift_ideas g
-USING birthdays b, users u
-WHERE g.birthday_id = b.id AND b.id = $1 AND b.owner_id = $2
-  AND g.author_id = u.id AND u.email = $3
-`
-
-type DeleteSharedPersonGiftsParams struct {
-	BirthdayID int64
-	OwnerID    int64
-	Email      string
-}
-
-func (q *Queries) DeleteSharedPersonGifts(ctx context.Context, arg DeleteSharedPersonGiftsParams) error {
-	_, err := q.db.Exec(ctx, deleteSharedPersonGifts, arg.BirthdayID, arg.OwnerID, arg.Email)
-	return err
-}
-
-const deleteSharedPersonNotes = `-- name: DeleteSharedPersonNotes :exec
-DELETE FROM date_notes n
-USING birthdays b, users u
-WHERE n.birthday_id = b.id AND b.id = $1 AND b.owner_id = $2
-  AND n.author_id = u.id AND u.email = $3
-`
-
-type DeleteSharedPersonNotesParams struct {
-	BirthdayID int64
-	OwnerID    int64
-	Email      string
-}
-
-func (q *Queries) DeleteSharedPersonNotes(ctx context.Context, arg DeleteSharedPersonNotesParams) error {
-	_, err := q.db.Exec(ctx, deleteSharedPersonNotes, arg.BirthdayID, arg.OwnerID, arg.Email)
-	return err
-}
-
-const deleteSharedPersonReminders = `-- name: DeleteSharedPersonReminders :exec
-DELETE FROM reminder_settings rs
-USING birthdays b, users u
-WHERE rs.birthday_id = b.id AND b.id = $1 AND b.owner_id = $2
-  AND rs.user_id = u.id AND u.email = $3
-`
-
-type DeleteSharedPersonRemindersParams struct {
-	BirthdayID int64
-	OwnerID    int64
-	Email      string
-}
-
-func (q *Queries) DeleteSharedPersonReminders(ctx context.Context, arg DeleteSharedPersonRemindersParams) error {
-	_, err := q.db.Exec(ctx, deleteSharedPersonReminders, arg.BirthdayID, arg.OwnerID, arg.Email)
-	return err
 }
 
 const deleteUserGroupCuts = `-- name: DeleteUserGroupCuts :execrows
@@ -1240,28 +1050,6 @@ func (q *Queries) InsertLinkGroup(ctx context.Context) (int64, error) {
 	return id, err
 }
 
-const insertOwnedShare = `-- name: InsertOwnedShare :execrows
-INSERT INTO birthday_shares (birthday_id, email)
-SELECT b.id, $1::text
-FROM birthdays b
-WHERE b.id = $2 AND b.owner_id = $3
-ON CONFLICT DO NOTHING
-`
-
-type InsertOwnedShareParams struct {
-	Email      string
-	BirthdayID int64
-	OwnerID    int64
-}
-
-func (q *Queries) InsertOwnedShare(ctx context.Context, arg InsertOwnedShareParams) (int64, error) {
-	result, err := q.db.Exec(ctx, insertOwnedShare, arg.Email, arg.BirthdayID, arg.OwnerID)
-	if err != nil {
-		return 0, err
-	}
-	return result.RowsAffected(), nil
-}
-
 const insertReminderSent = `-- name: InsertReminderSent :execrows
 INSERT INTO reminders_sent (birthday_id, user_id, occurrence, offset_days, outcome, at)
 VALUES ($1, $2, $3, $4, $5::text,
@@ -1870,41 +1658,6 @@ func (q *Queries) ListOwnTopicKinds(ctx context.Context, arg ListOwnTopicKindsPa
 	return items, nil
 }
 
-const listOwnedShares = `-- name: ListOwnedShares :many
-
-SELECT s.email
-FROM birthday_shares s
-JOIN birthdays b ON b.id = s.birthday_id
-WHERE b.id = $1 AND b.owner_id = $2
-ORDER BY s.created_at, s.email
-`
-
-type ListOwnedSharesParams struct {
-	BirthdayID int64
-	OwnerID    int64
-}
-
-// ---------------------------------------------------------------- shares (owner-scoped, except the recipient's own removal)
-func (q *Queries) ListOwnedShares(ctx context.Context, arg ListOwnedSharesParams) ([]string, error) {
-	rows, err := q.db.Query(ctx, listOwnedShares, arg.BirthdayID, arg.OwnerID)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	var items []string
-	for rows.Next() {
-		var email string
-		if err := rows.Scan(&email); err != nil {
-			return nil, err
-		}
-		items = append(items, email)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	return items, nil
-}
-
 const listReminderCandidates = `-- name: ListReminderCandidates :many
 SELECT rs.birthday_id, rs.user_id, rs.offsets, b.month, b.day, b.year, b.yearly,
        u.time_zone, COALESCE(dh.send_hour, u.send_hour)::smallint AS send_hour
@@ -2385,7 +2138,7 @@ const lockBirthdayShared = `-- name: LockBirthdayShared :one
 SELECT id FROM birthdays WHERE id = $1 FOR SHARE
 `
 
-// A recipient's write takes this lock, so it waits for a concurrent unshare (which holds LockOwnedBirthday) and then
+// A recipient's write takes this lock, so it waits for a concurrent owner delete (which removes the row) and then
 // fails its own access check instead of leaving an orphan row.
 func (q *Queries) LockBirthdayShared(ctx context.Context, birthdayID int64) (int64, error) {
 	row := q.db.QueryRow(ctx, lockBirthdayShared, birthdayID)
@@ -2417,22 +2170,6 @@ func (q *Queries) LockIncomingBatch(ctx context.Context, arg LockIncomingBatchPa
 	var i LockIncomingBatchRow
 	err := row.Scan(&i.ID, &i.SenderID, &i.Link)
 	return i, err
-}
-
-const lockOwnedBirthday = `-- name: LockOwnedBirthday :one
-SELECT id FROM birthdays WHERE id = $1 AND owner_id = $2 FOR UPDATE
-`
-
-type LockOwnedBirthdayParams struct {
-	BirthdayID int64
-	OwnerID    int64
-}
-
-func (q *Queries) LockOwnedBirthday(ctx context.Context, arg LockOwnedBirthdayParams) (int64, error) {
-	row := q.db.QueryRow(ctx, lockOwnedBirthday, arg.BirthdayID, arg.OwnerID)
-	var id int64
-	err := row.Scan(&id)
-	return id, err
 }
 
 const lockOwnedBirthdayGroup = `-- name: LockOwnedBirthdayGroup :one
@@ -2498,10 +2235,12 @@ func (q *Queries) LockOwnedBirthdaysForSend(ctx context.Context, arg LockOwnedBi
 }
 
 const lockUser = `-- name: LockUser :one
+
 SELECT id FROM users WHERE id = $1 FOR UPDATE
 `
 
-// Row locks that serialize a count-then-insert limit check and the unshare cleanup (READ COMMITTED has no other guard).
+// ---------------------------------------------------------------- row locks
+// Row locks that serialize a count-then-insert limit check (READ COMMITTED has no other guard).
 func (q *Queries) LockUser(ctx context.Context, userID int64) (int64, error) {
 	row := q.db.QueryRow(ctx, lockUser, userID)
 	var id int64
@@ -2584,58 +2323,13 @@ type SearchRecipientsByEmailPrefixParams struct {
 	MaxRows  int32
 }
 
-// SearchUsersByEmailPrefix without the share clause: same range operators and COLLATE "C".
+// Prefix search as a range (the ~>=~ / ~<~ operators use the text_pattern_ops index users_email_prefix_idx under any
+// collation; there is no LIKE, so no escaping). COLLATE "C" keeps that index in the plan and gives byte order.
 func (q *Queries) SearchRecipientsByEmailPrefix(ctx context.Context, arg SearchRecipientsByEmailPrefixParams) ([]string, error) {
 	rows, err := q.db.Query(ctx, searchRecipientsByEmailPrefix,
 		arg.Prefix,
 		arg.Upper,
 		arg.ViewerID,
-		arg.MaxRows,
-	)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	var items []string
-	for rows.Next() {
-		var email string
-		if err := rows.Scan(&email); err != nil {
-			return nil, err
-		}
-		items = append(items, email)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	return items, nil
-}
-
-const searchUsersByEmailPrefix = `-- name: SearchUsersByEmailPrefix :many
-SELECT u.email FROM users u
-WHERE u.email ~>=~ $1::text
-  AND u.email ~<~ $2::text
-  AND u.id <> $3::bigint
-  AND NOT EXISTS (SELECT 1 FROM birthday_shares s WHERE s.birthday_id = $4::bigint AND s.email = u.email)
-ORDER BY u.email COLLATE "C"
-LIMIT $5
-`
-
-type SearchUsersByEmailPrefixParams struct {
-	Prefix     string
-	Upper      string
-	ViewerID   int64
-	BirthdayID int64
-	MaxRows    int32
-}
-
-// Prefix search as a range (the ~>=~ / ~<~ operators use the text_pattern_ops index users_email_prefix_idx under any
-// collation; there is no LIKE, so no escaping). COLLATE "C" keeps that index in the plan and gives byte order.
-func (q *Queries) SearchUsersByEmailPrefix(ctx context.Context, arg SearchUsersByEmailPrefixParams) ([]string, error) {
-	rows, err := q.db.Query(ctx, searchUsersByEmailPrefix,
-		arg.Prefix,
-		arg.Upper,
-		arg.ViewerID,
-		arg.BirthdayID,
 		arg.MaxRows,
 	)
 	if err != nil {

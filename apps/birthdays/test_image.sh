@@ -653,9 +653,6 @@ expect_eq "RepointKindOverrides: the user's rows move to the target kind, other 
 dbq "UPDATE kind_overrides SET kind_id = 1 WHERE user_id = $friend_id AND birthday_id = 171" > /dev/null
 dbq "$(gen_query deleteKindOverridesForKind "$friend_id" 2)" > /dev/null
 expect_eq "DeleteKindOverridesForKind: scoped to one user and one kind" "$(ko_state)" "$friend_id:171:1,$other_id:171:1"
-dbq "INSERT INTO kind_overrides (user_id, birthday_id, kind_id) VALUES ($other_id, 170, 1)" > /dev/null
-dbq "$(gen_query deleteRecipientKindOverride "'$fe_o'" 171)" > /dev/null
-expect_eq "DeleteRecipientKindOverride: only that email's user and that one date" "$(ko_state)" "$friend_id:171:1,$other_id:170:1"
 dbq "DELETE FROM kind_overrides" > /dev/null
 
 rt_d1="$(dbq "INSERT INTO destinations (user_id, notifs_id, kind, label, hint) VALUES ($owner_id, 901, 'discord', 'rt1', 'abc') RETURNING id" | head -n 1)"
@@ -712,8 +709,6 @@ dbq "$(gen_query upsertKindRoute "$owner_id" 2 "'own'" "'{}'")" > /dev/null
 
 dbq "$(gen_query deleteDateRoute "$friend_id" 170)" > /dev/null
 expect_eq "DeleteDateRoute: removes that user's rule only" "$(dr_state)" "$owner_id:170:own:{$rt_d2},$owner_id:171:off:{$rt_d1,$rt_d2},$other_id:170:own:{},$other_id:171:main:{}"
-dbq "$(gen_query deleteRecipientDateRoute "'$fe_o'" 170)" > /dev/null
-expect_eq "DeleteRecipientDateRoute: only that email's user and that one date" "$(dr_state)" "$owner_id:170:own:{$rt_d2},$owner_id:171:off:{$rt_d1,$rt_d2},$other_id:171:main:{}"
 dbq "$(gen_query deleteKindRoute "$owner_id" 3)" > /dev/null
 expect_eq "DeleteKindRoute: removes that rule only" "$(dbq "SELECT string_agg(kind_id::text, ',' ORDER BY kind_id) FROM kind_routes")" "1,2,$rt_apple"
 dbq "INSERT INTO kind_routes (user_id, kind_id, ntfy) VALUES ($friend_id, 1, 'main')" > /dev/null
@@ -812,7 +807,7 @@ hz_before="$(hz_state)|$(hz_list "$owner_id" owner@example.test 101)"
 expect_eq "DeleteViewerReminder: clearing the viewer's reminders deletes their reminder_settings row" "$(dbq "$(gen_query deleteViewerReminder 101 "$owner_id" "'owner@example.test'")" | kq_tag)/$(dbq "SELECT count(*) FROM reminder_settings WHERE birthday_id = 101 AND user_id = $owner_id")" "DELETE 1/0"
 expect_eq "the per-date send-hour override survives clearing the viewer's reminders (rows and the list's send_hour_override unchanged)" "$(hz_state)|$(hz_list "$owner_id" owner@example.test 101)" "$hz_before"
 dbq "INSERT INTO reminder_settings (birthday_id, user_id, offsets) VALUES (101, $owner_id, '{0}') ON CONFLICT DO NOTHING" > /dev/null # restore the seed row for the checks below
-expect_eq "DeleteRecipientSendHour removes only the named recipient's row for that date" "$(dbq "$(gen_query deleteRecipientSendHour "'friend@example.test'" 101)" | kq_tag)/$(hz_state)" "DELETE 1/$owner_id:101:6"
+expect_eq "DeleteViewerSendHour removes only the named viewer's row for that date" "$(dbq "$(gen_query deleteViewerSendHour "$friend_id" 101)" | kq_tag)/$(hz_state)" "DELETE 1/$owner_id:101:6"
 expect_eq "DeleteViewerSendHour removes the viewer's row" "$(dbq "$(gen_query deleteViewerSendHour "$owner_id" 101)" | kq_tag)/$(hz_state)" "DELETE 1/"
 expect_eq "DeleteViewerSendHour with nothing stored deletes nothing" "$(dbq "$(gen_query deleteViewerSendHour "$owner_id" 101)" | kq_tag)" "DELETE 0"
 dbq "DELETE FROM birthday_shares WHERE birthday_id = 101 AND email = 'other@example.test'" > /dev/null
@@ -951,20 +946,7 @@ expect_eq "gift visibility: the owner sees their own and the shared idea of the 
 expect_eq "gift visibility: the recipient sees their own and the owner's shared idea" "$(gifts_for "$f5" "$fe")" "f-private,f-shared,o-shared"
 expect_eq "gift visibility: a stranger sees none" "$(gifts_for "$x5" s5stranger@example.test)" ""
 
-# A non-owner (the stranger as "owner") cannot unshare or clear anyone's data.
-dml "$(gen_query deleteOwnedShare 201 "$x5" "'$fe'")"
-dml "$(gen_query deleteSharedPersonReminders 201 "$x5" "'$fe'")"
-dml "$(gen_query deleteSharedPersonGifts 201 "$x5" "'$fe'")"
-expect_eq "a stranger's unshare, reminder clear and gift clear change nothing" "$(state5)" "1,1,2,1,2"
-
-# Owner-scoped share insert and the owner's delete (cascade) against the real SQL.
-dml "$(gen_query insertOwnedShare "'$fe'" 201 "$x5")"
-expect_eq "a non-owner cannot add a share" "$(dbq "SELECT count(*) FROM birthday_shares WHERE birthday_id = 201")" "1"
-dml "$(gen_query insertOwnedShare "'$fe'" 201 "$o5")"
-expect_eq "an existing share is not duplicated (ON CONFLICT DO NOTHING)" "$(dbq "SELECT count(*) FROM birthday_shares WHERE birthday_id = 201")" "1"
-dml "$(gen_query insertOwnedShare "'s5stranger@example.test'" 201 "$o5")"
-expect_eq "the owner can add a share" "$(dbq "SELECT count(*) FROM birthday_shares WHERE birthday_id = 201")" "2"
-dml "$(gen_query deleteOwnedShare 201 "$o5" "'s5stranger@example.test'")"
+# The owner-scoped delete: a non-owner cannot delete the birthday.
 dml "$(gen_query deleteOwnedBirthday 201 "$x5")"
 expect_eq "a non-owner cannot delete the birthday" "$(dbq "SELECT count(*) FROM birthdays WHERE id = 201")" "1"
 
@@ -988,25 +970,7 @@ expect_eq "a shared idea becomes visible to the owner" "$(gifts_for "$o5" s5owne
 dml "$(gen_query deleteOwnGift "$gid" "$o5")"
 expect_eq "a non-author cannot delete an idea" "$(dbq "SELECT count(*) FROM gift_ideas WHERE id = $gid")" "1"
 
-# Unshare (owner): the share row, then that person's reminders and ideas on the birthday; the owner's own data stays.
-seed5
-dml "$(gen_query deleteOwnedShare 201 "$o5" "'$fe'")"
-dml "$(gen_query deleteSharedPersonReminders 201 "$o5" "'$fe'")"
-dml "$(gen_query deleteSharedPersonGifts 201 "$o5" "'$fe'")"
-expect_eq "unshare removes the share, the person's reminders and their ideas, and nothing of the owner's" "$(state5)" "0,0,0,1,2"
-expect_eq "after unshare the ex-recipient reads nothing" "$(get_ids "$f5" 201 "$fe")" ""
-expect_eq "after unshare the ex-recipient sees no ideas" "$(gifts_for "$f5" "$fe")" ""
-expect_eq "after unshare the owner keeps their two ideas" "$(gifts_for "$o5" s5owner@example.test)" "o-private,o-shared"
-dml "$(gen_query upsertViewerReminder "$f5" "'{1}'" 201 "'$fe'")"
-expect_eq "an ex-recipient cannot set a reminder" "$(state5)" "0,0,0,1,2"
-
-# Remove from my list (recipient): their share row, reminders and ideas.
-seed5
-dml "$(gen_query deleteOwnShare 201 "'$fe'")"
-dml "$(gen_query deleteOwnReminders 201 "$f5")"
-dml "$(gen_query deleteOwnGifts 201 "$f5")"
-expect_eq "remove-from-my-list removes the share, the person's reminders and ideas, and nothing of the owner's" "$(state5)" "0,0,0,1,2"
-expect_eq "after leaving, the recipient reads nothing" "$(get_ids "$f5" 201 "$fe")" ""
+# Turning reminders off (viewer): only the viewer's own reminder row goes.
 seed5
 dml "$(gen_query deleteViewerReminder 201 "$f5" "'$fe'")"
 expect_eq "turning reminders off deletes only the viewer's own row" "$(state5)" "1,0,2,1,2"
@@ -1043,14 +1007,6 @@ dbq "DELETE FROM birthday_shares WHERE email = 's5stranger@example.test'" > /dev
 rejects_by "a second plain INSERT for the same (date, author)" date_notes_pkey "INSERT INTO date_notes (birthday_id, author_id, text) VALUES (201, $o5, 'dup')"
 rejects "a blank note (direct INSERT)" date_notes_text_check "INSERT INTO date_notes (birthday_id, author_id, text) VALUES (201, $f5, '   ')"
 rejects "a blank note" date_notes_text_check "$(gen_query upsertViewerNote "$o5" "'   '" NULL 201 "'s5owner@example.test'")"
-dml "$(gen_query deleteSharedPersonNotes 201 "$x5" "'$fe'")"
-expect_eq "a stranger's note clear changes nothing" "$(dbq "SELECT count(*) FROM date_notes")" "2"
-dml "$(gen_query deleteSharedPersonNotes 201 "$o5" "'$fe'")"
-expect_eq "unshare clears only the ex-recipient's note" "$(dbq "SELECT count(*) || ',' || bool_and(author_id = $o5::bigint)::text FROM date_notes")" "1,true"
-dml "$(gen_query upsertViewerNote "$f5" "'f-note'" false 201 "'$fe'")"
-dml "$(gen_query deleteOwnNotes 201 "$f5")"
-expect_eq "self-remove clears only the caller's note" "$(dbq "SELECT count(*) FROM date_notes")" "1"
-dml "$(gen_query upsertViewerNote "$f5" "'f-note'" true 201 "'$fe'")"
 dml "$(gen_query deleteOwnNote 201 "$x5")"
 expect_eq "DeleteOwnNote: a non-author changes nothing" "$(dbq "SELECT count(*) FROM date_notes")" "2"
 dml "$(gen_query deleteOwnNote 201 "$o5")"
@@ -1210,38 +1166,6 @@ else
   _fail "the second session got the advisory lock only after the first finished" "first=$a_commit second=$b_got $(cat "$lockA" "$lockB")"
 fi
 expect_eq "no advisory lock is left held" "$(advisory)" "0,0"
-
-# ---- the share-suggestion prefix search: the shipped SearchUsersByEmailPrefix against the real Postgres ----
-# prepare_explain <const name> <PREPARE parameter types> <EXECUTE arguments>: one psql session that forces a generic
-# plan over the shipped statement text with its $1..$n intact, then prints the EXPLAIN EXECUTE plan (gen_query's literals
-# cannot prove a generic plan).
-prepare_explain() {
-  local sql
-  sql="$(gen_query "$1")"
-  printf 'SET enable_seqscan = off;\nSET plan_cache_mode = force_generic_plan;\nPREPARE stmt (%s) AS %s;\nEXPLAIN EXECUTE stmt(%s);\n' "$2" "$sql" "$3" \
-    | db
-}
-bs=$'\\'
-expect_eq "the prefix index migration ran" \
-  "$(dbq "select count(*) from pg_indexes where schemaname = 'public' and tablename = 'users' and indexname = 'users_email_prefix_idx'")" 1
-dml "INSERT INTO users (email) VALUES ('sq_x@t.test'), ('sq%x@t.test'), ('sq${bs}x@t.test'), ('sqab@t.test'), ('sqac@t.test'), ('sqviewer@t.test'), ('sqshared@t.test')"
-sq_viewer="$(dbq "SELECT id FROM users WHERE email = 'sqviewer@t.test'")"
-sq_bid="$(dbq "INSERT INTO birthdays (owner_id, name, month, day) VALUES ($owner_id, 'SQ', 1, 1) RETURNING id" | head -n 1)"
-[[ "$sq_viewer" =~ ^[0-9]+$ && "$sq_bid" =~ ^[0-9]+$ ]] || { echo "FAIL: search fixture ids ($sq_viewer/$sq_bid)"; exit 1; }
-dml "INSERT INTO birthday_shares (birthday_id, email) VALUES ($sq_bid, 'sqshared@t.test'), ($sq_bid, 'sqghost@t.test')"
-search_users() { # <prefix> <upper> <viewer id> <max rows>
-  db -c "$(gen_query searchUsersByEmailPrefix "'$1'" "'$2'" "$3" "$sq_bid" "$4")" < /dev/null | paste -sd ',' -
-}
-expect_eq "search sq_ matches only the literal sq_ (not sqab)" "$(search_users 'sq_' 'sq`' 0 8)" "sq_x@t.test"
-expect_eq "search sq% matches only the literal sq%" "$(search_users 'sq%' 'sq&' 0 8)" "sq%x@t.test"
-expect_eq "search sq\\ matches only the literal backslash" "$(search_users "sq${bs}" 'sq]' 0 8)" "sq${bs}x@t.test"
-expect_eq "search sq: byte order, the viewer and the already shared person excluded, a never-signed-in share not listed" \
-  "$(search_users sq sr "$sq_viewer" 8)" "sq%x@t.test,sq${bs}x@t.test,sq_x@t.test,sqab@t.test,sqac@t.test"
-dml "INSERT INTO users (email) SELECT 'scp' || lpad(g::text, 2, '0') || '@t.test' FROM generate_series(1, 12) g"
-expect_eq "the 8-row cap holds" "$(search_users scp scq 0 8 | tr ',' '\n' | wc -l | tr -d ' ')" 8
-expect_eq "the capped rows are the first eight in order" "$(search_users scp scq 0 8 | cut -d ',' -f 1,8)" "scp01@t.test,scp08@t.test"
-sq_plan="$(prepare_explain searchUsersByEmailPrefix 'text, text, bigint, bigint, int' "'sqa', 'sqb', 0, $sq_bid, 8")"
-if grep -q users_email_prefix_idx <<< "$sq_plan"; then _pass; else _fail "the prepared SearchUsersByEmailPrefix (generic plan) uses users_email_prefix_idx" "$sq_plan"; fi
 
 # ---- send copies schema (migration 00009): CHECKs, cascades and FK rules against the real Postgres ----
 dml "INSERT INTO users (email) VALUES ('sc_a@t.test'), ('sc_b@t.test')"
@@ -1422,11 +1346,34 @@ expect_eq "expire after accept: the sweep has nothing to delete" "$(dbq "$(gen_q
 expect_eq "expire after accept: the recipient's copy is untouched" "$(dbq "SELECT count(*) FROM birthdays WHERE owner_id = $sd2 AND name = 'EXCOPY'")" 1
 dml "DELETE FROM birthdays WHERE owner_id = $sd2 AND name = 'EXCOPY'"
 
-# SearchRecipientsByEmailPrefix: the viewer is excluded, a share-holder is NOT (unlike the share search), byte order, index.
+# SearchRecipientsByEmailPrefix: the viewer is excluded, a share-holder is NOT excluded, byte order, literal prefix characters, index.
+# prepare_explain <const name> <PREPARE parameter types> <EXECUTE arguments>: one psql session that forces a generic
+# plan over the shipped statement text with its $1..$n intact, then prints the EXPLAIN EXECUTE plan (gen_query's literals
+# cannot prove a generic plan).
+prepare_explain() {
+  local sql
+  sql="$(gen_query "$1")"
+  printf 'SET enable_seqscan = off;\nSET plan_cache_mode = force_generic_plan;\nPREPARE stmt (%s) AS %s;\nEXPLAIN EXECUTE stmt(%s);\n' "$2" "$sql" "$3" \
+    | db
+}
+bs=$'\\'
+expect_eq "the prefix index migration ran" \
+  "$(dbq "select count(*) from pg_indexes where schemaname = 'public' and tablename = 'users' and indexname = 'users_email_prefix_idx'")" 1
 dml "INSERT INTO birthday_shares (birthday_id, email) VALUES ($sd_d1, 'sdr2@t.test')"
 search_rcp() { # <prefix> <upper> <viewer id> <max rows>
   db -c "$(gen_query searchRecipientsByEmailPrefix "'$1'" "'$2'" "$3" "$4")" < /dev/null | paste -sd ',' -
 }
+dml "INSERT INTO users (email) VALUES ('sq_x@t.test'), ('sq%x@t.test'), ('sq${bs}x@t.test'), ('sqab@t.test'), ('sqac@t.test'), ('sqviewer@t.test')"
+sq_viewer="$(dbq "SELECT id FROM users WHERE email = 'sqviewer@t.test'")"
+[[ "$sq_viewer" =~ ^[0-9]+$ ]] || { echo "FAIL: search fixture id ($sq_viewer)"; exit 1; }
+expect_eq "search sq_ matches only the literal sq_ (not sqab)" "$(search_rcp 'sq_' 'sq`' 0 8)" "sq_x@t.test"
+expect_eq "search sq% matches only the literal sq%" "$(search_rcp 'sq%' 'sq&' 0 8)" "sq%x@t.test"
+expect_eq "search sq\\ matches only the literal backslash" "$(search_rcp "sq${bs}" 'sq]' 0 8)" "sq${bs}x@t.test"
+expect_eq "search sq: byte order, the viewer excluded" \
+  "$(search_rcp sq sr "$sq_viewer" 8)" "sq%x@t.test,sq${bs}x@t.test,sq_x@t.test,sqab@t.test,sqac@t.test"
+dml "INSERT INTO users (email) SELECT 'scp' || lpad(g::text, 2, '0') || '@t.test' FROM generate_series(1, 12) g"
+expect_eq "the 8-row cap holds" "$(search_rcp scp scq 0 8 | tr ',' '\n' | wc -l | tr -d ' ')" 8
+expect_eq "the capped rows are the first eight in order" "$(search_rcp scp scq 0 8 | cut -d ',' -f 1,8)" "scp01@t.test,scp08@t.test"
 expect_eq "SearchRecipientsByEmailPrefix: the viewer excluded, a share-holder included" "$(search_rcp sdr sds "$sd1" 8)" "sdr2@t.test,sdr3@t.test"
 expect_eq "SearchRecipientsByEmailPrefix: no viewer excluded, byte order" "$(search_rcp sdr sds 0 8)" "sdr1@t.test,sdr2@t.test,sdr3@t.test"
 expect_eq "SearchRecipientsByEmailPrefix: the row cap holds" "$(search_rcp sdr sds 0 2)" "sdr1@t.test,sdr2@t.test"

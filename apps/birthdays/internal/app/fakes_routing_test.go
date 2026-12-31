@@ -116,31 +116,6 @@ func (s *fakeStore) DeleteKindOverridesForKind(_ context.Context, a db.DeleteKin
 	return nil
 }
 
-func (s *fakeStore) userIDByEmail(email string) (int64, bool) {
-	u, ok := s.users[email]
-	return u.ID, ok
-}
-
-func (s *fakeStore) DeleteRecipientKindOverride(_ context.Context, a db.DeleteRecipientKindOverrideParams) error {
-	if s.failDeleteRecipientRouting != nil {
-		return s.failDeleteRecipientRouting
-	}
-	if uid, ok := s.userIDByEmail(a.Email); ok {
-		s.overrides = slices.DeleteFunc(s.overrides, func(o fOverride) bool { return o.UserID == uid && o.BirthdayID == a.BirthdayID })
-	}
-	return nil
-}
-
-func (s *fakeStore) DeleteRecipientDateRoute(_ context.Context, a db.DeleteRecipientDateRouteParams) error {
-	if s.failDeleteRecipientRouting != nil {
-		return s.failDeleteRecipientRouting
-	}
-	if uid, ok := s.userIDByEmail(a.Email); ok {
-		s.dateRoutes = slices.DeleteFunc(s.dateRoutes, func(r fDateRoute) bool { return r.UserID == uid && r.BirthdayID == a.BirthdayID })
-	}
-	return nil
-}
-
 // checkRoute mirrors the named CHECK constraints on both route tables.
 func checkRoute(ntfy string, ids []int64) error {
 	if ntfy != "off" && ntfy != "main" && ntfy != "own" {

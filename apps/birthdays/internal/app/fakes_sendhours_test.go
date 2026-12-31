@@ -73,13 +73,3 @@ func (s *fakeStore) DeleteViewerSendHour(_ context.Context, a db.DeleteViewerSen
 	s.sendHours = slices.DeleteFunc(s.sendHours, func(h fSendHour) bool { return h.UserID == a.UserID && h.BirthdayID == a.BirthdayID })
 	return nil
 }
-
-func (s *fakeStore) DeleteRecipientSendHour(_ context.Context, a db.DeleteRecipientSendHourParams) error {
-	if s.failDeleteRecipientRouting != nil {
-		return s.failDeleteRecipientRouting
-	}
-	if uid, ok := s.userIDByEmail(a.Email); ok {
-		s.sendHours = slices.DeleteFunc(s.sendHours, func(h fSendHour) bool { return h.UserID == uid && h.BirthdayID == a.BirthdayID })
-	}
-	return nil
-}

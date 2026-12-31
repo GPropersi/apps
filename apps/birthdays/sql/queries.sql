@@ -11,17 +11,6 @@ VALUES (sqlc.arg(email))
 ON CONFLICT (email) DO UPDATE SET email = EXCLUDED.email
 RETURNING *;
 
--- name: SearchUsersByEmailPrefix :many
--- Prefix search as a range (the ~>=~ / ~<~ operators use the text_pattern_ops index users_email_prefix_idx under any
--- collation; there is no LIKE, so no escaping). COLLATE "C" keeps that index in the plan and gives byte order.
-SELECT u.email FROM users u
-WHERE u.email ~>=~ sqlc.arg(prefix)::text
-  AND u.email ~<~ sqlc.arg(upper)::text
-  AND u.id <> sqlc.arg(viewer_id)::bigint
-  AND NOT EXISTS (SELECT 1 FROM birthday_shares s WHERE s.birthday_id = sqlc.arg(birthday_id)::bigint AND s.email = u.email)
-ORDER BY u.email COLLATE "C"
-LIMIT sqlc.arg(max_rows);
-
 -- name: UpdateSettings :one
 UPDATE users
 SET auto_remind     = COALESCE(sqlc.narg(auto_remind), auto_remind),
@@ -138,16 +127,9 @@ RETURNING id, name, month, day, year, yearly;
 -- name: DeleteOwnedBirthday :execrows
 DELETE FROM birthdays WHERE id = sqlc.arg(birthday_id) AND owner_id = sqlc.arg(owner_id);
 
--- ---------------------------------------------------------------- shares (owner-scoped, except the recipient's own removal)
+-- ---------------------------------------------------------------- row locks
 
--- name: ListOwnedShares :many
-SELECT s.email
-FROM birthday_shares s
-JOIN birthdays b ON b.id = s.birthday_id
-WHERE b.id = sqlc.arg(birthday_id) AND b.owner_id = sqlc.arg(owner_id)
-ORDER BY s.created_at, s.email;
-
--- Row locks that serialize a count-then-insert limit check and the unshare cleanup (READ COMMITTED has no other guard).
+-- Row locks that serialize a count-then-insert limit check (READ COMMITTED has no other guard).
 -- name: LockUser :one
 SELECT id FROM users WHERE id = sqlc.arg(user_id) FOR UPDATE;
 
@@ -156,51 +138,10 @@ SELECT id FROM users WHERE id = sqlc.arg(user_id) FOR UPDATE;
 -- FOR UPDATE (LockUser) but not with FOR NO KEY UPDATE. Send locks sender and recipient with this, in ascending id order.
 SELECT id FROM users WHERE id = sqlc.arg(user_id) FOR NO KEY UPDATE;
 
--- name: LockOwnedBirthday :one
-SELECT id FROM birthdays WHERE id = sqlc.arg(birthday_id) AND owner_id = sqlc.arg(owner_id) FOR UPDATE;
-
 -- name: LockBirthdayShared :one
--- A recipient's write takes this lock, so it waits for a concurrent unshare (which holds LockOwnedBirthday) and then
+-- A recipient's write takes this lock, so it waits for a concurrent owner delete (which removes the row) and then
 -- fails its own access check instead of leaving an orphan row.
 SELECT id FROM birthdays WHERE id = sqlc.arg(birthday_id) FOR SHARE;
-
--- name: InsertOwnedShare :execrows
-INSERT INTO birthday_shares (birthday_id, email)
-SELECT b.id, sqlc.arg(email)::text
-FROM birthdays b
-WHERE b.id = sqlc.arg(birthday_id) AND b.owner_id = sqlc.arg(owner_id)
-ON CONFLICT DO NOTHING;
-
--- name: DeleteOwnedShare :execrows
-DELETE FROM birthday_shares s
-USING birthdays b
-WHERE s.birthday_id = b.id AND b.id = sqlc.arg(birthday_id) AND b.owner_id = sqlc.arg(owner_id)
-  AND s.email = sqlc.arg(email);
-
--- name: DeleteSharedPersonReminders :exec
-DELETE FROM reminder_settings rs
-USING birthdays b, users u
-WHERE rs.birthday_id = b.id AND b.id = sqlc.arg(birthday_id) AND b.owner_id = sqlc.arg(owner_id)
-  AND rs.user_id = u.id AND u.email = sqlc.arg(email);
-
--- name: DeleteSharedPersonGifts :exec
-DELETE FROM gift_ideas g
-USING birthdays b, users u
-WHERE g.birthday_id = b.id AND b.id = sqlc.arg(birthday_id) AND b.owner_id = sqlc.arg(owner_id)
-  AND g.author_id = u.id AND u.email = sqlc.arg(email);
-
--- A recipient removing the birthday from their own list: their share row, then their own reminders and gifts.
--- name: DeleteOwnShare :execrows
-DELETE FROM birthday_shares
-WHERE birthday_id = sqlc.arg(birthday_id) AND email = sqlc.arg(viewer_email);
-
--- name: DeleteOwnReminders :exec
-DELETE FROM reminder_settings
-WHERE birthday_id = sqlc.arg(birthday_id) AND user_id = sqlc.arg(viewer_id);
-
--- name: DeleteOwnGifts :exec
-DELETE FROM gift_ideas
-WHERE birthday_id = sqlc.arg(birthday_id) AND author_id = sqlc.arg(viewer_id);
 
 -- ---------------------------------------------------------------- reminder settings (viewer-scoped)
 
@@ -308,16 +249,6 @@ RETURNING send_hour;
 DELETE FROM date_send_hours WHERE user_id = sqlc.arg(user_id) AND birthday_id = sqlc.arg(birthday_id);
 
 -- name: DeleteOwnNote :exec
-DELETE FROM date_notes
-WHERE birthday_id = sqlc.arg(birthday_id) AND author_id = sqlc.arg(viewer_id);
-
--- name: DeleteSharedPersonNotes :exec
-DELETE FROM date_notes n
-USING birthdays b, users u
-WHERE n.birthday_id = b.id AND b.id = sqlc.arg(birthday_id) AND b.owner_id = sqlc.arg(owner_id)
-  AND n.author_id = u.id AND u.email = sqlc.arg(email);
-
--- name: DeleteOwnNotes :exec
 DELETE FROM date_notes
 WHERE birthday_id = sqlc.arg(birthday_id) AND author_id = sqlc.arg(viewer_id);
 
@@ -466,24 +397,6 @@ WHERE user_id = sqlc.arg(user_id) AND kind_id = sqlc.arg(from_kind)::bigint;
 -- name: DeleteKindOverridesForKind :exec
 DELETE FROM kind_overrides WHERE user_id = sqlc.arg(user_id) AND kind_id = sqlc.arg(kind_id);
 
--- name: DeleteRecipientKindOverride :exec
--- The re-file of the recipient with this email on one date (an unshare or a recipient's self-removal).
-DELETE FROM kind_overrides ko
-USING users u
-WHERE ko.user_id = u.id AND u.email = sqlc.arg(email) AND ko.birthday_id = sqlc.arg(birthday_id);
-
--- name: DeleteRecipientSendHour :exec
--- The per-date send-hour override of the recipient with this email on one date.
-DELETE FROM date_send_hours dh
-USING users u
-WHERE dh.user_id = u.id AND u.email = sqlc.arg(email) AND dh.birthday_id = sqlc.arg(birthday_id);
-
--- name: DeleteRecipientDateRoute :exec
--- The date rule of the recipient with this email on one date.
-DELETE FROM date_routes dr
-USING users u
-WHERE dr.user_id = u.id AND u.email = sqlc.arg(email) AND dr.birthday_id = sqlc.arg(birthday_id);
-
 -- name: UpsertKindRoute :exec
 INSERT INTO kind_routes (user_id, kind_id, ntfy, destination_ids)
 VALUES (sqlc.arg(user_id), sqlc.arg(kind_id), sqlc.arg(ntfy), sqlc.arg(destination_ids)::bigint[])
@@ -626,7 +539,8 @@ ON CONFLICT DO NOTHING;
 SELECT id FROM users WHERE email = sqlc.arg(email)::text;
 
 -- name: SearchRecipientsByEmailPrefix :many
--- SearchUsersByEmailPrefix without the share clause: same range operators and COLLATE "C".
+-- Prefix search as a range (the ~>=~ / ~<~ operators use the text_pattern_ops index users_email_prefix_idx under any
+-- collation; there is no LIKE, so no escaping). COLLATE "C" keeps that index in the plan and gives byte order.
 SELECT u.email FROM users u
 WHERE u.email ~>=~ sqlc.arg(prefix)::text
   AND u.email ~<~ sqlc.arg(upper)::text

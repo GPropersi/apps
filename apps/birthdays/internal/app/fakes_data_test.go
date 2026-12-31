@@ -450,49 +450,6 @@ func (s *fakeStore) DeleteOwnedBirthday(_ context.Context, a db.DeleteOwnedBirth
 	return 1, nil
 }
 
-func (s *fakeStore) ListOwnedShares(_ context.Context, a db.ListOwnedSharesParams) ([]string, error) {
-	b, ok := s.birthdayByID(a.BirthdayID)
-	if !ok || b.OwnerID != a.OwnerID {
-		return nil, nil
-	}
-	var out []string
-	for _, sh := range s.shares {
-		if sh.BirthdayID == b.ID {
-			out = append(out, sh.Email)
-		}
-	}
-	return out, nil
-}
-
-// SearchUsersByEmailPrefix mirrors the SQL: a byte-order prefix range over the users, the viewer and the people already
-// shared with excluded, sorted in byte order (COLLATE "C"), capped at MaxRows.
-func (s *fakeStore) SearchUsersByEmailPrefix(_ context.Context, a db.SearchUsersByEmailPrefixParams) ([]string, error) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	s.searchUserCalls++
-	if s.failSearchUsers != nil {
-		return nil, s.failSearchUsers
-	}
-	var out []string
-	for email, u := range s.users {
-		if email >= a.Prefix && email < a.Upper && u.ID != a.ViewerID && !s.shared(a.BirthdayID, email) {
-			out = append(out, email)
-		}
-	}
-	slices.Sort(out)
-	if int32(len(out)) > a.MaxRows {
-		out = out[:a.MaxRows]
-	}
-	return out, nil
-}
-
-// searchCalls is the number of SearchUsersByEmailPrefix calls so far.
-func (s *fakeStore) searchCalls() int {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	return s.searchUserCalls
-}
-
 // seedUsers adds users rows directly (as if each had signed in).
 func (s *fakeStore) seedUsers(emails ...string) {
 	s.mu.Lock()
@@ -500,33 +457,6 @@ func (s *fakeStore) seedUsers(emails ...string) {
 	for _, e := range emails {
 		s.users[e] = testUser(int64(len(s.users)+1), e)
 	}
-}
-
-func (s *fakeStore) InsertOwnedShare(_ context.Context, a db.InsertOwnedShareParams) (int64, error) {
-	b, ok := s.birthdayByID(a.BirthdayID)
-	if !ok || b.OwnerID != a.OwnerID || s.shared(b.ID, a.Email) {
-		return 0, nil
-	}
-	s.shares = append(s.shares, fShare{BirthdayID: b.ID, Email: a.Email})
-	return 1, nil
-}
-
-func (s *fakeStore) DeleteOwnedShare(_ context.Context, a db.DeleteOwnedShareParams) (int64, error) {
-	b, ok := s.birthdayByID(a.BirthdayID)
-	if !ok || b.OwnerID != a.OwnerID || !s.shared(b.ID, a.Email) {
-		return 0, nil
-	}
-	s.shares = slices.DeleteFunc(s.shares, func(x fShare) bool { return x.BirthdayID == b.ID && x.Email == a.Email })
-	return 1, nil
-}
-
-func (s *fakeStore) DeleteSharedPersonReminders(_ context.Context, a db.DeleteSharedPersonRemindersParams) error {
-	b, ok := s.birthdayByID(a.BirthdayID)
-	u := s.users[a.Email]
-	if ok && b.OwnerID == a.OwnerID {
-		s.reminders = slices.DeleteFunc(s.reminders, func(x fReminder) bool { return x.BirthdayID == b.ID && x.UserID == u.ID })
-	}
-	return nil
 }
 
 // Row locks are no-ops in the single-threaded fake; they only report a missing row like the SQL.
@@ -541,13 +471,6 @@ func (s *fakeStore) LockUser(_ context.Context, id int64) (int64, error) {
 	return id, nil
 }
 
-func (s *fakeStore) LockOwnedBirthday(_ context.Context, a db.LockOwnedBirthdayParams) (int64, error) {
-	if b, ok := s.birthdayByID(a.BirthdayID); ok && b.OwnerID == a.OwnerID {
-		return b.ID, nil
-	}
-	return 0, pgx.ErrNoRows
-}
-
 func (s *fakeStore) LockBirthdayShared(_ context.Context, id int64) (int64, error) {
 	s.logLock("lock-shared:" + strconv.FormatInt(id, 10))
 	s.fireLockHook(id) // before the existence check, so the check sees what the hook changed
@@ -555,39 +478,6 @@ func (s *fakeStore) LockBirthdayShared(_ context.Context, id int64) (int64, erro
 		return 0, pgx.ErrNoRows
 	}
 	return id, nil
-}
-
-func (s *fakeStore) DeleteSharedPersonGifts(_ context.Context, a db.DeleteSharedPersonGiftsParams) error {
-	if s.failSharedGifts != nil {
-		return s.failSharedGifts
-	}
-	b, ok := s.birthdayByID(a.BirthdayID)
-	u := s.users[a.Email]
-	if ok && b.OwnerID == a.OwnerID {
-		s.gifts = slices.DeleteFunc(s.gifts, func(x fGift) bool { return x.BirthdayID == b.ID && x.AuthorID == u.ID })
-	}
-	return nil
-}
-
-func (s *fakeStore) DeleteOwnShare(_ context.Context, a db.DeleteOwnShareParams) (int64, error) {
-	if !s.shared(a.BirthdayID, a.ViewerEmail) {
-		return 0, nil
-	}
-	s.shares = slices.DeleteFunc(s.shares, func(x fShare) bool { return x.BirthdayID == a.BirthdayID && x.Email == a.ViewerEmail })
-	return 1, nil
-}
-
-func (s *fakeStore) DeleteOwnReminders(_ context.Context, a db.DeleteOwnRemindersParams) error {
-	s.reminders = slices.DeleteFunc(s.reminders, func(x fReminder) bool { return x.BirthdayID == a.BirthdayID && x.UserID == a.ViewerID })
-	return nil
-}
-
-func (s *fakeStore) DeleteOwnGifts(_ context.Context, a db.DeleteOwnGiftsParams) error {
-	if s.failSharedGifts != nil {
-		return s.failSharedGifts
-	}
-	s.gifts = slices.DeleteFunc(s.gifts, func(x fGift) bool { return x.BirthdayID == a.BirthdayID && x.AuthorID == a.ViewerID })
-	return nil
 }
 
 func (s *fakeStore) UpsertViewerReminder(_ context.Context, a db.UpsertViewerReminderParams) (int64, error) {

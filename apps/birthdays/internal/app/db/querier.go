@@ -37,26 +37,11 @@ type Querier interface {
 	// Compare-and-set on notifs_id, like SetOwnDestinationStale.
 	DeleteOwnDestination(ctx context.Context, arg DeleteOwnDestinationParams) (int64, error)
 	DeleteOwnGift(ctx context.Context, arg DeleteOwnGiftParams) (int64, error)
-	DeleteOwnGifts(ctx context.Context, arg DeleteOwnGiftsParams) error
 	DeleteOwnNote(ctx context.Context, arg DeleteOwnNoteParams) error
-	DeleteOwnNotes(ctx context.Context, arg DeleteOwnNotesParams) error
-	DeleteOwnReminders(ctx context.Context, arg DeleteOwnRemindersParams) error
-	// A recipient removing the birthday from their own list: their share row, then their own reminders and gifts.
-	DeleteOwnShare(ctx context.Context, arg DeleteOwnShareParams) (int64, error)
 	DeleteOwnedBirthday(ctx context.Context, arg DeleteOwnedBirthdayParams) (int64, error)
 	DeleteOwnedKind(ctx context.Context, arg DeleteOwnedKindParams) (int64, error)
-	DeleteOwnedShare(ctx context.Context, arg DeleteOwnedShareParams) (int64, error)
-	// The date rule of the recipient with this email on one date.
-	DeleteRecipientDateRoute(ctx context.Context, arg DeleteRecipientDateRouteParams) error
-	// The re-file of the recipient with this email on one date (an unshare or a recipient's self-removal).
-	DeleteRecipientKindOverride(ctx context.Context, arg DeleteRecipientKindOverrideParams) error
-	// The per-date send-hour override of the recipient with this email on one date.
-	DeleteRecipientSendHour(ctx context.Context, arg DeleteRecipientSendHourParams) error
 	// The DELETE takes the batch row lock; items cascade.
 	DeleteSentBatch(ctx context.Context, arg DeleteSentBatchParams) (int64, error)
-	DeleteSharedPersonGifts(ctx context.Context, arg DeleteSharedPersonGiftsParams) error
-	DeleteSharedPersonNotes(ctx context.Context, arg DeleteSharedPersonNotesParams) error
-	DeleteSharedPersonReminders(ctx context.Context, arg DeleteSharedPersonRemindersParams) error
 	// Every cut in the group where the user is the cutter or the target (their last copy left the group).
 	DeleteUserGroupCuts(ctx context.Context, arg DeleteUserGroupCutsParams) (int64, error)
 	DeleteViewerReminder(ctx context.Context, arg DeleteViewerReminderParams) (int64, error)
@@ -93,7 +78,6 @@ type Querier interface {
 	InsertKind(ctx context.Context, arg InsertKindParams) (InsertKindRow, error)
 	InsertLinkCut(ctx context.Context, arg InsertLinkCutParams) error
 	InsertLinkGroup(ctx context.Context) (int64, error)
-	InsertOwnedShare(ctx context.Context, arg InsertOwnedShareParams) (int64, error)
 	InsertReminderSent(ctx context.Context, arg InsertReminderSentParams) (int64, error)
 	InsertSendBatch(ctx context.Context, arg InsertSendBatchParams) (int64, error)
 	// Snapshots the owner's stored kind name (kinds have NO ACTION FKs, so the item holds text, not an id).
@@ -128,8 +112,6 @@ type Querier interface {
 	// viewer queries, override first) of a viewable date with a date rule ntfy 'own'. Order: Birthday, Anniversary, the
 	// caller's custom kinds by lower(name), Other kinds last.
 	ListOwnTopicKinds(ctx context.Context, arg ListOwnTopicKindsParams) ([]ListOwnTopicKindsRow, error)
-	// ---------------------------------------------------------------- shares (owner-scoped, except the recipient's own removal)
-	ListOwnedShares(ctx context.Context, arg ListOwnedSharesParams) ([]string, error)
 	// Every reminder setting with the birthday's date; the scan applies the date rules in Go.
 	// Pre-filter: keep a viewer only when they can receive something (a non-stale destination or an ntfy id) or hold a
 	// rule that applies to this very date (its date rule, or the kind rule for the viewer-effective kind; same CASE as
@@ -158,18 +140,18 @@ type Querier interface {
 	// The viewer's own note first, then the shared notes of other people ordered by author email, on a birthday the viewer
 	// can see.
 	ListViewerNotes(ctx context.Context, arg ListViewerNotesParams) ([]ListViewerNotesRow, error)
-	// A recipient's write takes this lock, so it waits for a concurrent unshare (which holds LockOwnedBirthday) and then
+	// A recipient's write takes this lock, so it waits for a concurrent owner delete (which removes the row) and then
 	// fails its own access check instead of leaving an orphan row.
 	LockBirthdayShared(ctx context.Context, birthdayID int64) (int64, error)
 	// No row for a missing, answered, cancelled or another recipient's batch.
 	LockIncomingBatch(ctx context.Context, arg LockIncomingBatchParams) (LockIncomingBatchRow, error)
-	LockOwnedBirthday(ctx context.Context, arg LockOwnedBirthdayParams) (int64, error)
 	// ---------------------------------------------------------------- link groups: cut, Unlink and last-copy cleanup (write paths)
 	// The owner's date row FOR UPDATE with its group read under the lock (taken after LockUserNoKey).
 	LockOwnedBirthdayGroup(ctx context.Context, arg LockOwnedBirthdayGroupParams) (LockOwnedBirthdayGroupRow, error)
 	// Ascending id order, so two sends over overlapping ids lock in the same order.
 	LockOwnedBirthdaysForSend(ctx context.Context, arg LockOwnedBirthdaysForSendParams) ([]LockOwnedBirthdaysForSendRow, error)
-	// Row locks that serialize a count-then-insert limit check and the unshare cleanup (READ COMMITTED has no other guard).
+	// ---------------------------------------------------------------- row locks
+	// Row locks that serialize a count-then-insert limit check (READ COMMITTED has no other guard).
 	LockUser(ctx context.Context, userID int64) (int64, error)
 	// Second lock flavour: an FK insert (send_batches.recipient_id) takes a key-share on the users row, which conflicts with
 	// FOR UPDATE (LockUser) but not with FOR NO KEY UPDATE. Send locks sender and recipient with this, in ascending id order.
@@ -179,11 +161,9 @@ type Querier interface {
 	LockUserNtfy(ctx context.Context, userID int64) error
 	ReassignKindDates(ctx context.Context, arg ReassignKindDatesParams) (int64, error)
 	RepointKindOverrides(ctx context.Context, arg RepointKindOverridesParams) error
-	// SearchUsersByEmailPrefix without the share clause: same range operators and COLLATE "C".
-	SearchRecipientsByEmailPrefix(ctx context.Context, arg SearchRecipientsByEmailPrefixParams) ([]string, error)
 	// Prefix search as a range (the ~>=~ / ~<~ operators use the text_pattern_ops index users_email_prefix_idx under any
 	// collation; there is no LIKE, so no escaping). COLLATE "C" keeps that index in the plan and gives byte order.
-	SearchUsersByEmailPrefix(ctx context.Context, arg SearchUsersByEmailPrefixParams) ([]string, error)
+	SearchRecipientsByEmailPrefix(ctx context.Context, arg SearchRecipientsByEmailPrefixParams) ([]string, error)
 	// Does not touch updated_at: joining a group is not an edit.
 	SetBirthdayLinkGroup(ctx context.Context, arg SetBirthdayLinkGroupParams) (int64, error)
 	SetNtfyUser(ctx context.Context, arg SetNtfyUserParams) error
