@@ -218,7 +218,8 @@ func buildHarness(t *testing.T, captureLogs bool, tweak func(*Server)) *harness 
 	srv := &Server{Store: store, Queue: queue, Jobs: jobs, Static: testStatic, Logger: logger,
 		Auth: fakeAuth.Middleware, EmailOf: fakeAuth.EmailOf, Tx: store,
 		Trips: newTripService(store, store, logger), Items: newItemService(store, store, logger),
-		Members: newMemberService(store, store, logger), Ideas: newIdeaService(store, store, logger)}
+		Members: newMemberService(store, store, logger), Ideas: newIdeaService(store, store, logger),
+		Choices: newChoiceService(store, store, logger)}
 	if tweak != nil {
 		tweak(srv)
 	}
