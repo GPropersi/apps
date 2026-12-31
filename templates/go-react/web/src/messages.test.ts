@@ -18,6 +18,13 @@ const SPECIFIC_KINDS: Array<Failure["kind"]> = [
   "invalid_label",
   "invalid_url",
   "url_not_public",
+  "invalid_subscription",
+  "not_webpush",
+  "webpush_disabled",
+  "webpush_limit",
+  "webpush_unavailable",
+  "invalid_endpoint",
+  "destination_changed",
 ];
 
 describe("failureText", () => {
