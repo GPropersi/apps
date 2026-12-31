@@ -2,16 +2,16 @@
 // Run by apps/trips/test_browser.sh inside the pinned Playwright image against the Go harness (TestBrowserHarness in
 // internal/app): the real handler and the real CSP over a fake store. Never the live site.
 //
-// Env: see kit.mjs (RUN_TIMEOUT_MS defaults to 150000 here). The ready file carries {"port":N,"trip":id,"empty":id,
+// Env: see kit.mjs (RUN_TIMEOUT_MS defaults to 90000 here). The ready file carries {"port":N,"trip":id,"empty":id,
 // "stays":id,...}.
 //
 // Never asserts on DOM nodes or node lists: only short strings, counts and booleans leave the page.
 import { createKit } from './kit.mjs';
 
 // The count of distinct checks of a full run; raise it when checks are added, so a silently dropped one fails the run.
-const EXPECTED_MIN_CHECKS = 96;
+const EXPECTED_MIN_CHECKS = 97;
 const { info, rec, step, newCtx, openTrip, setWidth, noHScroll, styleAttrs, stop, finish } = await createKit({
-  runTimeoutMs: 150000,
+  runTimeoutMs: 90000,
   expectedMinChecks: EXPECTED_MIN_CHECKS,
 });
 
@@ -246,7 +246,9 @@ await step('keyboard', async () => {
   await page.waitForFunction(() => document.querySelector('h2')?.textContent === 'Portugal');
   const stops = [];
   // App bar (3), back link, Add item, Types, Share (owner only), Edit trip, then every card's Edit button and Open in maps link.
-  const cardStops = (await page.locator('.cardedit').count()) + (await page.locator('a.maps').count());
+  const ideaEdits = await page.locator('.ideaedit').count();
+  const ideaAdds = await page.locator('.ideaadd').count();
+  const cardStops = (await page.locator('.cardedit').count()) + (await page.locator('a.maps').count()) + ideaEdits + ideaAdds;
   for (let i = 0; i < 8 + cardStops; i++) {
     await page.keyboard.press('Tab');
     stops.push(await stop(page));
@@ -264,7 +266,8 @@ await step('keyboard', async () => {
     maps.length === 3 && maps[0].includes('Hotel Alfama') && maps[1].includes('Castle tour') && maps[2].includes('Casa Sintra'),
     maps.join(' ; '),
   );
-  rec('every card has an Edit button in the tab order', stops.slice(8).filter((s) => s === 'button|Edit').length === cardStops - 3, stops.slice(8).join(' ; '));
+  rec('every card has an Edit button in the tab order', stops.slice(8).filter((s) => s === 'button|Edit').length === cardStops - 3 - ideaAdds, stops.slice(8).join(' ; '));
+  rec('every day heading and the Anytime header has an Add idea button in the tab order', ideaAdds > 0 && stops.slice(8).filter((s) => s.includes('Add idea')).length === ideaAdds, stops.slice(8).join(' ; '));
   rec('no day heading is a tab stop', !stops.some((s) => s.startsWith('h3|')));
   rec('day headings carry tabindex -1', await page.evaluate(() => [...document.querySelectorAll('.dayhead h3')].every((h) => h.getAttribute('tabindex') === '-1')));
   for (let i = 0; i < cardStops; i++) await page.keyboard.press('Shift+Tab');

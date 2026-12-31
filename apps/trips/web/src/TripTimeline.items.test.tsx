@@ -12,6 +12,7 @@ import {
   fillItem,
   focusName,
   html,
+  ideaFx,
   ITEM_DELETE,
   ITEM_PUT,
   ITEMS_POST,
@@ -389,7 +390,7 @@ describe("focus after a close", () => {
     expect(document.activeElement === document.querySelector("[data-empty-add]")).toBe(true);
   });
 
-  it("falls back to the trip heading when there is no heading and no empty-state Add item", async () => {
+  it("falls back to the day heading when there is no empty-state Add item (a viewer's trip)", async () => {
     const { s, view, del } = server([WALK]);
     const { user } = await mountItems({
       [VIEW]: view,
@@ -402,7 +403,38 @@ describe("focus after a close", () => {
     await user.click(dlgBtn("Delete item…"));
     await user.click(dlgBtn("Delete item"));
     await waitFor(() => expect(notice()).toBe("Deleted Walk."));
-    await waitFor(() => expect(focusName()).toBe("Lisbon"));
+    await waitFor(() => expect(activeDay()).toBe("2027-06-05"));
+  });
+
+  it("with no plans left, focus goes to the empty-state Add item ahead of the day headings", async () => {
+    const { view, del } = server([WALK, DINNER]);
+    const { user } = await mountItems({ [VIEW]: view, [ITEM_DELETE(1)]: del(1), [ITEM_DELETE(2)]: del(2) });
+    await user.click(btn("Edit Walk"));
+    await user.click(dlgBtn("Delete item…"));
+    await user.click(dlgBtn("Delete item"));
+    await waitFor(() => expect(notice()).toBe("Deleted Walk."));
+    await user.click(btn("Edit Dinner"));
+    await user.click(dlgBtn("Delete item…"));
+    await user.click(dlgBtn("Delete item"));
+    await waitFor(() => expect(notice()).toBe("Deleted Dinner."));
+    expect(document.querySelectorAll("h3[data-day]").length).toBe(3);
+    await waitFor(() => expect(document.activeElement === document.querySelector("[data-empty-add]")).toBe(true));
+  });
+
+  it("a deleted plan's ideas show on its day before the refetch finishes", async () => {
+    const { s, del } = server([WALK]);
+    const idea = ideaFx({ id: 5, title: "Tram 28", item_id: 1 });
+    const viewWithIdea = () => viewJson({ trip: { ...LISBON, role: s.role }, items: [...s.items], types: [], ideas: [idea] });
+    const gate = deferred();
+    let n = 0;
+    const { user } = await mountItems({ [VIEW]: () => (++n === 1 ? viewWithIdea() : gate.promise), [ITEM_DELETE(1)]: del(1) });
+    expect(document.querySelectorAll('ul.ideas[aria-label="Ideas for Walk"]').length).toBe(1);
+    await user.click(btn("Edit Walk"));
+    await user.click(dlgBtn("Delete item…"));
+    await user.click(dlgBtn("Delete item"));
+    await waitFor(() => expect(document.querySelectorAll('ul.ideas[aria-label="Ideas for Day 1"]').length).toBe(1));
+    expect(document.querySelectorAll("li.r.dayideas").length).toBe(1);
+    expect(document.querySelectorAll("section.anytime li.idea").length).toBe(0);
   });
 
   it("a save into another day moves focus to that plan's Edit button, overriding the old day heading", async () => {
