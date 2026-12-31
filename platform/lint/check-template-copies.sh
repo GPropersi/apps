@@ -13,6 +13,9 @@
 #   2. the template's helper directory must not contain the placeholder app name.
 # Also, for go-react apps only, the member picker web/src/Combobox.tsx and Combobox.test.tsx, when both the template and
 # the app track them, must be byte-identical.
+# The shared push files (web/src/webpush.ts, webpush-util.ts, sha256.ts, their tests, sw.test.ts and test-caches.ts) are
+# compared the same way, and web/public/sw.js too, but only for an app that also tracks web/src/webpush.ts (an app with
+# its own service worker is left alone). The three React templates must carry an identical web/public/sw.js.
 # Template to template: every file under templates/fastapi-react/web/src/ and templates/node-hono/web/src/ must match
 # go-react's (same file set, same index entries), except appName.ts (it carries the template name) and App.test.tsx,
 # which names the template once and must match after that name is swapped back. Each pair is skipped silently when
@@ -35,7 +38,7 @@ root=""
 while [ $# -gt 0 ]; do
   case "$1" in
     --root) [ $# -ge 2 ] || { echo "missing value for --root" >&2; exit 2; }; root="$2"; shift 2 ;;
-    -h | --help) sed -n '2,31p' "$0"; exit 0 ;;
+    -h | --help) sed -n '2,34p' "$0"; exit 0 ;;
     *) echo "unknown argument: $1" >&2; exit 2 ;;
   esac
 done
@@ -43,7 +46,9 @@ done
 
 placeholder="tmpl""goreact"
 helper="templates/go-react/internal/platform"
-web_files=(web/src/Combobox.tsx web/src/Combobox.test.tsx)
+web_files=(web/src/Combobox.tsx web/src/Combobox.test.tsx web/src/webpush.ts web/src/webpush-util.ts web/src/sha256.ts
+  web/src/webpush.test.ts web/src/webpush-util.test.ts web/src/sha256.test.ts web/src/sw.test.ts web/src/test-caches.ts)
+sw_file=web/public/sw.js
 fix="copy the go-react directory over the stale one: rm -r <apps/<name>|templates/go-htmx>/internal/platform && cp -R $helper <apps/<name>|templates/go-htmx>/internal/platform"
 
 problems=0
@@ -140,6 +145,15 @@ while IFS= read -r yaml; do
       problem "$dir/$wf" "differs from templates/go-react/$wf (copy the template's file over the app's)"
     fi
   done
+  # the service worker is compared only for an app that also tracks the shared push module; an app with its own worker
+  # (no web/src/webpush.ts) is left alone.
+  if [ -n "$(entry "$dir" web/src/webpush.ts)" ] && [ -n "$(entry templates/go-react "$sw_file")" ]; then
+    if [ -z "$(entry "$dir" "$sw_file")" ]; then
+      problem "$dir/$sw_file" "missing: an app tracking web/src/webpush.ts carries templates/go-react/$sw_file (copy the template's file over it)"
+    elif [ "$(entry templates/go-react "$sw_file")" != "$(entry "$dir" "$sw_file")" ]; then
+      problem "$dir/$sw_file" "differs from templates/go-react/$sw_file (copy the template's file over the app's)"
+    fi
+  fi
 done <<< "$tracked"
 
 # 4. the status page copies exactly one template file, the Access check (platform/status/internal/platform/access.go),
@@ -196,6 +210,16 @@ for web_pair in "fastapi-react:tmpl""fastapireact" "node-hono:tmpl""nodehono"; d
     grep -qxF -- "$f" <<< "$web_src_files" || web_differ="$web_differ $f(extra)"
   done <<< "$web_copy_files"
   grep -qxF -- appName.ts <<< "$web_copy_files" || web_differ="$web_differ appName.ts(missing)"
+  # the shared service worker (web/public/sw.js) must exist in every present template and match go-react's
+  if [ -n "$(entry templates/go-react "$sw_file")" ] || [ -n "$(entry "templates/${web_pair%%:*}" "$sw_file")" ]; then
+    if [ -z "$(entry templates/go-react "$sw_file")" ]; then
+      web_differ="$web_differ ../$sw_file(source missing)"
+    elif [ -z "$(entry "templates/${web_pair%%:*}" "$sw_file")" ]; then
+      web_differ="$web_differ ../$sw_file(missing)"
+    elif [ "$(entry templates/go-react "$sw_file")" != "$(entry "templates/${web_pair%%:*}" "$sw_file")" ]; then
+      web_differ="$web_differ ../$sw_file(differs)"
+    fi
+  fi
   if [ -n "$web_differ" ]; then
     problem "$web_src_copy" "differs from $web_src_tpl:$web_differ (copy the go-react file over it: cp $web_src_tpl/<file> $web_src_copy/<file>)"
   fi
