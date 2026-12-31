@@ -42,7 +42,7 @@ var matrixPersonas = []persona{
 	{"draft editor", pEditor, true},
 }
 
-type matrixIDs struct{ trip, draft, typ, item, idea int64 }
+type matrixIDs struct{ trip, draft, typ, item, item2, choice, idea, option int64 }
 
 // matrixRow is the contract of one trip-scoped route.
 type matrixRow struct {
@@ -100,6 +100,15 @@ func matrixRows() []matrixRow {
 		// a conversion record at its current version, so Undo succeeds for the roles that may.
 		{"POST", "/api/trips/{tripID}/ideas/{ideaID}/add-to-plan", constBody(`{"version":1,"start_date":"2027-03-03"}`), wants(201, true, false)},
 		{"POST", "/api/trips/{tripID}/items/{itemID}/undo-add-to-plan", constBody(`{}`), wants(200, true, false)},
+		// Choices need the edit-plan right. POST groups the two seeded plans of 2027-03-02; PUT and DELETE act on the seeded
+		// choice of two plans on 2027-03-05.
+		{"POST", "/api/trips/{tripID}/choices", func(i matrixIDs) string { return fmt.Sprintf(`{"item_ids":[%d,%d]}`, i.item, i.item2) }, wants(201, true, false)},
+		{"PUT", "/api/trips/{tripID}/choices/{choiceID}", func(i matrixIDs) string { return fmt.Sprintf(`{"version":1,"item_ids":[%d,%d]}`, i.item, i.item2) }, wants(200, true, false)},
+		{"DELETE", "/api/trips/{tripID}/choices/{choiceID}", constBody(versionBody), wants(204, true, false)},
+		// Saying "I'm in" is open to every member, viewers included; the target is an option of the seeded choice.
+		{"PUT", "/api/trips/{tripID}/marks", func(i matrixIDs) string {
+			return fmt.Sprintf(`{"kind":"option","id":%d,"in":true}`, i.option)
+		}, wants(200, true, true)},
 	}
 }
 
@@ -243,6 +252,9 @@ func seedMatrix(hn *harness) matrixIDs {
 	ids.draft = seedTripDates(hn.store, "draft", "2027-03-01", "2027-03-10", "Europe/Lisbon")
 	ids.typ = seedType(hn.store, ids.trip, "Sauna", 1)
 	ids.item = seedFood(hn.store, ids.trip, "Dinner", "2027-03-02", 1)
+	ids.item2 = seedFood(hn.store, ids.trip, "Lunch", "2027-03-02", 1)
+	ids.option = seedFood(hn.store, ids.trip, "Tour A", "2027-03-05", 1)
+	ids.choice = hn.store.seedChoice(db.Choice{TripID: ids.trip}, ids.option, seedFood(hn.store, ids.trip, "Tour B", "2027-03-05", 1))
 	ids.idea = seedIdeaBy(hn.store, ids.trip, pOwner, "Tapas")
 	hn.store.seedConversion(db.IdeaConversion{ItemID: ids.item, TripID: ids.trip, ItemVersion: 1, IdeaID: 9000, IdeaVersion: 1,
 		Type: "food", Title: "Tapas", WasAnytime: true})
@@ -250,7 +262,7 @@ func seedMatrix(hn *harness) matrixIDs {
 }
 
 func fillPath(pattern string, trip int64, ids matrixIDs) string {
-	return strings.NewReplacer("{tripID}", fmt.Sprint(trip), "{typeID}", fmt.Sprint(ids.typ), "{itemID}", fmt.Sprint(ids.item), "{ideaID}", fmt.Sprint(ids.idea)).Replace(pattern)
+	return strings.NewReplacer("{tripID}", fmt.Sprint(trip), "{typeID}", fmt.Sprint(ids.typ), "{itemID}", fmt.Sprint(ids.item), "{ideaID}", fmt.Sprint(ids.idea), "{choiceID}", fmt.Sprint(ids.choice)).Replace(pattern)
 }
 
 func errorCode(t *testing.T, label, body string) string {

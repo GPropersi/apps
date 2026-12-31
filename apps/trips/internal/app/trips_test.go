@@ -34,7 +34,7 @@ func (hn *harness) as(email string, r req) *httptest.ResponseRecorder {
 func tripURL(id int64) string { return fmt.Sprintf("/api/trips/%d", id) }
 
 func snapshot(st *fakeStore) string {
-	return fmt.Sprintf("%v|%v|%v|%v|%v|%v", st.tripRows(), st.tripMemberRows(), st.customTypeRows(), st.itemRows(), st.ideaRows(), st.conversionRows())
+	return fmt.Sprintf("%v|%v|%v|%v|%v|%v|%v|%v|%v", st.tripRows(), st.tripMemberRows(), st.customTypeRows(), st.itemRows(), st.ideaRows(), st.conversionRows(), st.choiceRows(), st.optionRows(), st.markRows())
 }
 
 func wantCode(t *testing.T, label string, rec *httptest.ResponseRecorder, status int, code string) {
@@ -458,6 +458,8 @@ func TestEveryTripWriteRouteHasTheWriteGuard(t *testing.T) {
 		{"PUT", "/api/trips/1/items/1", maxItemBody}, {"DELETE", "/api/trips/1/items/1", maxBody},
 		{"POST", "/api/trips/1/ideas", maxItemBody}, {"PUT", "/api/trips/1/ideas/1", maxItemBody}, {"DELETE", "/api/trips/1/ideas/1", maxItemBody},
 		{"POST", "/api/trips/1/ideas/1/add-to-plan", maxItemBody}, {"POST", "/api/trips/1/items/1/undo-add-to-plan", maxItemBody},
+		{"POST", "/api/trips/1/choices", maxBody}, {"PUT", "/api/trips/1/choices/1", maxBody}, {"DELETE", "/api/trips/1/choices/1", maxBody},
+		{"PUT", "/api/trips/1/marks", maxBody},
 		{"POST", "/api/trips/1/members", maxBody}, {"PUT", "/api/trips/1/members", maxBody}, {"DELETE", "/api/trips/1/members", maxBody}}
 	for _, w := range realWrites {
 		hn := newHarness(t)
