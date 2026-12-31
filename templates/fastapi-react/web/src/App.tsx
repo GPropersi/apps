@@ -386,6 +386,7 @@ export function App() {
 
         {me.s === "ok" && me.notifs && (
           <PhoneNotifications
+            email={me.email}
             initialPhone={me.phone}
             pageDown={pageDown}
             onSessionFailure={sessionFailure}
