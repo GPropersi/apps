@@ -13,7 +13,7 @@ import (
 
 // seeded names the rows TestFakeTxUndoRestoresEveryTypeAndItemWrite plants before each case.
 type seeded struct {
-	typeID, itemID, anchorID, ideaID, itemIdeaID int64
+	typeID, itemID, anchorID, ideaID, itemIdeaID, choiceID int64
 }
 
 // TestFakeTxUndoRestoresEveryTypeAndItemWrite runs each type/item/idea write inside InTx, fails the transaction, and
@@ -91,6 +91,62 @@ func TestFakeTxUndoRestoresEveryTypeAndItemWrite(t *testing.T) {
 			return q.InsertIdeaConversion(ctx, db.InsertIdeaConversionParams{ItemID: s.anchorID, TripID: trip, ItemVersion: 1,
 				IdeaID: 7, IdeaVersion: 1, Type: "explore", Title: "Converted"})
 		},
+		"InsertChoice": func(q db.Querier, _ seeded) error {
+			_, err := q.InsertChoice(ctx, trip)
+			return err
+		},
+		"BumpChoiceVersioned": func(q db.Querier, s seeded) error {
+			n, err := q.BumpChoiceVersioned(ctx, db.BumpChoiceVersionedParams{ID: s.choiceID, TripID: trip, ExpectedVersion: 1})
+			if err == nil && n != 1 {
+				return errors.New("BumpChoiceVersioned changed no row")
+			}
+			return err
+		},
+		"DeleteChoice (takes its options with it)": func(q db.Querier, s seeded) error {
+			n, err := q.DeleteChoice(ctx, db.DeleteChoiceParams{ID: s.choiceID, TripID: trip})
+			if err == nil && n != 1 {
+				return errors.New("DeleteChoice deleted no row")
+			}
+			return err
+		},
+		"InsertChoiceOption": func(q db.Querier, s seeded) error {
+			return q.InsertChoiceOption(ctx, db.InsertChoiceOptionParams{ItemID: s.anchorID, ChoiceID: s.choiceID, TripID: trip})
+		},
+		"DeleteChoiceOption": func(q db.Querier, s seeded) error {
+			n, err := q.DeleteChoiceOption(ctx, db.DeleteChoiceOptionParams{ItemID: s.itemID, TripID: trip})
+			if err == nil && n != 1 {
+				return errors.New("DeleteChoiceOption deleted no row")
+			}
+			return err
+		},
+		"InsertMark": func(q db.Querier, s seeded) error {
+			n, err := q.InsertMark(ctx, db.InsertMarkParams{TripID: trip, Email: "carol@example.test", ItemID: pgtype.Int8{Int64: s.itemID, Valid: true}})
+			if err == nil && n != 1 {
+				return errors.New("InsertMark inserted no row")
+			}
+			return err
+		},
+		"DeleteMark": func(q db.Querier, s seeded) error {
+			n, err := q.DeleteMark(ctx, db.DeleteMarkParams{TripID: trip, Email: "alice@example.test", ItemID: pgtype.Int8{Int64: s.itemID, Valid: true}})
+			if err == nil && n != 1 {
+				return errors.New("DeleteMark deleted no row")
+			}
+			return err
+		},
+		"DeleteItemMarks": func(q db.Querier, s seeded) error {
+			n, err := q.DeleteItemMarks(ctx, db.DeleteItemMarksParams{TripID: trip, ItemID: pgtype.Int8{Int64: s.itemID, Valid: true}})
+			if err == nil && n != 2 {
+				return errors.New("DeleteItemMarks deleted the wrong number of rows")
+			}
+			return err
+		},
+		"DeleteMemberMarks": func(q db.Querier, _ seeded) error {
+			n, err := q.DeleteMemberMarks(ctx, db.DeleteMemberMarksParams{TripID: trip, Email: "Alice@Example.Test"})
+			if err == nil && n != 2 {
+				return errors.New("DeleteMemberMarks deleted the wrong number of rows")
+			}
+			return err
+		},
 	}
 	for name, write := range cases {
 		t.Run(name, func(t *testing.T) {
@@ -105,6 +161,11 @@ func TestFakeTxUndoRestoresEveryTypeAndItemWrite(t *testing.T) {
 				ItemID: pgtype.Int8{Int64: s.anchorID, Valid: true}})
 			st.seedConversion(db.IdeaConversion{ItemID: s.itemID, TripID: trip, ItemVersion: 1, IdeaID: 50, IdeaVersion: 1,
 				Type: "explore", Title: "Was an idea", AuthorEmail: author})
+			s.choiceID = st.seedChoice(db.Choice{TripID: trip}, s.itemID)
+			item, idea := pgtype.Int8{Int64: s.itemID, Valid: true}, pgtype.Int8{Int64: s.ideaID, Valid: true}
+			st.seedMark(db.Mark{TripID: trip, Email: "alice@example.test", ItemID: item})
+			st.seedMark(db.Mark{TripID: trip, Email: "alice@example.test", IdeaID: idea})
+			st.seedMark(db.Mark{TripID: trip, Email: "bob@example.test", ItemID: item})
 			before := snapshot(st)
 			err := st.InTx(ctx, func(q db.Querier) error {
 				if err := write(q, s); err != nil {

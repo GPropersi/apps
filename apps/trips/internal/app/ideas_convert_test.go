@@ -466,10 +466,10 @@ func TestTwoConversionsOfOneIdea(t *testing.T) {
 		var e1, e2 error
 		runPair(
 			func() {
-				_, e1 = hn.srv.Ideas.AddToPlan(ctx, pOwner, id, idea, addReq(`{"version":1,"start_date":"2027-03-02"}`))
+				_, _, e1 = hn.srv.Ideas.AddToPlan(ctx, pOwner, id, idea, addReq(`{"version":1,"start_date":"2027-03-02"}`))
 			},
 			func() {
-				_, e2 = hn.srv.Ideas.AddToPlan(ctx, pEditor, id, idea, addReq(`{"version":1,"start_date":"2027-03-03"}`))
+				_, _, e2 = hn.srv.Ideas.AddToPlan(ctx, pEditor, id, idea, addReq(`{"version":1,"start_date":"2027-03-03"}`))
 			},
 		)
 		if (e1 == nil) == (e2 == nil) {
@@ -496,7 +496,7 @@ func TestConversionRacingAnIdeaEdit(t *testing.T) {
 		var convErr, editErr error
 		runPair(
 			func() {
-				_, convErr = hn.srv.Ideas.AddToPlan(ctx, pOwner, id, idea, addReq(`{"version":1,"start_date":"2027-03-02"}`))
+				_, _, convErr = hn.srv.Ideas.AddToPlan(ctx, pOwner, id, idea, addReq(`{"version":1,"start_date":"2027-03-02"}`))
 			},
 			func() {
 				_, editErr = hn.srv.Ideas.UpdateIdea(ctx, pOwner, id, idea, ideaReq(body(ideaBase(), "title", "Edited", "version", 1)))
@@ -522,7 +522,7 @@ func TestUndoRacingAnItemEdit(t *testing.T) {
 	for i := 0; i < 50; i++ {
 		id := seedLong(hn.store)
 		idea := seedIdeaBy(hn.store, id, pViewer, "A")
-		it, err := hn.srv.Ideas.AddToPlan(ctx, pOwner, id, idea, addReq(`{"version":1,"start_date":"2027-03-02"}`))
+		it, _, err := hn.srv.Ideas.AddToPlan(ctx, pOwner, id, idea, addReq(`{"version":1,"start_date":"2027-03-02"}`))
 		if err != nil {
 			t.Fatalf("iter %d: convert: %v", i, err)
 		}
