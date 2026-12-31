@@ -67,7 +67,7 @@ function mount(over: Routes = {}, birthday: Birthday = bd(1, "Sam Rivera")) {
     "GET /api/routing": () => json({ kind_rules: [], date_rules: [], setup_url: null }),
     "GET /api/notify/destinations": () => json({ destinations: [] }),
     [`GET /api/birthdays/${birthday.id}`]: () =>
-      json({ birthday, shares: birthday.is_mine ? [] : undefined, gifts: [] }),
+      json({ birthday, gifts: [] }),
     ...over,
   };
   vi.stubGlobal(
@@ -430,7 +430,7 @@ describe("Advanced options on the date page", () => {
   it("navigating from a custom hour to none shows the second collapsed", async () => {
     mount({
       "GET /api/birthdays": () => json({ birthdays: [bd(1, "Sam Rivera", { send_hour: 21 }), bd(2, "Pat Lee")] }),
-      "GET /api/birthdays/2": () => json({ birthday: bd(2, "Pat Lee"), shares: [], gifts: [] }),
+      "GET /api/birthdays/2": () => json({ birthday: bd(2, "Pat Lee"), gifts: [] }),
     }, bd(1, "Sam Rivera", { send_hour: 21 }));
     expect((await advDetails()).open).toBe(true);
     act(() => {

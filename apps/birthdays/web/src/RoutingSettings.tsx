@@ -228,7 +228,7 @@ export function RoutingSettings({
       </h2>
       <p className="meta">
         Default sends to every place above{defaultNtfy === "main" ? " and the main ntfy topic" : ""}. Change a kind to make
-        it Custom. Dates shared with you in someone else's own kind use “Other kinds”.
+        it Custom.
       </p>
       <div className="defntfy">
         <label>

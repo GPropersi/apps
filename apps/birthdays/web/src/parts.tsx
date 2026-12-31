@@ -189,7 +189,7 @@ export function TabIcon({ tab }: { tab: "add" | "birthdays" | "settings" }) {
   );
 }
 
-// The in-page confirm for a destructive action (Delete, Remove from my list, Stop sharing; Settings reuses it). It
+// The in-page confirm for a destructive action (Delete, Remove from my list; Settings reuses it). It
 // focuses the dismiss button (Cancel, or `cancelLabel`) when it mounts (so a stray Enter cancels) and Escape cancels.
 // The owner keeps one confirm state, so mounting a new prompt replaces the old one; give each prompt a distinct `key`
 // so focus follows the new dismiss button.

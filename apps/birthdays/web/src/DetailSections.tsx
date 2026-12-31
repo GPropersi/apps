@@ -264,7 +264,7 @@ export function MyGifts({
       {loading ? null : (
         <>
         <p className="hint">
-          Private unless you share one. A shared idea is seen only by people this date is shared with.
+          Private unless you share one. A shared idea is seen only by people linked with this date.
         </p>
         {gifts.length === 0 ? (
           <p className="empty">No gift ideas yet.</p>

@@ -157,7 +157,7 @@ export function NotesSection({
       </p>
       <label className="check">
         <input type="checkbox" checked={value.shared} disabled={disabled} onChange={(e) => change(value.text, e.target.checked)} />
-        Share with people who can see this date
+        Share with people linked with this date
       </label>
       <div className="notebar">
         <button

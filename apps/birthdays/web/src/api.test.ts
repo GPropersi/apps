@@ -17,7 +17,6 @@ import {
   postWebPush,
   putKindRouting,
   deleteNote,
-  deleteShare,
   getBirthday,
   getBirthdays,
   getDestinations,
@@ -37,11 +36,9 @@ import {
   postNtfy,
   postNtfyReset,
   postNtfyTest,
-  postShare,
   putBirthday,
   putNote,
   putReminders,
-  searchMembers,
   validateDestinationChecked,
   validateMembers,
 } from "./api";
@@ -214,7 +211,6 @@ describe("api result mapping", () => {
     [400, "invalid_date"],
     [400, "invalid_year"],
     [409, "too_many_birthdays"],
-    [409, "too_many_shares"],
     [409, "too_many_gifts"],
     [403, "not_owner"],
     [404, "not_found"],
@@ -453,15 +449,16 @@ describe("api payloads", () => {
     expect(new Headers(delInit.headers).get("Content-Type")).toBe("application/json");
   });
 
-  it("validates the detail, with shares only for the owner", async () => {
-    respond(JSON.stringify({ birthday: BIRTHDAY, shares: ["b@example.com"], gifts: [GIFT] }), 200, JSON_CT);
+  it("validates the detail and ignores a legacy shares key", async () => {
+    respond(JSON.stringify({ birthday: BIRTHDAY, gifts: [GIFT] }), 200, JSON_CT);
     expect(await getBirthday(1)).toEqual({
       kind: "ok",
-      data: { birthday: BIRTHDAY, shares: ["b@example.com"], gifts: [GIFT], linked_with: [] },
+      data: { birthday: BIRTHDAY, gifts: [GIFT], linked_with: [] },
     });
-    respond(JSON.stringify({ birthday: { ...BIRTHDAY, is_mine: false }, gifts: [] }), 200, JSON_CT);
+    respond(JSON.stringify({ birthday: BIRTHDAY, shares: ["a@example.test"], gifts: [] }), 200, JSON_CT);
     const res = await getBirthday(1);
-    expect(res.kind === "ok" && res.data.shares).toBeNull();
+    expect(res.kind === "ok").toBe(true);
+    expect(res.kind === "ok" && "shares" in res.data).toBe(false);
     respond(JSON.stringify({ birthday: BIRTHDAY, gifts: [{ id: "x" }] }), 200, JSON_CT);
     expect(await getBirthday(1)).toEqual({ kind: "generic" });
   });
@@ -469,8 +466,6 @@ describe("api payloads", () => {
   it("validates the other shapes", async () => {
     respond(JSON.stringify({ offsets: [1] }), 200, JSON_CT);
     expect(await putReminders(1, [1])).toEqual({ kind: "ok", data: { offsets: [1] } });
-    respond(JSON.stringify({ email: "b@example.com" }), 201, JSON_CT);
-    expect(await postShare(1, "b@example.com")).toEqual({ kind: "ok", data: { email: "b@example.com" } });
     respond(JSON.stringify(GIFT), 201, JSON_CT);
     expect(await postGift(1, "Socks")).toEqual({ kind: "ok", data: GIFT });
     respond(JSON.stringify(GIFT), 200, JSON_CT);
@@ -498,9 +493,7 @@ describe("api payloads", () => {
     });
   });
 
-  it("maps DELETE 204s on shares and gifts to ok", async () => {
-    respond(null, 204, {});
-    expect(await deleteShare(1, "b@example.com")).toEqual({ kind: "ok" });
+  it("maps a DELETE 204 on a gift to ok", async () => {
     respond(null, 204, {});
     expect(await deleteGift(3)).toEqual({ kind: "ok" });
   });
@@ -947,20 +940,6 @@ describe("api requests", () => {
     expect(JSON.parse(init.body as string)).toEqual({ name: "Sam", month: 7, day: 4, offsets: [14, 1] });
   });
 
-  it("searchMembers sends a GET with the value URL-encoded and the birthday id", async () => {
-    const f = respond('{"members":["a+b@x.test"]}', 200, JSON_CT);
-    expect(await searchMembers(5, "a+b@x.test")).toEqual({ kind: "ok", data: ["a+b@x.test"] });
-    expect(f.mock.calls[0][0]).toBe("/api/members?q=a%2Bb%40x.test&birthday=5");
-    expect(f.mock.calls[0][1]).toMatchObject({ method: "GET", credentials: "same-origin", redirect: "manual" });
-  });
-
-  it("searchMembers maps a wrong-shape 200 to generic and a 429 to rate_limited", async () => {
-    respond('{"members":"nope"}', 200, JSON_CT);
-    expect(await searchMembers(5, "ab")).toEqual({ kind: "generic" });
-    respond('{"error":"rate_limited"}', 429, JSON_CT);
-    expect(await searchMembers(5, "ab")).toEqual({ kind: "rate_limited" });
-  });
-
   it("validateMembers accepts an empty or string array and rejects everything else", () => {
     expect(validateMembers({ members: [] })).toEqual([]);
     expect(validateMembers({ members: ["a@x.test", "b@x.test"] })).toEqual(["a@x.test", "b@x.test"]);
@@ -995,8 +974,6 @@ describe("api requests", () => {
       [() => deleteBirthday(5), "DELETE", "/api/birthdays/5", {}],
       [() => postBulkKind([3, 1, 2], 4), "POST", "/api/birthdays/kind", { ids: [3, 1, 2], kind_id: 4 }],
       [() => putReminders(5, [0]), "PUT", "/api/birthdays/5/reminders", { offsets: [0] }],
-      [() => postShare(5, "b@example.com"), "POST", "/api/birthdays/5/shares", { email: "b@example.com" }],
-      [() => deleteShare(5, "b@example.com"), "DELETE", "/api/birthdays/5/shares", { email: "b@example.com" }],
       [() => postGift(5, "x", true), "POST", "/api/birthdays/5/gifts", { text: "x", shared: true }],
       [() => patchGift(6, true), "PATCH", "/api/gifts/6", { shared: true }],
       [() => deleteGift(6), "DELETE", "/api/gifts/6", {}],

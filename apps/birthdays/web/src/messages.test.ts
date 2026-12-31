@@ -30,7 +30,6 @@ describe("goneText", () => {
 
 describe("failureText", () => {
   it.each([
-    ["too_many_shares", "This date is already shared with 20 people."],
     ["not_owner", "Only the person who added this date can change it."],
     ["invalid_url", "That address doesn't look right. Check it and try again."],
     ["url_not_public", "That address isn't reachable from the internet."],

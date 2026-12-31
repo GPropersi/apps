@@ -90,7 +90,7 @@ const G_OTHER: Gift = { id: 13, text: "Board game: Wingspan", shared: true, auth
 
 const OWNER_DETAIL: Routes = {
   "GET /api/birthdays/1": () =>
-    json({ birthday: SAM, shares: ["pat@example.com", "lee@example.com"], gifts: [G_SHARED, G_PRIVATE, G_OTHER] }),
+    json({ birthday: SAM, gifts: [G_SHARED, G_PRIVATE, G_OTHER] }),
 };
 const RECIPIENT_DETAIL: Routes = {
   "GET /api/birthdays/3": () => json({ birthday: ZED, gifts: [] }),
@@ -163,7 +163,7 @@ describe("date line", () => {
 
   async function dateLine(b: Birthday) {
     go(`#/b/${b.id}`);
-    mount({ [`GET /api/birthdays/${b.id}`]: () => json({ birthday: b, shares: [], gifts: [] }) });
+    mount({ [`GET /api/birthdays/${b.id}`]: () => json({ birthday: b, gifts: [] }) });
     await screen.findByRole("heading", { level: 2, name: b.name });
     const meta = document.querySelector(".dhead p.meta");
     const chip = document.querySelector(".dhead .chip:not(.kind)");
@@ -250,7 +250,6 @@ describe("owner and recipient controls", () => {
     expect(screen.getByRole("heading", { name: "My reminders" })).toBeInTheDocument();
     expect(screen.getByRole("heading", { name: "My gift ideas" })).toBeInTheDocument();
     expect(screen.getByRole("heading", { name: "Gift ideas shared by others" })).toBeInTheDocument();
-    expect(screen.getByRole("list", { name: "People this date is shared with" })).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Delete" })).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Remove 1 week before" })).toBeInTheDocument();
     expect(screen.getByRole("checkbox", { name: "1 day before" })).toBeChecked();
@@ -278,10 +277,10 @@ describe("owner and recipient controls", () => {
     expect(screen.queryByRole("heading", { name: "Gift ideas shared by others" })).not.toBeInTheDocument();
   });
 
-  it("says Not shared with anyone and hides ideas shared by others when there are none", async () => {
+  it("hides ideas shared by others when there are none", async () => {
     go("#/b/2");
-    mount({ "GET /api/birthdays/2": () => json({ birthday: ADA, shares: [], gifts: [] }) });
-    expect(await screen.findByText("Not shared with anyone.")).toBeInTheDocument();
+    mount({ "GET /api/birthdays/2": () => json({ birthday: ADA, gifts: [] }) });
+    expect(await screen.findByRole("heading", { name: "Send a copy" })).toBeInTheDocument();
     expect(screen.queryByRole("heading", { name: "Gift ideas shared by others" })).not.toBeInTheDocument();
   });
 
@@ -373,61 +372,66 @@ describe("gift ideas", () => {
   });
 });
 
-describe("sharing and confirms", () => {
-  it("Stop sharing shows the hint, confirms first, then focuses the Share live heading and announces", async () => {
+describe("delete copy and confirms", () => {
+  it("the owner Delete hint with no linked people says the date is deleted, with no mention of copies", async () => {
     go("#/b/1");
-    const { user } = mount({ ...OWNER_DETAIL, "DELETE /api/birthdays/1/shares": noContent });
-    const stop = await trigger("Stop sharing with pat@example.com");
-    expect(screen.getAllByText("Stopping removes their reminders and gift ideas for this date.")).toHaveLength(1);
-    await user.click(stop);
-    const group = screen.getByRole("group", { name: "Stop sharing with pat@example.com?" });
-    expect(within(group).getByRole("button", { name: "Cancel" })).toHaveFocus();
-    expect(count("DELETE /api/birthdays/1/shares")).toBe(0);
-    expect(live()).toHaveTextContent("Stop sharing with pat@example.com? Confirm or cancel.");
-    await user.click(within(group).getByRole("button", { name: "Yes, stop sharing" }));
-    await waitFor(() => expect(screen.getByRole("heading", { name: "Share live (being retired)" })).toHaveFocus());
-    expect(bodyOf("DELETE /api/birthdays/1/shares")).toEqual({ email: "pat@example.com" });
-    expect(confirms()).toHaveLength(0);
-    const list = screen.getByRole("list", { name: "People this date is shared with" });
-    expect(within(list).queryByText("pat@example.com")).not.toBeInTheDocument();
-    expect(within(list).getByText("lee@example.com")).toBeInTheDocument();
-    expect(live()).toHaveTextContent("Stopped sharing with pat@example.com.");
+    mount(OWNER_DETAIL);
+    const hint = await screen.findByText("Deletes this date, along with your reminders, notes and gift ideas for it.");
+    expect(hint.textContent?.includes("copy")).toBe(false);
+    expect(hint.textContent?.includes("linked")).toBe(false);
+    expect(screen.queryByRole("heading", { name: "Share live (being retired)" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: /^Stop sharing/ })).not.toBeInTheDocument();
   });
 
-  it("Enter on the prompt cancels and Cancel returns focus to the button that opened it", async () => {
+  it("the owner Delete hint with linked people says only your copy goes and they keep theirs", async () => {
     go("#/b/1");
-    const { user } = mount({ ...OWNER_DETAIL, "DELETE /api/birthdays/1/shares": noContent });
-    const stop = await trigger("Stop sharing with lee@example.com");
-    await user.click(stop);
+    mount({
+      "GET /api/birthdays/1": () =>
+        json({
+          birthday: SAM,
+          gifts: [],
+          linked_with: [{ email: "pat@example.com", i_cut: false, sharing: true }],
+        }),
+    });
+    expect(
+      await screen.findByText(
+        "Deletes only your copy, along with your reminders, notes and gift ideas for it. People linked with it keep their own copies, but stop seeing your shared notes and gift ideas.",
+      ),
+    ).toBeInTheDocument();
+  });
+
+  it("Enter on the prompt cancels and Cancel returns focus to the Delete button", async () => {
+    go("#/b/1");
+    const { user } = mount({ ...OWNER_DETAIL, "DELETE /api/birthdays/1": noContent });
+    const del = await trigger("Delete");
+    await user.click(del);
     await user.keyboard("{Enter}");
     expect(confirms()).toHaveLength(0);
-    expect(stop).toHaveFocus();
-    expect(count("DELETE /api/birthdays/1/shares")).toBe(0);
-    await user.click(stop);
+    expect(del).toHaveFocus();
+    expect(count("DELETE /api/birthdays/1")).toBe(0);
+    await user.click(del);
     await user.keyboard("{Escape}");
     expect(confirms()).toHaveLength(0);
-    expect(stop).toHaveFocus();
+    expect(del).toHaveFocus();
   });
 
   it("only one confirm is open at a time and focus follows the new one", async () => {
     go("#/b/1");
     const { user } = mount(OWNER_DETAIL);
-    await user.click(await trigger("Stop sharing with pat@example.com"));
-    await user.click(screen.getByRole("button", { name: "Delete" }));
-    const groups = confirms();
-    expect(groups).toHaveLength(1);
-    expect(groups[0]).toHaveAccessibleName("Delete Sam Rivera for everyone?");
-    expect(within(groups[0] as HTMLElement).getByRole("button", { name: "Cancel" })).toHaveFocus();
-    const second = screen.getByRole("button", { name: "Stop sharing with lee@example.com" });
-    await user.click(second);
+    await user.click(await trigger("Delete"));
     expect(confirms()).toHaveLength(1);
-    const last = screen.getByRole("group", { name: "Stop sharing with lee@example.com?" });
-    expect(within(last).getByRole("button", { name: "Cancel" })).toHaveFocus();
-    await user.click(within(last).getByRole("button", { name: "Cancel" }));
-    expect(confirms()).toHaveLength(0);
-    expect(second).toHaveFocus();
+    expect(within(confirms()[0] as HTMLElement).getByRole("button", { name: "Cancel" })).toHaveFocus();
     // Settings has its own single-confirm state (Remove destination, Generate a new password); Detail and
     // Settings are never mounted together, so Settings.test.tsx carries that test.
+  });
+
+  it("a delete that finds the birthday already gone returns to the list and closes the confirm", async () => {
+    go("#/b/1");
+    const { user } = mount({ ...OWNER_DETAIL, "DELETE /api/birthdays/1": () => json({ error: "not_found" }, 404) });
+    await user.click(await trigger("Delete"));
+    await user.click(screen.getByRole("button", { name: "Yes, delete" }));
+    await waitFor(() => expect(window.location.hash).toBe("#/birthdays"));
+    expect(confirms()).toHaveLength(0);
   });
 
   it("re-opening the same confirm moves focus back to its Cancel", async () => {
@@ -447,206 +451,11 @@ describe("sharing and confirms", () => {
     await user.click(del);
     expect(screen.getByRole("button", { name: "Yes, delete" })).not.toHaveFocus();
     expect(screen.getByRole("button", { name: "Cancel" })).toHaveFocus();
-    expect(live()).toHaveTextContent("Delete Sam Rivera for everyone? Confirm or cancel.");
+    expect(live()).toHaveTextContent("Delete Sam Rivera? Confirm or cancel.");
     await user.click(screen.getByRole("button", { name: "Cancel" }));
     expect(confirms()).toHaveLength(0);
     expect(del).toHaveFocus();
     expect(count("DELETE /api/birthdays/1")).toBe(0);
-  });
-
-  it("a share action that finds the birthday gone shows the not-found panel", async () => {
-    go("#/b/1");
-    const { user } = mount({ ...OWNER_DETAIL, "DELETE /api/birthdays/1/shares": () => json({ error: "not_found" }, 404) });
-    await user.click(await trigger("Stop sharing with pat@example.com"));
-    await user.click(screen.getByRole("button", { name: "Yes, stop sharing" }));
-    await screen.findByRole("heading", { level: 2, name: "Date not found" });
-    expect(confirms()).toHaveLength(0);
-  });
-
-  it("shares with an email, and shows the self-share copy as a field error", async () => {
-    go("#/b/2");
-    const { user } = mount({
-      "GET /api/birthdays/2": () => json({ birthday: ADA, shares: [], gifts: [] }),
-      "POST /api/birthdays/2/shares": (init) => {
-        const email = (JSON.parse(String(init?.body)) as { email: string }).email;
-        return email === EMAIL ? json({ error: "self_share" }, 400) : json({ email }, 201);
-      },
-    });
-    const input = await screen.findByLabelText(/^Share with \(email/);
-    await waitFor(() => expect(input).toBeEnabled());
-    await user.type(input, EMAIL);
-    await user.click(screen.getByRole("button", { name: "Share" }));
-    await waitFor(() => expect(input).toHaveAttribute("aria-invalid", "true"));
-    expect(input).toHaveAccessibleDescription("You already have this date.");
-    expect(input).toHaveFocus();
-    await user.clear(input);
-    await user.type(input, "sam@example.com");
-    await user.click(screen.getByRole("button", { name: "Share" }));
-    expect(await screen.findByRole("button", { name: "Stop sharing with sam@example.com" })).toBeInTheDocument();
-    expect(input).toHaveValue("");
-    expect(live()).toHaveTextContent("Shared with sam@example.com.");
-  });
-});
-
-describe("share box member suggestions", () => {
-  const MA = "GET /api/members?q=ma&birthday=2";
-  const ADA_DETAIL: Routes = {
-    "GET /api/birthdays/2": () => json({ birthday: ADA, shares: [], gifts: [] }),
-    "POST /api/birthdays/2/shares": (init) => {
-      const email = (JSON.parse(String(init?.body)) as { email: string }).email;
-      return email === EMAIL ? json({ error: "self_share" }, 400) : json({ email }, 201);
-    },
-  };
-  const MEMBERS = () => json({ members: ["maya@example.com", "max@example.com"] });
-
-  async function shareBox() {
-    const input = await screen.findByLabelText(/^Share with \(email/);
-    await waitFor(() => expect(input).toBeEnabled());
-    return input;
-  }
-
-  it("suggests after two letters; ArrowDown plus Enter fills without submitting; Share posts the chosen email", async () => {
-    go("#/b/2");
-    const { user } = mount({ ...ADA_DETAIL, [MA]: MEMBERS });
-    const input = await shareBox();
-    await user.type(input, "ma");
-    expect(await screen.findByRole("option", { name: "maya@example.com" })).toBeInTheDocument();
-    await user.keyboard("{ArrowDown}{Enter}");
-    expect(input).toHaveValue("maya@example.com");
-    expect(screen.queryByRole("listbox")).not.toBeInTheDocument();
-    expect(count("POST /api/birthdays/2/shares")).toBe(0);
-    await user.click(screen.getByRole("button", { name: "Share" }));
-    expect(await screen.findByRole("button", { name: "Stop sharing with maya@example.com" })).toBeInTheDocument();
-    expect(bodyOf("POST /api/birthdays/2/shares")).toEqual({ email: "maya@example.com" });
-    expect(count(MA)).toBe(1);
-  });
-
-  it("Escape on the no-match hint only dismisses the hint and keeps the typed address", async () => {
-    go("#/b/2");
-    const { user } = mount({ ...ADA_DETAIL, "GET /api/members?q=zz&birthday=2": () => json({ members: [] }) });
-    const input = await shareBox();
-    await user.type(input, "zz");
-    const hints = () => screen.queryAllByText(/^No matching members/).filter((el) => el.classList.contains("hint")).length;
-    await waitFor(() => expect(hints()).toBe(1));
-    const ev = new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true });
-    await act(async () => {
-      input.dispatchEvent(ev);
-    });
-    expect(ev.defaultPrevented).toBe(true);
-    expect(hints()).toBe(0);
-    expect((input as HTMLInputElement).value).toBe("zz");
-  });
-
-  it("posts a typed full email that is not suggested, on Enter", async () => {
-    go("#/b/2");
-    const { user } = mount({ ...ADA_DETAIL, "GET /api/members?q=zoe%40example.com&birthday=2": () => json({ members: [] }) });
-    const input = await shareBox();
-    await user.type(input, "zoe@example.com{Enter}");
-    expect(await screen.findByRole("button", { name: "Stop sharing with zoe@example.com" })).toBeInTheDocument();
-    expect(bodyOf("POST /api/birthdays/2/shares")).toEqual({ email: "zoe@example.com" });
-  });
-
-  it.each([
-    ["a 404 html page", () => html(404)],
-    ["a 429", () => json({ error: "rate_limited" }, 429)],
-    ["not_found", () => json({ error: "not_found" }, 404)],
-    ["not_owner", () => json({ error: "not_owner" }, 403)],
-    ["a network error", () => Promise.reject(new TypeError("offline")) as unknown as Response],
-  ])("swallows a suggestion fetch that fails with %s", async (_label, handler) => {
-    go("#/b/2");
-    const { user } = mount({ ...ADA_DETAIL, [MA]: handler });
-    const input = await shareBox();
-    await user.type(input, "ma");
-    await waitFor(() => expect(count(MA)).toBe(1));
-    await flush();
-    expect(screen.queryByRole("listbox")).not.toBeInTheDocument();
-    expect(document.querySelector(".status.err, .fielderr:not(:empty)")).toBeNull();
-    expect(input).toBeEnabled();
-    expect(input).not.toHaveAttribute("aria-invalid");
-    expect(input).toHaveAccessibleDescription("");
-    await user.type(input, "ya@example.com");
-    await user.click(screen.getByRole("button", { name: "Share" }));
-    expect(await screen.findByRole("button", { name: "Stop sharing with maya@example.com" })).toBeInTheDocument();
-  });
-
-  it("a session-expired member search shows the same banner as the other Detail calls and opens no list", async () => {
-    go("#/b/2");
-    const { user } = mount({ ...ADA_DETAIL, [MA]: () => html(200) });
-    const input = await shareBox();
-    await user.type(input, "ma");
-    expect(await screen.findByText(/Your sign-in has expired/)).toBeInTheDocument();
-    expect(screen.queryByRole("listbox")).not.toBeInTheDocument();
-  });
-
-  it("clears the box and leaves no list after a share, and a search still in flight does not reopen or announce", async () => {
-    go("#/b/2");
-    const d = deferred();
-    const { user } = mount({ ...ADA_DETAIL, "GET /api/members?q=sam%40example.com&birthday=2": () => d.promise });
-    const input = await shareBox();
-    await user.type(input, "sam@example.com");
-    await waitFor(() => expect(count("GET /api/members?q=sam%40example.com&birthday=2")).toBe(1));
-    await user.click(screen.getByRole("button", { name: "Share" }));
-    await screen.findByRole("button", { name: "Stop sharing with sam@example.com" });
-    expect(input).toHaveValue("");
-    await waitFor(() => expect(input).toHaveFocus());
-    d.resolve(json({ members: ["sam@example.com", "samuel@example.com"] }));
-    await flush();
-    expect(screen.queryByRole("listbox")).not.toBeInTheDocument();
-    expect(live()).toHaveTextContent("Shared with sam@example.com.");
-    expect(live()).not.toHaveTextContent("suggestions available");
-  });
-
-  it("a confirmed unshare leaves no suggestion list open", async () => {
-    go("#/b/1");
-    const { user } = mount({
-      ...OWNER_DETAIL,
-      "GET /api/members?q=ma&birthday=1": MEMBERS,
-      "DELETE /api/birthdays/1/shares": noContent,
-    });
-    const input = await shareBox();
-    await user.type(input, "ma");
-    await screen.findByRole("listbox");
-    await user.click(screen.getByRole("button", { name: "Stop sharing with pat@example.com" }));
-    expect(screen.queryByRole("listbox")).not.toBeInTheDocument();
-    await user.click(screen.getByRole("button", { name: "Yes, stop sharing" }));
-    await waitFor(() => expect(count("DELETE /api/birthdays/1/shares")).toBe(1));
-    await flush();
-    expect(screen.queryByRole("listbox")).not.toBeInTheDocument();
-  });
-
-  it("Escape closes only the list, while Escape with a confirm prompt open still closes the prompt", async () => {
-    go("#/b/1");
-    const { user } = mount({ ...OWNER_DETAIL, "GET /api/members?q=ma&birthday=1": MEMBERS });
-    const input = await shareBox();
-    await user.type(input, "ma");
-    await screen.findByRole("listbox");
-    await user.click(screen.getByRole("button", { name: "Stop sharing with pat@example.com" }));
-    expect(confirms()).toHaveLength(1);
-    await user.keyboard("{Escape}");
-    expect(confirms()).toHaveLength(0);
-    await user.type(input, "{Backspace}a");
-    await screen.findByRole("listbox");
-    await user.keyboard("{Escape}");
-    expect(screen.queryByRole("listbox")).not.toBeInTheDocument();
-    expect(input).toHaveValue("ma");
-    expect(confirms()).toHaveLength(0);
-  });
-
-  it("keeps the label and error description, and selecting a suggestion after a self-share error clears aria-invalid", async () => {
-    go("#/b/2");
-    const { user } = mount({ ...ADA_DETAIL, [MA]: MEMBERS });
-    const input = await shareBox();
-    expect(input).toHaveAccessibleName("Share with (email they sign in with)");
-    await user.type(input, EMAIL);
-    await user.click(screen.getByRole("button", { name: "Share" }));
-    await waitFor(() => expect(input).toHaveAttribute("aria-invalid", "true"));
-    expect(input).toHaveAccessibleDescription("You already have this date.");
-    await user.clear(input);
-    await user.type(input, "ma");
-    await user.click(await screen.findByRole("option", { name: "max@example.com" }));
-    expect(input).toHaveValue("max@example.com");
-    expect(input).not.toHaveAttribute("aria-invalid");
-    expect(input).toHaveAccessibleDescription("");
   });
 });
 
@@ -656,7 +465,7 @@ describe("owner edit form", () => {
     const SAVED = { ...SAM, name: "Sammy R", month: 4, day: 30 };
     let saved = false;
     const { user } = mount({
-      "GET /api/birthdays/1": () => json({ birthday: saved ? SAVED : SAM, shares: [], gifts: [] }),
+      "GET /api/birthdays/1": () => json({ birthday: saved ? SAVED : SAM, gifts: [] }),
       "PUT /api/birthdays/1": () => {
         saved = true;
         return json(SAVED);
@@ -696,7 +505,7 @@ describe("owner edit form", () => {
   it("clearing the year on an existing one-off shows the one-off message and sends nothing", async () => {
     go("#/b/30");
     const ONE_OFF = bd(30, "Passport", 3, 12, { year: 2027, yearly: false });
-    const { user } = mount({ "GET /api/birthdays/30": () => json({ birthday: ONE_OFF, shares: [], gifts: [] }) });
+    const { user } = mount({ "GET /api/birthdays/30": () => json({ birthday: ONE_OFF, gifts: [] }) });
     await nameField();
     const year = screen.getByLabelText(/^Year/);
     await user.clear(year);
@@ -876,7 +685,7 @@ describe("owner edit form: kind and repeats", () => {
     const { user } = mount({
       // The kind change toggles Gift ideas, so Detail re-reads the date once: that read carries the new kind too.
       "GET /api/birthdays/1": () =>
-        json({ birthday: ++gets === 1 ? SAM : { ...SAM, kind: RENEWAL }, shares: [], gifts: [] }),
+        json({ birthday: ++gets === 1 ? SAM : { ...SAM, kind: RENEWAL }, gifts: [] }),
       // The first save changes nothing; the second returns the new kind.
       "PUT /api/birthdays/1": () => json(++puts === 1 ? SAM : { ...SAM, kind: RENEWAL }),
     });
@@ -927,7 +736,7 @@ describe("owner edit form: kind and repeats", () => {
 
   it("Repeats off without a year shows the one-off message with Required semantics and focus; on clears it", async () => {
     go("#/b/2");
-    const { user } = mount({ "GET /api/birthdays/2": () => json({ birthday: ADA, shares: [], gifts: [] }) });
+    const { user } = mount({ "GET /api/birthdays/2": () => json({ birthday: ADA, gifts: [] }) });
     await nameField();
     const year = screen.getByLabelText(/^Year/);
     expect(year).toHaveAccessibleName(/^Year ?\(optional\)$/);
@@ -965,7 +774,7 @@ describe("owner edit form: kind and repeats", () => {
     go("#/b/40");
     const OTHER = { id: 3, name: "Other kinds", built_in: true, tint: 2, gift_ideas: false, notes: true };
     const DENTIST = bd(40, "Dentist", 11, 25, { kind: OTHER });
-    mount({ "GET /api/birthdays/40": () => json({ birthday: DENTIST, shares: [], gifts: [] }) });
+    mount({ "GET /api/birthdays/40": () => json({ birthday: DENTIST, gifts: [] }) });
     await nameField();
     await waitFor(() => expect(optionNames()).toEqual(["Birthday", "Anniversary", "Renewal", "Other kinds"]));
     expect((kindSelect() as HTMLSelectElement).value).toBe("3");
@@ -973,7 +782,7 @@ describe("owner edit form: kind and repeats", () => {
 
   it("a passed one-off shows 'passed', the full date with its year, the owner's note and no reminder checkboxes", async () => {
     go("#/b/31");
-    mount({ "GET /api/birthdays/31": () => json({ birthday: PAST, shares: [], gifts: [] }) });
+    mount({ "GET /api/birthdays/31": () => json({ birthday: PAST, gifts: [] }) });
     await nameField();
     expect(document.querySelector(".dhead .push .chip")?.textContent).toBe("passed");
     const meta = document.querySelector(".dhead p.meta")?.textContent ?? "";
@@ -1063,7 +872,7 @@ describe("owner edit form: kind and repeats", () => {
     go("#/b/31");
     const gate = deferred();
     mount({
-      "GET /api/birthdays/31": () => json({ birthday: PAST, shares: [], gifts: [] }),
+      "GET /api/birthdays/31": () => json({ birthday: PAST, gifts: [] }),
       "GET /api/kinds": () => gate.promise,
     });
     await screen.findByDisplayValue("Old Concert");
@@ -1273,7 +1082,7 @@ describe("My reminders", () => {
     go("#/b/2");
     const belled = { ...ADA, reminder_offsets: [1] };
     const { user } = mount({
-      "GET /api/birthdays/2": () => json({ birthday: belled, shares: [], gifts: [] }),
+      "GET /api/birthdays/2": () => json({ birthday: belled, gifts: [] }),
       "GET /api/birthdays": () => json({ birthdays: [SAM, belled, ZED] }),
       "PUT /api/birthdays/2/reminders": () => json({ offsets: [] }),
     });
@@ -1399,7 +1208,7 @@ describe("kind-gated gift sections, the stale kind and silent refreshes", () => 
   const NOTICE = "Couldn't reload. Try again.";
   const STALE_TEXT = "This date's kind, Gone, was deleted. It now has another kind.";
 
-  const det = (b: Birthday, gifts: Gift[] = []) => json({ birthday: b, shares: [], gifts });
+  const det = (b: Birthday, gifts: Gift[] = []) => json({ birthday: b, gifts });
   // The nth call answers with the nth responder; later calls repeat the last one.
   function seqOf(...fns: Handler[]): Handler {
     let n = 0;
@@ -1816,10 +1625,10 @@ describe("kind-gated gift sections, the stale kind and silent refreshes", () => 
     const NOTE_LIMIT = "Note is at the 1,000 character limit.";
     const OFF_WARNING =
       "Notes are now off for Renewal. Your unsaved note is kept below until you save or discard it.";
-    const ndet = (b: Birthday, notes: Note[] | undefined) => json({ birthday: b, shares: [], gifts: [], notes });
+    const ndet = (b: Birthday, notes: Note[] | undefined) => json({ birthday: b, gifts: [], notes });
     const area = () => screen.getByRole("textbox", { name: "My notes" }) as HTMLTextAreaElement;
     const saveBtn = () => screen.getByRole("button", { name: "Save note" });
-    const shareBox = () => screen.getByLabelText("Share with people who can see this date");
+    const shareBox = () => screen.getByLabelText("Share with people linked with this date");
     const isDisabled = (el: HTMLElement) => el.getAttribute("aria-disabled") === "true";
     const noteStatus = () => document.querySelector("section[data-notes] .status")?.textContent ?? "";
     // The kept line itself (the detail-live region repeats its text once it is announced).
@@ -2379,7 +2188,7 @@ describe("kind-gated gift sections, the stale kind and silent refreshes", () => 
       await user.click(confirmBtn());
       await waitFor(() => expect(count(NOTE_DEL)).toBe(1));
       await user.click(screen.getByRole("button", { name: "Delete" }));
-      expect(screen.getByRole("group", { name: "Delete Sam Rivera for everyone?" })).toBeInTheDocument();
+      expect(screen.getByRole("group", { name: "Delete Sam Rivera?" })).toBeInTheDocument();
       del.resolve(noContent());
       expect(await screen.findByText("Note deleted.")).toBeInTheDocument();
       expect(area().value).toBe("");
@@ -2488,14 +2297,14 @@ describe("kind-gated gift sections, the stale kind and silent refreshes", () => 
       del.resolve(json({ error: "server" }, 500));
     });
 
-    it("the stop-sharing confirm still cancels on Escape while its request is in flight", async () => {
+    it("the delete confirm still cancels on Escape while its request is in flight", async () => {
       const del = deferred();
       go("#/b/1");
-      const { user } = mount({ ...OWNER_DETAIL, "DELETE /api/birthdays/1/shares": () => del.promise });
-      await user.click(await trigger("Stop sharing with pat@example.com"));
-      const yes = within(confirms()[0] as HTMLElement).getByRole("button", { name: "Yes, stop sharing" });
+      const { user } = mount({ ...OWNER_DETAIL, "DELETE /api/birthdays/1": () => del.promise });
+      await user.click(await trigger("Delete"));
+      const yes = within(confirms()[0] as HTMLElement).getByRole("button", { name: "Yes, delete" });
       await user.click(yes);
-      await waitFor(() => expect(count("DELETE /api/birthdays/1/shares")).toBe(1));
+      await waitFor(() => expect(count("DELETE /api/birthdays/1")).toBe(1));
       expect(yes).toBeDisabled();
       within(confirms()[0] as HTMLElement).getByRole("button", { name: "Cancel" }).focus();
       await user.keyboard("{Escape}");

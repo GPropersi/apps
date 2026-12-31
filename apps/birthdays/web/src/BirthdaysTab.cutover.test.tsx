@@ -185,7 +185,7 @@ describe("Dates tab cutover notice text", () => {
       { cutover_notice: "owner", cutover_dropped: false },
       {
         "GET /api/kinds": () => json({ kinds }),
-        "GET /api/birthdays/7": () => json({ birthday: renewal, shares: [], gifts: [] }),
+        "GET /api/birthdays/7": () => json({ birthday: renewal, gifts: [] }),
         "DELETE /api/birthdays/7": () => noContent(),
       },
     );

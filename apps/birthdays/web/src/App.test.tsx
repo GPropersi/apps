@@ -766,7 +766,7 @@ describe("detail and history", () => {
   it("opens a detail from a row with a pushed entry, and Back returns to the tab and focuses the row link", async () => {
     go("#/birthdays");
     const { user } = mount({
-      "GET /api/birthdays/2": () => json({ birthday: ADA, shares: [], gifts: [] }),
+      "GET /api/birthdays/2": () => json({ birthday: ADA, gifts: [] }),
     });
     await user.click(await screen.findByRole("link", { name: "Ada Lovelace" }));
     expect(window.location.hash).toBe("#/b/2");
@@ -787,7 +787,7 @@ describe("detail and history", () => {
     const created = bd(9, "Mia Chen", 11, 21);
     const { user } = mount({
       "POST /api/birthdays": () => json(created, 201),
-      "GET /api/birthdays/9": () => json({ birthday: created, shares: [], gifts: [] }),
+      "GET /api/birthdays/9": () => json({ birthday: created, gifts: [] }),
     });
     await user.type(await nameField(), "Mia Chen");
     await user.click(month("November"));
@@ -802,7 +802,7 @@ describe("detail and history", () => {
 
   it("a direct visit to a detail, then the back link, replaces the entry with #/birthdays (no loop)", async () => {
     go("#/b/2");
-    const { user } = mount({ "GET /api/birthdays/2": () => json({ birthday: ADA, shares: [], gifts: [] }) });
+    const { user } = mount({ "GET /api/birthdays/2": () => json({ birthday: ADA, gifts: [] }) });
     await screen.findByRole("heading", { level: 2, name: "Ada Lovelace" });
     const before = window.history.length;
     const push = vi.spyOn(window.history, "pushState");
@@ -845,12 +845,12 @@ describe("detail and history", () => {
   it("deleting needs a confirm, then replaces the entry with #/birthdays and announces it", async () => {
     go("#/b/2");
     const { user } = mount({
-      "GET /api/birthdays/2": () => json({ birthday: ADA, shares: [], gifts: [] }),
+      "GET /api/birthdays/2": () => json({ birthday: ADA, gifts: [] }),
       "DELETE /api/birthdays/2": () => new Response(null, { status: 204 }),
     });
     await user.click(await screen.findByRole("button", { name: "Delete" }));
     expect(count("DELETE /api/birthdays/2")).toBe(0);
-    expect(screen.getByText("Delete Ada Lovelace for everyone?")).toBeInTheDocument();
+    expect(screen.getByText("Delete Ada Lovelace?")).toBeInTheDocument();
     await user.click(screen.getByRole("button", { name: "Yes, delete" }));
     await waitFor(() => expect(window.location.hash).toBe("#/birthdays"));
     expect(screen.getByTestId("app-notice")).toHaveTextContent("Deleted Ada Lovelace.");
@@ -930,7 +930,7 @@ describe("edge input", () => {
 });
 
 describe("scroll and focus on route changes", () => {
-  const detail2: Routes = { "GET /api/birthdays/2": () => json({ birthday: ADA, shares: [], gifts: [] }) };
+  const detail2: Routes = { "GET /api/birthdays/2": () => json({ birthday: ADA, gifts: [] }) };
 
   it("a tab return restores the saved scroll and focuses the h2 with preventScroll; a fresh tab focuses plainly", async () => {
     go("#/birthdays");
@@ -1010,7 +1010,7 @@ describe("scroll and focus on route changes", () => {
     const created = bd(9, "Mia Chen", 11, 21);
     const { user } = mount({
       "POST /api/birthdays": () => json(created, 201),
-      "GET /api/birthdays/9": () => json({ birthday: created, shares: [], gifts: [] }),
+      "GET /api/birthdays/9": () => json({ birthday: created, gifts: [] }),
       "DELETE /api/birthdays/9": () => new Response(null, { status: 204 }),
     });
     await user.type(await nameField(), "Mia Chen");
@@ -1034,7 +1034,7 @@ describe("scroll and focus on route changes", () => {
     const { user } = mount(detail2);
     await user.click(await screen.findByRole("button", { name: "Delete" }));
     expect(screen.getByRole("button", { name: "Cancel" })).toHaveFocus();
-    expect(screen.getByRole("group", { name: "Delete Ada Lovelace for everyone?" })).toBeInTheDocument();
+    expect(screen.getByRole("group", { name: "Delete Ada Lovelace?" })).toBeInTheDocument();
     await user.click(screen.getByRole("button", { name: "Cancel" }));
     await waitFor(() => expect(screen.getByRole("button", { name: "Delete" })).toHaveFocus());
   });
@@ -1610,7 +1610,7 @@ describe("Calendar view", () => {
       "GET /api/me": ME(settings({ list_view: "calendar", calendar_zoom: zoom })),
       "GET /api/birthdays": BIRTHDAYS(list),
       "PATCH /api/settings": patchEcho,
-      "GET /api/birthdays/3": () => json({ birthday: ZED, shares: null, gifts: [] }),
+      "GET /api/birthdays/3": () => json({ birthday: ZED, gifts: [] }),
     });
   }
 
@@ -2280,7 +2280,7 @@ describe("kind badge, filter and Past", () => {
 
   it("filtered to zero keeps the toolbar, shows the zero state and Show all dates clears the filter and focuses All", async () => {
     const detailRoutes: Routes = {
-      "GET /api/birthdays/21": () => json({ birthday: PAT, shares: [], gifts: [] }),
+      "GET /api/birthdays/21": () => json({ birthday: PAT, gifts: [] }),
       "DELETE /api/birthdays/21": () => new Response(null, { status: 204 }),
     };
     const { user } = mountList([SAM, PAT, PASSPORT], detailRoutes);
@@ -2308,7 +2308,7 @@ describe("kind badge, filter and Past", () => {
     let gets = 0;
     const { user } = mountList([SAM, PAT, PASSPORT], {
       // The kind change toggles Gift ideas, so Detail re-reads the date once; that read carries the new kind.
-      "GET /api/birthdays/21": () => json({ birthday: ++gets === 1 ? PAT : { ...PAT, kind: RENEWAL }, shares: [], gifts: [] }),
+      "GET /api/birthdays/21": () => json({ birthday: ++gets === 1 ? PAT : { ...PAT, kind: RENEWAL }, gifts: [] }),
       "PUT /api/birthdays/21": () => json({ ...PAT, kind: RENEWAL }),
     });
     await screen.findByRole("group", { name: "Show kinds" });
@@ -2330,7 +2330,7 @@ describe("kind badge, filter and Past", () => {
   it("a save that changes the kind updates the list row and the filter chips from the PUT response", async () => {
     let gets = 0;
     const { user } = mountList([SAM, PAT, PASSPORT], {
-      "GET /api/birthdays/21": () => json({ birthday: ++gets === 1 ? PAT : { ...PAT, kind: RENEWAL }, shares: [], gifts: [] }),
+      "GET /api/birthdays/21": () => json({ birthday: ++gets === 1 ? PAT : { ...PAT, kind: RENEWAL }, gifts: [] }),
       "PUT /api/birthdays/21": () => json({ ...PAT, kind: RENEWAL }),
     });
     await screen.findByRole("group", { name: "Show kinds" });
@@ -2359,7 +2359,7 @@ describe("kind badge, filter and Past", () => {
     let n = 0;
     go("#/b/21");
     const { user } = mount({
-      "GET /api/birthdays/21": () => json({ birthday: PAT, shares: [], gifts: [] }),
+      "GET /api/birthdays/21": () => json({ birthday: PAT, gifts: [] }),
       "PUT /api/birthdays/21": () => json({ error: "invalid_kind_target" }, 400),
       "GET /api/kinds": () => (++n === 1 ? slow.promise : json({ kinds: KINDS3 })),
     });
@@ -2389,7 +2389,7 @@ describe("kind badge, filter and Past", () => {
     );
     go("#/b/21");
     const { user } = mount({
-      "GET /api/birthdays/21": () => json({ birthday: PAT, shares: [], gifts: [] }),
+      "GET /api/birthdays/21": () => json({ birthday: PAT, gifts: [] }),
       "GET /api/kinds": () => json({ error: "boom" }, 500),
       "PUT /api/birthdays/21": () => json({ ...PAT, name: "Pat and Lee B" }),
     });
@@ -2410,7 +2410,7 @@ describe("kind badge, filter and Past", () => {
       // The stored filter's kind (20) is live, so the kinds list holds it (a kinds-list prune drops absent ids).
       "GET /api/kinds": () =>
         json({ kinds: [...KINDS3, { id: 20, name: "Kind 0", built_in: false, tint: 0, gift_ideas: false, notes: false, date_count: 1 }] }),
-      "GET /api/birthdays/100": () => json({ birthday: list[0], shares: [], gifts: [] }),
+      "GET /api/birthdays/100": () => json({ birthday: list[0], gifts: [] }),
       "DELETE /api/birthdays/100": () => new Response(null, { status: 204 }),
     });
     await view.user.click(await screen.findByRole("link", { name: "Date 0" }));
@@ -2502,7 +2502,7 @@ describe("kind badge, filter and Past", () => {
     window.localStorage.setItem(FILTER_KEY, "[2]");
     const gone = bd(30, "Gone", 11, 21, { kind: ANNIV_KIND });
     const { user } = mountList([SAM, gone], {
-      "GET /api/birthdays/30": () => json({ birthday: gone, shares: [], gifts: [] }),
+      "GET /api/birthdays/30": () => json({ birthday: gone, gifts: [] }),
       "DELETE /api/birthdays/30": () => new Response(null, { status: 204 }),
     }, "calendar");
     await user.click(await screen.findByRole("button", { name: "November 21, 1 date" }));
@@ -2534,7 +2534,7 @@ describe("kind badge, filter and Past", () => {
 
   it("opening a past row opens Past, and Back returns focus to its link", async () => {
     const { user } = mountList([SAM, CONCERT], {
-      "GET /api/birthdays/22": () => json({ birthday: CONCERT, shares: null, gifts: [] }),
+      "GET /api/birthdays/22": () => json({ birthday: CONCERT, gifts: [] }),
     });
     const link = await screen.findByRole("link", { name: "Concert" });
     expect((document.querySelector("details.past") as HTMLElement).hasAttribute("open")).toBe(false);

@@ -27,7 +27,7 @@ const BIRTHDAY = {
 const MEMBER = { email: "a@example.com", i_cut: false, sharing: true };
 
 function detail(extra: Record<string, unknown>) {
-  return { birthday: BIRTHDAY, shares: null, gifts: [], ...extra };
+  return { birthday: BIRTHDAY, gifts: [], ...extra };
 }
 
 afterEach(() => {

@@ -1,17 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import type { FormEvent, MouseEvent } from "react";
-import {
-  OTHER_KINDS_ID,
-  deleteBirthday,
-  deleteNote,
-  deleteShare,
-  getBirthday,
-  postShare,
-  putNote,
-  searchMembers,
-} from "./api";
+import type { MouseEvent } from "react";
+import { OTHER_KINDS_ID, deleteBirthday, deleteNote, getBirthday, putNote } from "./api";
 import type { ApiResult, Birthday, BirthdayDetail, Failure, Gift, KindsInfo, Note, Settings } from "./api";
-import { Combobox } from "./Combobox";
 import { longDate, parseDate } from "./dates";
 import type { EditDraft } from "./draft";
 import { EditForm } from "./EditForm";
@@ -63,7 +53,6 @@ function mergeKept(cur: Birthday, ans: Birthday, keep: (keyof Birthday)[]): Birt
 // `n` is a nonce so re-opening the same confirm remounts the prompt and refocuses Cancel.
 type Confirm =
   | { k: "delete"; n: number }
-  | { k: "stop"; email: string; n: number }
   | { k: "note"; n: number }
   | { k: "unlink"; n: number };
 
@@ -114,9 +103,6 @@ export function Detail({
   const [busy, setBusy] = useState(false);
   const [alert, setAlert] = useState("");
   const [live, setLive] = useState("");
-  const [shareEmail, setShareEmail] = useState("");
-  const [shareErr, setShareErr] = useState("");
-  const [shareAlert, setShareAlert] = useState("");
   const [pending, setPending] = useState(0); // refreshes in flight; only the newest applies
   const [refreshFailed, setRefreshFailed] = useState(false);
   const [giftsAwaited, setGiftsAwaited] = useState(false);
@@ -148,10 +134,7 @@ export function Detail({
   const confirmRef = useRef<Confirm | null>(null);
   const nonce = useRef(0);
   const busyRef = useRef(false);
-  const sharingRef = useRef(false);
   const opener = useRef<HTMLElement | null>(null);
-  const sharedHeading = useRef<HTMLHeadingElement>(null);
-  const shareInput = useRef<HTMLInputElement>(null);
 
   const say = useCallback((message: string) => announce(setLive, message), []);
 
@@ -559,7 +542,7 @@ export function Detail({
   }, [b]);
 
   function open(
-    c: { k: "delete" } | { k: "stop"; email: string } | { k: "note" } | { k: "unlink" },
+    c: { k: "delete" } | { k: "note" } | { k: "unlink" },
     question: string,
     el: HTMLElement,
   ) {
@@ -572,7 +555,6 @@ export function Detail({
     confirmRef.current = next;
     setConfirm(next);
     setAlert("");
-    setShareAlert("");
     say(`${question} Confirm or cancel.`);
   }
 
@@ -619,72 +601,6 @@ export function Detail({
     }
   }
 
-  async function onStop(target: string) {
-    if (b === null || busyRef.current) {
-      return;
-    }
-    busyRef.current = true;
-    setBusy(true);
-    setShareAlert("");
-    const res = await deleteShare(b.id, target);
-    busyRef.current = false;
-    setBusy(false);
-    if (res.kind === "ok") {
-      patch((d) => ({ ...d, shares: (d.shares ?? []).filter((s) => s !== target) }));
-      // Only close (and move focus for) the confirm this request belonged to; a newer one stays open.
-      const was = confirmRef.current;
-      if (was !== null && was.k === "stop" && was.email === target) {
-        confirmRef.current = null;
-        setConfirm(null);
-        sharedHeading.current?.focus();
-      }
-      say(`Stopped sharing with ${target}.`);
-      return;
-    }
-    const msg = fail(res);
-    if (msg !== null) {
-      setShareAlert(msg);
-    }
-  }
-
-  async function onShare(e: FormEvent) {
-    e.preventDefault();
-    if (b === null || sharingRef.current || disabled) {
-      return;
-    }
-    setShareAlert("");
-    const target = shareEmail.trim();
-    if (target === "") {
-      setShareErr(failureText("invalid_email"));
-      shareInput.current?.focus();
-      return;
-    }
-    sharingRef.current = true;
-    const res = await postShare(b.id, target);
-    sharingRef.current = false;
-    if (res.kind === "ok") {
-      const added = res.data.email;
-      patch((d) => ({
-        ...d,
-        shares: (d.shares ?? []).some((s) => s === added) ? d.shares : [...(d.shares ?? []), added],
-      }));
-      setShareEmail("");
-      setShareErr("");
-      say(`Shared with ${added}.`);
-      shareInput.current?.focus();
-      return;
-    }
-    if (res.kind === "self_share" || res.kind === "invalid_email" || res.kind === "too_many_shares") {
-      setShareErr(failureText(res.kind));
-      shareInput.current?.focus();
-      return;
-    }
-    const msg = fail(res);
-    if (msg !== null) {
-      setShareAlert(msg);
-    }
-  }
-
   const dated = b === null ? null : withDates([b], today)[0];
   const count =
     dated === undefined || dated === null
@@ -714,11 +630,15 @@ export function Detail({
   const heading = b !== null ? b.name : load.k === "notfound" ? "Date not found" : "Date";
   const label = origin === "add" ? "Add" : "Dates";
   const deleteQuestion =
-    b === null ? "" : b.is_mine ? `Delete ${b.name} for everyone?` : `Remove ${b.name} from your list?`;
+    b === null ? "" : b.is_mine ? `Delete ${b.name}?` : `Remove ${b.name} from your list?`;
+  const deleteHint = !b?.is_mine
+    ? "You'll stop seeing it, and your reminders and gift ideas for it are deleted."
+    : (data?.linked_with ?? []).length > 0
+      ? "Deletes only your copy, along with your reminders, notes and gift ideas for it. People linked with it keep their own copies, but stop seeing your shared notes and gift ideas."
+      : "Deletes this date, along with your reminders, notes and gift ideas for it.";
   const allGifts: Gift[] | null = data === null ? null : data.gifts;
   const myGifts = useMemo(() => (allGifts ?? []).filter((g) => g.mine), [allGifts]);
   const othersGifts = useMemo(() => (allGifts ?? []).filter((g) => !g.mine), [allGifts]);
-  const shares = data?.shares ?? [];
 
   return (
     <>
@@ -975,82 +895,10 @@ export function Detail({
         <SendCopySection id={b.id} name={b.name} disabled={disabled} say={say} fail={failSend} onNotice={onNotice} />
       )}
 
-      {b !== null && b.is_mine && (
-        <section aria-labelledby="sh-h">
-          <h2 id="sh-h" tabIndex={-1} ref={sharedHeading}>
-            Share live (being retired)
-          </h2>
-          {shares.length === 0 ? (
-            <p className="empty">Not shared with anyone.</p>
-          ) : (
-            <ul className="items" aria-label="People this date is shared with">
-              {shares.map((s) => (
-                <li key={s}>
-                  <span className="pinfo">{s}</span>
-                  <button
-                    className="secondary"
-                    type="button"
-                    disabled={disabled}
-                    aria-label={`Stop sharing with ${s}`}
-                    onClick={(e) =>
-                      open({ k: "stop", email: s }, `Stop sharing with ${s}?`, e.currentTarget)
-                    }
-                  >
-                    Stop sharing
-                  </button>
-                </li>
-              ))}
-            </ul>
-          )}
-          <p className="hint">Stopping removes their reminders and gift ideas for this date.</p>
-          {confirm !== null && confirm.k === "stop" && (
-            <ConfirmPrompt
-              key={`stop:${confirm.email}:${confirm.n}`}
-              question={`Stop sharing with ${confirm.email}?`}
-              confirmLabel="Yes, stop sharing"
-              busy={busy}
-              onConfirm={() => void onStop(confirm.email)}
-              onCancel={cancel}
-            />
-          )}
-          <div role="alert">{shareAlert !== "" && <p className="status err">{shareAlert}</p>}</div>
-          <form className="detailform" onSubmit={(e) => void onShare(e)} noValidate aria-label="Share this date">
-            <div className="field name">
-              <Combobox
-                id="share-email"
-                label="Share with (email they sign in with)"
-                inputRef={shareInput}
-                value={shareEmail}
-                disabled={disabled}
-                invalid={shareErr !== ""}
-                describedBy="share-email-err"
-                onChange={(v) => {
-                  setShareEmail(v);
-                  setShareErr("");
-                }}
-                search={(q) => searchMembers(b.id, q)}
-                announce={say}
-                onSessionFailure={onSessionFailure}
-              />
-              <p className="fielderr" id="share-email-err">
-                {shareErr}
-              </p>
-            </div>
-            <button className="secondary" type="submit" disabled={disabled}>
-              Share
-            </button>
-          </form>
-        </section>
-      )}
-
       {b !== null && (
         <section aria-labelledby="del-h">
           <h2 id="del-h">{b.is_mine ? "Delete" : "Remove from my list"}</h2>
-          <p className="hint">
-            {b.is_mine
-              ? "Removes it for everyone it's shared with, along with their reminders and gift ideas."
-              : "You'll stop seeing it, and your reminders and gift ideas for it are deleted."}
-          </p>
+          <p className="hint">{deleteHint}</p>
           <div className="row">
             <button
               className="danger"
