@@ -8,7 +8,7 @@
 // The one shared emptiness is the "Editing empty" trip: its scenarios run one after the other, each starts by deleting every
 // item through the second session and asserting the empty state, and deletes what it made in a finally.
 //
-// Env: see kit.mjs (RUN_TIMEOUT_MS defaults to 180000 here). The ready file carries {"port":N,"edit":id,"editEmpty":id,...}.
+// Env: see kit.mjs (RUN_TIMEOUT_MS defaults to 120000 here). The ready file carries {"port":N,"edit":id,"editEmpty":id,...}.
 //
 // Never asserts on DOM nodes or node lists: only short strings, counts and booleans leave the page.
 import { createKit } from './kit.mjs';
@@ -16,7 +16,7 @@ import { createKit } from './kit.mjs';
 // The count of distinct checks of a full run; raise it when checks are added, so a silently dropped one fails the run.
 const EXPECTED_MIN_CHECKS = 159;
 const { engine, info, BASE, rec, step, newCtx, openTrip, noHScroll, stop, api, hasNotice, finish } = await createKit({
-  runTimeoutMs: 180000,
+  runTimeoutMs: 120000,
   expectedMinChecks: EXPECTED_MIN_CHECKS,
 });
 
@@ -260,7 +260,11 @@ async function deletedElsewhere(w) {
     );
     const alertText = await page.locator('#item-alert').innerText();
     rec(`${w} deleted: the alert slot carries the instruction`, alertText.includes('Keep mine to add it again'), alertText.slice(0, 80));
+    // Keep mine re-creates the plan: wait for the create's answer itself (a swallowed click or a slow server then fails
+    // here by name, not as a 20 s wait for the dialog to detach), then for the dialog to go away and the list refresh.
+    const created = page.waitForResponse((r) => r.request().method() === 'POST' && r.url().endsWith(`/api/trips/${info.edit}/items`));
     await dialogBtn(page, 'Keep mine').click();
+    await created;
     await waitClosed(page);
     rec(`${w} deleted: Keep mine adds the plan again`, (await hasNotice(page, `Added Gone mine ${tag} again.`)) && (await serverHas(info.edit, `Gone mine ${tag}`)));
 
@@ -310,8 +314,10 @@ async function emptyTrip(w) {
     await openTrip(page, info.editEmpty);
     await page.waitForFunction(() => document.querySelector('h2')?.textContent === 'Editing empty');
     rec(
-      `${w} empty: the empty state shows its Add item button and no day heading`,
-      (await page.locator('[data-empty-add]').count()) === 1 && (await page.locator('h3[data-day]').count()) === 0,
+      `${w} empty: the empty state shows its Add item button above the day headings and the Anytime section`,
+      (await page.locator('[data-empty-add]').count()) === 1 &&
+        (await page.locator('h3[data-day]').count()) > 0 &&
+        (await page.locator('section.anytime').count()) === 1,
     );
     const emptyAdd = await buttonIconSane(page.locator('[data-empty-add]'));
     rec(`${w} empty: the empty-state Add item button and its icon are normal-sized`, emptyAdd.ok, emptyAdd.text);

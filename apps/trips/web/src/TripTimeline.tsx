@@ -1,8 +1,8 @@
 import { useEffect, useRef, useState } from "react";
-import type { ReactNode } from "react";
+import type { ReactNode, RefObject } from "react";
 import { flushSync } from "react-dom";
 import { getTrip } from "./api";
-import type { CustomType, Failure, Item, Trip, TripMember, TripRole, TripView } from "./api";
+import type { CustomType, Failure, Idea, Item, Trip, TripMember, TripRole, TripView } from "./api";
 import { useApi } from "./apiContext";
 import { dayCount, dayLabel, dayShortLabel, formatRange, localISO, plural } from "./dates";
 import {
@@ -12,6 +12,8 @@ import {
   itemChangedElsewhereRefreshFailedText,
   itemRefreshFailedText,
   MSG_DRAFT_WHY,
+  MSG_ADDING,
+  MSG_IDEA_NOT_REFRESHED,
   MSG_ITEM_NOT_REFRESHED,
   MSG_TYPE_NOT_REFRESHED,
   MSG_TRIP_CONFLICT_NOT_REFRESHED,
@@ -32,10 +34,14 @@ import { Notices } from "./Notices";
 import { allows } from "./roles";
 import { hrefFor } from "./route";
 import { TripAccessProvider, useTripAccess } from "./tripAccess";
-import { bandsFor, buildTimeline, travelLine, zoneCity } from "./timeline";
-import type { Band, Day, Row } from "./timeline";
+import { anytimeIdeas, bandsFor, buildTimeline, travelLine, zoneCity } from "./timeline";
+import type { Band, Day, DayBands, Row } from "./timeline";
 import { BUILTIN_ORDER, builtinInfo, customInfo, typeInfo } from "./typeInfo";
 import type { TypeInfo } from "./typeInfo";
+import { AddToPlanDialog } from "./AddToPlanDialog";
+import { IdeaDialog } from "./IdeaDialog";
+import type { IdeaResult } from "./IdeaDialog";
+import { ideaHeadingKey } from "./ideaForm";
 import { ItemDialog } from "./ItemDialog";
 import type { ItemResult } from "./ItemDialog";
 import { ShareDialog } from "./ShareDialog";
@@ -43,10 +49,15 @@ import { TripDialog } from "./TripDialog";
 import { TypeIcon } from "./TypeIcon";
 import { TypesDialog } from "./TypesDialog";
 import type { TypeChange, TypeNote } from "./TypesDialog";
+import { useIdeaWrites } from "./useIdeaWrites";
+import type { IdeaPatch } from "./useIdeaWrites";
 import { useItemWrites } from "./useItemWrites";
 import type { ItemPatch } from "./useItemWrites";
 import { useTypeWrites } from "./useTypeWrites";
 import type { TypePatch } from "./useTypeWrites";
+import { usePlanConversion } from "./usePlanConversion";
+import type { PlanScreen, QuietPark } from "./usePlanConversion";
+import { applyIdeaPatch, applyPatch, applyTypePatch, dayKey } from "./viewPatch";
 import { useTripWrites } from "./useTripWrites";
 import type { WriteResult } from "./useTripWrites";
 
@@ -56,8 +67,26 @@ type ItemDlg = { item?: Item; day: string | null; seq: number };
 // What the page does with focus after the refetch behind an item dialog settles ok.
 type ItemFocus = { day: string | null; itemId: number | null; moved: boolean };
 
-// The unannounced outcome of the last write, parked until its refetch settles (trip writes and item writes alike).
-type Parked = { message: string; dialogKey: number | null; refreshFailed: string; notRefreshed: string; focus: ItemFocus | null };
+// The idea dialog that is open: `idea` is absent for add; `heading` is the heading key the idea sat under when it opened
+// (a day, "outside" or "anytime"); `attach` is what an added idea starts attached to.
+type IdeaDlg = { idea?: Idea; attach: string; heading: string; seq: number };
+
+// The Anytime idea the "Add to plan" picker is open for.
+type PlanDlg = { idea: Idea; seq: number };
+
+// What the page does with focus after the refetch behind an idea dialog settles ok: the heading the idea was under, the
+// heading it sits under now and whether "Attach to" moved it.
+type IdeaFocus = { heading: string; newHeading: string; ideaId: number | null; moved: boolean };
+
+// The unannounced outcome of the last write, parked until its refetch settles (trip, item and idea writes alike).
+type Parked = {
+  message: string;
+  dialogKey: number | null;
+  refreshFailed: string;
+  notRefreshed: string;
+  focus: ItemFocus | null;
+  ideaFocus: IdeaFocus | null;
+};
 
 type Load = { s: "loading" } | { s: "ok"; view: TripView } | { s: "gone" } | { s: "error"; failure: Failure };
 // How a fetch ended: dropped means a newer fetch superseded it (or the screen unmounted).
@@ -164,10 +193,113 @@ function PlanCard({ row, types, outside, edit }: { row: Row; types: CustomType[]
   );
 }
 
-function PlanRow({ row, band, types, outside, edit }: { row: Row; band: Band; types: CustomType[]; outside: boolean; edit: CardEdit }) {
-  const info = typeInfo(row.item, types);
+// "Added by <name>", else the email, else "former member" (the author left the trip).
+function addedBy(idea: Idea): string {
+  return `Added by ${idea.author_name ?? idea.author_email ?? "former member"}`;
+}
+
+// Idea controls: `onAdd` is absent when the role cannot add ideas. "any" or a day (`YYYY-MM-DD`) names where the new idea goes.
+// `onPlan` is absent when the role cannot edit the plan; `adding` is true while a conversion is in flight.
+type IdeaUi = {
+  onAdd: ((attach: string) => void) | undefined;
+  onEdit: (idea: Idea) => void;
+  onPlan: ((idea: Idea, detail: number) => void) | undefined;
+  adding: boolean;
+  disabled: boolean;
+};
+
+function IdeaCard({ idea, types, ui }: { idea: Idea; types: CustomType[]; ui: IdeaUi }) {
+  const info = typeInfo(idea, types);
   return (
-    <li className={row.item.type === "travel" ? "r travel" : "r"}>
+    <li className="idea">
+      <span className="sr-only">Idea: </span>
+      <span className={`pill tint${info.tint}`}>
+        <TypeIcon name={info.icon} />
+        {info.name}
+      </span>
+      <span className="t">{idea.title}</span>
+      {idea.note !== "" && <span className="note">{idea.note}</span>}
+      <span className="by">{addedBy(idea)}</span>
+      {(idea.can_edit || ui.onPlan !== undefined) && (
+        <div className="ideaactions">
+          {ui.onPlan !== undefined && (
+            <button
+              className="secondary ideaplan"
+              type="button"
+              aria-label={`Add to plan: ${idea.title}`}
+              aria-disabled={ui.disabled || ui.adding ? "true" : undefined}
+              data-plan-idea={idea.id}
+              onClick={(e) => ui.onPlan?.(idea, e.detail)}
+            >
+              + Add to plan
+            </button>
+          )}
+          {idea.can_edit && (
+            <button
+              className="secondary ideaedit"
+              type="button"
+              aria-label={`Edit idea ${idea.title}`}
+              aria-disabled={ui.disabled ? "true" : undefined}
+              data-edit-idea={idea.id}
+              onClick={() => ui.onEdit(idea)}
+            >
+              Edit
+            </button>
+          )}
+        </div>
+      )}
+    </li>
+  );
+}
+
+function IdeaList({ label, ideas, types, ui }: { label: string; ideas: Idea[]; types: CustomType[]; ui: IdeaUi }) {
+  return (
+    <ul className="ideas" role="list" aria-label={label}>
+      {ideas.map((idea) => (
+        <IdeaCard key={idea.id} idea={idea} types={types} ui={ui} />
+      ))}
+    </ul>
+  );
+}
+
+function AddIdeaButton({ attach, label, ui }: { attach: string; label: string; ui: IdeaUi }) {
+  const onAdd = ui.onAdd;
+  if (onAdd === undefined) {
+    return null;
+  }
+  return (
+    <button
+      className="secondary ideaadd"
+      type="button"
+      aria-label={label}
+      aria-disabled={ui.disabled ? "true" : undefined}
+      data-add-idea={attach}
+      onClick={() => onAdd(attach)}
+    >
+      + Add idea
+    </button>
+  );
+}
+
+function PlanRow({
+  row,
+  band,
+  types,
+  outside,
+  edit,
+  ui,
+}: {
+  row: Row;
+  band: Band;
+  types: CustomType[];
+  outside: boolean;
+  edit: CardEdit;
+  ui: IdeaUi;
+}) {
+  const info = typeInfo(row.item, types);
+  const classes = ["r", row.item.type === "travel" ? "travel" : "", row.ideas.length > 0 ? "hasideas" : ""].filter((c) => c !== "");
+  return (
+    <li className={classes.join(" ")}>
       <div className={bandClass(band)} aria-hidden="true">
         {band.label !== "" && <span>{band.label}</span>}
       </div>
@@ -179,6 +311,23 @@ function PlanRow({ row, band, types, outside, edit }: { row: Row; band: Band; ty
       <div className="main">
         <PlanCard row={row} types={types} outside={outside} edit={edit} />
       </div>
+      {row.ideas.length > 0 && <IdeaList label={`Ideas for ${row.item.title}`} ideas={row.ideas} types={types} ui={ui} />}
+    </li>
+  );
+}
+
+function DayIdeasRow({ day, band, types, ui }: { day: Day; band: Band; types: CustomType[]; ui: IdeaUi }) {
+  return (
+    <li className="r dayideas hasideas">
+      <div className={bandClass(band)} aria-hidden="true" />
+      <div className="rail" aria-hidden="true" />
+      <div className="main">Ideas for the day</div>
+      <IdeaList
+        label={day.outside ? "Ideas for the dates outside the trip" : `Ideas for Day ${day.index}`}
+        ideas={day.dayIdeas}
+        types={types}
+        ui={ui}
+      />
     </li>
   );
 }
@@ -193,7 +342,7 @@ function AuxRow({ kind, band, children }: { kind: "gap" | "clear"; band: Band; c
   );
 }
 
-function DayItem({ day, bands, types, edit }: { day: Day; bands: { rows: Band[]; tail: Band }; types: CustomType[]; edit: CardEdit }) {
+function DayItem({ day, bands, types, edit, ui }: { day: Day; bands: DayBands; types: CustomType[]; edit: CardEdit; ui: IdeaUi }) {
   return (
     <li className="day">
       <div className="dayhead">
@@ -206,15 +355,17 @@ function DayItem({ day, bands, types, edit }: { day: Day; bands: { rows: Band[];
             </>
           )}
         </h3>
+        {!day.outside && <AddIdeaButton attach={`day:${day.date}`} label={`Add idea to Day ${day.index}`} ui={ui} />}
       </div>
       <ol className="plan" role="list">
-        {day.rows.length === 0 && (
+        {day.dayIdeas.length > 0 && <DayIdeasRow day={day} band={bands.head} types={types} ui={ui} />}
+        {day.rows.length === 0 && day.dayIdeas.length === 0 && (
           <AuxRow kind="clear" band={bands.tail}>
             Nothing planned.
           </AuxRow>
         )}
         {day.rows.map((row, i) => (
-          <PlanRow key={`${row.kind}-${row.item.id}`} row={row} band={bands.rows[i] ?? bands.tail} types={types} outside={day.outside} edit={edit} />
+          <PlanRow key={`${row.kind}-${row.item.id}`} row={row} band={bands.rows[i] ?? bands.tail} types={types} outside={day.outside} edit={edit} ui={ui} />
         ))}
         {day.gapAfter && (
           <AuxRow kind="gap" band={bands.tail}>
@@ -229,16 +380,38 @@ function DayItem({ day, bands, types, edit }: { day: Day; bands: { rows: Band[];
   );
 }
 
-function Days({ view, edit }: { view: TripView; edit: CardEdit }) {
+function Days({ view, edit, ui }: { view: TripView; edit: CardEdit; ui: IdeaUi }) {
   const days = buildTimeline(view);
   const bands = bandsFor(days);
   return (
     <ol className="days">
       {days.map((day, i) => {
         const b = bands[i];
-        return b === undefined ? null : <DayItem key={day.outside ? "outside" : day.date} day={day} bands={b} types={view.types} edit={edit} />;
+        return b === undefined ? null : (
+          <DayItem key={day.outside ? "outside" : day.date} day={day} bands={b} types={view.types} edit={edit} ui={ui} />
+        );
       })}
     </ol>
+  );
+}
+
+// The trip's ideas with no day yet, after the last day. Always drawn; the hint shows while it is empty.
+function AnytimeSection({ view, headingRef, ui }: { view: TripView; headingRef: RefObject<HTMLHeadingElement | null>; ui: IdeaUi }) {
+  const ideas = anytimeIdeas(view);
+  return (
+    <section className="anytime" aria-labelledby="anytime-heading">
+      <div className="anytimehead">
+        <h3 id="anytime-heading" tabIndex={-1} ref={headingRef}>
+          Anytime ideas
+        </h3>
+        <AddIdeaButton attach="any" label="Add idea to Anytime" ui={ui} />
+      </div>
+      {ideas.length > 0 ? (
+        <IdeaList label="Anytime ideas" ideas={ideas} types={view.types} ui={ui} />
+      ) : (
+        <p className="hint">Ideas with no day yet. Add one and pick a day when you plan it.</p>
+      )}
+    </section>
   );
 }
 
@@ -265,33 +438,12 @@ function notRefreshedText(r: WriteResult): string {
 }
 
 function parkTrip(r: WriteResult): Parked {
-  return { message: r.message, dialogKey: r.dialogKey, refreshFailed: refreshFailedText(r), notRefreshed: notRefreshedText(r), focus: null };
+  return { message: r.message, dialogKey: r.dialogKey, refreshFailed: refreshFailedText(r), notRefreshed: notRefreshedText(r), focus: null, ideaFocus: null };
 }
 
 // A draft (any status but active) cannot be shared; its button is aria-disabled and opens nothing.
 function isDraft(t: Trip): boolean {
   return t.status !== "active";
-}
-
-// The day heading an item sits under: its start date, or "outside" when that is not a day of the trip.
-function dayKey(item: Item, trip: Trip): string {
-  return item.start_date >= trip.start_date && item.start_date <= trip.end_date ? item.start_date : "outside";
-}
-
-function applyPatch(view: TripView, patch: ItemPatch): TripView {
-  if (patch.kind === "deleted") {
-    return { ...view, items: view.items.filter((i) => i.id !== patch.id) };
-  }
-  const has = view.items.some((i) => i.id === patch.item.id);
-  return { ...view, items: has ? view.items.map((i) => (i.id === patch.item.id ? patch.item : i)) : [...view.items, patch.item] };
-}
-
-function applyTypePatch(view: TripView, patch: TypePatch): TripView {
-  if (patch.kind === "deleted") {
-    return { ...view, types: view.types.filter((t) => t.id !== patch.id) };
-  }
-  const has = view.types.some((t) => t.id === patch.type.id);
-  return { ...view, types: has ? view.types.map((t) => (t.id === patch.type.id ? patch.type : t)) : [...view.types, patch.type] };
 }
 
 const SHARED_LIST_MAX = 3;
@@ -348,6 +500,9 @@ function TripScreen({ id, onDialogOpenChange }: { id: number; onDialogOpenChange
   const [refreshFailed, setRefreshFailed] = useState(false);
   const [tripDialogOpen, setTripDialogOpen] = useState(false);
   const [itemDlg, setItemDlg] = useState<ItemDlg | null>(null);
+  const [ideaDlg, setIdeaDlg] = useState<IdeaDlg | null>(null);
+  const [planDlg, setPlanDlg] = useState<PlanDlg | null>(null);
+  const planSeqRef = useRef(0);
   const [typesOpen, setTypesOpen] = useState(false);
   const [shareOpen, setShareOpen] = useState(false);
   // A text for the open Types dialog's slot (its refetch failed); a higher seq is newer.
@@ -356,6 +511,7 @@ function TripScreen({ id, onDialogOpenChange }: { id: number; onDialogOpenChange
   const seqRef = useRef(0);
   const mountedRef = useRef(true);
   const headingRef = useRef<HTMLHeadingElement>(null);
+  const anytimeRef = useRef<HTMLHeadingElement>(null);
   const editRef = useRef<HTMLButtonElement>(null);
   const addRef = useRef<HTMLButtonElement>(null);
   const typesRef = useRef<HTMLButtonElement>(null);
@@ -369,21 +525,30 @@ function TripScreen({ id, onDialogOpenChange }: { id: number; onDialogOpenChange
   const loadRef = useRef(load);
   const itemDlgRef = useRef(itemDlg);
   const itemSeqRef = useRef(0);
+  const ideaDlgRef = useRef(ideaDlg);
+  const ideaSeqRef = useRef(0);
+  // The record a successful idea write returned (or the id it removed), applied to the held view when the dialog closes.
+  const ideaPatchRef = useRef<IdeaPatch | null>(null);
   // The record a successful item write returned (or the id it removed), applied to the held view when the dialog closes.
   const patchRef = useRef<ItemPatch | null>(null);
   // The unannounced outcome of the last write; read only when a refetch settles.
   const slotRef = useRef<Parked | null>(null);
   const retryingRef = useRef(false);
+  // True while an Undo is in flight: a refetch settling then must not move focus off where the person is.
+  const undoBusyRef = useRef<() => boolean>(() => false);
   const onOpenChangeRef = useRef(onDialogOpenChange);
   // One flag for every trip-page dialog (trip, item, types, share): the focus steps and onDialogOpenChange read it.
-  const dialogOpen = tripDialogOpen || itemDlg !== null || typesOpen || shareOpen;
+  const dialogOpen = tripDialogOpen || itemDlg !== null || ideaDlg !== null || planDlg !== null || typesOpen || shareOpen;
   dialogRef.current = dialogOpen;
   typesOpenRef.current = typesOpen;
   loadRef.current = load;
   itemDlgRef.current = itemDlg;
+  ideaDlgRef.current = ideaDlg;
   onOpenChangeRef.current = onDialogOpenChange;
   const closeItemRef = useRef(closeItem);
   closeItemRef.current = closeItem;
+  const closeIdeaRef = useRef(closeIdea);
+  closeIdeaRef.current = closeIdea;
 
   useEffect(() => {
     mountedRef.current = true;
@@ -471,6 +636,7 @@ function TripScreen({ id, onDialogOpenChange }: { id: number; onDialogOpenChange
     slotRef.current = null;
     seqRef.current += 1;
     patchRef.current = null;
+    ideaPatchRef.current = null;
     typePatchRef.current = null;
   }
 
@@ -502,6 +668,8 @@ function TripScreen({ id, onDialogOpenChange }: { id: number; onDialogOpenChange
     flushSync(() => {
       setTripDialogOpen(false);
       setItemDlg(null);
+      setIdeaDlg(null);
+      setPlanDlg(null);
       setTypesOpen(false);
       setShareOpen(false);
     });
@@ -518,6 +686,16 @@ function TripScreen({ id, onDialogOpenChange }: { id: number; onDialogOpenChange
     }
     const a = document.activeElement;
     const lost = a === null || a === document.body || !a.isConnected;
+    // With no plans left the empty-state button comes first, ahead of the day headings (which now always exist). The
+    // dialog's own return lands on the old day heading, so that counts as focus not yet moved by the person.
+    const held = loadRef.current;
+    if (held.s === "ok" && held.view.items.length === 0) {
+      const add = document.querySelector<HTMLElement>("[data-empty-add]");
+      if (add !== null && (lost || (f.day !== null && a === dayHeading(f.day)))) {
+        moveFocus(add);
+        return;
+      }
+    }
     if (f.moved && f.itemId !== null) {
       const oldHeading = f.day === null ? null : dayHeading(f.day);
       if (!lost && a !== oldHeading) {
@@ -542,6 +720,39 @@ function TripScreen({ id, onDialogOpenChange }: { id: number; onDialogOpenChange
     }
   }
 
+  function ideaHeading(key: string): HTMLElement | null {
+    return key === "anytime" ? anytimeRef.current : dayHeading(key);
+  }
+
+  // After an idea dialog's refetch settled ok: put focus where the person's work went. Never touches focus while a dialog
+  // is open. A move goes to the idea's Edit button in its new place (else the new heading), but only while focus is lost or
+  // still on the old heading (where the dialog's own return left it).
+  function ideaFocusStep(f: IdeaFocus) {
+    if (!mountedRef.current || dialogRef.current) {
+      return;
+    }
+    const a = document.activeElement;
+    const lost = a === null || a === document.body || !a.isConnected;
+    if (f.moved && f.ideaId !== null) {
+      if (!lost && a !== ideaHeading(f.heading)) {
+        return;
+      }
+      const edit = document.querySelector<HTMLElement>(`[data-edit-idea="${f.ideaId}"]`);
+      const target = edit ?? ideaHeading(f.newHeading);
+      if (target !== null) {
+        moveFocus(target);
+      }
+      return;
+    }
+    if (!lost) {
+      return;
+    }
+    const target = ideaHeading(f.heading) ?? ideaHeading(f.newHeading) ?? headingRef.current;
+    if (target !== null) {
+      moveFocus(target);
+    }
+  }
+
   // The one place a silent refetch's result is acted on. `fromRetry` skips the focus step after a repeat failure
   // (focus stays on the Try again button).
   function afterSilent(settled: Settle, fromRetry: boolean) {
@@ -556,12 +767,20 @@ function TripScreen({ id, onDialogOpenChange }: { id: number; onDialogOpenChange
     if (settled === "ok") {
       slotRef.current = null;
       if (slot !== null) {
-        say(slot.message, undefined, slot.dialogKey ?? undefined);
+        // An empty message was already posted by the flow that parked it (a conversion or an Undo).
+        if (slot.message !== "") {
+          say(slot.message, undefined, slot.dialogKey ?? undefined);
+        }
         if (slot.focus !== null) {
           itemFocusStep(slot.focus);
         }
+        if (slot.ideaFocus !== null) {
+          ideaFocusStep(slot.ideaFocus);
+        }
       }
-      focusStep(false);
+      if (!undoBusyRef.current()) {
+        focusStep(false);
+      }
       flushRegionScroll();
       return;
     }
@@ -571,7 +790,7 @@ function TripScreen({ id, onDialogOpenChange }: { id: number; onDialogOpenChange
       setRefreshFailed(false);
       if (slot !== null && typesOpenRef.current) {
         showTypeNote(slot.notRefreshed);
-      } else if (slot !== null) {
+      } else if (slot !== null && slot.notRefreshed !== "") {
         announce(setNotice, slot.notRefreshed);
       }
       return;
@@ -583,7 +802,7 @@ function TripScreen({ id, onDialogOpenChange }: { id: number; onDialogOpenChange
         showTypeNote(slot.refreshFailed);
       }
     }
-    if (!fromRetry) {
+    if (!fromRetry && !undoBusyRef.current()) {
       focusStep(false);
     }
   }
@@ -617,6 +836,7 @@ function TripScreen({ id, onDialogOpenChange }: { id: number; onDialogOpenChange
       refreshFailed: patch === null ? itemChangedElsewhereRefreshFailedText(change.name) : itemRefreshFailedText(change.name),
       notRefreshed: patch === null ? MSG_TYPE_NOT_REFRESHED : change.message,
       focus: null,
+      ideaFocus: null,
     };
     afterSilent(await fetchView("silent"), false);
   }
@@ -679,9 +899,67 @@ function TripScreen({ id, onDialogOpenChange }: { id: number; onDialogOpenChange
       refreshFailed: patch === null ? itemChangedElsewhereRefreshFailedText(title) : itemRefreshFailedText(title),
       notRefreshed: patch === null ? MSG_ITEM_NOT_REFRESHED : result.message,
       focus: { day: dlg.day, itemId, moved },
+      ideaFocus: null,
     };
     afterSilent(await fetchView("silent"), false);
   }
+
+  // The idea dialog closed; the same flow as closeItem: the held view takes the write's result in the flush that closes the
+  // dialog, the outcome is parked, a silent refetch follows and afterSilent posts the message and moves focus.
+  async function closeIdea(result?: IdeaResult) {
+    const dlg = ideaDlgRef.current;
+    const held = loadRef.current;
+    if (tripAccess.isLost(id)) {
+      leaveLost();
+      return;
+    }
+    if (result === undefined || !result.refresh || dlg === null || held.s !== "ok") {
+      flushSync(() => setIdeaDlg(null));
+      return;
+    }
+    const dialogKey = currentDialogKey();
+    const patch = ideaPatchRef.current;
+    ideaPatchRef.current = null;
+    const saved = patch?.kind === "saved" ? patch.idea : null;
+    const ideaId = saved?.id ?? dlg.idea?.id ?? null;
+    const title = saved?.title ?? dlg.idea?.title ?? "This idea";
+    const newHeading = saved === null ? dlg.heading : ideaHeadingKey(saved, held.view.items, held.view.trip);
+    const moved = dlg.idea !== undefined && saved !== null && newHeading !== dlg.heading;
+    const movedWithin = dlg.idea !== undefined && saved !== null && !moved && saved.item_id !== dlg.idea.item_id;
+    flushSync(() => {
+      if (patch !== null) {
+        setLoad((prev) => (prev.s === "ok" ? { s: "ok", view: applyIdeaPatch(prev.view, patch) } : prev));
+      }
+      setIdeaDlg(null);
+    });
+    slotRef.current = {
+      message: result.message,
+      dialogKey,
+      refreshFailed: patch === null ? itemChangedElsewhereRefreshFailedText(title) : itemRefreshFailedText(title),
+      notRefreshed: patch === null ? MSG_IDEA_NOT_REFRESHED : result.message,
+      focus: null,
+      ideaFocus: { heading: dlg.heading, newHeading, ideaId, moved: moved || movedWithin },
+    };
+    afterSilent(await fetchView("silent"), false);
+  }
+
+  // A silent refetch that keeps the held view fresh while a dialog stays open (nothing is announced or focused).
+  async function refetchQuiet() {
+    if (!mountedRef.current) {
+      return;
+    }
+    if ((await fetchView("silent")) === "gone") {
+      tripGone();
+    }
+  }
+
+  const { submit: submitIdea } = useIdeaWrites({
+    tripId: id,
+    onWritten: (patch) => {
+      ideaPatchRef.current = patch;
+    },
+    onRoleDenied: () => void refetchQuiet(),
+  });
 
   const { submit } = useTripWrites({
     surface: "page",
@@ -702,6 +980,50 @@ function TripScreen({ id, onDialogOpenChange }: { id: number; onDialogOpenChange
       typePatchRef.current = patch;
     },
   });
+
+  // What the add-to-plan and Undo flows use of this screen (read through a ref in the hook, so it may change every render).
+  const planScreen: PlanScreen = {
+    isMounted: () => mountedRef.current,
+    isDialogOpen: () => dialogRef.current,
+    held: () => (loadRef.current.s === "ok" ? loadRef.current.view : null),
+    openPicker: openPlanPicker,
+    closePicker: () => flushSync(() => setPlanDlg(null)),
+    commit: (update, closePicker) => {
+      // An earlier fetch still in flight must not overwrite the patched view.
+      seqRef.current += 1;
+      flushSync(() => {
+        setLoad((prev) => (prev.s === "ok" ? { s: "ok", view: update(prev.view) } : prev));
+        if (closePicker) {
+          setPlanDlg(null);
+        }
+      });
+    },
+    adding: (on) => setStatus((prev) => (on ? MSG_ADDING : prev === MSG_ADDING ? "" : prev)),
+    refetch: refetchParked,
+    gone: tripGone,
+    heading: ideaHeading,
+    pageHeading: () => headingRef.current,
+  };
+  const conversion = usePlanConversion(planScreen, id);
+  undoBusyRef.current = conversion.undoBusy;
+
+  // A conversion or an Undo posted its outcome already: park only what a failed refetch says, then run the silent refetch.
+  async function refetchParked(park: QuietPark) {
+    if (!mountedRef.current) {
+      return;
+    }
+    slotRef.current = { message: "", dialogKey: null, refreshFailed: park.refreshFailed, notRefreshed: park.notRefreshed, focus: null, ideaFocus: null };
+    afterSilent(await fetchView("silent"), false);
+  }
+
+  function openPlanPicker(idea: Idea) {
+    if (pageDown || loadRef.current.s !== "ok") {
+      return;
+    }
+    fallbackRef.current = anytimeRef.current;
+    planSeqRef.current += 1;
+    setPlanDlg({ idea, seq: planSeqRef.current });
+  }
 
   async function refreshAgain() {
     if (retryingRef.current) {
@@ -780,6 +1102,29 @@ function TripScreen({ id, onDialogOpenChange }: { id: number; onDialogOpenChange
     setItemDlg({ item, day, seq: itemSeqRef.current });
   }
 
+  function openIdeaAdd(attach: string) {
+    if (pageDown) {
+      return;
+    }
+    ideaPatchRef.current = null;
+    const heading = attach === "any" ? "anytime" : attach.slice(4);
+    fallbackRef.current = ideaHeading(heading);
+    ideaSeqRef.current += 1;
+    setIdeaDlg({ attach, heading, seq: ideaSeqRef.current });
+  }
+
+  function openIdeaEdit(idea: Idea) {
+    const held = loadRef.current;
+    if (pageDown || held.s !== "ok") {
+      return;
+    }
+    const heading = ideaHeadingKey(idea, held.view.items, held.view.trip);
+    ideaPatchRef.current = null;
+    fallbackRef.current = ideaHeading(heading);
+    ideaSeqRef.current += 1;
+    setIdeaDlg({ idea, attach: "any", heading, seq: ideaSeqRef.current });
+  }
+
   function renderBody() {
     if (load.s !== "ok" && pageDown) {
       return <p className="status">{PLACEHOLDER}</p>;
@@ -817,36 +1162,49 @@ function TripScreen({ id, onDialogOpenChange }: { id: number; onDialogOpenChange
         </div>
       );
     }
+    const role = tripAccess.roleFor(load.view.trip.id, load.view.trip.role);
+    const edit: CardEdit = { onEdit: allows(role, "edit_plan") ? openItemEdit : undefined, disabled: pageDown };
+    const ui: IdeaUi = {
+      onAdd: allows(role, "add_idea") ? openIdeaAdd : undefined,
+      onEdit: openIdeaEdit,
+      onPlan: allows(role, "edit_plan") ? conversion.onPlan : undefined,
+      adding: conversion.adding,
+      disabled: pageDown,
+    };
     if (load.view.items.length === 0) {
       return (
-        <div className="emptystate">
-          <p>
-            <b>Nothing planned yet.</b>
-          </p>
-          <p className="hint">Plans added to this trip will show here, day by day.</p>
-          {allows(tripAccess.roleFor(load.view.trip.id, load.view.trip.role), "edit_plan") && (
+        <>
+          <div className="emptystate">
             <p>
-              <button
-                className="primary"
-                type="button"
-                data-empty-add
-                aria-label="Add item (first plan)"
-                aria-disabled={pageDown ? "true" : undefined}
-                onClick={openAdd}
-              >
-                <TypeIcon name="plus" />
-                Add item
-              </button>
+              <b>Nothing planned yet.</b>
             </p>
-          )}
-        </div>
+            <p className="hint">Plans added to this trip will show here, day by day.</p>
+            {allows(role, "edit_plan") && (
+              <p>
+                <button
+                  className="primary"
+                  type="button"
+                  data-empty-add
+                  aria-label="Add item (first plan)"
+                  aria-disabled={pageDown ? "true" : undefined}
+                  onClick={openAdd}
+                >
+                  <TypeIcon name="plus" />
+                  Add item
+                </button>
+              </p>
+            )}
+          </div>
+          <Days view={load.view} edit={edit} ui={ui} />
+          <AnytimeSection view={load.view} headingRef={anytimeRef} ui={ui} />
+        </>
       );
     }
-    const edit: CardEdit = { onEdit: allows(tripAccess.roleFor(load.view.trip.id, load.view.trip.role), "edit_plan") ? openItemEdit : undefined, disabled: pageDown };
     return (
       <>
         <Legend types={load.view.types} />
-        <Days view={load.view} edit={edit} />
+        <Days view={load.view} edit={edit} ui={ui} />
+        <AnytimeSection view={load.view} headingRef={anytimeRef} ui={ui} />
       </>
     );
   }
@@ -957,6 +1315,33 @@ function TripScreen({ id, onDialogOpenChange }: { id: number; onDialogOpenChange
           fallbackFocus={shareRef}
           accessFocus={headingRef}
           onClose={() => (tripAccess.isLost(id) ? leaveLost() : flushSync(() => setShareOpen(false)))}
+        />
+      )}
+      {ideaDlg !== null && load.s === "ok" && (
+        <IdeaDialog
+          key={`idea-${ideaDlg.seq}`}
+          view={load.view}
+          idea={ideaDlg.idea}
+          defaultAttach={ideaDlg.attach}
+          fallbackFocus={fallbackRef}
+          accessFocus={headingRef}
+          onSubmit={submitIdea}
+          onRefetch={() => void refetchQuiet()}
+          onClose={(r) => void closeIdeaRef.current(r)}
+        />
+      )}
+      {planDlg !== null && load.s === "ok" && (
+        <AddToPlanDialog
+          key={`plan-${planDlg.seq}`}
+          view={load.view}
+          idea={planDlg.idea}
+          fallbackFocus={fallbackRef}
+          accessFocus={headingRef}
+          onSubmit={conversion.submitAdd}
+          onAdded={(item, detail) => conversion.pickerAdded(planDlg.idea, item, detail)}
+          onStale={() => conversion.pickerStale(planDlg.idea)}
+          onRefetch={() => conversion.pickerRefetch(planDlg.idea)}
+          onClose={() => (tripAccess.isLost(id) ? leaveLost() : flushSync(() => setPlanDlg(null)))}
         />
       )}
       {itemDlg !== null && load.s === "ok" && (

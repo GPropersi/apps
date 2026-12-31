@@ -278,6 +278,17 @@ describe("dialog and trips list styles", () => {
     expect(decl(bodyOf(".dialog"), "overflow-y")).toBe("auto");
   });
 
+  it("pins an action message above the tab bar and below the dialog backdrop, capped and scrolling", () => {
+    const pinned = bodyOf(".notices.pinned");
+    expect(decl(pinned, "position")).toBe("fixed");
+    const z = Number(decl(pinned, "z-index"));
+    expect(z > Number(decl(bodyOf("nav.tabs"), "z-index"))).toBe(true);
+    expect(z < Number(decl(bodyOf(".backdrop"), "z-index"))).toBe(true);
+    expect(decl(pinned, "max-height")).toBe("9rem");
+    expect(decl(pinned, "overflow-y")).toBe("auto");
+    expect(css.includes("html.has-pinned-message { scroll-padding-bottom")).toBe(true);
+  });
+
   it("wraps a long unbroken name in the dialog, headings and meta", () => {
     expect(decl(bodyOf(".dialog"), "overflow-wrap")).toBe("anywhere");
     expect(decl(bodyOf("h2"), "overflow-wrap")).toBe("anywhere");

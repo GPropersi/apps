@@ -1,5 +1,6 @@
 import { screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import type { Idea, Item } from "./api";
 import { failureText, MSG_TRIP_GONE } from "./messages";
 import {
   btn,
@@ -8,6 +9,7 @@ import {
   deferred,
   focusName,
   html,
+  ideaFx,
   json,
   listOf,
   maybeBtn,
@@ -204,12 +206,93 @@ describe("open in maps", () => {
 });
 
 describe("states", () => {
-  it("empty trip: header and one text-only card, no day list", async () => {
+  it("empty trip: the empty-state card sits above every day and the Anytime section, with no stay notes", async () => {
     await mountView([]);
     expect(screen.getByText("Nothing planned yet.")).toBeInTheDocument();
-    expect(document.querySelectorAll("li.day").length).toBe(0);
+    expect(document.querySelectorAll("li.day").length).toBe(3);
+    expect(document.querySelectorAll("li.r.gap").length).toBe(0);
+    expect(document.querySelectorAll("section.anytime").length).toBe(1);
+    expect(document.querySelector(".emptystate")?.nextElementSibling?.className).toBe("days");
     expect(statusText()).toBe("");
   });
+});
+
+async function mountIdeas(items: Item[], ideas: Idea[]) {
+  const m = mountTrips({ [VIEW]: viewOf(LISBON, items, [customTypeFx({ id: 9, name: "Pastry", tint: 3 })], ideas) }, "#/trips/1");
+  await screen.findByRole("heading", { level: 2, name: "Lisbon" });
+  return m;
+}
+
+const lists = () => texts("ul.ideas").length;
+const labelsOfLists = () => [...document.querySelectorAll("ul.ideas")].map((n) => n.getAttribute("aria-label") ?? "").join("|");
+
+describe("ideas on the timeline", () => {
+  it("shows an item's ideas beside its card, and no list on a row without ideas", async () => {
+    await mountIdeas(
+      [planItem({ id: 1, title: "Castle", start_date: "2027-06-05" }), planItem({ id: 2, title: "Lunch", start_date: "2027-06-05", slot: "afternoon" })],
+      [ideaFx({ id: 1, title: "Tram 28", note: "Go early", item_id: 1, author_name: "Ana" })],
+    );
+    expect(labelsOfLists()).toBe("Ideas for Castle");
+    expect(lists()).toBe(1);
+    expect(rowOfTitle("Lunch")?.querySelectorAll("ul.ideas").length).toBe(0);
+    expect(rowOfTitle("Castle")?.querySelectorAll("ul.ideas").length).toBe(1);
+    expect(texts("li.idea")[0]).toBe("Idea: ExploreTram 28Go earlyAdded by Ana+ Add to planEdit");
+  });
+
+  it("shows a stay's ideas once, on the check-in row", async () => {
+    await mountIdeas(
+      [planItem({ id: 1, title: "Hotel", type: "stay", start_date: "2027-06-05", end_date: "2027-06-07" })],
+      [ideaFx({ id: 1, title: "Rooftop bar", item_id: 1 })],
+    );
+    expect(document.querySelectorAll("li.idea").length).toBe(1);
+    expect(labelsOfLists()).toBe("Ideas for Hotel");
+    expect(document.querySelectorAll("li.r.hasideas").length).toBe(1);
+    expect(rowOfTitle("Check in: Hotel")?.querySelectorAll("ul.ideas").length).toBe(1);
+  });
+
+  it("shows day ideas first in their day, even on a trip with no plans", async () => {
+    await mountIdeas([], [ideaFx({ id: 1, title: "Walk the old town", day: "2027-06-06" })]);
+    expect(screen.getByText("Nothing planned yet.")).toBeInTheDocument();
+    expect(labelsOfLists()).toBe("Ideas for Day 2");
+    expect(document.querySelectorAll("li.r.dayideas").length).toBe(1);
+    expect(texts("li.day")[1]).toContain("Walk the old town");
+    expect(document.querySelectorAll("li.day")[1]?.querySelector("li.r")?.className).toContain("dayideas");
+  });
+
+  it("draws the Anytime section after the days, with the hint while empty and the ideas once there are some", async () => {
+    await mountIdeas([planItem({ id: 1, start_date: "2027-06-05" })], []);
+    expect(document.querySelector("section.anytime h3")?.textContent).toBe("Anytime ideas");
+    expect(document.querySelector("section.anytime .hint")?.textContent).toContain("Ideas with no day yet");
+    expect(document.querySelector("ol.days")?.nextElementSibling?.className).toBe("anytime");
+    expect(document.querySelectorAll("section.anytime h3[data-day]").length).toBe(0);
+    expect(document.querySelector("section.anytime h3")?.getAttribute("tabindex")).toBe("-1");
+  });
+
+  it("lists Anytime ideas, and an idea whose item is missing falls into Anytime", async () => {
+    await mountIdeas(
+      [planItem({ id: 1, start_date: "2027-06-05" })],
+      [ideaFx({ id: 1, title: "Fado night" }), ideaFx({ id: 2, title: "Orphan", item_id: 77 })],
+    );
+    expect(texts("section.anytime li.idea").length).toBe(2);
+    expect(document.querySelectorAll("section.anytime .hint").length).toBe(0);
+  });
+
+  it("reads the Added by line from the name, then the email, then former member; custom types use their tint", async () => {
+    await mountIdeas(
+      [],
+      [
+        ideaFx({ id: 1, title: "A", author_name: "Ana", author_email: "ana@example.com" }),
+        ideaFx({ id: 2, title: "B", author_name: null, author_email: "leo@example.com" }),
+        ideaFx({ id: 3, title: "C", author_name: null, author_email: null, type: "custom", custom_type_id: 9 }),
+      ],
+    );
+    expect(texts("li.idea .by").join("|")).toBe("Added by Ana|Added by leo@example.com|Added by former member");
+    expect(document.querySelectorAll("li.idea .pill.tint3").length).toBe(1);
+    expect(texts("li.idea .pill")[2]).toBe("Pastry");
+  });
+});
+
+describe("loading and error states", () => {
 
   it("loading: skeleton and Loading trip in the one status region, h2 reads Trip; cleared when it settles", async () => {
     const gate = deferred();

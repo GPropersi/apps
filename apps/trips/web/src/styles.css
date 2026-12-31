@@ -242,11 +242,13 @@ ul.items.people > li { flex-wrap: nowrap; }
 .pill { display: inline-flex; align-items: center; gap: 0.3rem; border-radius: 999px; padding: 0.125rem 0.625rem; font-size: 0.8125rem; font-weight: 700; color: var(--text); }
 .pill svg { width: 0.9rem; height: 0.9rem; }
 ol.days, ol.plan { list-style: none; margin: 0; padding: 0; }
-.dayhead { position: sticky; top: 0; z-index: 5; background: var(--bg); padding: 0.875rem 0 0.5rem 5.25rem; border-bottom: 2px solid var(--border); }
-.dayhead h3 { margin: 0; display: flex; align-items: baseline; gap: 0.625rem; font-size: 1.25rem; font-weight: 800; scroll-margin-top: 4.5rem; }
+.dayhead { position: sticky; top: 0; z-index: 5; background: var(--bg); padding: 0.875rem 0 0.5rem 5.25rem; border-bottom: 2px solid var(--border); display: flex; flex-wrap: nowrap; align-items: center; justify-content: space-between; column-gap: 0.5rem; }
+.dayhead .ideaadd { flex: none; white-space: nowrap; }
+.dayhead h3 { min-width: 0; overflow-wrap: anywhere; margin: 0; display: flex; align-items: baseline; gap: 0.625rem; font-size: 1.25rem; font-weight: 800; scroll-margin-top: 4.5rem; }
 .dayhead h3 span { font-size: 1rem; font-weight: 400; color: var(--muted); }
 .dayhead h3:focus-visible { outline: 3px solid var(--focus); outline-offset: 2px; }
 .r { display: grid; grid-template-columns: 2.25rem 3rem minmax(0, 1fr); position: relative; }
+@media (min-width: 48rem) { .r { grid-template-columns: 2.25rem 3rem minmax(0, 1fr) 17rem; } }
 .band { position: relative; }
 .band.on { background: var(--t4); }
 .band.start { margin-top: 1rem; border-radius: 0.875rem 0.875rem 0 0; }
@@ -274,8 +276,33 @@ ol.days, ol.plan { list-style: none; margin: 0; padding: 0; }
 .gapnote { margin: 0; border: 2px dashed var(--muted); border-radius: 0.875rem; padding: 0.5rem 0.75rem; color: var(--muted); font-size: 0.875rem; font-weight: 700; display: flex; gap: 0.5rem; align-items: center; }
 .gapnote svg { width: 1rem; height: 1rem; flex: none; }
 .r.clear .main { padding: 0.75rem 0; color: var(--muted); font-size: 0.9375rem; }
+.r.dayideas .main { padding: 0.25rem 0; color: var(--muted); font-size: 0.875rem; }
+ul.ideas { list-style: none; margin: 0; position: relative; padding: 0.625rem 0; display: grid; gap: 0.5rem; align-content: start; }
+.idea { position: relative; border: 2px dashed var(--muted); border-radius: 0.875rem; padding: 0.5rem 0.75rem 0.5rem; margin-left: 2rem; font-size: 0.9375rem; overflow-wrap: anywhere; }
+.idea::before { content: ""; position: absolute; right: 100%; top: 1.25rem; width: 2rem; border-top: 2px dashed var(--muted); }
+.idea .t { font-weight: 700; display: block; margin-top: 0.25rem; }
+.idea .note, .idea .by { display: block; color: var(--muted); font-size: 0.8125rem; }
+.ideaadd, .ideaedit, .ideaplan { min-height: 2.75rem; min-width: 2.75rem; font-size: 0.875rem; }
+.ideaactions { display: flex; flex-wrap: wrap; gap: 0.5rem; margin-top: 0.25rem; }
+.anytimehead { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; column-gap: 0.75rem; row-gap: 0.25rem; }
+section.anytime { margin-top: 1.25rem; background: var(--surface); border: 1px solid var(--border); border-radius: 1rem; padding: 0.75rem 1rem; }
+section.anytime h3 { margin: 0; font-size: 1.25rem; font-weight: 800; scroll-margin-top: 4.5rem; }
+section.anytime h3:focus-visible { outline: 3px solid var(--focus); outline-offset: 2px; }
+section.anytime ul.ideas { grid-template-columns: repeat(auto-fill, minmax(15rem, 1fr)); }
+section.anytime .idea { margin-left: 0; }
+section.anytime .idea::before { display: none; }
+section.anytime .hint { margin: 0.25rem 0 0; }
 @media (max-width: 47.99rem) {
   .r { grid-template-columns: 1.625rem 2.75rem minmax(0, 1fr); }
+  .r.hasideas .rail, .r.hasideas .band { grid-row: 1 / span 2; }
+  .r ul.ideas { grid-column: 3; padding-top: 0; }
+  .r .idea { margin-left: 1.25rem; }
+  .r .idea::before { width: 1.25rem; top: -0.75rem; height: 2rem; border-top: 0; border-bottom: 2px dashed var(--muted); border-left: 2px dashed var(--muted); border-bottom-left-radius: 0.75rem; }
+  .r.dayideas .main { display: none; }
+  .r.dayideas ul.ideas { grid-row: 1; padding-top: 0.5rem; }
+  .r.dayideas .idea { margin-left: 0; }
+  .r.dayideas .idea::before { display: none; }
+  section.anytime ul.ideas { grid-template-columns: 1fr; }
   .dayhead { padding-left: 0; }
   .dayhead h3 { flex-wrap: wrap; column-gap: 0.5rem; }
   main[data-route="trip"] .skeleton { margin-left: 0; }
@@ -351,8 +378,23 @@ ol.days, ol.plan { list-style: none; margin: 0; padding: 0; }
   .compare td::before { content: attr(data-label) ": "; font-weight: 700; color: var(--muted); }
 }
 
-/* ---------- Page message region (inline, in normal flow: never sticky, never over a focused element) ---------- */
+/* ---------- Page message region ----------
+   Plain messages sit inline in normal flow and never over a focused element. A message with a button (Undo) is pinned to
+   the bottom of the screen (position: fixed: sticky cannot hold a region that sits at the top of the page once it has
+   scrolled away): above the tab bar on phones, below a dialog's backdrop, capped in height with its own scroll. While one
+   shows, Notices puts .has-pinned-message on <html>, which adds the same space below the page and scroll padding so the
+   last control can scroll clear of it and a focused control is never left under it. */
 .notices { display: grid; gap: 0.5rem; margin: 0 0 0.75rem; }
+.notices.pinned { position: fixed; z-index: 15; left: 0.5rem; right: 0.5rem; bottom: calc(4.5rem + env(safe-area-inset-bottom) + 0.5rem); max-height: 9rem; overflow-y: auto;
+  max-width: 50rem; margin: 0 auto; padding: 0; background: none; border: 0; box-shadow: none; border-radius: 0; }
+.notices.pinned .notice { box-shadow: var(--shadow); }
+html.has-pinned-message { scroll-padding-bottom: calc(4.5rem + env(safe-area-inset-bottom) + 10rem); }
+html.has-pinned-message .app { padding-bottom: calc(4.5rem + env(safe-area-inset-bottom) + 10rem); }
+@media (min-width: 40rem) {
+  .notices.pinned { bottom: 1rem; }
+  html.has-pinned-message { scroll-padding-bottom: 10.5rem; }
+  html.has-pinned-message .app { padding-bottom: 10.5rem; }
+}
 .notice { display: flex; flex-wrap: wrap; align-items: center; gap: 0.5rem 0.75rem; background: var(--surface); border: 1.5px solid var(--border); border-left: 4px solid var(--accent); border-radius: 1rem; padding: 0.5rem 0.5rem 0.5rem 1rem; }
 .notice p { margin: 0; flex: 1 1 12rem; font-weight: 600; overflow-wrap: anywhere; }
 .notice .row { display: flex; gap: 0.5rem; }
