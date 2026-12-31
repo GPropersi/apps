@@ -67,8 +67,17 @@ ul.items.dests > li { display: flex; flex-wrap: wrap; align-items: center; gap: 
 ul.items.dests .pinfo { flex: 1 1 10rem; min-width: 0; overflow-wrap: anywhere; }
 ul.items.dests .actions { display: flex; flex-wrap: wrap; gap: 0.5rem; }
 ul.items.dests .actions button { flex: none; }
+/* The This device row: its status line takes a full row; an empty one is visually hidden but stays a live region. */
+ul.items.dests > li > .status { flex: 1 1 100%; margin: 0; }
+ul.items.dests > li > .status:empty { position: absolute; width: 1px; height: 1px; min-height: 0; overflow: hidden; clip-path: inset(50%); }
+ul.items.dests > li > .hint { flex: 1 1 100%; }
+/* The checking row reserves the settled own row's height (padding, 2.75rem buttons, border) so the rows below do not shift. */
+ul.items.dests > li.devcheck { box-sizing: border-box; min-height: calc(4.25rem + 1px); }
+@media (max-width: 39.99rem) { ul.items.dests > li.devcheck { min-height: 5.5rem; } }
 .ntfysetup { flex: 1 1 100%; display: grid; gap: 0.5rem; padding: 0.75rem; border-radius: 0.5rem; background: var(--bg); border: 1px solid var(--border); }
 .ntfysetup p, .ntfysetup h3 { margin: 0; }
+.ntfysetup ol.hint { margin: 0; padding-left: 1.25rem; }
+.ntfysetup ol.hint li { padding: 0.15rem 0; border-bottom: 0; }
 ul.items.dests .destform { flex: 1 1 100%; display: grid; gap: 0.75rem; }
 ul.items.dests .destform h3 { margin: 0; font-size: 1rem; }
 ul.items.dests .destform .fields { display: flex; flex-wrap: wrap; gap: 0.75rem; align-items: flex-start; }
