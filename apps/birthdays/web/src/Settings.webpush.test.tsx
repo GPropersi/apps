@@ -1108,6 +1108,9 @@ describe("Settings: focus fallbacks and the denied state", () => {
     await act(async () => {
       window.dispatchEvent(new Event("focus"));
     });
+    // Readiness: the focus-triggered reconcile has landed and re-rendered (Send test gone) before focus is asserted,
+    // so the focus check below measures only the rescue, not the async refresh.
+    await waitFor(() => expect(trigger("webpush-test")).toBeNull());
     await waitFor(() => expect(heading()).toHaveFocus());
   });
 
