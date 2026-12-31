@@ -156,6 +156,11 @@ func (s *fakeStore) deleteCustomTypeLocked(arg db.DeleteCustomTypeParams) (int64
 				return 0, nil, errTypeReferenced
 			}
 		}
+		for _, i := range s.ideas {
+			if i.CustomTypeID.Valid && i.CustomTypeID.Int64 == t.ID && i.TripID == t.TripID {
+				return 0, nil, errTypeReferenced
+			}
+		}
 		s.removeCustomTypeLocked(t.ID)
 		return 1, func() { s.customTypes = append(s.customTypes, t) }, nil
 	}
@@ -339,10 +344,30 @@ func (s *fakeStore) deleteItemLocked(arg db.DeleteItemParams) (int64, undo, erro
 		return 0, nil, s.failItemStore
 	}
 	for _, it := range s.items {
-		if it.ID == arg.ID && it.TripID == arg.TripID {
-			s.removeItemLocked(it.ID)
-			return 1, func() { s.items = append(s.items, it) }, nil
+		if it.ID != arg.ID || it.TripID != arg.TripID {
+			continue
 		}
+		// The ideas' composite FK is NO ACTION: an item that still has ideas cannot be deleted (re-attach them first).
+		for _, i := range s.ideas {
+			if i.TripID == it.TripID && i.ItemID.Valid && i.ItemID.Int64 == it.ID {
+				return 0, nil, errItemHasIdeas
+			}
+		}
+		// The conversion record cascades with its item.
+		var goneConvs []db.IdeaConversion
+		for _, c := range s.conversions {
+			if c.ItemID == it.ID && c.TripID == it.TripID {
+				goneConvs = append(goneConvs, c)
+			}
+		}
+		for _, c := range goneConvs {
+			s.removeConversionLocked(c.ItemID)
+		}
+		s.removeItemLocked(it.ID)
+		return 1, func() {
+			s.items = append(s.items, it)
+			s.conversions = append(s.conversions, goneConvs...)
+		}, nil
 	}
 	return 0, nil, nil
 }

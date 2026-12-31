@@ -131,10 +131,12 @@ SELECT * FROM person_settings WHERE email = sqlc.arg(email);
 
 -- name: UpsertPersonSettings :one
 -- A NULL narg keeps the stored value; on a new email it inserts the default instead of NULL.
-INSERT INTO person_settings (email, color_scheme)
-VALUES (sqlc.arg(email), COALESCE(sqlc.narg(color_scheme)::text, 'confetti'))
+INSERT INTO person_settings (email, color_scheme, display_name)
+VALUES (sqlc.arg(email), COALESCE(sqlc.narg(color_scheme)::text, 'confetti'), COALESCE(sqlc.narg(display_name)::text, ''))
 ON CONFLICT (email) DO UPDATE
-SET color_scheme = COALESCE(sqlc.narg(color_scheme)::text, person_settings.color_scheme), updated_at = now()
+SET color_scheme = COALESCE(sqlc.narg(color_scheme)::text, person_settings.color_scheme),
+    display_name = COALESCE(sqlc.narg(display_name)::text, person_settings.display_name),
+    updated_at = now()
 RETURNING *;
 
 -- ---------------------------------------------------------------- custom types and items (every query scoped by trip_id)
@@ -207,3 +209,91 @@ FROM items
 WHERE trip_id = sqlc.arg(trip_id)
   AND (start_date < sqlc.arg(start_date)::date OR coalesce(end_date, start_date) > sqlc.arg(end_date)::date)
 ORDER BY start_date, start_time NULLS LAST, id;
+
+-- ---------------------------------------------------------------- ideas and their conversion records (every query scoped by trip_id)
+
+-- name: InsertIdea :one
+INSERT INTO ideas (trip_id, type, custom_type_id, title, note, item_id, day, author_email)
+VALUES (sqlc.arg(trip_id), sqlc.arg(type), sqlc.narg(custom_type_id), sqlc.arg(title), sqlc.arg(note),
+        sqlc.narg(item_id), sqlc.narg(day), sqlc.narg(author_email))
+RETURNING *;
+
+-- name: InsertIdeaWithID :one
+-- Undo restores a converted idea under its original id and a bumped version.
+INSERT INTO ideas (id, trip_id, type, custom_type_id, title, note, item_id, day, author_email, version)
+VALUES (sqlc.arg(id), sqlc.arg(trip_id), sqlc.arg(type), sqlc.narg(custom_type_id), sqlc.arg(title), sqlc.arg(note),
+        sqlc.narg(item_id), sqlc.narg(day), sqlc.narg(author_email), sqlc.arg(version))
+RETURNING *;
+
+-- name: GetIdea :one
+SELECT * FROM ideas WHERE trip_id = sqlc.arg(trip_id) AND id = sqlc.arg(id);
+
+-- name: ListIdeas :many
+SELECT * FROM ideas WHERE trip_id = sqlc.arg(trip_id) ORDER BY created_at, id;
+
+-- name: UpdateIdeaVersioned :execrows
+-- Optimistic concurrency: 0 rows means the expected version is stale (or the idea is gone).
+UPDATE ideas
+SET type = sqlc.arg(type), custom_type_id = sqlc.narg(custom_type_id), title = sqlc.arg(title), note = sqlc.arg(note),
+    item_id = sqlc.narg(item_id), day = sqlc.narg(day), version = version + 1, updated_at = now()
+WHERE id = sqlc.arg(id) AND trip_id = sqlc.arg(trip_id) AND version = sqlc.arg(expected_version);
+
+-- name: DeleteIdea :execrows
+DELETE FROM ideas WHERE id = sqlc.arg(id) AND trip_id = sqlc.arg(trip_id);
+
+-- name: CountIdeas :one
+SELECT count(*)::bigint FROM ideas WHERE trip_id = sqlc.arg(trip_id);
+
+-- name: ReattachItemIdeas :many
+-- Deleting an item moves its ideas to the item's day (the NO ACTION foreign key refuses the delete otherwise).
+UPDATE ideas
+SET item_id = NULL, day = sqlc.arg(start_date), version = version + 1, updated_at = now()
+WHERE trip_id = sqlc.arg(trip_id) AND item_id = sqlc.arg(item_id)
+RETURNING *;
+
+-- name: ListIdeasOutsideDates :many
+-- The day ideas a trip's new date range would strand (item and Anytime ideas have no day).
+SELECT id, title, day
+FROM ideas
+WHERE trip_id = sqlc.arg(trip_id)
+  AND day IS NOT NULL
+  AND (day < sqlc.arg(start_date)::date OR day > sqlc.arg(end_date)::date)
+ORDER BY day, id;
+
+-- name: ListIdeasUsingType :many
+SELECT id, title, day
+FROM ideas
+WHERE trip_id = sqlc.arg(trip_id) AND custom_type_id = sqlc.arg(custom_type_id)
+ORDER BY created_at, id;
+
+-- name: ListIdeaAuthorNames :many
+-- Each distinct idea author of the trip that has a non-empty display name, with the name.
+SELECT ps.email, ps.display_name
+FROM person_settings ps
+WHERE ps.display_name <> ''
+  AND ps.email IN (SELECT DISTINCT lower(i.author_email) FROM ideas i WHERE i.trip_id = sqlc.arg(trip_id) AND i.author_email IS NOT NULL)
+ORDER BY ps.email COLLATE "C";
+
+-- name: ClearIdeaAuthor :one
+-- Removing a person from a trip clears their email from the ideas and conversion records they wrote there; returns the
+-- number of rows cleared.
+WITH cleared_ideas AS (
+    UPDATE ideas SET author_email = NULL
+    WHERE ideas.trip_id = sqlc.arg(trip_id) AND lower(ideas.author_email) = lower(sqlc.arg(email)::text)
+    RETURNING ideas.id
+), cleared_conversions AS (
+    UPDATE idea_conversions SET author_email = NULL
+    WHERE idea_conversions.trip_id = sqlc.arg(trip_id) AND lower(idea_conversions.author_email) = lower(sqlc.arg(email)::text)
+    RETURNING idea_conversions.item_id
+)
+SELECT ((SELECT count(*) FROM cleared_ideas) + (SELECT count(*) FROM cleared_conversions))::bigint;
+
+-- name: InsertIdeaConversion :exec
+INSERT INTO idea_conversions (item_id, trip_id, item_version, idea_id, idea_version, type, custom_type_id, title, note,
+                              anchor_item_id, anchor_day, was_anytime, author_email)
+VALUES (sqlc.arg(item_id), sqlc.arg(trip_id), sqlc.arg(item_version), sqlc.arg(idea_id), sqlc.arg(idea_version),
+        sqlc.arg(type), sqlc.narg(custom_type_id), sqlc.arg(title), sqlc.arg(note), sqlc.narg(anchor_item_id),
+        sqlc.narg(anchor_day), sqlc.arg(was_anytime), sqlc.narg(author_email));
+
+-- name: GetIdeaConversion :one
+SELECT * FROM idea_conversions WHERE trip_id = sqlc.arg(trip_id) AND item_id = sqlc.arg(item_id);

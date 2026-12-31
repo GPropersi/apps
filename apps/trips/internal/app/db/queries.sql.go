@@ -11,12 +11,50 @@ import (
 	"github.com/jackc/pgx/v5/pgtype"
 )
 
+const clearIdeaAuthor = `-- name: ClearIdeaAuthor :one
+WITH cleared_ideas AS (
+    UPDATE ideas SET author_email = NULL
+    WHERE ideas.trip_id = $1 AND lower(ideas.author_email) = lower($2::text)
+    RETURNING ideas.id
+), cleared_conversions AS (
+    UPDATE idea_conversions SET author_email = NULL
+    WHERE idea_conversions.trip_id = $1 AND lower(idea_conversions.author_email) = lower($2::text)
+    RETURNING idea_conversions.item_id
+)
+SELECT ((SELECT count(*) FROM cleared_ideas) + (SELECT count(*) FROM cleared_conversions))::bigint
+`
+
+type ClearIdeaAuthorParams struct {
+	TripID int64
+	Email  string
+}
+
+// Removing a person from a trip clears their email from the ideas and conversion records they wrote there; returns the
+// number of rows cleared.
+func (q *Queries) ClearIdeaAuthor(ctx context.Context, arg ClearIdeaAuthorParams) (int64, error) {
+	row := q.db.QueryRow(ctx, clearIdeaAuthor, arg.TripID, arg.Email)
+	var column_1 int64
+	err := row.Scan(&column_1)
+	return column_1, err
+}
+
 const countDestinations = `-- name: CountDestinations :one
 SELECT count(*)::bigint FROM destinations WHERE email = $1
 `
 
 func (q *Queries) CountDestinations(ctx context.Context, email string) (int64, error) {
 	row := q.db.QueryRow(ctx, countDestinations, email)
+	var column_1 int64
+	err := row.Scan(&column_1)
+	return column_1, err
+}
+
+const countIdeas = `-- name: CountIdeas :one
+SELECT count(*)::bigint FROM ideas WHERE trip_id = $1
+`
+
+func (q *Queries) CountIdeas(ctx context.Context, tripID int64) (int64, error) {
+	row := q.db.QueryRow(ctx, countIdeas, tripID)
 	var column_1 int64
 	err := row.Scan(&column_1)
 	return column_1, err
@@ -55,6 +93,23 @@ type DeleteCustomTypeParams struct {
 
 func (q *Queries) DeleteCustomType(ctx context.Context, arg DeleteCustomTypeParams) (int64, error) {
 	result, err := q.db.Exec(ctx, deleteCustomType, arg.ID, arg.TripID)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
+const deleteIdea = `-- name: DeleteIdea :execrows
+DELETE FROM ideas WHERE id = $1 AND trip_id = $2
+`
+
+type DeleteIdeaParams struct {
+	ID     int64
+	TripID int64
+}
+
+func (q *Queries) DeleteIdea(ctx context.Context, arg DeleteIdeaParams) (int64, error) {
+	result, err := q.db.Exec(ctx, deleteIdea, arg.ID, arg.TripID)
 	if err != nil {
 		return 0, err
 	}
@@ -169,6 +224,66 @@ func (q *Queries) GetDestinationCounts(ctx context.Context, email string) (GetDe
 	return i, err
 }
 
+const getIdea = `-- name: GetIdea :one
+SELECT id, trip_id, type, custom_type_id, title, note, item_id, day, author_email, version, created_at, updated_at FROM ideas WHERE trip_id = $1 AND id = $2
+`
+
+type GetIdeaParams struct {
+	TripID int64
+	ID     int64
+}
+
+func (q *Queries) GetIdea(ctx context.Context, arg GetIdeaParams) (Idea, error) {
+	row := q.db.QueryRow(ctx, getIdea, arg.TripID, arg.ID)
+	var i Idea
+	err := row.Scan(
+		&i.ID,
+		&i.TripID,
+		&i.Type,
+		&i.CustomTypeID,
+		&i.Title,
+		&i.Note,
+		&i.ItemID,
+		&i.Day,
+		&i.AuthorEmail,
+		&i.Version,
+		&i.CreatedAt,
+		&i.UpdatedAt,
+	)
+	return i, err
+}
+
+const getIdeaConversion = `-- name: GetIdeaConversion :one
+SELECT item_id, trip_id, item_version, idea_id, idea_version, type, custom_type_id, title, note, anchor_item_id, anchor_day, was_anytime, author_email, created_at FROM idea_conversions WHERE trip_id = $1 AND item_id = $2
+`
+
+type GetIdeaConversionParams struct {
+	TripID int64
+	ItemID int64
+}
+
+func (q *Queries) GetIdeaConversion(ctx context.Context, arg GetIdeaConversionParams) (IdeaConversion, error) {
+	row := q.db.QueryRow(ctx, getIdeaConversion, arg.TripID, arg.ItemID)
+	var i IdeaConversion
+	err := row.Scan(
+		&i.ItemID,
+		&i.TripID,
+		&i.ItemVersion,
+		&i.IdeaID,
+		&i.IdeaVersion,
+		&i.Type,
+		&i.CustomTypeID,
+		&i.Title,
+		&i.Note,
+		&i.AnchorItemID,
+		&i.AnchorDay,
+		&i.WasAnytime,
+		&i.AuthorEmail,
+		&i.CreatedAt,
+	)
+	return i, err
+}
+
 const getItem = `-- name: GetItem :one
 SELECT id, trip_id, type, custom_type_id, title, start_date, start_time, slot, time_zone, end_date, end_time, end_time_zone, confirmation_number, address, link, cost, notes, version, created_at, updated_at FROM items WHERE trip_id = $1 AND id = $2
 `
@@ -252,13 +367,18 @@ func (q *Queries) GetOwnDestination(ctx context.Context, arg GetOwnDestinationPa
 }
 
 const getPersonSettings = `-- name: GetPersonSettings :one
-SELECT email, color_scheme, updated_at FROM person_settings WHERE email = $1
+SELECT email, color_scheme, updated_at, display_name FROM person_settings WHERE email = $1
 `
 
 func (q *Queries) GetPersonSettings(ctx context.Context, email string) (PersonSetting, error) {
 	row := q.db.QueryRow(ctx, getPersonSettings, email)
 	var i PersonSetting
-	err := row.Scan(&i.Email, &i.ColorScheme, &i.UpdatedAt)
+	err := row.Scan(
+		&i.Email,
+		&i.ColorScheme,
+		&i.UpdatedAt,
+		&i.DisplayName,
+	)
 	return i, err
 }
 
@@ -406,6 +526,150 @@ func (q *Queries) InsertDestination(ctx context.Context, arg InsertDestinationPa
 		&i.Label,
 		&i.Hint,
 		&i.Stale,
+	)
+	return i, err
+}
+
+const insertIdea = `-- name: InsertIdea :one
+
+INSERT INTO ideas (trip_id, type, custom_type_id, title, note, item_id, day, author_email)
+VALUES ($1, $2, $3, $4, $5,
+        $6, $7, $8)
+RETURNING id, trip_id, type, custom_type_id, title, note, item_id, day, author_email, version, created_at, updated_at
+`
+
+type InsertIdeaParams struct {
+	TripID       int64
+	Type         string
+	CustomTypeID pgtype.Int8
+	Title        string
+	Note         string
+	ItemID       pgtype.Int8
+	Day          pgtype.Date
+	AuthorEmail  pgtype.Text
+}
+
+// ---------------------------------------------------------------- ideas and their conversion records (every query scoped by trip_id)
+func (q *Queries) InsertIdea(ctx context.Context, arg InsertIdeaParams) (Idea, error) {
+	row := q.db.QueryRow(ctx, insertIdea,
+		arg.TripID,
+		arg.Type,
+		arg.CustomTypeID,
+		arg.Title,
+		arg.Note,
+		arg.ItemID,
+		arg.Day,
+		arg.AuthorEmail,
+	)
+	var i Idea
+	err := row.Scan(
+		&i.ID,
+		&i.TripID,
+		&i.Type,
+		&i.CustomTypeID,
+		&i.Title,
+		&i.Note,
+		&i.ItemID,
+		&i.Day,
+		&i.AuthorEmail,
+		&i.Version,
+		&i.CreatedAt,
+		&i.UpdatedAt,
+	)
+	return i, err
+}
+
+const insertIdeaConversion = `-- name: InsertIdeaConversion :exec
+INSERT INTO idea_conversions (item_id, trip_id, item_version, idea_id, idea_version, type, custom_type_id, title, note,
+                              anchor_item_id, anchor_day, was_anytime, author_email)
+VALUES ($1, $2, $3, $4, $5,
+        $6, $7, $8, $9, $10,
+        $11, $12, $13)
+`
+
+type InsertIdeaConversionParams struct {
+	ItemID       int64
+	TripID       int64
+	ItemVersion  int64
+	IdeaID       int64
+	IdeaVersion  int64
+	Type         string
+	CustomTypeID pgtype.Int8
+	Title        string
+	Note         string
+	AnchorItemID pgtype.Int8
+	AnchorDay    pgtype.Date
+	WasAnytime   bool
+	AuthorEmail  pgtype.Text
+}
+
+func (q *Queries) InsertIdeaConversion(ctx context.Context, arg InsertIdeaConversionParams) error {
+	_, err := q.db.Exec(ctx, insertIdeaConversion,
+		arg.ItemID,
+		arg.TripID,
+		arg.ItemVersion,
+		arg.IdeaID,
+		arg.IdeaVersion,
+		arg.Type,
+		arg.CustomTypeID,
+		arg.Title,
+		arg.Note,
+		arg.AnchorItemID,
+		arg.AnchorDay,
+		arg.WasAnytime,
+		arg.AuthorEmail,
+	)
+	return err
+}
+
+const insertIdeaWithID = `-- name: InsertIdeaWithID :one
+INSERT INTO ideas (id, trip_id, type, custom_type_id, title, note, item_id, day, author_email, version)
+VALUES ($1, $2, $3, $4, $5, $6,
+        $7, $8, $9, $10)
+RETURNING id, trip_id, type, custom_type_id, title, note, item_id, day, author_email, version, created_at, updated_at
+`
+
+type InsertIdeaWithIDParams struct {
+	ID           int64
+	TripID       int64
+	Type         string
+	CustomTypeID pgtype.Int8
+	Title        string
+	Note         string
+	ItemID       pgtype.Int8
+	Day          pgtype.Date
+	AuthorEmail  pgtype.Text
+	Version      int64
+}
+
+// Undo restores a converted idea under its original id and a bumped version.
+func (q *Queries) InsertIdeaWithID(ctx context.Context, arg InsertIdeaWithIDParams) (Idea, error) {
+	row := q.db.QueryRow(ctx, insertIdeaWithID,
+		arg.ID,
+		arg.TripID,
+		arg.Type,
+		arg.CustomTypeID,
+		arg.Title,
+		arg.Note,
+		arg.ItemID,
+		arg.Day,
+		arg.AuthorEmail,
+		arg.Version,
+	)
+	var i Idea
+	err := row.Scan(
+		&i.ID,
+		&i.TripID,
+		&i.Type,
+		&i.CustomTypeID,
+		&i.Title,
+		&i.Note,
+		&i.ItemID,
+		&i.Day,
+		&i.AuthorEmail,
+		&i.Version,
+		&i.CreatedAt,
+		&i.UpdatedAt,
 	)
 	return i, err
 }
@@ -660,6 +924,157 @@ func (q *Queries) ListDestinations(ctx context.Context, email string) ([]ListDes
 	return items, nil
 }
 
+const listIdeaAuthorNames = `-- name: ListIdeaAuthorNames :many
+SELECT ps.email, ps.display_name
+FROM person_settings ps
+WHERE ps.display_name <> ''
+  AND ps.email IN (SELECT DISTINCT lower(i.author_email) FROM ideas i WHERE i.trip_id = $1 AND i.author_email IS NOT NULL)
+ORDER BY ps.email COLLATE "C"
+`
+
+type ListIdeaAuthorNamesRow struct {
+	Email       string
+	DisplayName string
+}
+
+// Each distinct idea author of the trip that has a non-empty display name, with the name.
+func (q *Queries) ListIdeaAuthorNames(ctx context.Context, tripID int64) ([]ListIdeaAuthorNamesRow, error) {
+	rows, err := q.db.Query(ctx, listIdeaAuthorNames, tripID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListIdeaAuthorNamesRow
+	for rows.Next() {
+		var i ListIdeaAuthorNamesRow
+		if err := rows.Scan(&i.Email, &i.DisplayName); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listIdeas = `-- name: ListIdeas :many
+SELECT id, trip_id, type, custom_type_id, title, note, item_id, day, author_email, version, created_at, updated_at FROM ideas WHERE trip_id = $1 ORDER BY created_at, id
+`
+
+func (q *Queries) ListIdeas(ctx context.Context, tripID int64) ([]Idea, error) {
+	rows, err := q.db.Query(ctx, listIdeas, tripID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []Idea
+	for rows.Next() {
+		var i Idea
+		if err := rows.Scan(
+			&i.ID,
+			&i.TripID,
+			&i.Type,
+			&i.CustomTypeID,
+			&i.Title,
+			&i.Note,
+			&i.ItemID,
+			&i.Day,
+			&i.AuthorEmail,
+			&i.Version,
+			&i.CreatedAt,
+			&i.UpdatedAt,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listIdeasOutsideDates = `-- name: ListIdeasOutsideDates :many
+SELECT id, title, day
+FROM ideas
+WHERE trip_id = $1
+  AND day IS NOT NULL
+  AND (day < $2::date OR day > $3::date)
+ORDER BY day, id
+`
+
+type ListIdeasOutsideDatesParams struct {
+	TripID    int64
+	StartDate pgtype.Date
+	EndDate   pgtype.Date
+}
+
+type ListIdeasOutsideDatesRow struct {
+	ID    int64
+	Title string
+	Day   pgtype.Date
+}
+
+// The day ideas a trip's new date range would strand (item and Anytime ideas have no day).
+func (q *Queries) ListIdeasOutsideDates(ctx context.Context, arg ListIdeasOutsideDatesParams) ([]ListIdeasOutsideDatesRow, error) {
+	rows, err := q.db.Query(ctx, listIdeasOutsideDates, arg.TripID, arg.StartDate, arg.EndDate)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListIdeasOutsideDatesRow
+	for rows.Next() {
+		var i ListIdeasOutsideDatesRow
+		if err := rows.Scan(&i.ID, &i.Title, &i.Day); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listIdeasUsingType = `-- name: ListIdeasUsingType :many
+SELECT id, title, day
+FROM ideas
+WHERE trip_id = $1 AND custom_type_id = $2
+ORDER BY created_at, id
+`
+
+type ListIdeasUsingTypeParams struct {
+	TripID       int64
+	CustomTypeID pgtype.Int8
+}
+
+type ListIdeasUsingTypeRow struct {
+	ID    int64
+	Title string
+	Day   pgtype.Date
+}
+
+func (q *Queries) ListIdeasUsingType(ctx context.Context, arg ListIdeasUsingTypeParams) ([]ListIdeasUsingTypeRow, error) {
+	rows, err := q.db.Query(ctx, listIdeasUsingType, arg.TripID, arg.CustomTypeID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListIdeasUsingTypeRow
+	for rows.Next() {
+		var i ListIdeasUsingTypeRow
+		if err := rows.Scan(&i.ID, &i.Title, &i.Day); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const listItems = `-- name: ListItems :many
 SELECT id, trip_id, type, custom_type_id, title, start_date, start_time, slot, time_zone, end_date, end_time, end_time_zone, confirmation_number, address, link, cost, notes, version, created_at, updated_at FROM items WHERE trip_id = $1 ORDER BY start_date, start_time NULLS LAST, id
 `
@@ -852,6 +1267,53 @@ func (q *Queries) LockPersonTrips(ctx context.Context, email string) error {
 	return err
 }
 
+const reattachItemIdeas = `-- name: ReattachItemIdeas :many
+UPDATE ideas
+SET item_id = NULL, day = $1, version = version + 1, updated_at = now()
+WHERE trip_id = $2 AND item_id = $3
+RETURNING id, trip_id, type, custom_type_id, title, note, item_id, day, author_email, version, created_at, updated_at
+`
+
+type ReattachItemIdeasParams struct {
+	StartDate pgtype.Date
+	TripID    int64
+	ItemID    pgtype.Int8
+}
+
+// Deleting an item moves its ideas to the item's day (the NO ACTION foreign key refuses the delete otherwise).
+func (q *Queries) ReattachItemIdeas(ctx context.Context, arg ReattachItemIdeasParams) ([]Idea, error) {
+	rows, err := q.db.Query(ctx, reattachItemIdeas, arg.StartDate, arg.TripID, arg.ItemID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []Idea
+	for rows.Next() {
+		var i Idea
+		if err := rows.Scan(
+			&i.ID,
+			&i.TripID,
+			&i.Type,
+			&i.CustomTypeID,
+			&i.Title,
+			&i.Note,
+			&i.ItemID,
+			&i.Day,
+			&i.AuthorEmail,
+			&i.Version,
+			&i.CreatedAt,
+			&i.UpdatedAt,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const recordMember = `-- name: RecordMember :exec
 
 INSERT INTO members (email) VALUES ($1)
@@ -980,6 +1442,44 @@ func (q *Queries) UpdateCustomTypeVersioned(ctx context.Context, arg UpdateCusto
 		&i.UpdatedAt,
 	)
 	return i, err
+}
+
+const updateIdeaVersioned = `-- name: UpdateIdeaVersioned :execrows
+UPDATE ideas
+SET type = $1, custom_type_id = $2, title = $3, note = $4,
+    item_id = $5, day = $6, version = version + 1, updated_at = now()
+WHERE id = $7 AND trip_id = $8 AND version = $9
+`
+
+type UpdateIdeaVersionedParams struct {
+	Type            string
+	CustomTypeID    pgtype.Int8
+	Title           string
+	Note            string
+	ItemID          pgtype.Int8
+	Day             pgtype.Date
+	ID              int64
+	TripID          int64
+	ExpectedVersion int64
+}
+
+// Optimistic concurrency: 0 rows means the expected version is stale (or the idea is gone).
+func (q *Queries) UpdateIdeaVersioned(ctx context.Context, arg UpdateIdeaVersionedParams) (int64, error) {
+	result, err := q.db.Exec(ctx, updateIdeaVersioned,
+		arg.Type,
+		arg.CustomTypeID,
+		arg.Title,
+		arg.Note,
+		arg.ItemID,
+		arg.Day,
+		arg.ID,
+		arg.TripID,
+		arg.ExpectedVersion,
+	)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
 }
 
 const updateItemVersioned = `-- name: UpdateItemVersioned :one
@@ -1126,22 +1626,30 @@ func (q *Queries) UpdateTripVersioned(ctx context.Context, arg UpdateTripVersion
 }
 
 const upsertPersonSettings = `-- name: UpsertPersonSettings :one
-INSERT INTO person_settings (email, color_scheme)
-VALUES ($1, COALESCE($2::text, 'confetti'))
+INSERT INTO person_settings (email, color_scheme, display_name)
+VALUES ($1, COALESCE($2::text, 'confetti'), COALESCE($3::text, ''))
 ON CONFLICT (email) DO UPDATE
-SET color_scheme = COALESCE($2::text, person_settings.color_scheme), updated_at = now()
-RETURNING email, color_scheme, updated_at
+SET color_scheme = COALESCE($2::text, person_settings.color_scheme),
+    display_name = COALESCE($3::text, person_settings.display_name),
+    updated_at = now()
+RETURNING email, color_scheme, updated_at, display_name
 `
 
 type UpsertPersonSettingsParams struct {
 	Email       string
 	ColorScheme pgtype.Text
+	DisplayName pgtype.Text
 }
 
 // A NULL narg keeps the stored value; on a new email it inserts the default instead of NULL.
 func (q *Queries) UpsertPersonSettings(ctx context.Context, arg UpsertPersonSettingsParams) (PersonSetting, error) {
-	row := q.db.QueryRow(ctx, upsertPersonSettings, arg.Email, arg.ColorScheme)
+	row := q.db.QueryRow(ctx, upsertPersonSettings, arg.Email, arg.ColorScheme, arg.DisplayName)
 	var i PersonSetting
-	err := row.Scan(&i.Email, &i.ColorScheme, &i.UpdatedAt)
+	err := row.Scan(
+		&i.Email,
+		&i.ColorScheme,
+		&i.UpdatedAt,
+		&i.DisplayName,
+	)
 	return i, err
 }

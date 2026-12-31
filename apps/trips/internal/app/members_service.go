@@ -120,10 +120,11 @@ func listMembers(ctx context.Context, q db.Querier, tripID int64) ([]memberOut, 
 }
 
 // deleteMemberData removes the data a member leaves behind when removed from a trip, inside the removal's transaction.
-// Today there is none; later steps (marks, assignments, snoozes) add their deletes here. Tick history and suggestions
-// are kept and shown as "former member".
+// Ideas and their conversion records stay but lose the author's email (shown as "former member"); later steps (marks,
+// assignments, snoozes) add their deletes here. Tick history and suggestions are kept and shown as "former member".
 func deleteMemberData(ctx context.Context, q db.Querier, tripID int64, email string) error {
-	return nil
+	_, err := q.ClearIdeaAuthor(ctx, db.ClearIdeaAuthorParams{TripID: tripID, Email: email})
+	return err
 }
 
 // Add shares the trip with a person. Order after authorize: invalid_email, invalid_role, self_share, then

@@ -273,8 +273,8 @@ expect_eq "POST /api/notify/ntfy without a JWT is 401 (flag on, no notifs secret
   "$(curl -s -o /dev/null -w '%{http_code}' --max-time 5 -X POST -H 'Content-Type: application/json' -d '{}' "$base/api/notify/ntfy")" 401
 expect_eq "the phone-notifications migration ran (notifs_users and destinations exist)" \
   "$(pgsql -d "$pgrole" -c "select count(*) from information_schema.tables where table_schema = 'public' and table_name in ('notifs_users', 'destinations')" < /dev/null)" 2
-expect_eq "a fresh database has exactly the app's eight tables (goose's version table left out)" \
-  "$(pgsql -d "$pgrole" -c "select string_agg(table_name, ',' order by table_name) from information_schema.tables where table_schema = 'public' and table_type = 'BASE TABLE' and table_name <> 'goose_db_version'" < /dev/null)" "custom_types,destinations,items,members,notifs_users,person_settings,trip_members,trips"
+expect_eq "a fresh database has exactly the app's ten tables (goose's version table left out)" \
+  "$(pgsql -d "$pgrole" -c "select string_agg(table_name, ',' order by table_name collate \"C\") from information_schema.tables where table_schema = 'public' and table_type = 'BASE TABLE' and table_name <> 'goose_db_version'" < /dev/null)" "custom_types,destinations,idea_conversions,ideas,items,members,notifs_users,person_settings,trip_members,trips"
 
 # Trips declares no jobs, so the runner still guards the route: no bearer and a wrong bearer are 401, the right one is 404.
 jobs_url="$base/_jobs/anything"
@@ -411,11 +411,19 @@ expect_out_has_text "$out" 'violates check constraint "person_settings_color_sch
 out="$(mdb -c "INSERT INTO person_settings (email) VALUES ('Mixed@T.test')")"
 expect_out_has_text "$out" 'violates check constraint "person_settings_email_check"' "a mixed-case settings email is refused"
 expect_eq "UpsertPersonSettings with a NULL colour on a new email inserts the default" \
-  "$(mdb -c "$(cte_of upsertPersonSettings "'new@t.test'" 'NULL::text') SELECT color_scheme FROM q")" confetti
+  "$(mdb -c "$(cte_of upsertPersonSettings "'new@t.test'" 'NULL::text' 'NULL::text') SELECT color_scheme FROM q")" confetti
 expect_eq "UpsertPersonSettings sets a colour" \
-  "$(mdb -c "$(cte_of upsertPersonSettings "'new@t.test'" "'candle'") SELECT color_scheme FROM q")" candle
+  "$(mdb -c "$(cte_of upsertPersonSettings "'new@t.test'" "'candle'" 'NULL::text') SELECT color_scheme FROM q")" candle
 expect_eq "UpsertPersonSettings with a NULL colour keeps the stored one" \
-  "$(mdb -c "$(cte_of upsertPersonSettings "'new@t.test'" 'NULL::text') SELECT color_scheme FROM q")" candle
+  "$(mdb -c "$(cte_of upsertPersonSettings "'new@t.test'" 'NULL::text' 'NULL::text') SELECT color_scheme FROM q")" candle
+expect_eq "UpsertPersonSettings with a NULL name on a new email inserts an empty name" \
+  "$(mdb -c "$(cte_of upsertPersonSettings "'nm@t.test'" 'NULL::text' 'NULL::text') SELECT '[' || display_name || ']' FROM q")" '[]'
+expect_eq "UpsertPersonSettings sets a name and keeps the colour" \
+  "$(mdb -c "$(cte_of upsertPersonSettings "'new@t.test'" 'NULL::text' "'Ann'") SELECT color_scheme || '/' || display_name FROM q")" candle/Ann
+expect_eq "UpsertPersonSettings sets a colour and keeps the name" \
+  "$(mdb -c "$(cte_of upsertPersonSettings "'new@t.test'" "'frosting'" 'NULL::text') SELECT color_scheme || '/' || display_name FROM q")" frosting/Ann
+expect_eq "UpsertPersonSettings with an empty name clears it" \
+  "$(mdb -c "$(cte_of upsertPersonSettings "'new@t.test'" 'NULL::text' "''") SELECT '[' || display_name || ']' FROM q")" '[]'
 
 # ---- custom types and items: the constraints and the shipped queries, against the real Postgres ----
 mdb -c "INSERT INTO trips (id, name, start_date, end_date, time_zone) VALUES (201, 'Items', '2026-04-01', '2026-04-10', 'UTC'), (202, 'Other', '2026-04-01', '2026-04-10', 'UTC'), (203, 'Cascade', '2026-04-01', '2026-04-10', 'UTC'), (204, 'Order', '2026-04-01', '2026-05-10', 'UTC'), (205, 'Outside', '2026-04-01', '2026-04-10', 'UTC')" > /dev/null
@@ -540,6 +548,155 @@ new_item 205 food 'starts-after' 2026-04-11 NULL NULL NULL > /dev/null
 expect_eq "ListItemsOutsideDates returns exactly the items outside the range, in list order" \
   "$(mdb -c "$(gen_query listItemsOutsideDates 205 "'2026-04-01'" "'2026-04-10'")" | cut -d '|' -f 2 | paste -sd ',' -)" "before,ends-after,starts-after"
 
+# ---- ideas, conversion records and display names: the constraints and the shipped queries, against the real Postgres ----
+mdb -c "INSERT INTO trips (id, name, start_date, end_date, time_zone) VALUES (301, 'Ideas', '2026-05-01', '2026-05-10', 'UTC'), (302, 'Other ideas', '2026-05-01', '2026-05-10', 'UTC'), (303, 'Ideas cascade', '2026-05-01', '2026-05-10', 'UTC'), (304, 'Ideas list', '2026-05-01', '2026-05-10', 'UTC'), (305, 'Ideas range', '2026-05-01', '2026-05-10', 'UTC'), (306, 'Ideas names', '2026-05-01', '2026-05-10', 'UTC'), (307, 'Ideas authors', '2026-05-01', '2026-05-10', 'UTC'), (308, 'Ideas authors 2', '2026-05-01', '2026-05-10', 'UTC')" > /dev/null
+itype_a="$(new_type 301 "'Idea type'")"
+itype_other="$(new_type 302 "'Other idea type'")"
+iitem_a="$(new_item 301 activity 'Idea anchor' 2026-05-03 NULL NULL NULL)"
+iitem_other="$(new_item 302 activity 'Other anchor' 2026-05-03 NULL NULL NULL)"
+idea_cols="trip_id, type, custom_type_id, title, item_id, day"
+expect_eq "the idea tables and the unique key their item FK references exist" \
+  "$(mdb -c "select (select count(*) from pg_constraint where conname = 'items_id_trip_key' and contype = 'u') || '/' || (select count(*) from information_schema.tables where table_schema = 'public' and table_name in ('ideas', 'idea_conversions'))")" "1/2"
+
+out="$(mdb -c "INSERT INTO ideas ($idea_cols) VALUES (301, 'explore', NULL, 'x', $iitem_a, '2026-05-03')")"
+expect_out_has_text "$out" 'violates check constraint "ideas_attachment_check"' "an idea attached to both an item and a day is refused"
+out="$(mdb -c "INSERT INTO ideas ($idea_cols) VALUES (301, 'custom', NULL, 'x', NULL, NULL)")"
+expect_out_has_text "$out" 'violates check constraint "ideas_custom_type_check"' "idea type custom without custom_type_id is refused"
+out="$(mdb -c "INSERT INTO ideas ($idea_cols) VALUES (301, 'food', $itype_a, 'x', NULL, NULL)")"
+expect_out_has_text "$out" 'violates check constraint "ideas_custom_type_check"' "an idea of a built-in type with a custom_type_id is refused"
+for bad_type in travel stay trip; do
+  out="$(mdb -c "INSERT INTO ideas ($idea_cols) VALUES (301, '$bad_type', NULL, 'x', NULL, NULL)")"
+  expect_out_has_text "$out" 'violates check constraint "ideas_type_check"' "idea type $bad_type is outside the list and refused"
+done
+out="$(mdb -c "INSERT INTO ideas ($idea_cols) VALUES (301, 'custom', $itype_other, 'x', NULL, NULL)")"
+expect_out_has_text "$out" 'violates foreign key constraint "ideas_custom_type_fkey"' "an idea naming another trip's custom type is refused by the composite FK"
+out="$(mdb -c "INSERT INTO ideas ($idea_cols) VALUES (301, 'explore', NULL, '   ', NULL, NULL)")"
+expect_out_has_text "$out" 'violates check constraint "ideas_title_check"' "a blank idea title is refused"
+out="$(mdb -c "INSERT INTO ideas ($idea_cols) VALUES (301, 'explore', NULL, repeat('a', 121), NULL, NULL)")"
+expect_out_has_text "$out" 'value too long for type character varying(120)' "a 121-character idea title is refused (the varchar(120) bound fires before ideas_title_check)"
+out="$(mdb -c "INSERT INTO ideas (trip_id, type, title, note) VALUES (301, 'explore', 'x', repeat('n', 501))")"
+expect_out_has_text "$out" 'violates check constraint "ideas_note_check"' "a 501-character idea note is refused"
+expect_eq "a 500-character note and a 120-character title are accepted" \
+  "$(mdb -c "INSERT INTO ideas (trip_id, type, title, note) VALUES (301, 'explore', repeat('t', 120), repeat('n', 500))")" "INSERT 0 1"
+out="$(mdb -c "INSERT INTO ideas (trip_id, type, title, version) VALUES (301, 'explore', 'x', 0)")"
+expect_out_has_text "$out" 'violates check constraint "ideas_version_check"' "idea version 0 is refused"
+out="$(mdb -c "INSERT INTO ideas ($idea_cols) VALUES (301, 'explore', NULL, 'x', $iitem_other, NULL)")"
+expect_out_has_text "$out" 'violates foreign key constraint "ideas_item_fkey"' "an idea on an item of another trip is refused by the composite FK"
+out="$(mdb -c "INSERT INTO idea_conversions (item_id, trip_id, item_version, idea_id, idea_version, type, title, note, was_anytime) VALUES ($iitem_other, 301, 1, 1, 1, 'explore', 'x', '', false)")"
+expect_out_has_text "$out" 'violates foreign key constraint "idea_conversions_item_fkey"' "a conversion record naming an item of another trip is refused"
+
+# NO ACTION on the item FK: an item that still has ideas cannot be deleted, until ReattachItemIdeas moves them.
+mdb -c "INSERT INTO ideas ($idea_cols) VALUES (301, 'explore', NULL, 'On the anchor', $iitem_a, NULL)" > /dev/null
+out="$(mdb -c "$(gen_query deleteItem "$iitem_a" 301)")"
+expect_out_has_text "$out" 'violates foreign key constraint "ideas_item_fkey"' "deleting an item that has ideas is refused"
+expect_eq "the refused delete left the item" "$(mdb -c "select count(*) from items where id = $iitem_a")" 1
+expect_eq "ReattachItemIdeas for another trip's id moves nothing" \
+  "$(mdb -c "$(cte_of reattachItemIdeas "'2026-05-03'" 302 "$iitem_a") SELECT count(*) FROM q")" 0
+expect_eq "ReattachItemIdeas moves the item's ideas to the day, bumps their versions and returns them" \
+  "$(mdb -c "$(cte_of reattachItemIdeas "'2026-05-03'" 301 "$iitem_a") SELECT title || '/' || coalesce(item_id::text, 'none') || '/' || day || '/' || version FROM q")" "On the anchor/none/2026-05-03/2"
+expect_eq "DeleteItem succeeds once its ideas are re-attached" "$(mdb -c "$(gen_query deleteItem "$iitem_a" 301)")" "DELETE 1"
+
+# A conversion record goes with its item.
+iitem_conv="$(new_item 301 food 'Converted' 2026-05-04 NULL NULL NULL)"
+mdb -c "INSERT INTO idea_conversions (item_id, trip_id, item_version, idea_id, idea_version, type, title, note, was_anytime) VALUES ($iitem_conv, 301, 1, 5, 1, 'food', 'Converted', '', true)" > /dev/null
+expect_eq "DeleteItem deletes an item that has a conversion record" "$(mdb -c "$(gen_query deleteItem "$iitem_conv" 301)")" "DELETE 1"
+expect_eq "deleting an item removes its conversion row" "$(mdb -c "select count(*) from idea_conversions where item_id = $iitem_conv")" 0
+
+# A trip delete cascades items, types, ideas on items, ideas using a custom type (the deferred FK) and conversion rows.
+itype_c="$(new_type 303 "'Idea cascade type'")"
+iitem_c="$(new_item 303 activity 'Cascade anchor' 2026-05-03 NULL NULL NULL)"
+iitem_c2="$(new_item 303 food 'Cascade converted' 2026-05-03 NULL NULL NULL)"
+mdb -c "INSERT INTO ideas ($idea_cols) VALUES (303, 'explore', NULL, 'on item', $iitem_c, NULL), (303, 'custom', $itype_c, 'typed', NULL, '2026-05-02'), (303, 'rest', NULL, 'anytime', NULL, NULL)" > /dev/null
+mdb -c "INSERT INTO idea_conversions (item_id, trip_id, item_version, idea_id, idea_version, type, title, note, was_anytime) VALUES ($iitem_c2, 303, 1, 6, 1, 'food', 'x', '', true)" > /dev/null
+expect_eq "DeleteTrip succeeds for a trip with item-attached ideas, a custom-type idea and a conversion row" "$(mdb -c "$(gen_query deleteTrip 303)")" "DELETE 1"
+expect_eq "the trip delete left no ideas, conversion rows, items or types" \
+  "$(mdb -c "select (select count(*) from ideas where trip_id = 303) || '/' || (select count(*) from idea_conversions where trip_id = 303) || '/' || (select count(*) from items where trip_id = 303) || '/' || (select count(*) from custom_types where trip_id = 303)")" "0/0/0/0"
+mdb -c "INSERT INTO ideas ($idea_cols) VALUES (301, 'custom', $itype_a, 'uses the type', NULL, NULL)" > /dev/null
+out="$(mdb -c "BEGIN; $(gen_query deleteCustomType "$itype_a" 301); COMMIT;")"
+expect_out_has_text "$out" 'violates foreign key constraint "ideas_custom_type_fkey"' "deleting a custom type that only an idea uses is refused at COMMIT"
+
+# Display names: the person's own column, trimmed and at most 40 characters.
+expect_eq "person_settings.display_name defaults to the empty string" \
+  "$(mdb -c "INSERT INTO person_settings (email) VALUES ('dn0@t.test')" > /dev/null; mdb -c "select '[' || display_name || ']' from person_settings where email = 'dn0@t.test'")" "[]"
+out="$(mdb -c "INSERT INTO person_settings (email, display_name) VALUES ('dn1@t.test', ' Ann ')")"
+expect_out_has_text "$out" 'violates check constraint "person_settings_display_name_check"' "a display name with surrounding spaces is refused"
+out="$(mdb -c "INSERT INTO person_settings (email, display_name) VALUES ('dn2@t.test', repeat('n', 41))")"
+expect_out_has_text "$out" 'value too long for type character varying(40)' "a 41-character display name is refused"
+expect_eq "a 40-character display name is accepted" "$(mdb -c "INSERT INTO person_settings (email, display_name) VALUES ('dn3@t.test', repeat('n', 40))")" "INSERT 0 1"
+
+# Every idea query as shipped. InsertIdea and InsertIdeaWithID.
+iid="$(mdb -c "$(cte_of insertIdea 301 "'explore'" NULL "'Walk'" "'a note'" NULL NULL "'a@t.test'") SELECT id FROM q")"
+if [[ "$iid" =~ ^[0-9]+$ ]]; then _pass; else _fail "InsertIdea returns the new id" "got '$iid'"; fi
+expect_eq "InsertIdea stores the row with version 1 and the given fields" \
+  "$(mdb -c "select version || '/' || type || '/' || title || '/' || note || '/' || coalesce(item_id::text, 'n') || '/' || coalesce(day::text, 'n') || '/' || author_email from ideas where id = $iid")" "1/explore/Walk/a note/n/n/a@t.test"
+expect_eq "InsertIdeaWithID stores the given id and version" \
+  "$(mdb -c "$(cte_of insertIdeaWithID 9900 301 "'food'" NULL "'Restored'" "''" NULL "'2026-05-02'" NULL 4) SELECT id || '/' || version || '/' || day || '/' || coalesce(author_email, 'null') FROM q")" "9900/4/2026-05-02/null"
+out="$(mdb -c "$(gen_query insertIdeaWithID 9900 301 "'food'" NULL "'Again'" "''" NULL NULL NULL 1)")"
+expect_out_has_text "$out" 'violates unique constraint "ideas_pkey"' "InsertIdeaWithID for a taken id is refused"
+
+# GetIdea is scoped by trip.
+expect_eq "GetIdea returns the trip's own idea" "$(mdb -c "$(gen_query getIdea 301 "$iid")" | cut -d '|' -f 5)" "Walk"
+expect_eq "GetIdea for another trip returns no row" "$(mdb -c "$(gen_query getIdea 302 "$iid")")" ""
+
+# ListIdeas: only the trip's rows, ordered by created_at then id.
+mdb -c "INSERT INTO ideas (id, trip_id, type, title, created_at) VALUES (9101, 304, 'explore', 'c', '2026-01-02'), (9102, 304, 'explore', 'a', '2026-01-01'), (9103, 304, 'explore', 'b', '2026-01-01'), (9104, 302, 'explore', 'other trip', '2026-01-01')" > /dev/null
+expect_eq "ListIdeas returns only its trip's rows ordered by created_at, id" \
+  "$(mdb -c "$(gen_query listIdeas 304)" | cut -d '|' -f 5 | paste -sd ',' -)" "a,b,c"
+expect_eq "CountIdeas counts only its trip" "$(mdb -c "$(gen_query countIdeas 304)")" 3
+
+# UpdateIdeaVersioned: stale or another trip changes nothing, the current version bumps by one.
+upd_idea() { # <expected version> <trip id>
+  mdb -c "$(gen_query updateIdeaVersioned "'food'" NULL "'Renamed'" "'new note'" NULL "'2026-05-04'" "$iid" "$2" "$1")"
+}
+expect_eq "UpdateIdeaVersioned with a stale version changes 0 rows" "$(upd_idea 7 301)" "UPDATE 0"
+expect_eq "UpdateIdeaVersioned for another trip changes 0 rows" "$(upd_idea 1 302)" "UPDATE 0"
+expect_eq "a refused update left the idea at version 1" "$(mdb -c "select version || '/' || title from ideas where id = $iid")" "1/Walk"
+expect_eq "UpdateIdeaVersioned with the current version changes 1 row" "$(upd_idea 1 301)" "UPDATE 1"
+expect_eq "the update bumped the version and stored the change" \
+  "$(mdb -c "select version || '/' || type || '/' || title || '/' || note || '/' || day from ideas where id = $iid")" "2/food/Renamed/new note/2026-05-04"
+expect_eq "DeleteIdea for another trip deletes no row" "$(mdb -c "$(gen_query deleteIdea "$iid" 302)")" "DELETE 0"
+expect_eq "DeleteIdea deletes its row" "$(mdb -c "$(gen_query deleteIdea "$iid" 301)")" "DELETE 1"
+expect_eq "DeleteIdea for a missing id deletes no row" "$(mdb -c "$(gen_query deleteIdea "$iid" 301)")" "DELETE 0"
+
+# ListIdeasOutsideDates against 2026-05-01..2026-05-10: day ideas only, ordered by day then id.
+iitem_r="$(new_item 305 activity 'Range anchor' 2026-05-03 NULL NULL NULL)"
+mdb -c "INSERT INTO ideas (id, trip_id, type, title, item_id, day) VALUES (9201, 305, 'explore', 'after', NULL, '2026-05-11'), (9202, 305, 'explore', 'before', NULL, '2026-04-30'), (9203, 305, 'explore', 'before2', NULL, '2026-04-30'), (9204, 305, 'explore', 'inside', NULL, '2026-05-10'), (9205, 305, 'explore', 'edge', NULL, '2026-05-01'), (9206, 305, 'explore', 'on item', $iitem_r, NULL), (9207, 305, 'explore', 'anytime', NULL, NULL), (9208, 302, 'explore', 'other trip', NULL, '2026-04-01')" > /dev/null
+expect_eq "ListIdeasOutsideDates returns the day ideas before and after the range in day, id order, and no item or Anytime idea" \
+  "$(mdb -c "$(gen_query listIdeasOutsideDates 305 "'2026-05-01'" "'2026-05-10'")" | cut -d '|' -f 2 | paste -sd ',' -)" "before,before2,after"
+
+# ListIdeasUsingType returns only the ideas using that type (of this trip).
+mdb -c "INSERT INTO ideas ($idea_cols) VALUES (301, 'custom', $itype_a, 'Typed again', NULL, '2026-05-02'), (301, 'explore', NULL, 'Untyped', NULL, NULL), (302, 'custom', $itype_other, 'Other trip typed', NULL, NULL)" > /dev/null
+expect_eq "ListIdeasUsingType returns only the ideas using the type" \
+  "$(mdb -c "$(gen_query listIdeasUsingType 301 "$itype_a")" | cut -d '|' -f 2 | paste -sd ',' -)" "uses the type,Typed again"
+
+# ListIdeaAuthorNames: each named author once (any email case), no empty names, former members or other trips' authors.
+mdb -c "INSERT INTO person_settings (email, display_name) VALUES ('ann@t.test', 'Ann'), ('bob@t.test', ''), ('eve@t.test', 'Eve'), ('dee@t.test', 'Dee')" > /dev/null
+mdb -c "INSERT INTO ideas (trip_id, type, title, author_email) VALUES (306, 'explore', '1', 'ann@t.test'), (306, 'explore', '2', 'Ann@T.test'), (306, 'explore', '3', 'bob@t.test'), (306, 'explore', '4', NULL), (306, 'explore', '5', 'cy@t.test'), (306, 'explore', '6', 'EVE@t.test'), (302, 'explore', '7', 'dee@t.test')" > /dev/null
+expect_eq "ListIdeaAuthorNames returns each named author once" \
+  "$(mdb -c "$(gen_query listIdeaAuthorNames 306)" | paste -sd ',' -)" "ann@t.test|Ann,eve@t.test|Eve"
+
+# ClearIdeaAuthor clears both tables for that trip and email, ignoring case, and nothing else.
+iitem_z1="$(new_item 307 food 'Z1' 2026-05-02 NULL NULL NULL)"
+iitem_z2="$(new_item 307 food 'Z2' 2026-05-02 NULL NULL NULL)"
+mdb -c "INSERT INTO ideas (id, trip_id, type, title, author_email) VALUES (9301, 307, 'explore', 'z1', 'zed@t.test'), (9302, 307, 'explore', 'z2', 'ZED@t.test'), (9303, 307, 'explore', 'y', 'yan@t.test'), (9304, 308, 'explore', 'z other trip', 'zed@t.test')" > /dev/null
+mdb -c "INSERT INTO idea_conversions (item_id, trip_id, item_version, idea_id, idea_version, type, title, note, was_anytime, author_email) VALUES ($iitem_z1, 307, 1, 1, 1, 'food', 'c1', '', false, 'Zed@t.test'), ($iitem_z2, 307, 1, 2, 1, 'food', 'c2', '', false, 'yan@t.test')" > /dev/null
+expect_eq "ClearIdeaAuthor reports the rows it cleared" "$(mdb -c "$(gen_query clearIdeaAuthor 307 "'zed@T.test'")")" 3
+expect_eq "ClearIdeaAuthor cleared that person's ideas and nobody else's, in this trip only" \
+  "$(mdb -c "select string_agg(coalesce(author_email, '-'), ',' order by id) from ideas where trip_id in (307, 308)")" "-,-,yan@t.test,zed@t.test"
+expect_eq "ClearIdeaAuthor cleared that person's conversion record and not the other author's" \
+  "$(mdb -c "select string_agg(coalesce(author_email, '-'), ',' order by item_id) from idea_conversions where trip_id = 307")" "-,yan@t.test"
+expect_eq "the cleared ideas stay" "$(mdb -c "select count(*) from ideas where trip_id = 307")" 3
+
+# InsertIdeaConversion then GetIdeaConversion returns the stored snapshot, scoped by trip.
+iitem_s="$(new_item 301 food 'Snap' 2026-05-04 NULL NULL NULL)"
+expect_eq "InsertIdeaConversion inserts the snapshot" \
+  "$(mdb -c "$(gen_query insertIdeaConversion "$iitem_s" 301 2 77 4 "'food'" NULL "'Snap'" "'n'" NULL "'2026-05-04'" true "'a@t.test'")")" "INSERT 0 1"
+expect_eq "GetIdeaConversion returns the stored snapshot" \
+  "$(mdb -c "$(gen_query getIdeaConversion 301 "$iitem_s")" | cut -d '|' -f 1,3,4,5,8,10,11,12,13)" "$iitem_s|2|77|4|Snap||2026-05-04|t|a@t.test"
+expect_eq "GetIdeaConversion is scoped by trip" "$(mdb -c "$(gen_query getIdeaConversion 302 "$iitem_s")")" ""
+out="$(mdb -c "$(gen_query insertIdeaConversion "$iitem_s" 301 2 78 1 "'food'" NULL "'Again'" "''" NULL NULL false NULL)")"
+expect_out_has_text "$out" 'violates unique constraint "idea_conversions_pkey"' "a second conversion record for one item is refused"
+
 # Member statements (trips-sharing Step 1): the owner row is guarded in SQL, the primary key refuses a duplicate.
 mdb -c "$(gen_query insertTripMember 101 "'a@t.test'" "'viewer'")" > /dev/null
 out="$(mdb -c "$(gen_query insertTripMember 101 "'a@t.test'" "'editor'")")"
@@ -555,13 +712,15 @@ expect_eq "the owner row is still there" "$(mdb -c "select count(*) from trip_me
 expect_eq "DeleteTripMember deletes a member" "$(mdb -c "$(gen_query deleteTripMember 101 "'a@t.test'")")" "DELETE 1"
 expect_eq "DeleteTripMember for a missing email deletes no row" "$(mdb -c "$(gen_query deleteTripMember 101 "'a@t.test'")")" "DELETE 0"
 # Every column named email or ending _email, so a later table keyed by a person fails here until it is classified:
-# trip_members is the one table deleteMemberData cleans on removal (its row is deleted by DeleteTripMember itself).
+# trip_members is the one table deleteMemberData deletes from on removal (its row is deleted by DeleteTripMember itself);
+# the idea tables are cleared by it instead.
 expect_eq "the email-bearing columns are exactly the classified set (a new one must be listed with why it stays or goes)" \
-  "$(mdb -c "select string_agg(table_name || '.' || column_name, ',' order by table_name, column_name) from information_schema.columns where table_schema = 'public' and (column_name = 'email' or column_name like '%\_email')")" \
-  "destinations.email,members.email,notifs_users.email,person_settings.email,trip_members.email"
+  "$(mdb -c "select string_agg(table_name || '.' || column_name, ',' order by table_name collate \"C\", column_name collate \"C\") from information_schema.columns where table_schema = 'public' and (column_name = 'email' or column_name like '%\_email')")" \
+  "destinations.email,idea_conversions.author_email,ideas.author_email,members.email,notifs_users.email,person_settings.email,trip_members.email"
 # destinations.email, notifs_users.email: kept: the person's own phone notification setup, not trip data.
+# ideas.author_email, idea_conversions.author_email: cleared by deleteMemberData (the rows stay, shown as "former member").
 # members.email: kept: the sign-in record the member search reads, unrelated to any trip.
-# person_settings.email: kept: the person's own colour scheme.
+# person_settings.email: kept: the person's own colour scheme and display name (the person's, not the trip's).
 # trip_members.email: removed by DeleteTripMember (the member row), then by deleteMemberData for later per-member data.
 
 conns="$(pgsql -c "select count(*) from pg_stat_activity where usename = '$pgrole'" < /dev/null)"
