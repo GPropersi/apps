@@ -9,13 +9,13 @@ function str(v) {
   return typeof v === "string" && v.trim() !== "" ? v : undefined;
 }
 
-// Tap trail: a diagnostic for the iPhone tap investigation (reviewed in the follow-up fix plan). The worker keeps two
+// Tap trail: a small on-device diagnostic that shows where a notification tap got to. The worker keeps two
 // small records on this device only (never sent anywhere): `arrived` (push handler) and `tapped` (notificationclick
 // handler); the page writes a third, `opened`. Each record is its own Cache Storage entry with exactly one writer, so
 // there is no shared read-modify-write. A record holds a time, a path+hash and the payload kind: no host, title, body
 // or endpoint. Every failure (and a cache that never answers) is swallowed and never sits in front of showNotification,
 // openWindow or focus.
-var TRAIL_CACHE = "dates-taptrail";
+var TRAIL_CACHE = "push-taptrail";
 var TRAIL_KEY_PREFIX = "/__taptrail/";
 var TRAIL_TIMEOUT_MS = 4000;
 
