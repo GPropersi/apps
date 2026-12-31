@@ -41,6 +41,7 @@ tar -C "$root/apps/birthdays" --exclude=node_modules --exclude=./web/dist -cf - 
 # brand into the fixture copy to keep the web-name rewrite covered whatever the app is currently called on screen.
 "$real_sed" -i 's/^\(export const APP_NAME = \)".*";/\1"birthdays";/' "$S/apps/birthdays/web/src/appName.ts"
 "$real_sed" -i 's|<title>[^<]*</title>|<title>birthdays</title>|' "$S/apps/birthdays/web/index.html"
+"$real_sed" -i -e 's|^\(  "name": "\)[^"]*|\1birthdays|' -e 's|^\(  "short_name": "\)[^"]*|\1birthdays|' "$S/apps/birthdays/web/public/manifest.webmanifest"
 # Pin the registry values the assertions below assume (served at its own name, display name Birthdays) so the live app's
 # mutable hostname and display_name cannot change this test; the existing-hostname path is covered by gamma.
 "$real_sed" -i -e '/^hostname:/d' -e 's/^display_name: .*/display_name: Birthdays/' "$S/apps/birthdays/app.yaml"
@@ -201,6 +202,8 @@ expect_out_has_text "$(cat "$S/apps/bdays/internal/app/run.go")" 'app_bdays "git
 expect_out_has_text "$(cat "$S/apps/bdays/cmd/server/main.go")" '"github.com/gpropersi/apps/apps/bdays/internal/app"' "main.go import"
 expect_out_has_text "$(cat "$S/apps/bdays/web/src/appName.ts")" 'APP_NAME = "bdays"' "appName.ts"
 expect_out_has_text "$(cat "$S/apps/bdays/web/index.html")" "<title>bdays</title>" "index.html title"
+expect_eq "manifest name" "$(sed -n 's/^  "name": //p' "$S/apps/bdays/web/public/manifest.webmanifest")" '"bdays",'
+expect_eq "manifest short_name" "$(sed -n 's/^  "short_name": //p' "$S/apps/bdays/web/public/manifest.webmanifest")" '"bdays",'
 expect_out_has_text "$(cat "$S/apps/bdays/web/package.json")" '"name": "bdays-web"' "package.json name"
 expect_eq "package-lock names" "$(grep -c '"name": "bdays-web"' "$S/apps/bdays/web/package-lock.json")" "2"
 expect_eq "README title" "$(head -n 1 "$S/apps/bdays/README.md")" "# bdays"

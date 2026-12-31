@@ -286,7 +286,49 @@ expect_eq "GET / is 200" "$code" 200
 if grep -qi '^content-security-policy: ' "$hdrs"; then _pass; else _fail "GET / carries the Content-Security-Policy header" "$(cat "$hdrs")"; fi
 if grep -qi '^content-type: text/html' "$hdrs"; then _pass; else _fail "GET / is text/html" "$(cat "$hdrs")"; fi
 if grep -qi '<!doctype html' "$body" && grep -q '/assets/' "$body"; then _pass; else _fail "GET / serves the built index.html (not the placeholder)" "$(head -c 400 "$body")"; fi
+if grep -q '<link rel="apple-touch-icon" href="/apple-touch-icon.png">' "$body"; then _pass; else _fail "GET / carries the apple-touch-icon link" "$(head -c 600 "$body")"; fi
+if grep -q '<link rel="manifest" href="/manifest.webmanifest" crossorigin="use-credentials">' "$body"; then _pass; else _fail "GET / carries the manifest link with crossorigin=use-credentials" "$(head -c 600 "$body")"; fi
 expect_eq "GET /favicon.svg is 200" "$(curl -s -o /dev/null -w '%{http_code}' --max-time 5 "$base/favicon.svg")" 200
+
+# ---- installable assets: service worker, manifest and every icon ----
+asset_hdrs="$T_TMP/asset-headers"
+asset_body="$T_TMP/asset-body"
+png_dims() { # <file>: "<w>x<h>" from the IHDR (bytes 16-23)
+  od -A n -t u1 -j 16 -N 8 "$1" | awk '{print ($1*16777216+$2*65536+$3*256+$4) "x" ($5*16777216+$6*65536+$7*256+$8)}'
+}
+png_color_type() { # <file>: IHDR color type (byte 25)
+  od -A n -t u1 -j 25 -N 1 "$1" | tr -d ' '
+}
+check_asset() { # <path> <content-type prefix> [<WxH>]
+  local c
+  c="$(curl -s -D "$asset_hdrs" -o "$asset_body" -w '%{http_code}' --max-time 5 "$base$1")"
+  expect_eq "GET $1 is 200" "$c" 200
+  if grep -qi "^content-type: $2" "$asset_hdrs"; then _pass; else _fail "GET $1 is $2" "$(cat "$asset_hdrs")"; fi
+  if grep -qi '^cache-control: no-cache' "$asset_hdrs"; then _pass; else _fail "GET $1 is Cache-Control: no-cache" "$(cat "$asset_hdrs")"; fi
+  if [ -n "${3:-}" ]; then expect_eq "GET $1 PNG size matches $3" "$(png_dims "$asset_body")" "$3"; fi
+}
+check_asset /sw.js text/javascript
+check_asset /apple-touch-icon.png image/png 180x180
+curl -s --max-time 5 "$base/manifest.webmanifest" > "$T_TMP/manifest.json"
+if grep -qi '<!doctype html' "$T_TMP/manifest.json"; then _fail "GET /manifest.webmanifest is not the HTML shell" "$(head -c 200 "$T_TMP/manifest.json")"; else _pass; fi
+manifest_srcs="$(grep -o '"src": *"[^"]*"' "$T_TMP/manifest.json" | sed 's/.*: *"\(.*\)"/\1/')"
+expect_eq "the manifest lists 5 icon sources" "$(printf '%s\n' "$manifest_srcs" | grep -c .)" 5
+while IFS= read -r src; do
+  [ -n "$src" ] || continue
+  case "$src" in
+    *.svg) check_asset "$src" image/svg+xml ;;
+    *)
+      # the declared size sits in the same one-line object as the src
+      size="$(tr -d '\n' < "$T_TMP/manifest.json" | grep -o "\"src\": *\"$src\", *\"sizes\": *\"[0-9x]*\"" | sed 's/.*"sizes": *"\([0-9x]*\)"/\1/')"
+      if [ -z "$size" ]; then _fail "manifest entry $src declares a sizes value" "(empty)"; fi
+      check_asset "$src" image/png "$size"
+      ;;
+  esac
+done <<< "$manifest_srcs"
+check_asset /badge-96.png image/png 96x96
+expect_eq "badge-96.png is RGBA (color type 6)" "$(png_color_type "$asset_body")" 6
+curl -s -o "$asset_body" --max-time 5 "$base/icon-monochrome-192.png"
+expect_eq "icon-monochrome-192.png is RGBA (color type 6)" "$(png_color_type "$asset_body")" 6
 
 expect_eq "GET /api/me without a JWT is 401" "$(curl -s -o /dev/null -w '%{http_code}' --max-time 5 "$base/api/me")" 401
 # notifs absent in app.yaml and no notifs secret files mounted: the app is healthy (above) and Auth still gates the

@@ -223,6 +223,7 @@ for f in "${files[@]}"; do
   grep -Iq . -- "$f" || continue # empty and binary files are never rewritten
   extra=()
   [ "$rel" != "README.md" ] || extra=(-e "1s/^# ${old}[[:space:]]*\$/# ${new}/")
+  [ "$rel" != "web/public/manifest.webmanifest" ] || extra=(-e "s#^([[:space:]]*\"(name|short_name)\": \")${old}(\")#\\1${new}\\3#")
   res="$(rewrite_file "$f" ${extra[@]+"${extra[@]}"})" || die "rewriting $rel failed"
   [ -z "$res" ] || changed+=("$rel")
 done
