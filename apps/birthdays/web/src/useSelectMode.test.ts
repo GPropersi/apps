@@ -32,6 +32,7 @@ function mountHook(shown: number[]) {
       headingRef: createRef<HTMLHeadingElement>(),
       onBulkKind,
       onNotice: () => {},
+      onListStale: () => {},
     }),
   );
   return { ...hook, onBulkKind };

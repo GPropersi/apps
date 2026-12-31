@@ -760,6 +760,8 @@ export function App() {
           cal={cal}
           onBulkKind={onBulkKind}
           onNotice={onNotice}
+          onSessionFailure={sessionFailure}
+          onListStale={() => void fetchList(false)}
           onDatesAdded={onKindChanged}
           routingInfo={routingInfo}
         />

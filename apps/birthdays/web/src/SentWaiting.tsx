@@ -34,7 +34,7 @@ function question(row: SentBatch): string {
 
 // The sender's "Sent, waiting" disclosure: every send nobody has answered yet, each with a confirmed Cancel. Result and
 // failure texts go through `announce`; after the section unmounted they go to `onNotice` instead.
-export function SentWaiting({ onNotice }: { onNotice?: (message: string) => void }) {
+export function SentWaiting({ onNotice, refreshKey = 0 }: { onNotice?: (message: string) => void; refreshKey?: number }) {
   const sent = useSent();
   const { rows, remove, refetch } = sent;
   const [confirm, setConfirm] = useState<Confirm | null>(null);
@@ -63,6 +63,16 @@ export function SentWaiting({ onNotice }: { onNotice?: (message: string) => void
       mountedRef.current = false;
     };
   }, []);
+
+  // A send just happened: refetch whatever the load state is (the hook's `seq` guard drops an overtaken response).
+  const seenKey = useRef(refreshKey);
+  useEffect(() => {
+    if (seenKey.current === refreshKey) {
+      return;
+    }
+    seenKey.current = refreshKey;
+    void refetch();
+  }, [refreshKey, refetch]);
 
   // `visible` false keeps the text for screen readers only (the confirm prompt already shows its own question).
   function announce(text: string, visible = true) {

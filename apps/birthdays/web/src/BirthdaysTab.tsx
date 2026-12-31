@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { BIRTHDAY_KIND_ID, KIND_PILL_MAX, OTHER_KINDS_ID } from "./api";
-import type { ApiResult, Birthday, CalendarZoom, KindWithCount, KindsInfo, ListView, Settings } from "./api";
+import type { ApiResult, Birthday, CalendarZoom, Failure, KindWithCount, KindsInfo, ListView, Settings } from "./api";
 import { CalendarView } from "./CalendarView";
 import { MONTHS, parseDate } from "./dates";
 import {
@@ -20,6 +20,7 @@ import { Avatar, BirthdayRow, Chevron, Phrases } from "./parts";
 import type { OpenDetail } from "./parts";
 import { ReminderBanners } from "./ReminderBanners";
 import { SelectBar } from "./SelectBar";
+import { SendDialog } from "./SendDialog";
 import { SentWaiting } from "./SentWaiting";
 import type { Calendar } from "./useCalendar";
 import type { RoutingInfo } from "./useRouting";
@@ -221,10 +222,14 @@ export function BirthdaysTab({
   setPastOpen,
   onBulkKind,
   onNotice,
+  onSessionFailure,
+  onListStale,
   routingInfo,
   onDatesAdded,
 }: {
   routingInfo: RoutingInfo;
+  onSessionFailure: (f: Failure) => void;
+  onListStale: () => void;
   onDatesAdded?: () => void;
   onBulkKind: (ids: number[], kindId: number) => Promise<ApiResult<undefined>>;
   onNotice: (message: string) => void;
@@ -273,8 +278,32 @@ export function BirthdaysTab({
     selectMsg,
     selectMsgTone,
     selectNonce,
+    sendOpen,
+    sentTick,
+    cancelSend,
+    endSendForSession,
+    onSendResult,
     bar,
-  } = useSelectMode({ list, view, pastOpen, pastIds, shown, kinds, filter, headingRef, onBulkKind, onNotice });
+  } = useSelectMode({
+    list,
+    view,
+    pastOpen,
+    pastIds,
+    shown,
+    kinds,
+    filter,
+    headingRef,
+    onBulkKind,
+    onNotice,
+    onListStale,
+  });
+
+  // Closes the dialog first (no focus move: App focuses the banner's Reload button), then reports once.
+  function sendSessionFailure(f: Failure) {
+    if (endSendForSession()) {
+      onSessionFailure(f);
+    }
+  }
   const selectCtl: SelectCtl | undefined = selecting ? { selected, toggle: tick } : undefined;
 
   function beforeReview() {
@@ -546,8 +575,19 @@ export function BirthdaysTab({
       <div className="viewout" aria-busy={loading ? "true" : undefined}>
         {body()}
       </div>
-      <SentWaiting onNotice={onNotice} />
+      <SentWaiting onNotice={onNotice} refreshKey={sentTick} />
       {selecting && view !== "calendar" && <SelectBar {...bar} />}
+      {sendOpen !== null && (
+        <SendDialog
+          ids={sendOpen.ids}
+          sharedCount={sendOpen.sharedCount}
+          onClose={cancelSend}
+          onResult={onSendResult}
+          onSessionFailure={sendSessionFailure}
+          onLate={onNotice}
+          onLateNotFound={onListStale}
+        />
+      )}
     </section>
   );
 }

@@ -2556,7 +2556,7 @@ describe("kind badge, filter and Past", () => {
     const doneBtn = () => screen.getByRole("button", { name: "Done" });
     const status = () => screen.getByTestId("select-status");
     const box = (name: string) => screen.getByRole("checkbox", { name });
-    const bar = () => screen.getByRole("region", { name: "Change kind for selected dates" });
+    const bar = () => screen.getByRole("region", { name: "Actions for selected dates" });
     const countText = () => (bar().querySelector(".count") as HTMLElement).textContent;
     const hasHero = () => document.querySelector(".hero") !== null;
 
@@ -2574,7 +2574,7 @@ describe("kind badge, filter and Past", () => {
       await user.click(doneBtn());
       expect(hasHero()).toBe(true);
       expect(document.activeElement === selectBtn()).toBe(true);
-      expect(screen.queryByRole("region", { name: "Change kind for selected dates" })).toBeNull();
+      expect(screen.queryByRole("region", { name: "Actions for selected dates" })).toBeNull();
     });
 
     it("ticks a row from anywhere on it without navigating, shared rows included", async () => {
@@ -2597,7 +2597,7 @@ describe("kind badge, filter and Past", () => {
       expect(metaOf()?.querySelector(".nw") !== null).toBe(true);
       const last = box("Ada Lovelace").closest("li") as HTMLElement;
       expect((last.compareDocumentPosition(bar()) & Node.DOCUMENT_POSITION_FOLLOWING) !== 0).toBe(true);
-      expect(bar().querySelectorAll(":scope > .selline").length).toBe(2);
+      expect(bar().querySelectorAll(":scope > .selline").length).toBe(3);
       expect(bar().parentElement?.lastElementChild === bar()).toBe(true);
       await user.click(doneBtn());
       expect(metaOf()?.textContent === selectMeta).toBe(true);
@@ -2666,7 +2666,7 @@ describe("kind badge, filter and Past", () => {
       const { user } = await enter([SAM, ADA]);
       await user.click(screen.getByRole("button", { name: "Select all shown" }));
       await user.click(await viewRadio("Calendar"));
-      await waitFor(() => expect(screen.queryByRole("region", { name: "Change kind for selected dates" })).toBeNull());
+      await waitFor(() => expect(screen.queryByRole("region", { name: "Actions for selected dates" })).toBeNull());
       expect(status().textContent).toBe("Selection cleared.");
       const sel = selectBtn();
       expect(sel.getAttribute("aria-disabled")).toBe("true");
@@ -2816,7 +2816,7 @@ describe("kind badge, filter and Past", () => {
         expect(status().className).toBe("status selstatus err");
         expect(countText()).toBe(text);
         expect(bar().querySelector(".count")?.getAttribute("aria-hidden")).toBe("true");
-        expect(selLines()).toBe(2);
+        expect(selLines()).toBe(3);
         expect(document.activeElement === changeBtn()).toBe(true);
         await waitFor(() => expect(count("GET /api/birthdays")).toBe(2));
         await waitFor(() => expect(screen.queryByRole("checkbox", { name: "Zed Young" })).toBeNull());
@@ -2834,7 +2834,7 @@ describe("kind badge, filter and Past", () => {
         await waitFor(() => expect(countText()).toBe("Couldn't change kind. Try again."));
         expect(status().textContent === countText()).toBe(false);
         expect(status().textContent?.length ?? 0).toBeGreaterThan(40);
-        expect(selLines()).toBe(2);
+        expect(selLines()).toBe(3);
       });
 
       it("clears an earlier failure when Change kind is clicked again", async () => {
@@ -2866,7 +2866,7 @@ describe("kind badge, filter and Past", () => {
         expect(box("Sam Rivera")).toBeChecked();
         await waitFor(() => expect(count("GET /api/kinds")).toBe(2));
         await waitFor(() => expect((kindSel() as HTMLSelectElement).value).toBe("1"));
-        expect(selLines()).toBe(2);
+        expect(selLines()).toBe(3);
         expect(bar().querySelector(".kindsfail")).toBeNull();
       });
 
@@ -2935,7 +2935,7 @@ describe("kind badge, filter and Past", () => {
         await waitFor(() => expect(bar().querySelector(".kindsfail")).not.toBeNull());
         expect(screen.queryByRole("combobox", { name: "New kind" })).toBeNull();
         expect(screen.queryByRole("button", { name: "Change kind" })).toBeNull();
-        expect(selLines()).toBe(2);
+        expect(selLines()).toBe(3);
         expect(bar().querySelector(".kindsfail")?.textContent).toContain("Couldn't load kinds.");
         const tryAgain = within(bar()).getByRole("button", { name: "Try again" });
         await m.user.click(tryAgain);
@@ -2944,7 +2944,7 @@ describe("kind badge, filter and Past", () => {
         retry.resolve(json({ kinds: KINDS3 }));
         await waitFor(() => expect(kindSel()).toBeEnabled());
         expect(document.activeElement === kindSel()).toBe(true);
-        expect(selLines()).toBe(2);
+        expect(selLines()).toBe(3);
       });
 
       it("leaves focus alone when it moved off Try again before kinds loaded", async () => {

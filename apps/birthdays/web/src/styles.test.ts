@@ -221,7 +221,9 @@ describe("select mode styles", () => {
     expect(decl(bodyOf(".selbar"), "position")).toBe("sticky");
     expect(strippedCss).not.toMatch(/\.selbar[^{}]*\{[^{}]*position:\s*fixed/);
     expect(decl(bodyOf(".selbar"), "height")).toBe("var(--selbar-h)");
-    expect(rule(":root")["--selbar-h"]).toBe("calc(7.25rem + 2px)");
+    expect(rule(":root")["--selbar-h"]).toBe("calc(10.5rem + 2px)");
+    expect(decl(bodyOf(".selbar"), "grid-template-rows")).toBe("2.75rem 2.75rem 2.75rem");
+    expect(decl(bodyOf(".selbar .sendrow > button"), "width")).toBe("100%");
     expect(decl(bodyOf(".selbar"), "bottom")).toBe("calc(4.5rem + env(safe-area-inset-bottom))");
     expect(/@media\s*\(min-width:\s*40rem\)\s*\{\s*\.selbar\s*\{\s*bottom:\s*1rem;\s*\}\s*\}/.test(strippedCss)).toBe(true);
     expect(/@media\s*\(max-width:\s*22\.49rem\)\s*\{[^{}]*\.rowcheck\s*\{[^{}]*width:\s*2\.25rem/.test(strippedCss)).toBe(true);
@@ -231,6 +233,10 @@ describe("select mode styles", () => {
     expect(decl(bodyOf(".selbar .selline"), "display")).toBe("flex");
     expect(decl(bodyOf(".meta .nw"), "white-space")).toBe("nowrap");
     expect(decl(bodyOf(".eyebrow .nw"), "white-space")).toBe("nowrap");
+  });
+
+  it("keeps the detail send result line clear of the button above it", () => {
+    expect(decl(bodyOf(".status.sentcopy"), "margin-top")).toBe("0.75rem");
   });
 
   it("keeps a focused selectable row clear of the bar", () => {

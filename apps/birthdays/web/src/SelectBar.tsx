@@ -19,6 +19,8 @@ export type SelectBarProps = {
   setSelKind: (id: number) => void;
   busy: boolean;
   changeKind: () => Promise<void>;
+  sendRef: RefObject<HTMLButtonElement | null>;
+  openSend: () => void;
 };
 
 export function SelectBar({
@@ -39,9 +41,11 @@ export function SelectBar({
   setSelKind,
   busy,
   changeKind,
+  sendRef,
+  openSend,
 }: SelectBarProps) {
   return (
-    <div className="selbar" role="region" aria-label="Change kind for selected dates" ref={barRef}>
+    <div className="selbar" role="region" aria-label="Actions for selected dates" ref={barRef}>
       <div className="selline">
         <span className={barErr ? "count err" : "count"} aria-hidden={barErr ? "true" : undefined}>
           {barErr ? barErrText : selectedCount === 0 ? "None selected" : `${selectedCount} selected`}
@@ -88,6 +92,17 @@ export function SelectBar({
           </button>
         </div>
       )}
+      <div className="selline sendrow">
+        <button
+          ref={sendRef}
+          type="button"
+          className="secondary"
+          aria-disabled={selectedCount === 0 || busy ? "true" : undefined}
+          onClick={openSend}
+        >
+          Send copies…
+        </button>
+      </div>
     </div>
   );
 }
