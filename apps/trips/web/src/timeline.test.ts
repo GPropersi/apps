@@ -41,7 +41,7 @@ function item(over: Partial<Item>): Item {
 }
 
 function build(items: Item[], trip: Partial<Trip> = {}): Day[] {
-  return buildTimeline({ trip: { ...TRIP, ...trip }, items, types: [], members: [], ideas: [] } satisfies TripView);
+  return buildTimeline({ trip: { ...TRIP, ...trip }, items, types: [], members: [], ideas: [] });
 }
 
 const titles = (d: Day) => d.rows.map((r) => `${r.kind}:${r.item.title}`).join(" | ");
@@ -321,7 +321,7 @@ function idea(over: Partial<Idea> & { id: number }): Idea {
 }
 
 function viewWith(items: Item[], ideas: Idea[]): TripView {
-  return { trip: TRIP, items, types: [], members: [], ideas };
+  return { trip: TRIP, items, types: [], members: [], ideas, choices: [], marks: [] };
 }
 
 describe("buildTimeline ideas", () => {
@@ -354,5 +354,63 @@ describe("buildTimeline ideas", () => {
     expect(days.length).toBe(4);
     expect(days[3].outside).toBe(true);
     expect(days[3].dayIdeas.length).toBe(1);
+  });
+});
+
+describe("buildTimeline forks", () => {
+  const a = item({ title: "Beach", start_time: "13:30", end_time: "18:00" });
+  const b = item({ title: "Museum", start_time: "14:00", end_time: "16:00" });
+  const c = item({ title: "Nap", slot: "afternoon" });
+  const lunch = item({ title: "Lunch", start_time: "13:45", end_time: "15:00" });
+  const morning = item({ title: "Walk", start_time: "08:00" });
+
+  function withChoices(items: Item[], choices: { id: number; item_ids: number[] }[]): Day[] {
+    return buildTimeline({ trip: TRIP, items, types: [], members: [], ideas: [], choices: choices.map((x) => ({ ...x, version: 1 })) });
+  }
+
+  it("draws a live choice once, at its earliest option, with options in timeline order", () => {
+    const days = withChoices([morning, c, b, a], [{ id: 1, item_ids: [c.id, b.id, a.id] }]);
+    expect(days[0].rows.map((r) => r.kind).join(",")).toBe("item,fork");
+    const fork = days[0].rows[1].fork;
+    expect(fork?.options.map((o) => o.item.title).join(",")).toBe("Nap,Beach,Museum");
+    expect(fork?.part).toBe("afternoon");
+    expect(days[0].rows.some((r) => r.kind === "item" && r.item.id === a.id)).toBe(false);
+  });
+
+  it("puts the fork where the earliest option sat, ahead of a later plain row", () => {
+    const evening = item({ title: "Dinner", start_time: "20:00" });
+    const days = withChoices([evening, b, a], [{ id: 1, item_ids: [a.id, b.id] }]);
+    expect(days[0].rows.map((r) => r.item.title).join(",")).toBe("Beach,Dinner");
+    expect(days[0].rows[0].kind).toBe("fork");
+  });
+
+  it("draws a degenerate choice as plain rows", () => {
+    const one = withChoices([a], [{ id: 1, item_ids: [a.id] }]);
+    expect(one[0].rows.map((r) => r.kind).join(",")).toBe("item");
+    const apart = withChoices([a, morning], [{ id: 1, item_ids: [a.id, morning.id] }]);
+    expect(apart[0].rows.map((r) => r.kind).join(",")).toBe("item,item");
+    const stay = item({ type: "stay", title: "Hotel", start_date: "2027-06-04", end_date: "2027-06-05", slot: "afternoon" });
+    const withStay = withChoices([a, stay], [{ id: 1, item_ids: [a.id, stay.id] }]);
+    expect(withStay[0].rows.every((r) => r.fork === null)).toBe(true);
+  });
+
+  it("suppresses overlap only between options of the same live choice", () => {
+    const days = withChoices([a, b, lunch], [{ id: 1, item_ids: [a.id, b.id] }]);
+    const fork = days[0].rows.find((r) => r.fork !== null)?.fork;
+    expect(fork?.options.map((o) => `${o.item.title}:${o.overlaps.join("+")}`).join(" | ")).toBe("Beach:Lunch | Museum:Lunch");
+    const plain = days[0].rows.find((r) => r.item.id === lunch.id);
+    expect(plain?.overlaps.join(",")).toBe("Beach,Museum");
+  });
+
+  it("keeps overlaps between plain plans of a degenerate choice", () => {
+    const days = withChoices([a, b], [{ id: 1, item_ids: [a.id] }]);
+    expect(overlapsOf(days[0], "Beach")).toBe("Museum");
+  });
+
+  it("gives each option its own ideas", () => {
+    const view = viewWith([a, b], [idea({ id: 1, item_id: b.id })]);
+    const days = buildTimeline({ ...view, choices: [{ id: 1, version: 1, item_ids: [a.id, b.id] }] });
+    const fork = days[0].rows[0].fork;
+    expect(fork?.options.map((o) => o.ideas.length).join(",")).toBe("0,1");
   });
 });

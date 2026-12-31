@@ -46,6 +46,7 @@ export function ShareDialog({
   trip,
   members: initialMembers,
   onMembers,
+  onRemoved,
   onClose,
   fallbackFocus,
   accessFocus,
@@ -54,6 +55,8 @@ export function ShareDialog({
   members: TripMember[];
   // Patches the page's held members in place (no refetch).
   onMembers: (members: TripMember[]) => void;
+  // After a successful removal only: the page refetches quietly (the dialog stays open).
+  onRemoved?: () => void;
   onClose: () => void;
   fallbackFocus?: RefObject<HTMLElement | null>;
   accessFocus?: RefObject<HTMLElement | null>;
@@ -295,6 +298,8 @@ export function ShareDialog({
       setConfirm(null);
     });
     onMembers(list);
+    // A removed person's marks go with them on the server; the page refetches quietly so the held view drops them.
+    onRemoved?.();
     setOutcome(removedText(who));
     peopleRef.current?.focus();
   }
@@ -361,7 +366,7 @@ export function ShareDialog({
       fallbackFocus={access.state === "ok" ? fallbackFocus : (accessFocus ?? fallbackFocus)}
     >
       <h2 id="share-h">{`Share ${trip.name}`}</h2>
-      <p className="hint">Viewers can see the trip and add ideas. Editors can also change the plan. Only you can share it or delete it.</p>
+      <p className="hint">Viewers can see the trip, add ideas and say they're in. Editors can also change the plan. Only you can share it or delete it.</p>
       <h3 id="people-h" tabIndex={-1} ref={peopleRef}>
         People on this trip
       </h3>

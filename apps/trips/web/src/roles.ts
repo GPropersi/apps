@@ -1,6 +1,6 @@
 import type { TripRole } from "./api";
 
-export type AccessAction = "edit_plan" | "edit_trip" | "manage_members" | "delete_trip" | "add_idea";
+export type AccessAction = "edit_plan" | "edit_trip" | "manage_members" | "delete_trip" | "add_idea" | "mark";
 
 // Mirrors the server's role table (internal/app/trips_service.go). Fail closed: an unknown role or action is denied.
 export function allows(role: TripRole, action: AccessAction): boolean {
@@ -11,12 +11,13 @@ export function allows(role: TripRole, action: AccessAction): boolean {
         action === "edit_trip" ||
         action === "manage_members" ||
         action === "delete_trip" ||
-        action === "add_idea"
+        action === "add_idea" ||
+        action === "mark"
       );
     case "editor":
-      return action === "edit_plan" || action === "edit_trip" || action === "add_idea";
+      return action === "edit_plan" || action === "edit_trip" || action === "add_idea" || action === "mark";
     case "viewer":
-      return action === "add_idea";
+      return action === "add_idea" || action === "mark";
     default:
       return false;
   }

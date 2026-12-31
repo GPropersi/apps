@@ -4,10 +4,12 @@ import { addToPlan, undoAddToPlan } from "./api";
 import type { AddToPlanInput, Failure, Idea, Item, TripView } from "./api";
 import { useApi } from "./apiContext";
 import { dayCount } from "./dates";
+import { isLost } from "./focusLost";
 import { ideaHeadingKey } from "./ideaForm";
 import {
   addedToPlanNoDayText,
   addedToPlanText,
+  clearedMarksText,
   failureText,
   isSessionFailure,
   itemChangedElsewhereRefreshFailedText,
@@ -17,6 +19,7 @@ import {
   MSG_PLAN_ALREADY_REMOVED,
   restoredText,
   stillInPlanText,
+  undoInChoiceText,
   undoUnavailableText,
 } from "./messages";
 import { useMessages } from "./messageStore";
@@ -30,7 +33,7 @@ import { convertedView, dayKey, restoredView } from "./viewPatch";
 const NO_DIALOG = -1;
 
 export type AddOutcome =
-  | { kind: "ok"; item: Item }
+  | { kind: "ok"; item: Item; cleared: number }
   | { kind: "failed"; failure: Failure; access: AccessChanged | null }
   // The trip screen unmounted while the request was in flight: nothing more happens.
   | { kind: "left" };
@@ -58,13 +61,11 @@ export interface PlanScreen {
   // The heading a key names: a day (`YYYY-MM-DD`), "outside" or "anytime".
   heading(key: string): HTMLElement | null;
   pageHeading(): HTMLElement | null;
+  // True when focus is nothing, or where the page's own refetch step puts it (the h2, Edit trip, Try again).
+  focusUnmoved(): boolean;
 }
 
 const tick = () => new Promise<void>((resolve) => setTimeout(resolve, 0));
-
-function isLost(a: Element | null): boolean {
-  return a === null || a === document.body || !a.isConnected;
-}
 
 // True when focus is still where the flow began, or was lost.
 function focusUnmoved(startedAt: Element | null): boolean {
@@ -97,7 +98,7 @@ export type PlanConversion = {
   onPlan: (idea: Idea, detail: number) => void;
   // The picker's write.
   submitAdd: (idea: Idea, input: AddToPlanInput) => Promise<AddOutcome>;
-  pickerAdded: (idea: Idea, item: Item, detail: number) => void;
+  pickerAdded: (idea: Idea, item: Item, detail: number, cleared: number) => void;
   pickerStale: (idea: Idea) => void;
   pickerRefetch: (idea: Idea) => void;
   // True while an Undo is in flight (an earlier refetch must not move focus then).
@@ -131,7 +132,7 @@ export function usePlanConversion(screen: PlanScreen, tripId: number): PlanConve
       return { kind: "left" };
     }
     if (res.kind === "ok") {
-      return { kind: "ok", item: res.data };
+      return { kind: "ok", item: res.data.item, cleared: res.data.cleared_marks };
     }
     const acc = await live.current.tripAccess.handle(res, tripId, "edit_plan", { surface: "page", write: "edit" });
     if (!live.current.screen.isMounted()) {
@@ -172,7 +173,7 @@ export function usePlanConversion(screen: PlanScreen, tripId: number): PlanConve
     setAdding(false);
     live.current.screen.adding(false);
     if (out.kind === "ok") {
-      await succeed(idea, out.item, detail, false);
+      await succeed(idea, out.item, detail, false, out.cleared);
     } else {
       await failDirect(idea, out.failure, out.access);
     }
@@ -200,7 +201,7 @@ export function usePlanConversion(screen: PlanScreen, tripId: number): PlanConve
   }
 
   // The one success routine of the direct conversion and the picker.
-  async function succeed(idea: Idea, item: Item, detail: number, fromPicker: boolean) {
+  async function succeed(idea: Idea, item: Item, detail: number, fromPicker: boolean, cleared: number) {
     let s = live.current.screen;
     const held = s.held();
     if (held === null) {
@@ -210,7 +211,8 @@ export function usePlanConversion(screen: PlanScreen, tripId: number): PlanConve
     s.commit((v) => convertedView(v, idea.id, item), fromPicker);
     const day = dayCount(trip.start_date, item.start_date);
     const inTrip = item.start_date >= trip.start_date && item.start_date <= trip.end_date;
-    post(inTrip ? addedToPlanText(idea.title, day) : addedToPlanNoDayText(idea.title), undoFor(item.id, idea.title));
+    const added = inTrip ? addedToPlanText(idea.title, day) : addedToPlanNoDayText(idea.title);
+    post(cleared > 0 ? `${added} ${clearedMarksText(cleared)}` : added, undoFor(item.id, idea.title));
     const leftAt = document.activeElement;
     if (detail > 0) {
       // Pointer: a lost focus goes to the day heading; from the picker the dialog's own return (the Anytime heading) stands.
@@ -287,6 +289,9 @@ export function usePlanConversion(screen: PlanScreen, tripId: number): PlanConve
     } else if (f.kind === "undo_unavailable") {
       post(undoUnavailableText(title));
       await s.refetch(stale(title));
+    } else if (f.kind === "undo_in_choice") {
+      post(undoInChoiceText(title));
+      await s.refetch(stale(title));
     } else if (f.kind === "item_gone") {
       post(MSG_PLAN_ALREADY_REMOVED);
       await s.refetch(stale(title));
@@ -328,7 +333,7 @@ export function usePlanConversion(screen: PlanScreen, tripId: number): PlanConve
     adding,
     onPlan,
     submitAdd,
-    pickerAdded: (idea, item, detail) => void succeed(idea, item, detail, true),
+    pickerAdded: (idea, item, detail, cleared) => void succeed(idea, item, detail, true, cleared),
     pickerStale: (idea) => {
       const s = live.current.screen;
       s.closePicker();

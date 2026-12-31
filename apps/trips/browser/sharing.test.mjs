@@ -27,7 +27,7 @@ const OWNER = 'owner@x.y';
 const BASE_PEOPLE = { 'editor@x.y': 'editor', 'viewer@x.y': 'viewer' };
 
 // The two texts the dialogs show when access changes (messages.ts), spelled out so a wording change fails here.
-const VIEW_ONLY_REASON = "You can now only view this trip and add ideas, so this change can't be saved. Your text is still here to copy.";
+const VIEW_ONLY_REASON = "You can now only view this trip, add ideas and say you're in, so this change can't be saved. Your text is still here to copy.";
 const LOST_REASON = "This trip is no longer shared with you, so this change can't be saved. Your text is still here to copy. Closing goes back to your trips.";
 const LOST_NOTICE = 'This trip is no longer shared with you.';
 const DRAFT_WHY = "A draft can't be shared. Share it once it's a trip.";
@@ -176,6 +176,13 @@ async function rowIs(page, email, want) {
   }
 }
 
+// The remove confirm is up and settled: its Cancel holds focus (the prompt's focus-driven scroll of the people list is done),
+// so the buttons no longer move and a click aimed at Yes lands on it.
+async function confirmUp(page) {
+  await page.waitForSelector('.dialog [role="group"]');
+  await page.waitForFunction(() => document.activeElement?.closest('.dialog [role="group"]') != null && document.activeElement?.textContent === 'Cancel');
+}
+
 // The dialog and the page both fit the width.
 const dialogFits = (page) =>
   page.evaluate(() => {
@@ -228,11 +235,11 @@ async function ownerFlows(w) {
     rec(`${w} share: their role select shows Editor`, (await page.locator(`select[aria-label="Role for ${typed}"]`).inputValue()) === 'editor');
 
     await page.selectOption(`select[aria-label="Role for ${typed}"]`, 'viewer');
-    rec(`${w} role: the slot says they can only view`, await slotIs(page, `${typed} can now only view this trip and add ideas.`));
+    rec(`${w} role: the slot says they can only view`, await slotIs(page, `${typed} can now only view this trip, add ideas and say they're in.`));
     rec(`${w} role: the server holds the new role`, (await roleOnServer(typed)) === 'viewer');
 
     await page.locator(`button[aria-label="Remove ${typed}"]`).click();
-    await page.waitForSelector('.dialog [role="group"]');
+    await confirmUp(page);
     rec(`${w} remove: the confirm names the person`, (await page.locator('.dialog').innerText()).includes(`Remove ${typed} from this trip?`));
     await dialogBtn(page, 'Yes, remove').click();
     rec(`${w} remove: the person leaves the list`, await rowIs(page, typed, false));
@@ -241,7 +248,7 @@ async function ownerFlows(w) {
     rec(`${w} remove: focus is on the People heading`, (await page.evaluate(() => document.activeElement?.id)) === 'people-h');
 
     await page.locator(`button[aria-label="Remove ${picked}"]`).click();
-    await page.waitForSelector('.dialog [role="group"]');
+    await confirmUp(page);
     await dialogBtn(page, 'Cancel').click();
     rec(`${w} remove: Cancel keeps the person and returns focus to their Remove`, (await roleOnServer(picked)) === 'viewer' && (await ariaLabelOfActive(page)) === `Remove ${picked}`);
 
