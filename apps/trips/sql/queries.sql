@@ -297,3 +297,84 @@ VALUES (sqlc.arg(item_id), sqlc.arg(trip_id), sqlc.arg(item_version), sqlc.arg(i
 
 -- name: GetIdeaConversion :one
 SELECT * FROM idea_conversions WHERE trip_id = sqlc.arg(trip_id) AND item_id = sqlc.arg(item_id);
+
+-- ---------------------------------------------------------------- choices and their options (every query scoped by trip_id)
+
+-- name: InsertChoice :one
+INSERT INTO choices (trip_id) VALUES (sqlc.arg(trip_id)) RETURNING *;
+
+-- name: GetChoice :one
+SELECT * FROM choices WHERE trip_id = sqlc.arg(trip_id) AND id = sqlc.arg(id);
+
+-- name: ListChoices :many
+SELECT * FROM choices WHERE trip_id = sqlc.arg(trip_id) ORDER BY id;
+
+-- name: BumpChoiceVersioned :execrows
+-- Optimistic concurrency: 0 rows means the expected version is stale (or the choice is gone).
+UPDATE choices SET version = version + 1, updated_at = now()
+WHERE id = sqlc.arg(id) AND trip_id = sqlc.arg(trip_id) AND version = sqlc.arg(expected_version);
+
+-- name: DeleteChoice :execrows
+DELETE FROM choices WHERE id = sqlc.arg(id) AND trip_id = sqlc.arg(trip_id);
+
+-- name: InsertChoiceOption :exec
+INSERT INTO choice_options (item_id, choice_id, trip_id)
+VALUES (sqlc.arg(item_id), sqlc.arg(choice_id), sqlc.arg(trip_id));
+
+-- name: DeleteChoiceOption :execrows
+DELETE FROM choice_options WHERE item_id = sqlc.arg(item_id) AND trip_id = sqlc.arg(trip_id);
+
+-- name: ListChoiceOptions :many
+SELECT choice_id, item_id FROM choice_options WHERE trip_id = sqlc.arg(trip_id) ORDER BY choice_id, item_id;
+
+-- name: ListChoiceItems :many
+SELECT item_id FROM choice_options WHERE trip_id = sqlc.arg(trip_id) AND choice_id = sqlc.arg(choice_id) ORDER BY item_id;
+
+-- name: GetChoiceOfItem :one
+SELECT choice_id FROM choice_options WHERE trip_id = sqlc.arg(trip_id) AND item_id = sqlc.arg(item_id);
+
+-- ---------------------------------------------------------------- marks: "I'm in" (every query scoped by trip_id)
+
+-- name: InsertMark :execrows
+-- Idempotent: a second mark of the same person on the same target changes nothing (0 rows).
+INSERT INTO marks (trip_id, email, item_id, idea_id)
+VALUES (sqlc.arg(trip_id), sqlc.arg(email), sqlc.narg(item_id), sqlc.narg(idea_id))
+ON CONFLICT DO NOTHING;
+
+-- name: DeleteMark :execrows
+DELETE FROM marks
+WHERE trip_id = sqlc.arg(trip_id) AND email = sqlc.arg(email)
+  AND item_id IS NOT DISTINCT FROM sqlc.narg(item_id) AND idea_id IS NOT DISTINCT FROM sqlc.narg(idea_id);
+
+-- name: DeleteItemMarks :execrows
+DELETE FROM marks WHERE trip_id = sqlc.arg(trip_id) AND item_id = sqlc.arg(item_id);
+
+-- name: ListMarks :many
+-- Only marks of current members of the trip; name is the person's display name, '' when none.
+SELECT m.id, m.email, m.item_id, m.idea_id, coalesce(ps.display_name, '')::text AS name, m.created_at
+FROM marks m
+JOIN trip_members tm ON tm.trip_id = m.trip_id AND tm.email = m.email
+LEFT JOIN person_settings ps ON ps.email = m.email
+WHERE m.trip_id = sqlc.arg(trip_id)
+ORDER BY m.created_at, m.id;
+
+-- name: ListTargetMarks :many
+-- One target's marks (an item or an idea), same rules as ListMarks.
+SELECT m.id, m.email, m.item_id, m.idea_id, coalesce(ps.display_name, '')::text AS name, m.created_at
+FROM marks m
+JOIN trip_members tm ON tm.trip_id = m.trip_id AND tm.email = m.email
+LEFT JOIN person_settings ps ON ps.email = m.email
+WHERE m.trip_id = sqlc.arg(trip_id)
+  AND m.item_id IS NOT DISTINCT FROM sqlc.narg(item_id) AND m.idea_id IS NOT DISTINCT FROM sqlc.narg(idea_id)
+ORDER BY m.created_at, m.id;
+
+-- name: CountIdeaMarks :one
+-- The marks of current members on one idea.
+SELECT count(*)::bigint
+FROM marks m
+JOIN trip_members tm ON tm.trip_id = m.trip_id AND tm.email = m.email
+WHERE m.trip_id = sqlc.arg(trip_id) AND m.idea_id = sqlc.arg(idea_id);
+
+-- name: DeleteMemberMarks :execrows
+-- Removing a person from a trip clears their marks there.
+DELETE FROM marks WHERE trip_id = sqlc.arg(trip_id) AND email = lower(sqlc.arg(email)::text);

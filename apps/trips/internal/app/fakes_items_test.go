@@ -363,10 +363,13 @@ func (s *fakeStore) deleteItemLocked(arg db.DeleteItemParams) (int64, undo, erro
 		for _, c := range goneConvs {
 			s.removeConversionLocked(c.ItemID)
 		}
+		// The option row and the marks cascade with the item too.
+		undoChoiceData := s.cascadeItemDeleteLocked(it.TripID, it.ID)
 		s.removeItemLocked(it.ID)
 		return 1, func() {
 			s.items = append(s.items, it)
 			s.conversions = append(s.conversions, goneConvs...)
+			undoChoiceData()
 		}, nil
 	}
 	return 0, nil, nil
