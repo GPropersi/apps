@@ -366,7 +366,7 @@ export function ShareDialog({
       fallbackFocus={access.state === "ok" ? fallbackFocus : (accessFocus ?? fallbackFocus)}
     >
       <h2 id="share-h">{`Share ${trip.name}`}</h2>
-      <p className="hint">Viewers can see the trip, add ideas and say they're in. Editors can also change the plan. Only you can share it or delete it.</p>
+      <p className="hint">Viewers can see the trip, add ideas, say they're in and tick to-dos. Editors can also change the plan. Only you can share it or delete it.</p>
       <h3 id="people-h" tabIndex={-1} ref={peopleRef}>
         People on this trip
       </h3>

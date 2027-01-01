@@ -37,6 +37,8 @@ type memberRequest struct {
 type memberOut struct {
 	Email string `json:"email"`
 	Role  string `json:"role"`
+	// Name is the display name as typed, else the email's local part (the markName rule).
+	Name string `json:"name"`
 }
 
 // memberService is the only path to a trip's member writes: owner only, each method one transaction that returns the full
@@ -114,20 +116,23 @@ func listMembers(ctx context.Context, q db.Querier, tripID int64) ([]memberOut, 
 	}
 	out := make([]memberOut, 0, len(rows))
 	for _, r := range rows {
-		out = append(out, memberOut{Email: r.Email, Role: r.Role})
+		out = append(out, memberOut{Email: r.Email, Role: r.Role, Name: markName(r.Name, r.Email)})
 	}
 	return out, nil
 }
 
 // deleteMemberData removes the data a member leaves behind when removed from a trip, inside the removal's transaction.
 // Ideas and their conversion records stay but lose the author's email (shown as "former member"); the person's marks
-// ("I'm in") are deleted; later steps (assignments, snoozes) add their deletes here. Tick history and suggestions are kept
-// and shown as "former member".
+// ("I'm in") are deleted; their to-do assignments are dropped; later steps (snoozes) add their deletes here. Tick history
+// (todos.done_by and todo_ticks) and suggestions are kept and shown as "former member".
 func deleteMemberData(ctx context.Context, q db.Querier, tripID int64, email string) error {
 	if _, err := q.ClearIdeaAuthor(ctx, db.ClearIdeaAuthorParams{TripID: tripID, Email: email}); err != nil {
 		return err
 	}
-	_, err := q.DeleteMemberMarks(ctx, db.DeleteMemberMarksParams{TripID: tripID, Email: email})
+	if _, err := q.DeleteMemberMarks(ctx, db.DeleteMemberMarksParams{TripID: tripID, Email: email}); err != nil {
+		return err
+	}
+	_, err := q.DeleteMemberAssignees(ctx, db.DeleteMemberAssigneesParams{TripID: tripID, Email: email})
 	return err
 }
 

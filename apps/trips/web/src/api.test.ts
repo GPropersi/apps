@@ -570,18 +570,23 @@ const ITEM = {
 };
 const CTYPE = { id: 4, name: "Spa", icon: "sparkle", tint: 3, version: 1, updated_at: "2026-12-27T10:00:00Z" };
 const MEMBERS = [
-  { email: "owner@example.com", role: "owner" },
-  { email: "ana@example.com", role: "editor" },
+  { email: "owner@example.com", name: "owner", role: "owner" },
+  { email: "ana@example.com", name: "Ana", role: "editor" },
 ];
 const VIEW = { trip: T, items: [ITEM], types: [CTYPE], members: MEMBERS, ideas: [] };
 
 describe("members", () => {
   it("getTrip validates members, maps an unknown role to viewer and treats an absent list as empty", async () => {
-    respond(JSON.stringify({ ...VIEW, members: [...MEMBERS, { email: "x@example.com", role: "boss" }] }), 200, VIEW_CT);
-    expect(await getTrip(3)).toMatchObject({ kind: "ok", data: { members: [...MEMBERS, { email: "x@example.com", role: "viewer" }] } });
+    respond(JSON.stringify({ ...VIEW, members: [...MEMBERS, { email: "x@example.com", name: "x", role: "boss" }] }), 200, VIEW_CT);
+    expect(await getTrip(3)).toMatchObject({ kind: "ok", data: { members: [...MEMBERS, { email: "x@example.com", name: "x", role: "viewer" }] } });
     respond(JSON.stringify({ trip: T, items: [], types: [] }), 200, VIEW_CT);
     expect(await getTrip(3)).toMatchObject({ kind: "ok", data: { members: [] } });
-    respond(JSON.stringify({ ...VIEW, members: [{ email: 5, role: "viewer" }] }), 200, VIEW_CT);
+    respond(JSON.stringify({ ...VIEW, members: [{ email: 5, name: "x", role: "viewer" }] }), 200, VIEW_CT);
+    expect(await getTrip(3)).toEqual({ kind: "generic" });
+    // A member without a non-empty name is malformed.
+    respond(JSON.stringify({ ...VIEW, members: [{ email: "x@example.com", role: "viewer" }] }), 200, VIEW_CT);
+    expect(await getTrip(3)).toEqual({ kind: "generic" });
+    respond(JSON.stringify({ ...VIEW, members: [{ email: "x@example.com", name: "", role: "viewer" }] }), 200, VIEW_CT);
     expect(await getTrip(3)).toEqual({ kind: "generic" });
     respond(JSON.stringify({ ...VIEW, members: "no" }), 200, VIEW_CT);
     expect(await getTrip(3)).toEqual({ kind: "generic" });
@@ -626,7 +631,7 @@ describe("members", () => {
 describe("getTrip", () => {
   it("returns the trip, items and types and calls the view route", async () => {
     const f = respond(JSON.stringify(VIEW), 200, VIEW_CT);
-    expect(await getTrip(3)).toEqual({ kind: "ok", data: { ...VIEW, choices: [], marks: [] } });
+    expect(await getTrip(3)).toEqual({ kind: "ok", data: { ...VIEW, choices: [], marks: [], todos: [] } });
     expect(f.mock.calls[0][0]).toBe("/api/trips/3/view");
   });
 

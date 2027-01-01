@@ -173,6 +173,8 @@ type tripViewOut struct {
 	Choices []choiceOut `json:"choices"`
 	// Marks is every "I'm in" of a current member on an option or an idea, never null.
 	Marks []viewMarkOut `json:"marks"`
+	// Todos is every to-do of the trip in id order, never null.
+	Todos []todoOut `json:"todos"`
 }
 
 // writeTripViewJSON writes the 200 body with the trip-view content type; an encode failure is the plain 500 of writeJSON.
@@ -202,7 +204,10 @@ func (s *Server) handleTripView(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	out := tripViewOut{Trip: tripJSON(v.Trip), Items: make([]itemOut, 0, len(v.Items)), Types: make([]typeOut, 0, len(v.Types)), Members: v.Members,
-		Ideas: make([]ideaOut, 0, len(v.Ideas)), Choices: v.Choices, Marks: v.Marks}
+		Ideas: make([]ideaOut, 0, len(v.Ideas)), Choices: v.Choices, Marks: v.Marks, Todos: v.Todos}
+	if out.Todos == nil {
+		out.Todos = []todoOut{}
+	}
 	if out.Choices == nil {
 		out.Choices = []choiceOut{}
 	}

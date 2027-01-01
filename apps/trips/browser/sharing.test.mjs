@@ -27,7 +27,7 @@ const OWNER = 'owner@x.y';
 const BASE_PEOPLE = { 'editor@x.y': 'editor', 'viewer@x.y': 'viewer' };
 
 // The two texts the dialogs show when access changes (messages.ts), spelled out so a wording change fails here.
-const VIEW_ONLY_REASON = "You can now only view this trip, add ideas and say you're in, so this change can't be saved. Your text is still here to copy.";
+const VIEW_ONLY_REASON = "You can now only view this trip, add ideas, say you're in and tick to-dos, so this change can't be saved. Your text is still here to copy.";
 const LOST_REASON = "This trip is no longer shared with you, so this change can't be saved. Your text is still here to copy. Closing goes back to your trips.";
 const LOST_NOTICE = 'This trip is no longer shared with you.';
 const DRAFT_WHY = "A draft can't be shared. Share it once it's a trip.";
@@ -235,7 +235,7 @@ async function ownerFlows(w) {
     rec(`${w} share: their role select shows Editor`, (await page.locator(`select[aria-label="Role for ${typed}"]`).inputValue()) === 'editor');
 
     await page.selectOption(`select[aria-label="Role for ${typed}"]`, 'viewer');
-    rec(`${w} role: the slot says they can only view`, await slotIs(page, `${typed} can now only view this trip, add ideas and say they're in.`));
+    rec(`${w} role: the slot says they can only view`, await slotIs(page, `${typed} can now only view this trip, add ideas, say they're in and tick to-dos.`));
     rec(`${w} role: the server holds the new role`, (await roleOnServer(typed)) === 'viewer');
 
     await page.locator(`button[aria-label="Remove ${typed}"]`).click();

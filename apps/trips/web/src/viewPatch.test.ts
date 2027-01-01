@@ -65,6 +65,7 @@ function view(over: Partial<TripView>): TripView {
     ideas: [],
     choices: [],
     marks: [],
+    todos: [],
     ...over,
   };
 }

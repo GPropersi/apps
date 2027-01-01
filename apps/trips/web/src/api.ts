@@ -67,6 +67,13 @@ const TRIP_CODES = [
   "not_markable",
   "invalid_options",
   "invalid_mark",
+  "too_many_todos",
+  "due_before_start",
+  "invalid_assignees",
+  "invalid_cadence",
+  "invalid_done",
+  "invalid_op_id",
+  "invalid_version",
 ] as const;
 export type TripCode = (typeof TRIP_CODES)[number];
 
@@ -89,6 +96,8 @@ export type Failure =
   | { kind: "dates_strand_items"; items: ItemRef[]; ideas: IdeaRef[] }
   | { kind: "version_conflict"; current: Current | null }
   | { kind: "item_gone" }
+  // An assignee is no longer a member: the emails the server names (a malformed list is empty).
+  | { kind: "not_member"; emails: string[] }
   | { kind: "type_in_use"; items: ItemRef[]; ideas: IdeaRef[] }
   // From an item edit the body names the choice (`choice`, null when malformed); from a choice route it lists the
   // offending ids. Each is parsed apart, so a malformed one gives null or [] and never breaks the failure.
@@ -125,7 +134,7 @@ export type Item = {
   updated_at: string;
 };
 export type CustomType = { id: number; name: string; icon: string; tint: number; version: number; updated_at: string };
-export type TripMember = { email: string; role: TripRole };
+export type TripMember = { email: string; name: string; role: TripRole };
 export const IDEA_TYPES = ["food", "activity", "rest", "explore", "custom"] as const;
 export type IdeaType = (typeof IDEA_TYPES)[number];
 
@@ -161,6 +170,40 @@ export type MarkKind = "option" | "idea";
 export type Mark = { kind: MarkKind; id: number; name: string; mine: boolean };
 // A mark write's answer: that target's marks after the write.
 export type MarkResult = { kind: MarkKind; id: number; marks: { name: string; mine: boolean }[] };
+
+export const CADENCES = ["daily", "every_few_days", "weekly"] as const;
+export type Cadence = (typeof CADENCES)[number];
+// A person on a to-do: `mine` is true for the viewer.
+export type TodoPerson = { name: string; mine: boolean };
+export type TodoAssignee = TodoPerson & { email: string };
+// A thing to book or buy on a trip, optionally tied to a plan (item_id). end_date is computed by the server and only
+// compared with today here; cadence is stored and sent but not yet displayed.
+export type Todo = {
+  id: number;
+  version: number;
+  title: string;
+  start_date: string;
+  due_date: string | null;
+  cadence: Cadence;
+  item_id: number | null;
+  end_date: string;
+  assignees: TodoAssignee[];
+  done: boolean;
+  done_by: TodoPerson | null;
+  done_at: string | null;
+};
+export type TodoInput = {
+  title: string;
+  start_date: string;
+  due_date: string | null;
+  item_id: number | null;
+  assignees: string[];
+  cadence?: Cadence;
+};
+// A tick's state before or after the write.
+export type TickState = { done: boolean; done_by: TodoPerson | null; done_at: string | null };
+// A tick's answer: the to-do's done fields after the write, the ones before it, and whether this call changed them.
+export type TickAnswer = TickState & { todo_id: number; previous: TickState; applied: boolean };
 export type TripView = {
   trip: Trip;
   items: Item[];
@@ -169,10 +212,11 @@ export type TripView = {
   ideas: Idea[];
   choices: Choice[];
   marks: Mark[];
+  todos: Todo[];
 };
 
 // What a version_conflict's `current` can be.
-type Current = Trip | Item | CustomType | Idea | Choice;
+type Current = Trip | Item | CustomType | Idea | Choice | Todo;
 
 export const COLOR_SCHEMES = ["confetti", "frosting", "candle"] as const;
 export type ColorScheme = (typeof COLOR_SCHEMES)[number];
@@ -215,6 +259,11 @@ export function asIdea(current: Current | null): Idea | null {
 // A conflict's `current` narrowed to a Choice (a choice write can only be answered with a choice), else null.
 export function asChoice(current: Current | null): Choice | null {
   return current !== null && "item_ids" in current && "version" in current ? current : null;
+}
+
+// A conflict's `current` narrowed to a Todo (a to-do write can only be answered with a to-do), else null.
+export function asTodo(current: Current | null): Todo | null {
+  return current !== null && "assignees" in current && "cadence" in current && "done" in current ? current : null;
 }
 
 export type ItemInput = {
@@ -496,6 +545,76 @@ function toMarkResult(v: unknown): MarkResult | null {
   return { kind: v.kind, id: v.id, marks };
 }
 
+function toTodoPerson(v: unknown): TodoPerson | null {
+  return isRecord(v) && typeof v.name === "string" && typeof v.mine === "boolean" ? { name: v.name, mine: v.mine } : null;
+}
+
+function toTodoAssignee(v: unknown): TodoAssignee | null {
+  const p = toTodoPerson(v);
+  return p === null || !isRecord(v) || typeof v.email !== "string" || v.email === "" ? null : { email: v.email, ...p };
+}
+
+function nullableDoneBy(v: unknown): TodoPerson | null | undefined {
+  return v === null ? null : (toTodoPerson(v) ?? undefined);
+}
+
+function toTodo(v: unknown): Todo | null {
+  if (
+    !isRecord(v) ||
+    typeof v.id !== "number" ||
+    typeof v.version !== "number" ||
+    typeof v.title !== "string" ||
+    typeof v.start_date !== "string" ||
+    parseISO(v.start_date) === null ||
+    !nullableDate(v.due_date) ||
+    !CADENCES.some((c) => c === v.cadence) ||
+    !nullableId(v.item_id) ||
+    typeof v.end_date !== "string" ||
+    parseISO(v.end_date) === null ||
+    !Array.isArray(v.assignees) ||
+    typeof v.done !== "boolean" ||
+    !nullableString(v.done_at)
+  ) {
+    return null;
+  }
+  const assignees = mapAll(v.assignees, toTodoAssignee);
+  const doneBy = nullableDoneBy(v.done_by);
+  if (assignees === null || doneBy === undefined) {
+    return null;
+  }
+  return {
+    id: v.id,
+    version: v.version,
+    title: v.title,
+    start_date: v.start_date,
+    due_date: v.due_date,
+    cadence: v.cadence as Cadence,
+    item_id: v.item_id,
+    end_date: v.end_date,
+    assignees,
+    done: v.done,
+    done_by: doneBy,
+    done_at: v.done_at,
+  };
+}
+
+function toTickState(v: unknown): TickState | null {
+  if (!isRecord(v) || typeof v.done !== "boolean" || !nullableString(v.done_at)) {
+    return null;
+  }
+  const doneBy = nullableDoneBy(v.done_by);
+  return doneBy === undefined ? null : { done: v.done, done_by: doneBy, done_at: v.done_at };
+}
+
+function toTickAnswer(v: unknown): TickAnswer | null {
+  if (!isRecord(v) || typeof v.todo_id !== "number" || typeof v.applied !== "boolean") {
+    return null;
+  }
+  const now = toTickState(v);
+  const previous = toTickState(v.previous);
+  return now === null || previous === null ? null : { ...now, todo_id: v.todo_id, previous, applied: v.applied };
+}
+
 function mapAll<T>(raw: unknown, conv: (v: unknown) => T | null): T[] | null {
   if (!Array.isArray(raw)) {
     return null;
@@ -524,16 +643,24 @@ export const validateTripView: Validate<TripView> = (b) => {
   const ideas = b.ideas === undefined ? [] : mapAll(b.ideas, toIdea);
   const choices = b.choices === undefined ? [] : mapAll(b.choices, toChoice);
   const marks = b.marks === undefined ? [] : mapAll(b.marks, toMark);
-  return trip === null || items === null || types === null || members === null || ideas === null || choices === null || marks === null
+  const todos = b.todos === undefined ? [] : mapAll(b.todos, toTodo);
+  return trip === null ||
+    items === null ||
+    types === null ||
+    members === null ||
+    ideas === null ||
+    choices === null ||
+    marks === null ||
+    todos === null
     ? null
-    : { trip, items, types, members, ideas, choices, marks };
+    : { trip, items, types, members, ideas, choices, marks, todos };
 };
 
 function toMember(v: unknown): TripMember | null {
-  if (!isRecord(v) || typeof v.email !== "string" || v.email === "") {
+  if (!isRecord(v) || typeof v.email !== "string" || v.email === "" || typeof v.name !== "string" || v.name === "") {
     return null;
   }
-  return { email: v.email, role: roleOf(v.role) };
+  return { email: v.email, name: v.name, role: roleOf(v.role) };
 }
 
 // The members write answer: the full people list, owner first.
@@ -663,6 +790,12 @@ function namedIds(body: unknown): number[] {
   return raw.every((n) => typeof n === "number") ? (raw as number[]) : [];
 }
 
+// The emails a not_member refusal names; a missing or malformed list is empty.
+function namedEmails(body: unknown): string[] {
+  const raw = isRecord(body) && Array.isArray(body.emails) ? body.emails : [];
+  return raw.every((e) => typeof e === "string") ? (raw as string[]) : [];
+}
+
 // The choice an item edit's item_in_choice names; missing or malformed is null, and a bad titles list is empty.
 function namedChoice(body: unknown): ChoiceRef | null {
   const c = isRecord(body) ? body.choice : undefined;
@@ -748,6 +881,9 @@ async function request<T>(
   }
   if (code === "item_gone") {
     return { kind: "item_gone" };
+  }
+  if (code === "not_member") {
+    return { kind: "not_member", emails: namedEmails(body) };
   }
   if (code === "item_in_choice") {
     return { kind: "item_in_choice", choice: namedChoice(body), ids: namedIds(body) };
@@ -933,6 +1069,26 @@ export function deleteChoice(tripId: number, choiceId: number, version: number):
 // "I'm in" on an option (an item in a choice) or an idea; idempotent.
 export function setMark(tripId: number, kind: MarkKind, id: number, isIn: boolean): Promise<ApiResult<MarkResult>> {
   return write("PUT", `/api/trips/${tripId}/marks`, { kind, id, in: isIn }, toMarkResult);
+}
+
+const validateTodoBody: Validate<Todo> = (b) => (isRecord(b) ? toTodo(b.todo) : null);
+
+export function createTodo(tripId: number, input: TodoInput): Promise<ApiResult<Todo>> {
+  return write("POST", `/api/trips/${tripId}/todos`, input, validateTodoBody);
+}
+
+// Assignees are a full replacement; a conflict's `current` is the to-do.
+export function updateTodo(tripId: number, todoId: number, input: TodoInput, version: number): Promise<ApiResult<Todo>> {
+  return write("PUT", `/api/trips/${tripId}/todos/${todoId}`, { ...input, version }, validateTodoBody, toTodo);
+}
+
+export function deleteTodo(tripId: number, todoId: number, version: number): Promise<ApiResult<true>> {
+  return write("DELETE", `/api/trips/${tripId}/todos/${todoId}`, { version }, NO_BODY, toTodo);
+}
+
+// A tick sends the wanted state with a client operation id, so a replay is safe; the answer is bare (not wrapped).
+export function setTodoDone(tripId: number, todoId: number, done: boolean, opId: string): Promise<ApiResult<TickAnswer>> {
+  return write("PUT", `/api/trips/${tripId}/todos/${todoId}/done`, { done, op_id: opId }, toTickAnswer);
 }
 
 export function createType(tripId: number, input: TypeInput): Promise<ApiResult<CustomType>> {

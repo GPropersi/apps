@@ -5,7 +5,7 @@ import userEvent from "@testing-library/user-event";
 import type { UserEvent } from "@testing-library/user-event";
 import { vi } from "vitest";
 import { App } from "./App";
-import type { Choice, CustomType, Idea, Item, Mark, Trip } from "./api";
+import type { Choice, CustomType, Idea, Item, Mark, Todo, Trip } from "./api";
 
 export type Handler = (init?: RequestInit) => Response | Promise<Response>;
 export type Routes = Record<string, Handler>;
@@ -119,9 +119,34 @@ export function ideaFx(over: Partial<Idea> & { id: number }): Idea {
 
 // A GET /api/trips/<id>/view handler returning the trip, its items, its custom types, its ideas, its choices and marks.
 export const viewOf =
-  (t: Trip, items: Item[] = [], types: CustomType[] = [], ideas: Idea[] = [], choices: Choice[] = [], marks: Mark[] = []) =>
+  (
+    t: Trip,
+    items: Item[] = [],
+    types: CustomType[] = [],
+    ideas: Idea[] = [],
+    choices: Choice[] = [],
+    marks: Mark[] = [],
+    todos: Todo[] = [],
+  ) =>
   () =>
-    viewJson({ trip: t, items, types, ideas, choices, marks });
+    viewJson({ trip: t, items, types, ideas, choices, marks, todos });
+
+export function todoFx(over: Partial<Todo> & { id: number }): Todo {
+  return {
+    version: 1,
+    title: `To-do ${over.id}`,
+    start_date: "2027-01-03",
+    due_date: null,
+    cadence: "daily",
+    item_id: null,
+    end_date: "2027-01-05",
+    assignees: [],
+    done: false,
+    done_by: null,
+    done_at: null,
+    ...over,
+  };
+}
 
 export const listOf = (trips: unknown[]) => () => json({ trips });
 export const count = (key: string) => rec.calls.filter((c) => c === key).length;

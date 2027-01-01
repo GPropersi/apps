@@ -142,6 +142,45 @@ type tripViewData struct {
 	// Choices and Marks are read in the same transaction; Marks are those of current members, "mine" computed for the actor.
 	Choices []choiceOut
 	Marks   []viewMarkOut
+	// Todos are every to-do of the trip in id order, rendered for the actor, read in the same transaction.
+	Todos []todoOut
+}
+
+// viewTodos renders every to-do of the trip for actor: end date per todoEndDate, assignees of current members only.
+func viewTodos(ctx context.Context, q db.Querier, actor string, trip db.Trip, items []db.Item) ([]todoOut, error) {
+	todos, err := q.ListTodos(ctx, trip.ID)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]todoOut, 0, len(todos))
+	if len(todos) == 0 {
+		return out, nil
+	}
+	rows, err := q.ListTodoAssignees(ctx, trip.ID)
+	if err != nil {
+		return nil, err
+	}
+	byTodo := make(map[int64][]db.ListTodoAssigneesRow, len(todos))
+	for _, a := range rows {
+		byTodo[a.TodoID] = append(byTodo[a.TodoID], a)
+	}
+	members, err := q.ListTripMembers(ctx, trip.ID)
+	if err != nil {
+		return nil, err
+	}
+	people := peopleOf(members)
+	byID := make(map[int64]*db.Item, len(items))
+	for i := range items {
+		byID[items[i].ID] = &items[i]
+	}
+	for _, t := range todos {
+		var linked *db.Item
+		if t.ItemID.Valid {
+			linked = byID[t.ItemID.Int64]
+		}
+		out = append(out, todoJSON(t, linked, trip, byTodo[t.ID], people, actor))
+	}
+	return out, nil
 }
 
 // View authorizes once and then reads the custom types and the items in one transaction. The transaction is READ
@@ -177,8 +216,12 @@ func (s *itemService) View(ctx context.Context, actor string, tripID int64) (tri
 		if err != nil {
 			return err
 		}
+		todos, err := viewTodos(ctx, q, actor, acc.trip, items)
+		if err != nil {
+			return err
+		}
 		out = tripViewData{Trip: tripView{Trip: acc.trip, Role: acc.role}, Items: items, Types: types, Members: members,
-			Ideas: ideas, AuthorNames: names, Choices: choices, Marks: marks}
+			Ideas: ideas, AuthorNames: names, Choices: choices, Marks: marks, Todos: todos}
 		return nil
 	})
 	if err != nil {
@@ -808,13 +851,17 @@ func (s *itemService) DeleteItem(ctx context.Context, actor string, tripID, item
 }
 
 // deleteItemBody deletes a loaded item inside the caller's transaction: a choice it belongs to is dissolved or bumped
-// first, then its ideas move to the item's start day (the NO ACTION foreign key refuses the delete otherwise), so a
+// first, then its ideas move to the item's start day (the NO ACTION foreign key refuses the delete otherwise), its to-dos
+// are unlinked (kept, item_id null, version bumped), so a
 // failed delete rolls all of it back.
 func deleteItemBody(ctx context.Context, q db.Querier, tripID int64, item db.Item) error {
 	if err := leaveChoiceBeforeDelete(ctx, q, tripID, item.ID); err != nil {
 		return err
 	}
 	if _, err := q.ReattachItemIdeas(ctx, db.ReattachItemIdeasParams{StartDate: item.StartDate, TripID: tripID, ItemID: pgInt8(item.ID)}); err != nil {
+		return err
+	}
+	if _, err := q.UnlinkItemTodos(ctx, db.UnlinkItemTodosParams{TripID: tripID, ItemID: pgInt8(item.ID)}); err != nil {
 		return err
 	}
 	n, err := q.DeleteItem(ctx, db.DeleteItemParams{ID: item.ID, TripID: tripID})
