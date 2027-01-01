@@ -73,9 +73,12 @@ VALUES (sqlc.arg(trip_id), sqlc.arg(email), sqlc.arg(role));
 
 -- name: ListTripMembers :many
 -- The owner first, then everyone else by email in byte order (COLLATE "C", so the test fake's Go sort is equivalent).
-SELECT email, role FROM trip_members
-WHERE trip_id = sqlc.arg(trip_id)
-ORDER BY (role <> 'owner'), email COLLATE "C";
+-- name is the person's display name as typed, '' when there is none (callers apply the markName rule).
+SELECT tm.email, tm.role, coalesce(ps.display_name, '')::text AS name
+FROM trip_members tm
+LEFT JOIN person_settings ps ON ps.email = tm.email
+WHERE tm.trip_id = sqlc.arg(trip_id)
+ORDER BY (tm.role <> 'owner'), tm.email COLLATE "C";
 
 -- name: UpdateTripMemberRole :execrows
 -- The owner row is never re-roled here.
@@ -378,3 +381,71 @@ WHERE m.trip_id = sqlc.arg(trip_id) AND m.idea_id = sqlc.arg(idea_id);
 -- name: DeleteMemberMarks :execrows
 -- Removing a person from a trip clears their marks there.
 DELETE FROM marks WHERE trip_id = sqlc.arg(trip_id) AND email = lower(sqlc.arg(email)::text);
+
+-- ---------------------------------------------------------------- to-dos, assignees and ticks (every query scoped by trip_id)
+
+-- name: InsertTodo :one
+INSERT INTO todos (trip_id, item_id, title, start_date, due_date, cadence)
+VALUES (sqlc.arg(trip_id), sqlc.narg(item_id), sqlc.arg(title), sqlc.arg(start_date), sqlc.narg(due_date), sqlc.arg(cadence))
+RETURNING *;
+
+-- name: GetTodo :one
+SELECT * FROM todos WHERE trip_id = sqlc.arg(trip_id) AND id = sqlc.arg(id);
+
+-- name: ListTodos :many
+SELECT * FROM todos WHERE trip_id = sqlc.arg(trip_id) ORDER BY id;
+
+-- name: CountTodos :one
+SELECT count(*)::bigint FROM todos WHERE trip_id = sqlc.arg(trip_id);
+
+-- name: UpdateTodoVersioned :one
+-- Optimistic concurrency: no row back means the expected version is stale (or the to-do is gone). A tick never goes
+-- through here (SetTodoDone leaves version alone).
+UPDATE todos
+SET item_id = sqlc.narg(item_id), title = sqlc.arg(title), start_date = sqlc.arg(start_date), due_date = sqlc.narg(due_date),
+    cadence = sqlc.arg(cadence), version = version + 1, updated_at = now()
+WHERE id = sqlc.arg(id) AND trip_id = sqlc.arg(trip_id) AND version = sqlc.arg(expected_version)
+RETURNING *;
+
+-- name: DeleteTodo :execrows
+DELETE FROM todos WHERE id = sqlc.arg(id) AND trip_id = sqlc.arg(trip_id);
+
+-- name: UnlinkItemTodos :execrows
+-- Deleting a plan unlinks its to-dos explicitly (the foreign key's SET NULL is the rollback safety net) and bumps their
+-- version, so an open edit dialog sees a real change.
+UPDATE todos SET item_id = NULL, version = version + 1, updated_at = now()
+WHERE trip_id = sqlc.arg(trip_id) AND item_id = sqlc.arg(item_id);
+
+-- name: SetTodoDone :execrows
+-- A tick: done, done_by and done_at only, never version. The timestamp comes from the caller's clock.
+UPDATE todos SET done = sqlc.arg(done), done_by = sqlc.arg(done_by), done_at = sqlc.arg(done_at)
+WHERE id = sqlc.arg(id) AND trip_id = sqlc.arg(trip_id);
+
+-- name: ListTodoAssignees :many
+-- Only current members of the trip; name is the person's display name, '' when none.
+SELECT ta.todo_id, ta.email, coalesce(ps.display_name, '')::text AS name
+FROM todo_assignees ta
+JOIN trip_members tm ON tm.trip_id = ta.trip_id AND tm.email = ta.email
+LEFT JOIN person_settings ps ON ps.email = ta.email
+WHERE ta.trip_id = sqlc.arg(trip_id)
+ORDER BY ta.todo_id, ta.email COLLATE "C";
+
+-- name: DeleteTodoAssignees :execrows
+DELETE FROM todo_assignees WHERE todo_id = sqlc.arg(todo_id) AND trip_id = sqlc.arg(trip_id);
+
+-- name: InsertTodoAssignee :exec
+INSERT INTO todo_assignees (todo_id, trip_id, email)
+VALUES (sqlc.arg(todo_id), sqlc.arg(trip_id), sqlc.arg(email));
+
+-- name: DeleteMemberAssignees :execrows
+-- Removing a person from a trip clears them from the to-dos' assignees there.
+DELETE FROM todo_assignees WHERE trip_id = sqlc.arg(trip_id) AND email = lower(sqlc.arg(email)::text);
+
+-- name: GetTodoTick :one
+SELECT * FROM todo_ticks WHERE todo_id = sqlc.arg(todo_id) AND email = sqlc.arg(email) AND op_id = sqlc.arg(op_id);
+
+-- name: InsertTodoTick :exec
+INSERT INTO todo_ticks (trip_id, todo_id, email, op_id, want_done, at, applied, done, done_by, done_at, prev_done, prev_by, prev_at)
+VALUES (sqlc.arg(trip_id), sqlc.arg(todo_id), sqlc.arg(email), sqlc.arg(op_id), sqlc.arg(want_done), sqlc.arg(at),
+        sqlc.arg(applied), sqlc.arg(done), sqlc.narg(done_by), sqlc.narg(done_at), sqlc.arg(prev_done), sqlc.narg(prev_by),
+        sqlc.narg(prev_at));

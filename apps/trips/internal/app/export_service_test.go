@@ -82,6 +82,14 @@ func (o outsideTxQuerier) ListChoiceOptions(context.Context, int64) ([]db.ListCh
 	return nil, o.outside("ListChoiceOptions")
 }
 
+func (o outsideTxQuerier) ListTodos(context.Context, int64) ([]db.Todo, error) {
+	return nil, o.outside("ListTodos")
+}
+
+func (o outsideTxQuerier) ListTodoAssignees(context.Context, int64) ([]db.ListTodoAssigneesRow, error) {
+	return nil, o.outside("ListTodoAssignees")
+}
+
 // optionsFailTx hands fn a querier whose ListChoiceOptions fails and whose other reads go to the transaction.
 type optionsFailTx struct{ inner Transactor }
 
@@ -201,6 +209,8 @@ func TestExportFailedReadReturnsItsErrorAndNoExport(t *testing.T) {
 		{"author names", func(s *fakeStore) { s.failIdeaAuthorNames = errBoom }, nil},
 		{"choices", func(s *fakeStore) { s.failChoiceStore = errBoom }, nil},
 		{"choice options", func(*fakeStore) {}, func(s *fakeStore) Transactor { return optionsFailTx{inner: s} }},
+		{"to-dos", func(s *fakeStore) { s.failTodoListStore = errBoom }, nil},
+		{"to-do assignees", func(s *fakeStore) { s.failTodoAssigneeStore = errBoom }, nil},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
@@ -279,7 +289,7 @@ func TestExportOfAnEmptyTripIsClean(t *testing.T) {
 		t.Fatalf("export = %+v", got)
 	}
 	raw := rawFields(t, got)
-	for _, k := range []string{"types", "items", "ideas", "choices", "excluded"} {
+	for _, k := range []string{"types", "items", "ideas", "choices", "todos", "excluded"} {
 		if raw[k] != "[]" {
 			t.Errorf("%s encodes as %s, want []", k, raw[k])
 		}
@@ -301,6 +311,43 @@ func TestExportEmptyArraysNeverEncodeAsNull(t *testing.T) {
 	}
 	if raw := rawFields(t, got); strings.Contains(raw["ideas"], "null") || strings.Contains(raw["types"], "null") || raw["excluded"] != "[]" {
 		t.Errorf("raw = %v", raw)
+	}
+}
+
+func TestExportNamesAnAssigneeOnlyWhileTheyAreOnTheTrip(t *testing.T) {
+	hn := newHarness(t)
+	trip, _ := seedSentinelTrip(t, hn.store)
+	todoID := hn.store.todoRows()[0].ID
+	// a second person is assigned too, then leaves the trip: their assignee row stays stored but is never exported
+	hn.store.seedTripMember(trip, pStranger, "viewer")
+	seedDisplayName(hn.store, pStranger, "zqxLeaverzqx")
+	hn.store.mu.Lock()
+	hn.store.todoAssignees = append(hn.store.todoAssignees, db.TodoAssignee{TodoID: todoID, TripID: trip, Email: pStranger})
+	hn.store.mu.Unlock()
+	if got := mustExport(t, hn.srv.Items, pOwner, trip, allCategoriesIncluded); len(got.Todos[0].Assignees) != 2 {
+		t.Fatalf("assignees = %v, want the owner and the new member", got.Todos[0].Assignees)
+	}
+	hn.store.mu.Lock()
+	hn.store.removeTripMemberLocked(trip, pStranger)
+	hn.store.mu.Unlock()
+	got := mustExport(t, hn.srv.Items, pOwner, trip, allCategoriesIncluded)
+	if len(got.Todos[0].Assignees) != 1 || strings.Contains(got.Todos[0].Assignees[0], "zqxLeaverzqx") {
+		t.Errorf("assignees = %v, want only the owner once the other person left", got.Todos[0].Assignees)
+	}
+	if len(hn.store.todoAssigneeRows()) != 2 {
+		t.Errorf("the departed person's assignee row was removed by an export")
+	}
+}
+
+func TestExportOfATodoWithNoAssigneesEncodesEmptyNames(t *testing.T) {
+	hn := newHarness(t)
+	trip := seedFull(hn.store, "active", 1)
+	hn.store.seedTodo(db.Todo{TripID: trip, Title: "Book", StartDate: dateOf("2027-01-01")})
+	for _, opts := range []exportOptions{allCategoriesIncluded, {Profile: profileCopy}} {
+		raw := rawFields(t, mustExport(t, hn.srv.Items, pOwner, trip, opts))["todos"]
+		if !strings.Contains(raw, `"assignees":[]`) || strings.Contains(raw, `"assignees":null`) {
+			t.Errorf("%+v: todos = %s, want assignees as []", opts, raw)
+		}
 	}
 }
 
@@ -506,6 +553,31 @@ func TestExportValuesEqualTheStoredOnes(t *testing.T) {
 			if _, ok := fullItems[id]; !ok {
 				t.Errorf("choice %d item %d is not an exported item", c.ID, id)
 			}
+		}
+	}
+}
+
+func TestExportedTodosEqualTheStoredOnes(t *testing.T) {
+	hn := newHarness(t)
+	st := hn.store
+	tripID, _ := seedSentinelTrip(t, st)
+	full := mustExport(t, hn.srv.Items, pOwner, tripID, allCategoriesIncluded)
+	dflt := mustExport(t, hn.srv.Items, pOwner, tripID, exportOptions{Profile: profileDownload})
+	stored := st.todoRows()
+	if len(full.Todos) != len(stored) || len(stored) != 1 {
+		t.Fatalf("to-do counts: export %d, stored %d, want the one seeded", len(full.Todos), len(stored))
+	}
+	td := stored[0]
+	want := map[string]any{"id": float64(td.ID), "item_id": float64(td.ItemID.Int64), "title": td.Title,
+		"start_date": td.StartDate.Time.Format(dateLayout), "due_date": td.DueDate.Time.Format(dateLayout), "cadence": td.Cadence,
+		"assignees": []any{st.personSettings[pOwner].DisplayName}}
+	sameMap(t, "todo", asMap(t, full.Todos[0]), want)
+	if len(dflt.Todos) != 0 {
+		t.Errorf("the download default exported %d to-dos, want none", len(dflt.Todos))
+	}
+	for _, k := range []string{"done", "done_by", "done_at", "version", "email"} {
+		if _, has := asMap(t, full.Todos[0])[k]; has {
+			t.Errorf("the export carries %q", k)
 		}
 	}
 }

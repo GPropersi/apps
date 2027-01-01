@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"reflect"
+	"sort"
 	"strings"
 
 	"github.com/gpropersi/apps/apps/trips/internal/app/db"
@@ -76,6 +77,20 @@ type exportChoice struct {
 	ItemIDs []int64 `json:"item_ids" class:"structural"`
 }
 
+// exportTodo is a to-do record of an export. Title, the dates and the cadence are private to-do data (class todos); who
+// ticked it, when and whether it is done are never exported. Assignees are display names as typed, else the email's local
+// part, for current members only; an assignee's email is never exported. The slice is [] (never null) when empty, whether
+// the names are excluded or there are none (finishTodoExport).
+type exportTodo struct {
+	ID        int64    `json:"id" class:"structural"`
+	ItemID    *int64   `json:"item_id" class:"structural"`
+	Title     string   `json:"title" class:"todos"`
+	StartDate string   `json:"start_date" class:"todos"`
+	DueDate   *string  `json:"due_date" class:"todos"`
+	Cadence   string   `json:"cadence" class:"todos"`
+	Assignees []string `json:"assignees" class:"peoples_names"`
+}
+
 // tripExport is the export of one trip. Profile and Excluded are metadata outside redaction; every other field is
 // redacted, so a section added later is redacted by default.
 type tripExport struct {
@@ -86,6 +101,8 @@ type tripExport struct {
 	Items    []exportItem      `json:"items"`
 	Ideas    []exportIdea      `json:"ideas"`
 	Choices  []exportChoice    `json:"choices"`
+	// Todos is untagged so redaction recurses into it; finishTodoExport empties it when the todos category is left out.
+	Todos []exportTodo `json:"todos"`
 }
 
 // exportMetadataFields are the tripExport fields redaction leaves alone.
@@ -99,7 +116,7 @@ type exportOptions struct {
 }
 
 // buildExport maps stored rows to the export shape, unredacted. Arrays are never nil, so they encode as [].
-func buildExport(trip db.Trip, types []db.CustomType, items []db.Item, ideas []db.Idea, authorNames map[string]string, choices []exportChoice) tripExport {
+func buildExport(trip db.Trip, types []db.CustomType, items []db.Item, ideas []db.Idea, authorNames map[string]string, choices []exportChoice, todos []db.Todo, assignees []db.ListTodoAssigneesRow) tripExport {
 	out := tripExport{
 		Excluded: []privateCategory{},
 		Trip: exportTrip{ID: trip.ID, Name: trip.Name, StartDate: trip.StartDate.Time.Format(dateLayout),
@@ -108,6 +125,7 @@ func buildExport(trip db.Trip, types []db.CustomType, items []db.Item, ideas []d
 		Items:   make([]exportItem, 0, len(items)),
 		Ideas:   make([]exportIdea, 0, len(ideas)),
 		Choices: choices,
+		Todos:   buildExportTodos(todos, assignees),
 	}
 	if out.Choices == nil {
 		out.Choices = []exportChoice{}
@@ -178,6 +196,55 @@ func buildExportChoices(choices []db.Choice, opts []db.ListChoiceOptionsRow, ite
 	return out
 }
 
+// buildExportTodos maps the to-dos, in id order, with each one's assignee display names (current members only, as the
+// assignee rows are), sorted by name then by the byte order of the name; an assignee email never reaches the result.
+func buildExportTodos(todos []db.Todo, assignees []db.ListTodoAssigneesRow) []exportTodo {
+	type named struct{ name, email string }
+	byTodo := map[int64][]named{}
+	for _, a := range assignees {
+		byTodo[a.TodoID] = append(byTodo[a.TodoID], named{name: markName(a.Name, a.Email), email: a.Email})
+	}
+	out := make([]exportTodo, 0, len(todos))
+	for _, t := range todos {
+		people := byTodo[t.ID]
+		sort.SliceStable(people, func(i, j int) bool {
+			if people[i].name != people[j].name {
+				return people[i].name < people[j].name
+			}
+			return people[i].email < people[j].email
+		})
+		names := make([]string, 0, len(people))
+		for _, p := range people {
+			names = append(names, p.name)
+		}
+		e := exportTodo{ID: t.ID, Title: t.Title, StartDate: t.StartDate.Time.Format(dateLayout), DueDate: dateString(t.DueDate),
+			Cadence: t.Cadence, Assignees: names}
+		if t.ItemID.Valid {
+			id := t.ItemID.Int64
+			e.ItemID = &id
+		}
+		out = append(out, e)
+	}
+	return out
+}
+
+// finishTodoExport runs after redaction: zeroing makes a slice nil (JSON null), so an excluded todos category leaves an
+// empty section and every assignees list the redaction zeroed becomes [] again, never null and never a blank entry.
+func finishTodoExport(out *tripExport, excluded map[privateCategory]bool) {
+	if excluded[catTodos] {
+		out.Todos = []exportTodo{}
+		return
+	}
+	if out.Todos == nil {
+		out.Todos = []exportTodo{}
+	}
+	for i := range out.Todos {
+		if out.Todos[i].Assignees == nil {
+			out.Todos[i].Assignees = []string{}
+		}
+	}
+}
+
 // excludedList returns the excluded categories in allPrivateCategories order, never nil.
 func excludedList(excluded map[privateCategory]bool) []privateCategory {
 	out := []privateCategory{}
@@ -212,6 +279,7 @@ func (s *itemService) Export(ctx context.Context, actor string, tripID int64, op
 		out.Profile = opts.Profile
 		out.Excluded = excludedList(excluded)
 		redactExceptMetadata(&out, excluded)
+		finishTodoExport(&out, excluded)
 		return nil
 	})
 	if err != nil {
@@ -250,7 +318,15 @@ func readExport(ctx context.Context, q db.Querier, actor string, tripID int64) (
 	if err != nil {
 		return tripExport{}, err
 	}
-	return buildExport(acc.trip, types, items, ideas, names, buildExportChoices(choices, opts, items)), nil
+	todos, err := q.ListTodos(ctx, tripID)
+	if err != nil {
+		return tripExport{}, err
+	}
+	assignees, err := q.ListTodoAssignees(ctx, tripID)
+	if err != nil {
+		return tripExport{}, err
+	}
+	return buildExport(acc.trip, types, items, ideas, names, buildExportChoices(choices, opts, items), todos, assignees), nil
 }
 
 // ---- redaction -----------------------------------------------------------------------------------------------------------

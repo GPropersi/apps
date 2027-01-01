@@ -122,6 +122,17 @@ func (q *Queries) CountOwnedTrips(ctx context.Context, email string) (int64, err
 	return column_1, err
 }
 
+const countTodos = `-- name: CountTodos :one
+SELECT count(*)::bigint FROM todos WHERE trip_id = $1
+`
+
+func (q *Queries) CountTodos(ctx context.Context, tripID int64) (int64, error) {
+	row := q.db.QueryRow(ctx, countTodos, tripID)
+	var column_1 int64
+	err := row.Scan(&column_1)
+	return column_1, err
+}
+
 const deleteChoice = `-- name: DeleteChoice :execrows
 DELETE FROM choices WHERE id = $1 AND trip_id = $2
 `
@@ -250,6 +261,24 @@ func (q *Queries) DeleteMark(ctx context.Context, arg DeleteMarkParams) (int64, 
 	return result.RowsAffected(), nil
 }
 
+const deleteMemberAssignees = `-- name: DeleteMemberAssignees :execrows
+DELETE FROM todo_assignees WHERE trip_id = $1 AND email = lower($2::text)
+`
+
+type DeleteMemberAssigneesParams struct {
+	TripID int64
+	Email  string
+}
+
+// Removing a person from a trip clears them from the to-dos' assignees there.
+func (q *Queries) DeleteMemberAssignees(ctx context.Context, arg DeleteMemberAssigneesParams) (int64, error) {
+	result, err := q.db.Exec(ctx, deleteMemberAssignees, arg.TripID, arg.Email)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
 const deleteMemberMarks = `-- name: DeleteMemberMarks :execrows
 DELETE FROM marks WHERE trip_id = $1 AND email = lower($2::text)
 `
@@ -279,6 +308,40 @@ type DeleteOwnDestinationParams struct {
 
 func (q *Queries) DeleteOwnDestination(ctx context.Context, arg DeleteOwnDestinationParams) (int64, error) {
 	result, err := q.db.Exec(ctx, deleteOwnDestination, arg.DestinationID, arg.Email)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
+const deleteTodo = `-- name: DeleteTodo :execrows
+DELETE FROM todos WHERE id = $1 AND trip_id = $2
+`
+
+type DeleteTodoParams struct {
+	ID     int64
+	TripID int64
+}
+
+func (q *Queries) DeleteTodo(ctx context.Context, arg DeleteTodoParams) (int64, error) {
+	result, err := q.db.Exec(ctx, deleteTodo, arg.ID, arg.TripID)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
+const deleteTodoAssignees = `-- name: DeleteTodoAssignees :execrows
+DELETE FROM todo_assignees WHERE todo_id = $1 AND trip_id = $2
+`
+
+type DeleteTodoAssigneesParams struct {
+	TodoID int64
+	TripID int64
+}
+
+func (q *Queries) DeleteTodoAssignees(ctx context.Context, arg DeleteTodoAssigneesParams) (int64, error) {
+	result, err := q.db.Exec(ctx, deleteTodoAssignees, arg.TodoID, arg.TripID)
 	if err != nil {
 		return 0, err
 	}
@@ -551,6 +614,68 @@ func (q *Queries) GetPersonSettings(ctx context.Context, email string) (PersonSe
 		&i.ColorScheme,
 		&i.UpdatedAt,
 		&i.DisplayName,
+	)
+	return i, err
+}
+
+const getTodo = `-- name: GetTodo :one
+SELECT id, trip_id, item_id, title, start_date, due_date, cadence, done, done_by, done_at, version, created_at, updated_at FROM todos WHERE trip_id = $1 AND id = $2
+`
+
+type GetTodoParams struct {
+	TripID int64
+	ID     int64
+}
+
+func (q *Queries) GetTodo(ctx context.Context, arg GetTodoParams) (Todo, error) {
+	row := q.db.QueryRow(ctx, getTodo, arg.TripID, arg.ID)
+	var i Todo
+	err := row.Scan(
+		&i.ID,
+		&i.TripID,
+		&i.ItemID,
+		&i.Title,
+		&i.StartDate,
+		&i.DueDate,
+		&i.Cadence,
+		&i.Done,
+		&i.DoneBy,
+		&i.DoneAt,
+		&i.Version,
+		&i.CreatedAt,
+		&i.UpdatedAt,
+	)
+	return i, err
+}
+
+const getTodoTick = `-- name: GetTodoTick :one
+SELECT id, trip_id, todo_id, email, op_id, want_done, at, applied, done, done_by, done_at, prev_done, prev_by, prev_at FROM todo_ticks WHERE todo_id = $1 AND email = $2 AND op_id = $3
+`
+
+type GetTodoTickParams struct {
+	TodoID int64
+	Email  string
+	OpID   string
+}
+
+func (q *Queries) GetTodoTick(ctx context.Context, arg GetTodoTickParams) (TodoTick, error) {
+	row := q.db.QueryRow(ctx, getTodoTick, arg.TodoID, arg.Email, arg.OpID)
+	var i TodoTick
+	err := row.Scan(
+		&i.ID,
+		&i.TripID,
+		&i.TodoID,
+		&i.Email,
+		&i.OpID,
+		&i.WantDone,
+		&i.At,
+		&i.Applied,
+		&i.Done,
+		&i.DoneBy,
+		&i.DoneAt,
+		&i.PrevDone,
+		&i.PrevBy,
+		&i.PrevAt,
 	)
 	return i, err
 }
@@ -983,6 +1108,109 @@ func (q *Queries) InsertMark(ctx context.Context, arg InsertMarkParams) (int64, 
 		return 0, err
 	}
 	return result.RowsAffected(), nil
+}
+
+const insertTodo = `-- name: InsertTodo :one
+
+INSERT INTO todos (trip_id, item_id, title, start_date, due_date, cadence)
+VALUES ($1, $2, $3, $4, $5, $6)
+RETURNING id, trip_id, item_id, title, start_date, due_date, cadence, done, done_by, done_at, version, created_at, updated_at
+`
+
+type InsertTodoParams struct {
+	TripID    int64
+	ItemID    pgtype.Int8
+	Title     string
+	StartDate pgtype.Date
+	DueDate   pgtype.Date
+	Cadence   string
+}
+
+// ---------------------------------------------------------------- to-dos, assignees and ticks (every query scoped by trip_id)
+func (q *Queries) InsertTodo(ctx context.Context, arg InsertTodoParams) (Todo, error) {
+	row := q.db.QueryRow(ctx, insertTodo,
+		arg.TripID,
+		arg.ItemID,
+		arg.Title,
+		arg.StartDate,
+		arg.DueDate,
+		arg.Cadence,
+	)
+	var i Todo
+	err := row.Scan(
+		&i.ID,
+		&i.TripID,
+		&i.ItemID,
+		&i.Title,
+		&i.StartDate,
+		&i.DueDate,
+		&i.Cadence,
+		&i.Done,
+		&i.DoneBy,
+		&i.DoneAt,
+		&i.Version,
+		&i.CreatedAt,
+		&i.UpdatedAt,
+	)
+	return i, err
+}
+
+const insertTodoAssignee = `-- name: InsertTodoAssignee :exec
+INSERT INTO todo_assignees (todo_id, trip_id, email)
+VALUES ($1, $2, $3)
+`
+
+type InsertTodoAssigneeParams struct {
+	TodoID int64
+	TripID int64
+	Email  string
+}
+
+func (q *Queries) InsertTodoAssignee(ctx context.Context, arg InsertTodoAssigneeParams) error {
+	_, err := q.db.Exec(ctx, insertTodoAssignee, arg.TodoID, arg.TripID, arg.Email)
+	return err
+}
+
+const insertTodoTick = `-- name: InsertTodoTick :exec
+INSERT INTO todo_ticks (trip_id, todo_id, email, op_id, want_done, at, applied, done, done_by, done_at, prev_done, prev_by, prev_at)
+VALUES ($1, $2, $3, $4, $5, $6,
+        $7, $8, $9, $10, $11, $12,
+        $13)
+`
+
+type InsertTodoTickParams struct {
+	TripID   int64
+	TodoID   int64
+	Email    string
+	OpID     string
+	WantDone bool
+	At       pgtype.Timestamptz
+	Applied  bool
+	Done     bool
+	DoneBy   pgtype.Text
+	DoneAt   pgtype.Timestamptz
+	PrevDone bool
+	PrevBy   pgtype.Text
+	PrevAt   pgtype.Timestamptz
+}
+
+func (q *Queries) InsertTodoTick(ctx context.Context, arg InsertTodoTickParams) error {
+	_, err := q.db.Exec(ctx, insertTodoTick,
+		arg.TripID,
+		arg.TodoID,
+		arg.Email,
+		arg.OpID,
+		arg.WantDone,
+		arg.At,
+		arg.Applied,
+		arg.Done,
+		arg.DoneBy,
+		arg.DoneAt,
+		arg.PrevDone,
+		arg.PrevBy,
+		arg.PrevAt,
+	)
+	return err
 }
 
 const insertTrip = `-- name: InsertTrip :one
@@ -1635,18 +1863,96 @@ func (q *Queries) ListTargetMarks(ctx context.Context, arg ListTargetMarksParams
 	return items, nil
 }
 
+const listTodoAssignees = `-- name: ListTodoAssignees :many
+SELECT ta.todo_id, ta.email, coalesce(ps.display_name, '')::text AS name
+FROM todo_assignees ta
+JOIN trip_members tm ON tm.trip_id = ta.trip_id AND tm.email = ta.email
+LEFT JOIN person_settings ps ON ps.email = ta.email
+WHERE ta.trip_id = $1
+ORDER BY ta.todo_id, ta.email COLLATE "C"
+`
+
+type ListTodoAssigneesRow struct {
+	TodoID int64
+	Email  string
+	Name   string
+}
+
+// Only current members of the trip; name is the person's display name, ” when none.
+func (q *Queries) ListTodoAssignees(ctx context.Context, tripID int64) ([]ListTodoAssigneesRow, error) {
+	rows, err := q.db.Query(ctx, listTodoAssignees, tripID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListTodoAssigneesRow
+	for rows.Next() {
+		var i ListTodoAssigneesRow
+		if err := rows.Scan(&i.TodoID, &i.Email, &i.Name); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listTodos = `-- name: ListTodos :many
+SELECT id, trip_id, item_id, title, start_date, due_date, cadence, done, done_by, done_at, version, created_at, updated_at FROM todos WHERE trip_id = $1 ORDER BY id
+`
+
+func (q *Queries) ListTodos(ctx context.Context, tripID int64) ([]Todo, error) {
+	rows, err := q.db.Query(ctx, listTodos, tripID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []Todo
+	for rows.Next() {
+		var i Todo
+		if err := rows.Scan(
+			&i.ID,
+			&i.TripID,
+			&i.ItemID,
+			&i.Title,
+			&i.StartDate,
+			&i.DueDate,
+			&i.Cadence,
+			&i.Done,
+			&i.DoneBy,
+			&i.DoneAt,
+			&i.Version,
+			&i.CreatedAt,
+			&i.UpdatedAt,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const listTripMembers = `-- name: ListTripMembers :many
-SELECT email, role FROM trip_members
-WHERE trip_id = $1
-ORDER BY (role <> 'owner'), email COLLATE "C"
+SELECT tm.email, tm.role, coalesce(ps.display_name, '')::text AS name
+FROM trip_members tm
+LEFT JOIN person_settings ps ON ps.email = tm.email
+WHERE tm.trip_id = $1
+ORDER BY (tm.role <> 'owner'), tm.email COLLATE "C"
 `
 
 type ListTripMembersRow struct {
 	Email string
 	Role  string
+	Name  string
 }
 
 // The owner first, then everyone else by email in byte order (COLLATE "C", so the test fake's Go sort is equivalent).
+// name is the person's display name as typed, ” when there is none (callers apply the markName rule).
 func (q *Queries) ListTripMembers(ctx context.Context, tripID int64) ([]ListTripMembersRow, error) {
 	rows, err := q.db.Query(ctx, listTripMembers, tripID)
 	if err != nil {
@@ -1656,7 +1962,7 @@ func (q *Queries) ListTripMembers(ctx context.Context, tripID int64) ([]ListTrip
 	var items []ListTripMembersRow
 	for rows.Next() {
 		var i ListTripMembersRow
-		if err := rows.Scan(&i.Email, &i.Role); err != nil {
+		if err := rows.Scan(&i.Email, &i.Role, &i.Name); err != nil {
 			return nil, err
 		}
 		items = append(items, i)
@@ -1828,6 +2134,54 @@ func (q *Queries) SetOwnDestinationStale(ctx context.Context, arg SetOwnDestinat
 	return result.RowsAffected(), nil
 }
 
+const setTodoDone = `-- name: SetTodoDone :execrows
+UPDATE todos SET done = $1, done_by = $2, done_at = $3
+WHERE id = $4 AND trip_id = $5
+`
+
+type SetTodoDoneParams struct {
+	Done   bool
+	DoneBy pgtype.Text
+	DoneAt pgtype.Timestamptz
+	ID     int64
+	TripID int64
+}
+
+// A tick: done, done_by and done_at only, never version. The timestamp comes from the caller's clock.
+func (q *Queries) SetTodoDone(ctx context.Context, arg SetTodoDoneParams) (int64, error) {
+	result, err := q.db.Exec(ctx, setTodoDone,
+		arg.Done,
+		arg.DoneBy,
+		arg.DoneAt,
+		arg.ID,
+		arg.TripID,
+	)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
+const unlinkItemTodos = `-- name: UnlinkItemTodos :execrows
+UPDATE todos SET item_id = NULL, version = version + 1, updated_at = now()
+WHERE trip_id = $1 AND item_id = $2
+`
+
+type UnlinkItemTodosParams struct {
+	TripID int64
+	ItemID pgtype.Int8
+}
+
+// Deleting a plan unlinks its to-dos explicitly (the foreign key's SET NULL is the rollback safety net) and bumps their
+// version, so an open edit dialog sees a real change.
+func (q *Queries) UnlinkItemTodos(ctx context.Context, arg UnlinkItemTodosParams) (int64, error) {
+	result, err := q.db.Exec(ctx, unlinkItemTodos, arg.TripID, arg.ItemID)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
 const updateCustomTypeVersioned = `-- name: UpdateCustomTypeVersioned :one
 UPDATE custom_types
 SET name = $1, icon = $2, tint = $3, version = version + 1, updated_at = now()
@@ -1980,6 +2334,57 @@ func (q *Queries) UpdateItemVersioned(ctx context.Context, arg UpdateItemVersion
 		&i.Link,
 		&i.Cost,
 		&i.Notes,
+		&i.Version,
+		&i.CreatedAt,
+		&i.UpdatedAt,
+	)
+	return i, err
+}
+
+const updateTodoVersioned = `-- name: UpdateTodoVersioned :one
+UPDATE todos
+SET item_id = $1, title = $2, start_date = $3, due_date = $4,
+    cadence = $5, version = version + 1, updated_at = now()
+WHERE id = $6 AND trip_id = $7 AND version = $8
+RETURNING id, trip_id, item_id, title, start_date, due_date, cadence, done, done_by, done_at, version, created_at, updated_at
+`
+
+type UpdateTodoVersionedParams struct {
+	ItemID          pgtype.Int8
+	Title           string
+	StartDate       pgtype.Date
+	DueDate         pgtype.Date
+	Cadence         string
+	ID              int64
+	TripID          int64
+	ExpectedVersion int64
+}
+
+// Optimistic concurrency: no row back means the expected version is stale (or the to-do is gone). A tick never goes
+// through here (SetTodoDone leaves version alone).
+func (q *Queries) UpdateTodoVersioned(ctx context.Context, arg UpdateTodoVersionedParams) (Todo, error) {
+	row := q.db.QueryRow(ctx, updateTodoVersioned,
+		arg.ItemID,
+		arg.Title,
+		arg.StartDate,
+		arg.DueDate,
+		arg.Cadence,
+		arg.ID,
+		arg.TripID,
+		arg.ExpectedVersion,
+	)
+	var i Todo
+	err := row.Scan(
+		&i.ID,
+		&i.TripID,
+		&i.ItemID,
+		&i.Title,
+		&i.StartDate,
+		&i.DueDate,
+		&i.Cadence,
+		&i.Done,
+		&i.DoneBy,
+		&i.DoneAt,
 		&i.Version,
 		&i.CreatedAt,
 		&i.UpdatedAt,

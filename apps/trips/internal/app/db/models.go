@@ -126,6 +126,45 @@ type PersonSetting struct {
 	DisplayName string
 }
 
+type Todo struct {
+	ID        int64
+	TripID    int64
+	ItemID    pgtype.Int8
+	Title     string
+	StartDate pgtype.Date
+	DueDate   pgtype.Date
+	Cadence   string
+	Done      bool
+	DoneBy    pgtype.Text
+	DoneAt    pgtype.Timestamptz
+	Version   int64
+	CreatedAt pgtype.Timestamptz
+	UpdatedAt pgtype.Timestamptz
+}
+
+type TodoAssignee struct {
+	TodoID int64
+	TripID int64
+	Email  string
+}
+
+type TodoTick struct {
+	ID       int64
+	TripID   int64
+	TodoID   int64
+	Email    string
+	OpID     string
+	WantDone bool
+	At       pgtype.Timestamptz
+	Applied  bool
+	Done     bool
+	DoneBy   pgtype.Text
+	DoneAt   pgtype.Timestamptz
+	PrevDone bool
+	PrevBy   pgtype.Text
+	PrevAt   pgtype.Timestamptz
+}
+
 type Trip struct {
 	ID        int64
 	Name      string

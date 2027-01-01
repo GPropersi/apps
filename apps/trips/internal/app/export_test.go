@@ -8,6 +8,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5/pgtype"
+
 	"github.com/gpropersi/apps/apps/trips/internal/app/db"
 )
 
@@ -63,6 +65,8 @@ var exportStructsByDB = map[string]reflect.Type{
 	"Idea":         reflect.TypeOf(exportIdea{}),
 	"Choice":       reflect.TypeOf(exportChoice{}),
 	"ChoiceOption": reflect.TypeOf(exportChoice{}),
+	"Todo":         reflect.TypeOf(exportTodo{}),
+	"TodoAssignee": reflect.TypeOf(exportTodo{}),
 }
 
 // exportFieldExceptions names every non-never stored field with no same-named export field, with its reason.
@@ -74,6 +78,10 @@ var exportFieldExceptions = map[string]string{
 	"ChoiceOption.ItemID":   "carried as exportChoice.ItemIDs",
 	"ChoiceOption.ChoiceID": "carried by the choice record the item ids sit in",
 	"ChoiceOption.TripID":   "the trip is the export's own root",
+	"Todo.TripID":           "the trip is the export's own root",
+	"Todo.Version":          "a to-do is never edited through an export, so its version is not carried",
+	"TodoAssignee.TodoID":   "carried by the to-do record the assignee names sit in",
+	"TodoAssignee.TripID":   "the trip is the export's own root",
 }
 
 // parityProblems reports every non-never stored field that has neither a same-named export field nor an exception with a
@@ -410,8 +418,57 @@ func TestRedactExceptMetadataLeavesOnlyTheTwoNamedFields(t *testing.T) {
 }
 
 func TestBuildExportNeverReturnsNilArrays(t *testing.T) {
-	got := buildExport(db.Trip{}, nil, nil, nil, nil, nil)
-	if got.Types == nil || got.Items == nil || got.Ideas == nil || got.Choices == nil || got.Excluded == nil {
+	got := buildExport(db.Trip{}, nil, nil, nil, nil, nil, nil, nil)
+	if got.Types == nil || got.Items == nil || got.Ideas == nil || got.Choices == nil || got.Todos == nil || got.Excluded == nil {
 		t.Errorf("a nil array would encode as null: %+v", got)
+	}
+	withTodo := buildExport(db.Trip{}, nil, nil, nil, nil, nil, []db.Todo{{ID: 1}}, nil)
+	if len(withTodo.Todos) != 1 || withTodo.Todos[0].Assignees == nil {
+		t.Errorf("a to-do with no assignees must carry [] not null: %+v", withTodo.Todos)
+	}
+}
+
+func TestFinishTodoExportKeepsEveryTodoListAsAnEmptyArray(t *testing.T) {
+	todo := func() tripExport {
+		return tripExport{Todos: []exportTodo{{ID: 1, Title: "t", Assignees: []string{"Ana"}}}}
+	}
+	// redacted the way Export does it, then finished
+	cases := []struct {
+		name     string
+		excluded map[privateCategory]bool
+		wantLen  int
+		wantAss  int
+	}{
+		{"nothing excluded", map[privateCategory]bool{}, 1, 1},
+		{"todos excluded", map[privateCategory]bool{catTodos: true}, 0, 0},
+		{"names excluded", map[privateCategory]bool{catPeoplesNames: true}, 1, 0},
+	}
+	for _, c := range cases {
+		out := todo()
+		redactExceptMetadata(&out, c.excluded)
+		finishTodoExport(&out, c.excluded)
+		if out.Todos == nil || len(out.Todos) != c.wantLen {
+			t.Errorf("%s: todos = %#v, want %d entries and not nil", c.name, out.Todos, c.wantLen)
+			continue
+		}
+		if c.wantLen == 1 && (out.Todos[0].Assignees == nil || len(out.Todos[0].Assignees) != c.wantAss) {
+			t.Errorf("%s: assignees = %#v, want %d entries and not nil", c.name, out.Todos[0].Assignees, c.wantAss)
+		}
+	}
+}
+
+func TestBuildExportTodosUsesDisplayNamesAndNeverAnEmail(t *testing.T) {
+	due := pgtype.Date{Time: time.Date(2027, 5, 1, 0, 0, 0, 0, time.UTC), Valid: true}
+	todos := []db.Todo{{ID: 7, Title: "Tickets", StartDate: due, DueDate: due, Cadence: "weekly", ItemID: pgtype.Int8{Int64: 3, Valid: true}, Done: true}}
+	rows := []db.ListTodoAssigneesRow{
+		{TodoID: 7, Email: "zed@example.test", Name: ""},
+		{TodoID: 7, Email: "ana@example.test", Name: "Ana B."},
+	}
+	got := buildExportTodos(todos, rows)
+	if len(got) != 1 || got[0].ItemID == nil || *got[0].ItemID != 3 || got[0].DueDate == nil || *got[0].DueDate != "2027-05-01" {
+		t.Fatalf("todo = %+v", got)
+	}
+	if strings.Join(got[0].Assignees, "|") != "Ana B.|zed" {
+		t.Errorf("assignees = %v, want Ana B.|zed (display name as typed, else the local part, never an address)", got[0].Assignees)
 	}
 }
