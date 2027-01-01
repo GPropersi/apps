@@ -1,5 +1,5 @@
 // Real-browser test of the Trips item and type editor, one engine per run (ENGINE=chromium|firefox|webkit).
-// Run by apps/trips/test_browser.sh after timeline.test.mjs, in the same engine container, against the same Go harness
+// Run by apps/trips/test_browser.sh after choices.test.mjs, in the same engine container, against the same Go harness
 // (TestBrowserHarness in internal/app): the real handler and the real CSP over a fake store. Never the live site.
 //
 // The harness and its store live for the whole script run (every engine, width and rerun), so no scenario relies on state
