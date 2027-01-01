@@ -365,11 +365,13 @@ func (s *fakeStore) deleteItemLocked(arg db.DeleteItemParams) (int64, undo, erro
 		}
 		// The option row and the marks cascade with the item too.
 		undoChoiceData := s.cascadeItemDeleteLocked(it.TripID, it.ID)
+		undoTodoLinks := s.setNullItemTodosLocked(it.TripID, it.ID) // ON DELETE SET NULL (item_id): the to-do stays
 		s.removeItemLocked(it.ID)
 		return 1, func() {
 			s.items = append(s.items, it)
 			s.conversions = append(s.conversions, goneConvs...)
 			undoChoiceData()
+			undoTodoLinks()
 		}, nil
 	}
 	return 0, nil, nil

@@ -273,8 +273,8 @@ expect_eq "POST /api/notify/ntfy without a JWT is 401 (flag on, no notifs secret
   "$(curl -s -o /dev/null -w '%{http_code}' --max-time 5 -X POST -H 'Content-Type: application/json' -d '{}' "$base/api/notify/ntfy")" 401
 expect_eq "the phone-notifications migration ran (notifs_users and destinations exist)" \
   "$(pgsql -d "$pgrole" -c "select count(*) from information_schema.tables where table_schema = 'public' and table_name in ('notifs_users', 'destinations')" < /dev/null)" 2
-expect_eq "a fresh database has exactly the app's thirteen tables (goose's version table left out)" \
-  "$(pgsql -d "$pgrole" -c "select string_agg(table_name, ',' order by table_name collate \"C\") from information_schema.tables where table_schema = 'public' and table_type = 'BASE TABLE' and table_name <> 'goose_db_version'" < /dev/null)" "choice_options,choices,custom_types,destinations,idea_conversions,ideas,items,marks,members,notifs_users,person_settings,trip_members,trips"
+expect_eq "a fresh database has exactly the app's sixteen tables (goose's version table left out)" \
+  "$(pgsql -d "$pgrole" -c "select string_agg(table_name, ',' order by table_name collate \"C\") from information_schema.tables where table_schema = 'public' and table_type = 'BASE TABLE' and table_name <> 'goose_db_version'" < /dev/null)" "choice_options,choices,custom_types,destinations,idea_conversions,ideas,items,marks,members,notifs_users,person_settings,todo_assignees,todo_ticks,todos,trip_members,trips"
 
 # Trips declares no jobs, so the runner still guards the route: no bearer and a wrong bearer are 401, the right one is 404.
 jobs_url="$base/_jobs/anything"
@@ -835,13 +835,104 @@ expect_eq "DeleteTripMember for a missing email deletes no row" "$(mdb -c "$(gen
 # the idea tables are cleared by it instead.
 expect_eq "the email-bearing columns are exactly the classified set (a new one must be listed with why it stays or goes)" \
   "$(mdb -c "select string_agg(table_name || '.' || column_name, ',' order by table_name collate \"C\", column_name collate \"C\") from information_schema.columns where table_schema = 'public' and (column_name = 'email' or column_name like '%\_email')")" \
-  "destinations.email,idea_conversions.author_email,ideas.author_email,marks.email,members.email,notifs_users.email,person_settings.email,trip_members.email"
+  "destinations.email,idea_conversions.author_email,ideas.author_email,marks.email,members.email,notifs_users.email,person_settings.email,todo_assignees.email,todo_ticks.email,trip_members.email"
+# todo_assignees.email: cleared by deleteMemberData when the person is removed.
+# todo_ticks.email: kept: the tick history shows the ticker as "former member" (todos.done_by and todo_ticks.done_by/prev_by likewise).
 # destinations.email, notifs_users.email: kept: the person's own phone notification setup, not trip data.
 # ideas.author_email, idea_conversions.author_email: cleared by deleteMemberData (the rows stay, shown as "former member").
 # marks.email: cleared by deleteMemberData (DeleteMemberMarks deletes the person's marks in the trip).
 # members.email: kept: the sign-in record the member search reads, unrelated to any trip.
 # person_settings.email: kept: the person's own colour scheme and display name (the person's, not the trip's).
 # trip_members.email: removed by DeleteTripMember (the member row), then by deleteMemberData for later per-member data.
+
+# ---- to-dos, assignees and ticks: the constraints, the shipped queries and the delete cascades, against the real Postgres ----
+mdb -c "INSERT INTO trips (id, name, start_date, end_date, time_zone) VALUES (951, 'Todo A', '2027-04-01', '2027-04-10', 'UTC'), (952, 'Todo B', '2027-04-01', '2027-04-10', 'UTC')" > /dev/null
+mdb -c "INSERT INTO trip_members (trip_id, email, role) VALUES (951, 'todo-o@t.test', 'owner'), (951, 'todo-m@t.test', 'viewer'), (952, 'todo-o@t.test', 'owner')" > /dev/null
+mdb -c "INSERT INTO person_settings (email, display_name) VALUES ('todo-o@t.test', 'Olive')" > /dev/null
+mdb -c "INSERT INTO items (id, trip_id, type, title, start_date, time_zone) VALUES (9501, 951, 'food', 'Todo plan', '2027-04-02', 'UTC'), (9502, 952, 'food', 'Other trip plan', '2027-04-02', 'UTC')" > /dev/null
+expect_eq "the to-do migration ran (three tables and the unique key their foreign keys reference)" \
+  "$(mdb -c "select (select count(*) from pg_constraint where conname = 'todos_id_trip_key' and contype = 'u') || '/' || (select count(*) from information_schema.tables where table_schema = 'public' and table_name in ('todos', 'todo_assignees', 'todo_ticks'))")" "1/3"
+out="$(mdb -c "INSERT INTO todos (trip_id, title, start_date) VALUES (951, '', '2027-04-01')")"
+expect_out_has_text "$out" 'violates check constraint "todos_title_check"' "an empty to-do title is refused"
+out="$(mdb -c "INSERT INTO todos (trip_id, title, start_date) VALUES (951, repeat('t', 121), '2027-04-01')")"
+expect_out_has_text "$out" 'value too long for type character varying(120)' "a 121-character to-do title is refused"
+expect_eq "a 120-character title, no due date and the default cadence are accepted" \
+  "$(mdb -c "WITH i AS (INSERT INTO todos (trip_id, title, start_date) VALUES (951, repeat('t', 120), '2027-04-01') RETURNING cadence || '/' || done || '/' || version) SELECT * FROM i")" "daily/false/1"
+out="$(mdb -c "INSERT INTO todos (trip_id, title, start_date, due_date) VALUES (951, 't', '2027-04-05', '2027-04-04')")"
+expect_out_has_text "$out" 'violates check constraint "todos_due_check"' "a due date before the start date is refused"
+out="$(mdb -c "INSERT INTO todos (trip_id, title, start_date, cadence) VALUES (951, 't', '2027-04-05', 'hourly')")"
+expect_out_has_text "$out" 'violates check constraint "todos_cadence_check"' "an unknown cadence is refused"
+out="$(mdb -c "INSERT INTO todos (trip_id, title, start_date, done_by) VALUES (951, 't', '2027-04-05', 'todo-o@t.test')")"
+expect_out_has_text "$out" 'violates check constraint "todos_done_pair_check"' "done_by without done_at is refused"
+out="$(mdb -c "INSERT INTO todos (trip_id, item_id, title, start_date) VALUES (951, 9502, 't', '2027-04-05')")"
+expect_out_has_text "$out" 'violates foreign key constraint "todos_item_fkey"' "a to-do tied to a plan of another trip is refused"
+t_a="$(mdb -c "$(cte_of insertTodo 951 9501 "'Book'" "'2027-04-05'" "'2027-04-09'" "'weekly'") SELECT id FROM q")"
+t_b="$(mdb -c "$(cte_of insertTodo 951 NULL "'Pack'" "'2027-04-05'" NULL "'daily'") SELECT id FROM q")"
+t_c="$(mdb -c "$(cte_of insertTodo 952 NULL "'Other'" "'2027-04-05'" NULL "'daily'") SELECT id FROM q")"
+expect_eq "CountTodos counts one trip's to-dos only (the 120-character row and the two inserted by InsertTodo)" \
+  "$(mdb -c "$(gen_query countTodos 951)")" 3
+mdb -c "INSERT INTO todo_assignees (todo_id, trip_id, email) VALUES ($t_a, 951, 'todo-o@t.test'), ($t_a, 951, 'todo-m@t.test'), ($t_a, 951, 'todo-gone@t.test')" > /dev/null
+out="$(mdb -c "INSERT INTO todo_assignees (todo_id, trip_id, email) VALUES ($t_a, 951, 'todo-o@t.test')")"
+expect_out_has_text "$out" 'violates unique constraint "todo_assignees_pkey"' "a repeated assignee is refused"
+out="$(mdb -c "INSERT INTO todo_assignees (todo_id, trip_id, email) VALUES ($t_a, 951, 'Todo-X@t.test')")"
+expect_out_has_text "$out" 'violates check constraint "todo_assignees_email_check"' "an uppercase assignee email is refused"
+out="$(mdb -c "INSERT INTO todo_assignees (todo_id, trip_id, email) VALUES ($t_c, 951, 'todo-o@t.test')")"
+expect_out_has_text "$out" 'violates foreign key constraint "todo_assignees_todo_fkey"' "an assignee row naming another trip's to-do is refused"
+expect_eq "ListTodoAssignees shows current members only, with the display name or an empty name" \
+  "$(mdb -c "$(gen_query listTodoAssignees 951)" | paste -sd ',' -)" "$t_a|todo-m@t.test|,$t_a|todo-o@t.test|Olive"
+expect_eq "ListTripMembers carries the display name, empty for a member with no settings row" \
+  "$(mdb -c "$(gen_query listTripMembers 951)" | paste -sd ',' -)" "todo-o@t.test|owner|Olive,todo-m@t.test|viewer|"
+expect_eq "UpdateTodoVersioned with a stale version changes nothing" \
+  "$(mdb -c "$(cte_of updateTodoVersioned NULL "'Changed'" "'2027-04-05'" NULL "'daily'" "$t_b" 951 7) SELECT count(*) FROM q")" 0
+expect_eq "the stale update left the title and version alone" "$(mdb -c "select title || '/' || version from todos where id = $t_b")" "Pack/1"
+expect_eq "UpdateTodoVersioned with the current version bumps it by one" \
+  "$(mdb -c "$(cte_of updateTodoVersioned NULL "'Changed'" "'2027-04-05'" NULL "'daily'" "$t_b" 951 1) SELECT version || '/' || title FROM q")" "2/Changed"
+expect_eq "UpdateTodoVersioned scoped to another trip changes nothing" \
+  "$(mdb -c "$(cte_of updateTodoVersioned NULL "'X'" "'2027-04-05'" NULL "'daily'" "$t_b" 952 2) SELECT count(*) FROM q")" 0
+expect_eq "SetTodoDone marks done without touching the version" \
+  "$(mdb -c "$(gen_query setTodoDone true "'todo-o@t.test'" "now()" "$t_b" 951)" > /dev/null; mdb -c "select done || '/' || done_by || '/' || version from todos where id = $t_b")" "true/todo-o@t.test/2"
+mdb -c "INSERT INTO todo_ticks (trip_id, todo_id, email, op_id, want_done, at, applied, done, prev_done) VALUES (951, $t_b, 'todo-o@t.test', 'op1', true, now(), true, true, false)" > /dev/null
+out="$(mdb -c "INSERT INTO todo_ticks (trip_id, todo_id, email, op_id, want_done, at, applied, done, prev_done) VALUES (951, $t_b, 'todo-o@t.test', 'op1', true, now(), true, true, false)")"
+expect_out_has_text "$out" 'violates unique constraint "todo_ticks_key"' "a repeated (to-do, person, op id) tick is refused"
+out="$(mdb -c "INSERT INTO todo_ticks (trip_id, todo_id, email, op_id, want_done, at, applied, done, prev_done) VALUES (951, $t_b, 'todo-o@t.test', '', true, now(), true, true, false)")"
+expect_out_has_text "$out" 'violates check constraint "todo_ticks_op_id_check"' "an empty tick op id is refused"
+out="$(mdb -c "INSERT INTO todo_ticks (trip_id, todo_id, email, op_id, want_done, at, applied, done, prev_done) VALUES (952, $t_b, 'todo-o@t.test', 'op2', true, now(), true, true, false)")"
+expect_out_has_text "$out" 'violates foreign key constraint "todo_ticks_todo_fkey"' "a tick naming another trip's to-do is refused"
+expect_eq "ListTodos returns the trip's to-dos only, by id" "$(mdb -c "$(gen_query listTodos 951)" | wc -l)" 3
+expect_eq "GetTodo returns the to-do in its own trip" "$(mdb -c "$(gen_query getTodo 951 "$t_b")" | cut -d '|' -f 4)" Changed
+expect_eq "GetTodo returns no row for another trip" "$(mdb -c "$(gen_query getTodo 952 "$t_b")")" ""
+# UnlinkItemTodos clears item_id and bumps the version of that plan's to-dos only.
+mdb -c "INSERT INTO items (id, trip_id, type, title, start_date, time_zone) VALUES (9503, 951, 'food', 'Unlink plan', '2027-04-03', 'UTC')" > /dev/null
+t_d="$(mdb -c "$(cte_of insertTodo 951 9503 "'Linked'" "'2027-04-05'" NULL "'daily'") SELECT id FROM q")"
+expect_eq "UnlinkItemTodos updates the one to-do tied to the plan" "$(mdb -c "$(gen_query unlinkItemTodos 951 9503)")" "UPDATE 1"
+expect_eq "the unlinked to-do has a null item_id and version 2" "$(mdb -c "select coalesce(item_id::text, 'null') || '/' || version from todos where id = $t_d")" "null/2"
+expect_eq "a to-do tied to another plan was left alone" "$(mdb -c "select item_id || '/' || version from todos where id = $t_a")" "9501/1"
+# Assignee and tick queries.
+expect_eq "InsertTodoAssignee adds a row" "$(mdb -c "$(gen_query insertTodoAssignee "$t_b" 951 "'todo-m@t.test'")")" "INSERT 0 1"
+expect_eq "DeleteMemberAssignees ignores the case of the email and spans the trip's to-dos" \
+  "$(mdb -c "$(gen_query deleteMemberAssignees 951 "'TODO-M@t.test'")")" "DELETE 2"
+expect_eq "DeleteTodoAssignees removes one to-do's remaining assignees" "$(mdb -c "$(gen_query deleteTodoAssignees "$t_a" 951)")" "DELETE 2"
+expect_eq "InsertTodoTick stores a tick with null done_by, done_at, prev_by and prev_at" \
+  "$(mdb -c "$(gen_query insertTodoTick 951 "$t_b" "'todo-m@t.test'" "'op9'" true "now()" true true NULL NULL false NULL NULL)")" "INSERT 0 1"
+expect_eq "GetTodoTick finds the tick by (to-do, person, op id)" \
+  "$(mdb -c "$(gen_query getTodoTick "$t_b" "'todo-m@t.test'" "'op9'")" | cut -d '|' -f 5)" op9
+expect_eq "GetTodoTick finds nothing for another person's op id" "$(mdb -c "$(gen_query getTodoTick "$t_b" "'todo-o@t.test'" "'op9'")")" ""
+expect_eq "DeleteTodo deletes one row in its own trip" "$(mdb -c "$(gen_query deleteTodo "$t_b" 951)")" "DELETE 1"
+expect_eq "DeleteTodo took the to-do's ticks" "$(mdb -c "select count(*) from todo_ticks where todo_id = $t_b")" 0
+# Deleting a plan alone keeps the to-do and its trip, with item_id cleared (the foreign key's SET NULL).
+expect_eq "DeleteItem on a linked plan deletes one row" "$(mdb -c "$(gen_query deleteItem 9501 951)")" "DELETE 1"
+expect_eq "the to-do survives its plan's delete with its trip and a null item_id" \
+  "$(mdb -c "select trip_id || '/' || coalesce(item_id::text, 'null') from todos where id = $t_a")" "951/null"
+# Deleting a trip with a to-do still linked to a plan succeeds and removes all three tables' rows.
+mdb -c "INSERT INTO items (id, trip_id, type, title, start_date, time_zone) VALUES (9504, 951, 'food', 'Still linked', '2027-04-03', 'UTC')" > /dev/null
+t_e="$(mdb -c "$(cte_of insertTodo 951 9504 "'Still linked'" "'2027-04-05'" NULL "'daily'") SELECT id FROM q")"
+mdb -c "INSERT INTO todo_assignees (todo_id, trip_id, email) VALUES ($t_e, 951, 'todo-o@t.test')" > /dev/null
+mdb -c "INSERT INTO todo_ticks (trip_id, todo_id, email, op_id, want_done, at, applied, done, prev_done) VALUES (951, $t_e, 'todo-o@t.test', 'op5', true, now(), true, true, false)" > /dev/null
+expect_eq "a to-do is linked to a plan of the trip when the trip is deleted" "$(mdb -c "select item_id from todos where id = $t_e")" 9504
+expect_eq "DeleteTrip with linked to-dos succeeds" "$(mdb -c "$(gen_query deleteTrip 951)")" "DELETE 1"
+expect_eq "the deleted trip's to-dos, assignees and ticks are gone" \
+  "$(mdb -c "select (select count(*) from todos where trip_id = 951) || '/' || (select count(*) from todo_assignees where trip_id = 951) || '/' || (select count(*) from todo_ticks where trip_id = 951)")" "0/0/0"
+expect_eq "another trip's to-do is untouched" "$(mdb -c "select count(*) from todos where trip_id = 952")" 1
 
 conns="$(pgsql -c "select count(*) from pg_stat_activity where usename = '$pgrole'" < /dev/null)"
 if [[ "$conns" =~ ^[0-9]+$ ]] && [ "$conns" -ge 1 ] && [ "$conns" -le 2 ]; then _pass; else _fail "the app role holds 1 or 2 connections (at most 2)" "got '$conns'"; fi

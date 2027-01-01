@@ -21,6 +21,22 @@ type sentinel struct {
 	Field    string
 	Category privateCategory
 	Value    string
+	// Also lists further categories the value depends on: it is absent from an export when its own Category or any of
+	// these is excluded (an assignee's name lives inside a to-do, so it is gone with the todos category too).
+	Also []privateCategory
+}
+
+// absentWhen reports whether the sentinel must be absent from an export that leaves out the excluded categories.
+func (s sentinel) absentWhen(excluded map[privateCategory]bool) bool {
+	if excluded[s.Category] {
+		return true
+	}
+	for _, c := range s.Also {
+		if excluded[c] {
+			return true
+		}
+	}
+	return false
 }
 
 // displayNameField is the sentinel field of a person's display name; it has no private dbFieldClasses entry because it
@@ -40,6 +56,36 @@ func (p *sentinelPlanter) plant(field string, cat privateCategory, n int) string
 	v := sentinelValue(field, n)
 	p.list = append(p.list, sentinel{Field: field, Category: cat, Value: v})
 	return v
+}
+
+// plantTyped plants a fixed, typed value (a date string or a cadence name, which cannot take the zqx form) as the sentinel
+// of a private field. The value must be distinctive: overlappingSentinels and the leak search rely on it.
+func (p *sentinelPlanter) plantTyped(field string, cat privateCategory, value string) string {
+	p.list = append(p.list, sentinel{Field: field, Category: cat, Value: value})
+	return value
+}
+
+// plantAlso is plant for a value that also depends on a second category.
+func (p *sentinelPlanter) plantAlso(field string, cat privateCategory, n int, also privateCategory) string {
+	v := p.plant(field, cat, n)
+	p.list[len(p.list)-1].Also = []privateCategory{also}
+	return v
+}
+
+// Distinctive typed sentinels of the to-do's start date, due date and cadence (no other seeded record uses them).
+const (
+	sentinelTodoStart   = "2027-04-11"
+	sentinelTodoDue     = "2027-04-23"
+	sentinelTodoCadence = "every_few_days"
+)
+
+// plantTodo plants a sentinel in each private field of a to-do.
+func (p *sentinelPlanter) plantTodo(t db.Todo) db.Todo {
+	t.Title = p.plant("Todo.Title", catTodos, 1)
+	t.StartDate = dateOf(p.plantTyped("Todo.StartDate", catTodos, sentinelTodoStart))
+	t.DueDate = dateOf(p.plantTyped("Todo.DueDate", catTodos, sentinelTodoDue))
+	t.Cadence = p.plantTyped("Todo.Cadence", catTodos, sentinelTodoCadence)
+	return t
 }
 
 // plantItem plants a sentinel in each private field of an item; n tells the two items apart.
@@ -74,6 +120,10 @@ func seedSentinelTrip(t *testing.T, st *fakeStore) (int64, []sentinel) {
 	seedDisplayName(st, pEditor, p.plant(displayNameField, catPeoplesNames, 1))
 	st.seedIdea(db.Idea{TripID: tripID, Type: "food", CustomTypeID: pgInt8(typ), Title: "Idea", Note: p.plant("Idea.Note", catNotes, 1),
 		ItemID: pgInt8(itemA), Day: dateOf("2027-05-04"), AuthorEmail: textOf(pEditor), Version: 2})
+	// A to-do tied to item A, assigned to the owner (neither the idea author, the editor, nor the viewer whose name
+	// TestExportCarriesNoExtraData checks). Its assignee's display name is a second name sentinel that depends on todos.
+	seedDisplayName(st, pOwner, p.plantAlso(displayNameField, catPeoplesNames, 2, catTodos))
+	st.seedTodo(p.plantTodo(db.Todo{TripID: tripID, ItemID: pgInt8(itemA), Version: 3}), pOwner)
 	if gaps := missingSentinels(dbFieldClasses, p.list); len(gaps) > 0 {
 		t.Fatalf("seedSentinelTrip: %s", strings.Join(gaps, "; "))
 	}
@@ -123,10 +173,11 @@ func leakProblems(text string, sentinels []sentinel, excluded map[privateCategor
 	var out []string
 	for _, s := range sentinels {
 		present := strings.Contains(text, s.Value)
+		absent := s.absentWhen(excluded)
 		switch {
-		case excluded[s.Category] && present:
+		case absent && present:
 			out = append(out, "leak: "+s.Field+" ("+string(s.Category)+") value appears although the category is excluded")
-		case !excluded[s.Category] && !present:
+		case !absent && !present:
 			out = append(out, "missing: "+s.Field+" ("+string(s.Category)+") value does not appear although the category is kept")
 		}
 	}
@@ -249,7 +300,21 @@ func TestSeedSentinelTripPlantsEveryPrivateField(t *testing.T) {
 			t.Errorf("%s has %d sentinels, want one per item (2)", f, per[f])
 		}
 	}
-	if per["Idea.Note"] != 1 || per[displayNameField] != 1 {
-		t.Errorf("idea note / display name sentinels = %d / %d, want 1 / 1", per["Idea.Note"], per[displayNameField])
+	if per["Idea.Note"] != 1 || per[displayNameField] != 2 {
+		t.Errorf("idea note / display name sentinels = %d / %d, want 1 / 2 (the idea author and the to-do assignee)", per["Idea.Note"], per[displayNameField])
+	}
+	for _, f := range []string{"Todo.Title", "Todo.StartDate", "Todo.DueDate", "Todo.Cadence"} {
+		if per[f] != 1 {
+			t.Errorf("%s has %d sentinels, want 1", f, per[f])
+		}
+	}
+	var assigneeName sentinel
+	for _, s := range sn {
+		if s.Field == displayNameField && len(s.Also) > 0 {
+			assigneeName = s
+		}
+	}
+	if len(assigneeName.Also) != 1 || assigneeName.Also[0] != catTodos || !assigneeName.absentWhen(map[privateCategory]bool{catTodos: true}) {
+		t.Errorf("the assignee name sentinel = %+v, want it absent when todos is excluded", assigneeName)
 	}
 }

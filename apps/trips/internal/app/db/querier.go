@@ -20,6 +20,7 @@ type Querier interface {
 	CountIdeas(ctx context.Context, tripID int64) (int64, error)
 	CountItems(ctx context.Context, tripID int64) (int64, error)
 	CountOwnedTrips(ctx context.Context, email string) (int64, error)
+	CountTodos(ctx context.Context, tripID int64) (int64, error)
 	DeleteChoice(ctx context.Context, arg DeleteChoiceParams) (int64, error)
 	DeleteChoiceOption(ctx context.Context, arg DeleteChoiceOptionParams) (int64, error)
 	DeleteCustomType(ctx context.Context, arg DeleteCustomTypeParams) (int64, error)
@@ -27,9 +28,13 @@ type Querier interface {
 	DeleteItem(ctx context.Context, arg DeleteItemParams) (int64, error)
 	DeleteItemMarks(ctx context.Context, arg DeleteItemMarksParams) (int64, error)
 	DeleteMark(ctx context.Context, arg DeleteMarkParams) (int64, error)
+	// Removing a person from a trip clears them from the to-dos' assignees there.
+	DeleteMemberAssignees(ctx context.Context, arg DeleteMemberAssigneesParams) (int64, error)
 	// Removing a person from a trip clears their marks there.
 	DeleteMemberMarks(ctx context.Context, arg DeleteMemberMarksParams) (int64, error)
 	DeleteOwnDestination(ctx context.Context, arg DeleteOwnDestinationParams) (int64, error)
+	DeleteTodo(ctx context.Context, arg DeleteTodoParams) (int64, error)
+	DeleteTodoAssignees(ctx context.Context, arg DeleteTodoAssigneesParams) (int64, error)
 	DeleteTrip(ctx context.Context, id int64) (int64, error)
 	// The owner row is never deleted here (only the trip's own delete cascades it).
 	DeleteTripMember(ctx context.Context, arg DeleteTripMemberParams) (int64, error)
@@ -43,6 +48,8 @@ type Querier interface {
 	GetNtfyUserID(ctx context.Context, email string) (string, error)
 	GetOwnDestination(ctx context.Context, arg GetOwnDestinationParams) (GetOwnDestinationRow, error)
 	GetPersonSettings(ctx context.Context, email string) (PersonSetting, error)
+	GetTodo(ctx context.Context, arg GetTodoParams) (Todo, error)
+	GetTodoTick(ctx context.Context, arg GetTodoTickParams) (TodoTick, error)
 	GetTripForMember(ctx context.Context, arg GetTripForMemberParams) (GetTripForMemberRow, error)
 	GetTripForMemberForUpdate(ctx context.Context, arg GetTripForMemberForUpdateParams) (GetTripForMemberForUpdateRow, error)
 	// ---------------------------------------------------------------- choices and their options (every query scoped by trip_id)
@@ -59,6 +66,10 @@ type Querier interface {
 	// ---------------------------------------------------------------- marks: "I'm in" (every query scoped by trip_id)
 	// Idempotent: a second mark of the same person on the same target changes nothing (0 rows).
 	InsertMark(ctx context.Context, arg InsertMarkParams) (int64, error)
+	// ---------------------------------------------------------------- to-dos, assignees and ticks (every query scoped by trip_id)
+	InsertTodo(ctx context.Context, arg InsertTodoParams) (Todo, error)
+	InsertTodoAssignee(ctx context.Context, arg InsertTodoAssigneeParams) error
+	InsertTodoTick(ctx context.Context, arg InsertTodoTickParams) error
 	// ---------------------------------------------------------------- trips, trip members and person settings
 	InsertTrip(ctx context.Context, arg InsertTripParams) (Trip, error)
 	InsertTripMember(ctx context.Context, arg InsertTripMemberParams) error
@@ -84,7 +95,11 @@ type Querier interface {
 	ListMarks(ctx context.Context, tripID int64) ([]ListMarksRow, error)
 	// One target's marks (an item or an idea), same rules as ListMarks.
 	ListTargetMarks(ctx context.Context, arg ListTargetMarksParams) ([]ListTargetMarksRow, error)
+	// Only current members of the trip; name is the person's display name, '' when none.
+	ListTodoAssignees(ctx context.Context, tripID int64) ([]ListTodoAssigneesRow, error)
+	ListTodos(ctx context.Context, tripID int64) ([]Todo, error)
 	// The owner first, then everyone else by email in byte order (COLLATE "C", so the test fake's Go sort is equivalent).
+	// name is the person's display name as typed, '' when there is none (callers apply the markName rule).
 	ListTripMembers(ctx context.Context, tripID int64) ([]ListTripMembersRow, error)
 	// ---------------------------------------------------------------- phone notifications (per person, keyed by email)
 	// Per-person transaction-scoped advisory lock taken first in every read-then-write of a person's notify rows, so two
@@ -102,12 +117,20 @@ type Querier interface {
 	SearchMembers(ctx context.Context, arg SearchMembersParams) ([]string, error)
 	SetNtfyUserID(ctx context.Context, arg SetNtfyUserIDParams) error
 	SetOwnDestinationStale(ctx context.Context, arg SetOwnDestinationStaleParams) (int64, error)
+	// A tick: done, done_by and done_at only, never version. The timestamp comes from the caller's clock.
+	SetTodoDone(ctx context.Context, arg SetTodoDoneParams) (int64, error)
+	// Deleting a plan unlinks its to-dos explicitly (the foreign key's SET NULL is the rollback safety net) and bumps their
+	// version, so an open edit dialog sees a real change.
+	UnlinkItemTodos(ctx context.Context, arg UnlinkItemTodosParams) (int64, error)
 	// Optimistic concurrency: no row back means the expected version is stale (or the type is gone).
 	UpdateCustomTypeVersioned(ctx context.Context, arg UpdateCustomTypeVersionedParams) (CustomType, error)
 	// Optimistic concurrency: 0 rows means the expected version is stale (or the idea is gone).
 	UpdateIdeaVersioned(ctx context.Context, arg UpdateIdeaVersionedParams) (int64, error)
 	// Optimistic concurrency: no row back means the expected version is stale (or the item is gone).
 	UpdateItemVersioned(ctx context.Context, arg UpdateItemVersionedParams) (Item, error)
+	// Optimistic concurrency: no row back means the expected version is stale (or the to-do is gone). A tick never goes
+	// through here (SetTodoDone leaves version alone).
+	UpdateTodoVersioned(ctx context.Context, arg UpdateTodoVersionedParams) (Todo, error)
 	// The owner row is never re-roled here.
 	UpdateTripMemberRole(ctx context.Context, arg UpdateTripMemberRoleParams) (int64, error)
 	// Optimistic concurrency: no row back means the expected version is stale. Status is never written here.

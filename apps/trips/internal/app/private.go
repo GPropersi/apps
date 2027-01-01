@@ -18,8 +18,7 @@ const (
 	catPeoplesNames        privateCategory = "peoples_names"
 )
 
-// allPrivateCategories lists every category, in the order exports report them. todos has no fields until the to-do
-// step adds them.
+// allPrivateCategories lists every category, in the order exports report them.
 var allPrivateCategories = []privateCategory{
 	catConfirmationNumbers,
 	catCosts,
@@ -121,6 +120,8 @@ var tripStructs = []any{
 	db.Idea{},
 	db.Choice{},
 	db.ChoiceOption{},
+	db.Todo{},
+	db.TodoAssignee{},
 }
 
 // nonTripStructs names every other struct in db/models.go with its reason.
@@ -132,6 +133,7 @@ var nonTripStructs = map[string]string{
 	"Member":         "directory of known people, not trip data",
 	"Destination":    "a person's own notification destinations",
 	"NotifsUser":     "a person's own phone setup",
+	"TodoTick":       "tick history and replay record: completion is never export content",
 }
 
 // dbFieldClasses classifies every field of the structs in tripStructs, keyed "<Struct>.<Field>".
@@ -198,4 +200,22 @@ var dbFieldClasses = map[string]fieldClass{
 	"ChoiceOption.ItemID":   classStructural,
 	"ChoiceOption.ChoiceID": classStructural,
 	"ChoiceOption.TripID":   classStructural,
+
+	"Todo.ID":        classStructural,
+	"Todo.TripID":    classStructural,
+	"Todo.ItemID":    classStructural,
+	"Todo.Title":     fieldClass(catTodos),
+	"Todo.StartDate": fieldClass(catTodos),
+	"Todo.DueDate":   fieldClass(catTodos),
+	"Todo.Cadence":   fieldClass(catTodos),
+	"Todo.Done":      classNever,
+	"Todo.DoneBy":    classNever,
+	"Todo.DoneAt":    classNever,
+	"Todo.Version":   classStructural,
+	"Todo.CreatedAt": classNever,
+	"Todo.UpdatedAt": classNever,
+
+	"TodoAssignee.TodoID": classStructural,
+	"TodoAssignee.TripID": classStructural,
+	"TodoAssignee.Email":  classNever,
 }

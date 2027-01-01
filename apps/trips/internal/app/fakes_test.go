@@ -81,6 +81,15 @@ type fakeStore struct {
 	nextMarkID      int64
 	failChoiceStore error // every choice, option and mark query returns this when set
 
+	todos                 []db.Todo         // stored todos rows (fakes_todos_test.go)
+	todoAssignees         []db.TodoAssignee // stored todo_assignees rows
+	todoTicks             []db.TodoTick     // stored todo_ticks rows
+	nextTodoID            int64
+	nextTickID            int64
+	failTodoStore         error // every to-do, assignee and tick query returns this when set
+	failTodoListStore     error // only ListTodos returns this when set (a to-do read failing in an export)
+	failTodoAssigneeStore error // only the assignee queries return this when set
+
 	failInsertConversion error // only InsertIdeaConversion returns this (a conversion failing after its item insert)
 	failDeleteIdea       error // only DeleteIdea returns this (a conversion failing at its last write)
 	failInsertIdeaWithID error // only InsertIdeaWithID returns this (an Undo failing after the item delete)

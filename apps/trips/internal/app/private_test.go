@@ -219,6 +219,10 @@ func TestPrivateCategoryAssignmentsArePinned(t *testing.T) {
 		"Item.Address":            catExactAddresses,
 		"Item.Notes":              catNotes,
 		"Idea.Note":               catNotes,
+		"Todo.Title":              catTodos,
+		"Todo.StartDate":          catTodos,
+		"Todo.DueDate":            catTodos,
+		"Todo.Cadence":            catTodos,
 	}
 	got := map[string]privateCategory{}
 	for k, c := range dbFieldClasses {
@@ -231,6 +235,15 @@ func TestPrivateCategoryAssignmentsArePinned(t *testing.T) {
 	}
 	if dbFieldClasses["Item.Link"] != classContent || dbFieldClasses["Idea.AuthorEmail"] != classNever {
 		t.Fatal("Item.Link must be content and Idea.AuthorEmail never")
+	}
+	// an assignee's email is never export content; completion is never export content either
+	for _, k := range []string{"TodoAssignee.Email", "Todo.Done", "Todo.DoneBy", "Todo.DoneAt"} {
+		if dbFieldClasses[k] != classNever {
+			t.Errorf("%s must be class never, is %q", k, dbFieldClasses[k])
+		}
+	}
+	if nonTripStructs["TodoTick"] == "" {
+		t.Error("TodoTick must be a non-trip struct with a reason")
 	}
 }
 

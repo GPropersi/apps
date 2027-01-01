@@ -55,7 +55,7 @@ func (s *fakeStore) ListTripMembers(_ context.Context, tripID int64) ([]db.ListT
 	out := []db.ListTripMembersRow{}
 	for _, m := range s.tripMembers {
 		if m.TripID == tripID {
-			out = append(out, db.ListTripMembersRow{Email: m.Email, Role: m.Role})
+			out = append(out, db.ListTripMembersRow{Email: m.Email, Role: m.Role, Name: s.personSettings[m.Email].DisplayName})
 		}
 	}
 	sort.Slice(out, func(i, j int) bool {
