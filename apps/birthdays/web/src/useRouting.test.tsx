@@ -210,6 +210,11 @@ describe("useRouting refetch", () => {
       "addDest",
       "removeDest",
       "replaceDest",
+      "renameDest",
+      "beginTurnOn",
+      "settleTurnOn",
+      "turnOnPendingNow",
+      "turnOnPatchingNow",
       "isRemoved",
       "refetch",
       "beginWrite",
@@ -549,6 +554,72 @@ describe("useRouting destination mutators", () => {
     h.rerender({ enabled: false });
     h.rerender({ enabled: true });
     await waitFor(() => expect(n(ROUTING)).toBe(2));
+  });
+
+  it("a destinations load that started before a name save never brings the old name back", async () => {
+    const h = await loaded();
+    const older = deferred();
+    // The replacement load (started by the save) answers with the server's new name.
+    destsQ = [() => older.promise, () => dests({ ...D1, label: "kitchen" })];
+    let applied: boolean | null = null;
+    act(() => {
+      void h.result.current.reloadDests().then((ok) => {
+        applied = ok;
+      });
+    });
+    act(() => h.result.current.renameDest({ ...D1, label: "kitchen" }));
+    await act(async () => {
+      older.resolve(dests(D1));
+    });
+    expect(applied).toBe(false);
+    expect(n(DESTS)).toBe(3);
+    expect(h.result.current.dests).toEqual([{ ...D1, label: "kitchen" }]);
+  });
+
+  it("a rename while the post Turn on reload is in flight does not leave the marker stuck", async () => {
+    const h = await loaded();
+    act(() => h.result.current.beginTurnOn(false));
+    act(() => h.result.current.settleTurnOn());
+    const first = deferred();
+    destsQ = [() => first.promise, () => dests(D1, { ...D2, label: "den" })];
+    act(() => {
+      void h.result.current.reloadDests();
+    });
+    act(() => h.result.current.renameDest({ ...D2, label: "den" }));
+    await act(async () => {
+      first.resolve(dests(D1));
+    });
+    await waitFor(() => expect(h.result.current.turnOnPending).toBe(false));
+  });
+
+  it("the Turn on marker clears only when a load that started after the Turn on settled is applied", async () => {
+    const h = await loaded();
+    act(() => h.result.current.beginTurnOn(true));
+    expect(h.result.current.turnOnPending).toBe(true);
+    expect(h.result.current.turnOnPatchingNow()).toBe(true);
+    // A load that started before the settle leaves it set.
+    const early = deferred();
+    destsQ = [() => early.promise];
+    act(() => {
+      void h.result.current.reloadDests();
+    });
+    act(() => h.result.current.settleTurnOn());
+    expect(h.result.current.turnOnPatchingNow()).toBe(false);
+    await act(async () => {
+      early.resolve(dests(D1));
+    });
+    expect(h.result.current.turnOnPendingNow()).toBe(true);
+    // A failed load after the settle leaves it set.
+    destsQ = [() => json({ error: "generic" }, 500)];
+    await act(async () => {
+      await h.result.current.reloadDests();
+    });
+    expect(h.result.current.turnOnPendingNow()).toBe(true);
+    await act(async () => {
+      await h.result.current.reloadDests();
+    });
+    expect(h.result.current.turnOnPendingNow()).toBe(false);
+    expect(h.result.current.turnOnPending).toBe(false);
   });
 
   it("replaceDest swaps the row with the same id", async () => {

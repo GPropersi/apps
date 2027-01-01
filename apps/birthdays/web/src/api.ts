@@ -85,6 +85,11 @@ export type Destination = {
   // Only on a webpush row: the 32-hex endpoint fingerprint and whether the device expired (equals `stale`).
   fingerprint?: string;
   expired?: boolean;
+  // Only on a webpush row from a server that records them; a row without them stays valid.
+  device_type?: string;
+  standalone?: boolean;
+  created_at?: string;
+  last_sent_at?: string | null;
 };
 export type Note = { text: string; shared: boolean; author_email: string; mine: boolean; updated_at: string };
 // `notes` is undefined when the Notes section is off for the date's kind (the server omits the key), [] when on but empty.
@@ -996,6 +1001,8 @@ export type WebPushRegistration = {
   subscription: { endpoint: string; keys: { p256dh: string; auth: string } };
   device: string;
   replaces?: number;
+  // Sent by a page registration only (the service worker cannot tell); absent keeps the stored value.
+  standalone?: boolean;
 };
 const validateWebPushCreated: Validate<DestinationCreated> = (b) => {
   const created = validateDestinationCreated(b);
@@ -1004,6 +1011,15 @@ const validateWebPushCreated: Validate<DestinationCreated> = (b) => {
 
 export function postWebPush(b: WebPushRegistration, signal?: AbortSignal): Promise<ApiResult<DestinationCreated>> {
   return send("POST", "/api/notify/webpush", b, validateWebPushCreated, signal);
+}
+
+export type DestinationRenamed = { destination: Destination };
+const validateDestinationRenamed: Validate<DestinationRenamed> = (b) =>
+  isRecord(b) && isDestination(b.destination) ? { destination: b.destination } : null;
+
+// Renames one push device; the answer is the updated row.
+export function patchDestinationLabel(id: number, label: string, signal?: AbortSignal): Promise<ApiResult<DestinationRenamed>> {
+  return send("PATCH", `/api/notify/destinations/${id}`, { label }, validateDestinationRenamed, signal);
 }
 
 export function checkDestination(id: number): Promise<ApiResult<DestinationChecked>> {

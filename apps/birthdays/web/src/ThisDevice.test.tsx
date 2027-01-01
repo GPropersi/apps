@@ -1,4 +1,4 @@
-import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
 import { deviceView, ThisDevice } from "./ThisDevice";
 import type { DeviceRowActions, Relay } from "./ThisDevice";
@@ -89,6 +89,7 @@ type Over = {
   confirmOpen?: boolean;
   onRelay?: (relay: Relay) => void;
   onSessionEnded?: () => void;
+  system?: string;
 };
 
 function view(over: Over = {}) {
@@ -108,6 +109,7 @@ function view(over: Over = {}) {
         confirmOpen={o.confirmOpen ?? false}
         onRelay={o.onRelay}
         onSessionEnded={o.onSessionEnded}
+        system={o.system}
       />
     </ul>
   );
@@ -150,6 +152,67 @@ describe("ThisDevice views", () => {
     view({ state: { s: "ios_tab" } });
     expect(screen.getByRole("group").textContent?.includes("Add Dates to your Home Screen first")).toBe(true);
     expect(screen.queryAllByRole("button").length).toBe(0);
+  });
+
+  describe("Safari tab note", () => {
+    const phone = (over: Parameters<typeof webpushDest>[0] = {}) =>
+      webpushDest({ id: 7, label: "iPhone", device_type: "Safari on iPhone", ...over });
+    const note = () => screen.queryByTestId("ios-tab-note")?.textContent ?? null;
+    const heading = () => screen.getByRole("group").textContent ?? "";
+
+    it("is absent with no iPhone row, with only an expired row, and for an iPad when only an iPhone exists", () => {
+      view({ state: { s: "ios_tab" }, system: "iPhone", rows: [webpushDest()] });
+      expect(note()).toBeNull();
+      expect(heading().includes("Add Dates to your Home Screen first")).toBe(true);
+      cleanup();
+      view({ state: { s: "ios_tab" }, system: "iPhone", rows: [phone({ expired: true })] });
+      expect(screen.queryAllByTestId("ios-tab-note").length).toBe(0);
+      cleanup();
+      view({ state: { s: "ios_tab" }, system: "iPad", rows: [phone()] });
+      expect(screen.queryAllByTestId("ios-tab-note").length).toBe(0);
+    });
+
+    it("names the phone only when its name differs from the default", () => {
+      view({ state: { s: "ios_tab" }, system: "iPhone", rows: [phone()] });
+      expect(note()).toBe(
+        "Dates is already on an iPhone’s Home Screen. Reminders go to that iPhone. If it is this one, you are all set: open Dates from the Home Screen to manage it.",
+      );
+      expect(heading().includes("On a different iPhone? Add Dates to its Home Screen")).toBe(true);
+      expect(heading().includes("Add Dates to your Home Screen first")).toBe(false);
+    });
+
+    it("includes the custom name", () => {
+      view({ state: { s: "ios_tab" }, system: "iPhone", rows: [phone({ label: "Mum’s phone" })] });
+      expect(note()?.includes("Reminders go to that iPhone, which you called “Mum’s phone”.")).toBe(true);
+    });
+
+    it("uses iPad wording throughout", () => {
+      view({
+        state: { s: "ios_tab" },
+        system: "iPad",
+        rows: [phone({ label: "Den iPad", device_type: "Safari on iPad" })],
+      });
+      expect(note()?.startsWith("Dates is already on an iPad’s Home Screen. Reminders go to that iPad, which you called “Den iPad”.")).toBe(true);
+      expect(note()?.includes("iPhone")).toBe(false);
+      expect(heading().includes("On a different iPad? Add Dates to its Home Screen")).toBe(true);
+      expect(heading().includes("iPhone")).toBe(false);
+    });
+
+    it("uses the plural wording for several matches", () => {
+      view({
+        state: { s: "ios_tab" },
+        system: "iPhone",
+        rows: [phone(), phone({ id: 8, label: "Work" })],
+      });
+      expect(note()).toBe(
+        "Dates is already on the Home Screen of 2 iPhones. Reminders go to them. If one is this iPhone, you are all set: open Dates from the Home Screen to manage it.",
+      );
+    });
+
+    it("is absent outside the Safari tab view", () => {
+      view({ state: ON, system: "iPhone", rows: [phone({ id: 101 })] });
+      expect(screen.queryAllByTestId("ios-tab-note").length).toBe(0);
+    });
   });
 
   it("says unsupported with no button", () => {

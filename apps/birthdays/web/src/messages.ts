@@ -66,7 +66,10 @@ const BY_KIND: Record<Failure["kind"], string> = {
 };
 
 // Where a failure is shown, for codes whose wording depends on it.
-export type FailureContext = "gift" | "note" | "kind-name" | "delete-kind";
+export type FailureContext = "gift" | "note" | "kind-name" | "delete-kind" | "device-name";
+
+// A device name the web check or the server rejected.
+export const DEVICE_NAME_ERROR = "Use up to 32 characters. Some emoji can't be used.";
 
 const BY_CONTEXT: Partial<Record<Failure["kind"], Partial<Record<FailureContext, string>>>> = {
   invalid_text: {
@@ -75,6 +78,7 @@ const BY_CONTEXT: Partial<Record<Failure["kind"], Partial<Record<FailureContext,
   },
   invalid_kind_target: { "delete-kind": "Pick another kind to move its dates to." },
   invalid_name: { "kind-name": "Enter a kind name of up to 50 characters." },
+  invalid_label: { "device-name": DEVICE_NAME_ERROR },
 };
 
 export function failureText(kind: Failure["kind"], context?: FailureContext): string {
@@ -97,6 +101,11 @@ export function retryText(f: Failure): string {
 // Shown when a reminder destination no longer exists (a destination-specific string, not a server code).
 export function goneText(label: string): string {
   return `${label} no longer exists, so it was removed. Add it again below.`;
+}
+
+// Shown when a push device was removed while it was being renamed.
+export function goneDeviceText(name: string): string {
+  return `${name} no longer exists, so it was removed.`;
 }
 
 export const RELOAD_WITH_DRAFT = "Reload to sign in again. Your date details are still here.";

@@ -5,6 +5,7 @@ import {
   deleteDestination,
   getMe,
   patchSettings,
+  patchDestinationLabel,
   postDestination,
   postDestinationTest,
   postNtfy,
@@ -23,10 +24,13 @@ import type {
   Settings,
   StartTab,
 } from "./api";
-import { destLabel } from "./format";
+import { DeviceDetails } from "./DeviceDetails";
+import { RenameButton, RenameForm } from "./DeviceNameField";
+import type { RenameControl } from "./DeviceNameField";
+import { rowName } from "./format";
 import type { KindBusy } from "./kindBusy";
 import { KindsSettings } from "./KindsSettings";
-import { failureText, goneText } from "./messages";
+import { failureText, goneDeviceText, goneText } from "./messages";
 import { clearPromptFlag, NtfyPrompt, promptFlagSet, setPromptFlag } from "./NtfyPrompt";
 import { ConfirmPrompt } from "./parts";
 import { defaultRule, deliverable } from "./routing";
@@ -48,6 +52,7 @@ import {
   noDeliveryText,
   WP_DEFAULT_NTFY_OFF,
   WP_EXPIRED_AFTER_TEST,
+  WP_NAME_SAVED,
   WP_OTHER_EXPIRED_HINT,
   WP_RECONNECTED,
   WP_REPLACED,
@@ -82,6 +87,9 @@ const ZOOMS: { value: CalendarZoom; label: string }[] = [
 
 const NO_OFFSETS: number[] = [];
 
+// The bound on a device name save (the Turn on PATCH and a rename).
+const DEVICE_PATCH_TIMEOUT_MS = 20_000;
+
 const NTFY_TITLE = "Your phone notification password";
 const DEST_KINDS: { value: "discord" | "webhook"; label: string }[] = [
   { value: "discord", label: "Discord webhook" },
@@ -103,6 +111,11 @@ const SEND_TEST_TRIGGER = '[data-trigger="webpush-test"]';
 const PROMPT_HEADING = "#ntfyprompt-h";
 const DEFAULT_CHECKBOX = ".defntfy input";
 const removeSel = (id: number) => `[data-remove="${id}"]`;
+const renameSel = (id: number) => `[data-rename="${id}"]`;
+const NO_IDS: ReadonlySet<number> = new Set();
+// The open rename form: its row, a nonce to tell one form from the next, the clash-aware name taken at open, and the
+// two failure texts.
+type RenameOpen = { id: number; n: number; name: string; error: string; alert: string };
 const checkSel = (id: number) => `[data-check="${id}"]`;
 const find = (sel: string) => document.querySelector<HTMLElement>(sel);
 
@@ -173,6 +186,12 @@ export function SettingsTab({
     reloadDests: loadDests,
     addDest,
     removeDest,
+    renameDest,
+    turnOnPending,
+    turnOnPendingNow,
+    turnOnPatchingNow,
+    beginTurnOn,
+    settleTurnOn,
     replaceDest,
     isRemoved,
     refetch: refetchRouting,
@@ -181,6 +200,8 @@ export function SettingsTab({
   // The latest destinations list, readable from async callbacks without a stale closure.
   const destsRef = useRef(dests);
   destsRef.current = dests;
+  // A device's name in text: the name, plus its code when another push device has the same name.
+  const nameOf = (d: Destination) => rowName(d, destsRef.current ?? []);
   const [status, setStatus] = useState("");
   const [confirm, setConfirm] = useState<Confirm | null>(null);
   const [confirmBusy, setConfirmBusy] = useState(false);
@@ -229,6 +250,17 @@ export function SettingsTab({
   }, []);
 
   const say = useCallback((message: string) => announce(setStatus, message), []);
+
+  // The destinations are reloaded each time Settings opens, so "Last sent" is current; the cached rows stay shown. While
+  // the very first load is still running (nothing cached), that load already answers.
+  useEffect(() => {
+    // While the Turn on name PATCH is pending the reload after the save stands in for this one.
+    if (destsRef.current !== null && !turnOnPatchingNow()) {
+      void loadDests();
+    }
+    // loadDests keeps one identity for the life of the hook.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
 
   // ---- This device: relay, derived device state, the single op wrapper and the post-operation marker ----
   const [relay, setRelay] = useState<Relay>("pending");
@@ -489,7 +521,7 @@ export function SettingsTab({
   // Reconcile on every change of the list or the epoch, only while the list is loaded (a reconcile with an empty list
   // would delete the module's device record).
   useEffect(() => {
-    if (webPush === null || dests === null || destsStatus !== "ok") {
+    if (webPush === null || dests === null || destsStatus !== "ok" || turnOnPendingNow()) {
       return;
     }
     void runReconcile(webPush, dests, reconcileEpoch);
@@ -503,7 +535,7 @@ export function SettingsTab({
     }
     return watchReconcile(window, () => {
       const rows = destsRef.current;
-      if (rows !== null && destsStatusRef.current === "ok") {
+      if (rows !== null && destsStatusRef.current === "ok" && !turnOnPendingNow()) {
         void runReconcile(webPush, rows, epochRef.current);
       }
     });
@@ -592,8 +624,40 @@ export function SettingsTab({
         prepareAgain.current = false;
         void runPrepare(webPush);
       }
+    } else if (op === "on" && res.ok) {
+      // Settings was left: the list still reloads once the Turn on has settled, so the new row is listed on return.
+      void loadDests();
     }
     return res;
+  }
+
+  // Saves the name chosen on Turn on for the new row. The PATCH is bounded; any failure counts as a failed name save.
+  // A session failure also reaches the session handler, even when Settings was left.
+  async function saveTurnOnName(rowId: number, name: string): Promise<boolean> {
+    const res = await patchDestinationLabel(rowId, name, AbortSignal.timeout(DEVICE_PATCH_TIMEOUT_MS));
+    if (res.kind === "ok") {
+      renameDest(res.data.destination);
+      return true;
+    }
+    onSessionFailure(res);
+    return false;
+  }
+
+  // Turn on, then the optional name save. `wp.turnOn` is the first call, before any await (the click's user gesture).
+  async function turnOnNamed(wp: WebPush, rows: Destination[], name: string | undefined) {
+    const res = await wp.turnOn(rows);
+    if (!res.ok) {
+      return res;
+    }
+    // Every successful Turn on, default name included, holds reconcile until a list load has applied.
+    beginTurnOn(name !== undefined);
+    if (name === undefined) {
+      settleTurnOn();
+      return res;
+    }
+    const saved = await saveTurnOnName(res.rowId, name);
+    settleTurnOn();
+    return saved ? res : { ...res, nameNotSaved: true };
   }
 
   // The one wrapper around every device op. The module call is the first statement, before any await, so the click's
@@ -623,6 +687,147 @@ export function SettingsTab({
     destH.current?.focus();
   }
 
+  // ---- Rename: one form open at a time; a save outlives its form and Settings itself ----
+  const [renameOpen, setRenameOpen] = useState<RenameOpen | null>(null);
+  const renameOpenRef = useRef<RenameOpen | null>(null);
+  const [renameSaving, setRenameSaving] = useState<ReadonlySet<number>>(NO_IDS);
+  const renameSavingRef = useRef(new Set<number>());
+  const renameNonce = useRef(0);
+  // The row whose Rename button takes focus once the form has closed.
+  const renameFocus = useRef<number | null>(null);
+
+  function putRename(next: RenameOpen | null) {
+    renameOpenRef.current = next;
+    setRenameOpen(next);
+  }
+
+  function startRename(id: number) {
+    const d = destsRef.current?.find((x) => x.id === id);
+    const busy =
+      locked || confirm !== null || checking !== null || testing !== null || ntfyBusy || confirmBusy || defaultWriting;
+    if (d === undefined || busy || renameSavingRef.current.has(id) || renameOpenRef.current !== null) {
+      return;
+    }
+    renameNonce.current += 1;
+    putRename({ id, n: renameNonce.current, name: nameOf(d), error: "", alert: "" });
+  }
+
+  function cancelRename(id: number) {
+    renameFocus.current = id;
+    putRename(null);
+  }
+
+  function setRenameSaves() {
+    if (live.current) {
+      setRenameSaving(new Set(renameSavingRef.current));
+    }
+  }
+
+  // The result of a save that reached the server, for a form that is still open (`open`) or already closed.
+  function renameFailed(id: number, open: RenameOpen | null, text: string, invalid: boolean) {
+    if (!live.current) {
+      return;
+    }
+    if (open === null) {
+      sayTest(id, text, "err");
+      return;
+    }
+    putRename(invalid ? { ...open, error: text, alert: "" } : { ...open, error: "", alert: text });
+  }
+
+  async function saveRename(id: number, name: string) {
+    if (renameSavingRef.current.has(id)) {
+      return;
+    }
+    const current = renameOpenRef.current;
+    const ticket = current !== null && current.id === id ? current.n : null;
+    const label = current !== null && current.id === id ? current.name : (destsRef.current ?? []).find((x) => x.id === id)?.label ?? name;
+    renameSavingRef.current.add(id);
+    setRenameSaves();
+    if (current !== null && current.id === id) {
+      putRename({ ...current, error: "", alert: "" });
+    }
+    const res = await patchDestinationLabel(id, name, AbortSignal.timeout(DEVICE_PATCH_TIMEOUT_MS));
+    renameSavingRef.current.delete(id);
+    setRenameSaves();
+    const now = renameOpenRef.current;
+    const open = ticket !== null && now !== null && now.id === id && now.n === ticket ? now : null;
+    if (res.kind === "ok") {
+      // The list and the routing choices take the new name even when Settings was left.
+      renameDest(res.data.destination);
+      if (!live.current) {
+        return;
+      }
+      if (open !== null) {
+        renameFocus.current = id;
+        putRename(null);
+      }
+      sayTest(id, WP_NAME_SAVED, "ok");
+      return;
+    }
+    if (res.kind === "not_found") {
+      if (destsRef.current?.find((x) => x.id === id)?.kind === "webpush") {
+        webPush?.forgetRow(id);
+      }
+      if (open !== null) {
+        putRename(null);
+      }
+      removeDest(id);
+      void refetchRouting();
+      if (live.current) {
+        setConfirm((c) => (c !== null && c.k === "remove" && c.id === id ? null : c));
+        sayTest("list", goneDeviceText(label), "err");
+        if (open !== null) {
+          destH.current?.focus();
+        }
+      }
+      return;
+    }
+    if (onSessionFailure(res)) {
+      return;
+    }
+    if (res.kind === "invalid_label") {
+      renameFailed(id, open, failureText("invalid_label", "device-name"), true);
+      return;
+    }
+    renameFailed(id, open, failureText(res.kind), false);
+  }
+
+  // A reload that drops the row being renamed ends the rename: focus goes to the section heading, and the removal is
+  // announced under the list.
+  useEffect(() => {
+    const open = renameOpenRef.current;
+    if (open === null || dests === null || destsStatus !== "ok" || dests.some((d) => d.id === open.id)) {
+      return;
+    }
+    putRename(null);
+    sayTest("list", goneDeviceText(open.name), "err");
+    destH.current?.focus();
+    // putRename and sayTest only touch refs and stable setters.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [dests, destsStatus]);
+
+  useEffect(() => {
+    const id = renameFocus.current;
+    if (id !== null && renameOpen === null) {
+      renameFocus.current = null;
+      find(renameSel(id))?.focus();
+    }
+  }, [renameOpen, dests]);
+
+  function renameControl(): RenameControl {
+    return {
+      openId: renameOpen === null ? null : renameOpen.id,
+      saving: renameSaving,
+      fieldError: renameOpen === null ? "" : renameOpen.error,
+      alertText: renameOpen === null ? "" : renameOpen.alert,
+      blocked: locked || confirm !== null || checking !== null || testing !== null || ntfyBusy || confirmBusy || defaultWriting,
+      start: startRename,
+      save: (id, name) => void saveRename(id, name),
+      cancel: cancelRename,
+    };
+  }
+
   function deviceActions(): DeviceRowActions {
     const failed = Promise.resolve({ ok: false as const, kind: "generic" });
     return {
@@ -630,8 +835,8 @@ export function SettingsTab({
       testResult: typeof testTarget === "number" && testText !== "" ? { id: testTarget, text: testText, err: !testOk } : null,
       sendTest: (d) => void onTest(d),
       checkAgain: (d) => void onCheckOp(d),
-      remove: (d) => openConfirm({ k: "remove", id: d.id, label: d.label }),
-      turnOn: (rows) => (webPush === null ? failed : runDeviceOp("on", () => webPush.turnOn(rows))),
+      remove: (d) => openConfirm({ k: "remove", id: d.id, label: nameOf(d) }),
+      turnOn: (rows, name) => (webPush === null ? failed : runDeviceOp("on", () => turnOnNamed(webPush, rows, name))),
       turnOff: () => (webPush === null ? failed : runDeviceOp("off", () => webPush.turnOff())),
       retryUnsubscribe: () => (webPush === null ? failed : runDeviceOp("unsub", () => webPush.retryUnsubscribe())),
     };
@@ -917,7 +1122,7 @@ export function SettingsTab({
 
   async function runTest(target: "ntfy" | Destination) {
     const id = target === "ntfy" ? null : target.id;
-    const name = target === "ntfy" ? "your phone" : target.label;
+    const name = target === "ntfy" ? "your phone" : nameOf(target);
     const rowKey: TestTarget = target === "ntfy" ? "ntfy" : target.id;
     setTesting(target === "ntfy" ? "ntfy" : String(target.id));
     setTestText("");
@@ -935,6 +1140,8 @@ export function SettingsTab({
     if (res.kind === "ok") {
       if (target !== "ntfy" && target.kind === "webpush") {
         sayTest(rowKey, target.id === ownIdRef.current ? WP_TEST_OWN : WP_TEST_OTHER, "ok");
+        // The send is recorded: reload so the row shows its new last-sent date. The message above stays visible.
+        void loadDests();
         return;
       }
       sayTest(rowKey, `Test sent to ${name}. It can take a few seconds to arrive.`, "ok");
@@ -1004,7 +1211,7 @@ export function SettingsTab({
     }
     setChecking(null);
     if (res.kind === "not_found") {
-      reportGoneRow(d.id, d.label);
+      reportGoneRow(d.id, nameOf(d));
       await refreshCounters();
       return;
     }
@@ -1020,7 +1227,7 @@ export function SettingsTab({
     }
     const fresh = res.data.destination;
     if (res.data.gone === true) {
-      reportGoneRow(fresh.id, fresh.label);
+      reportGoneRow(fresh.id, nameOf(fresh));
       return;
     }
     if (!fresh.stale) {
@@ -1031,7 +1238,8 @@ export function SettingsTab({
     if (held !== undefined && held.stale !== fresh.stale) {
       void refetchRouting();
     }
-    say(fresh.stale ? `${fresh.label} still can't be reached` : `${fresh.label} is deliverable again`);
+    const freshName = nameOf(fresh);
+    say(fresh.stale ? `${freshName} still can't be reached` : `${freshName} is deliverable again`);
   }
 
   async function onAdd(e: FormEvent) {
@@ -1260,7 +1468,8 @@ export function SettingsTab({
               relay={relay}
               state={deviceState}
               loadFailed={destsStatus === "failed" || checkFailed}
-              postOpPending={postOp !== null}
+              postOpPending={postOp !== null || turnOnPending}
+              rename={renameControl()}
               locked={locked}
               confirmOpen={confirm !== null}
               trail={trailAccess}
@@ -1338,20 +1547,33 @@ export function SettingsTab({
           {listedDests.map((d) => (
             <li key={d.id}>
               <div className="pinfo">
-                <strong>{destLabel(d)}</strong>
-                <div className="meta">
-                  {d.hint}
-                  {d.stale ? (d.kind === "webpush" ? " · expired, not used for reminders" : " · stale, not used for reminders") : ""}
-                </div>
+                {d.kind === "webpush" ? (
+                  <>
+                    <strong>{d.label}</strong>
+                    {d.stale && <div className="meta">expired, not used for reminders</div>}
+                    <DeviceDetails d={d} />
+                  </>
+                ) : (
+                  <>
+                    <strong>{`${d.kind === "discord" ? "Discord" : "Webhook"}: ${d.label}`}</strong>
+                    <div className="meta">
+                      {d.hint}
+                      {d.stale ? " · stale, not used for reminders" : ""}
+                    </div>
+                  </>
+                )}
               </div>
-              <div className="actions">
+              {d.kind === "webpush" && renameOpen !== null && renameOpen.id === d.id && (
+                <RenameForm key={d.id} id={d.id} initial={d.label} control={renameControl()} />
+              )}
+              <div className="actions" hidden={d.kind === "webpush" && renameOpen !== null && renameOpen.id === d.id ? true : undefined}>
                 {d.stale ? (
                   <button
                     className="secondary"
                     type="button"
                     data-check={d.id}
                     aria-disabled={checking === d.id ? "true" : undefined}
-                    aria-label={`${checking === d.id ? "Checking…" : "Check again"}: ${d.label}`}
+                    aria-label={`${checking === d.id ? "Checking…" : "Check again"}: ${nameOf(d)}`}
                     onClick={() => void (d.kind === "webpush" ? onCheckOp(d) : onCheck(d))}
                   >
                     {checking === d.id ? "Checking…" : "Check again"}
@@ -1361,18 +1583,19 @@ export function SettingsTab({
                     className="secondary"
                     type="button"
                     aria-disabled={testing === String(d.id) || locked ? "true" : undefined}
-                    aria-label={testing === String(d.id) ? `Sending…: ${d.label}` : `Send test to ${d.label}`}
+                    aria-label={testing === String(d.id) ? `Sending…: ${nameOf(d)}` : `Send test to ${nameOf(d)}`}
                     onClick={() => void onTest(d)}
                   >
                     {testing === String(d.id) ? "Sending…" : "Send test"}
                   </button>
                 )}
+                {d.kind === "webpush" && <RenameButton id={d.id} name={nameOf(d)} control={renameControl()} />}
                 <button
                   className="secondary"
                   type="button"
                   data-remove={d.id}
-                  aria-label={`Remove destination ${d.label}`}
-                  onClick={() => openConfirm({ k: "remove", id: d.id, label: d.label })}
+                  aria-label={`Remove destination ${nameOf(d)}`}
+                  onClick={() => openConfirm({ k: "remove", id: d.id, label: nameOf(d) })}
                 >
                   Remove
                 </button>

@@ -96,6 +96,14 @@ export function routingStub(dests: Destination[] | null = [], over: Partial<Rout
     replaceDest: (d) => {
       held = held === null ? held : held.map((x) => (x.id === d.id ? d : x));
     },
+    renameDest: (d) => {
+      held = held === null ? held : held.map((x) => (x.id === d.id ? d : x));
+    },
+    turnOnPending: false,
+    turnOnPendingNow: () => false,
+    turnOnPatchingNow: () => false,
+    beginTurnOn: () => undefined,
+    settleTurnOn: () => undefined,
     isRemoved: () => false,
     refetch: () => Promise.resolve(),
     reloadRouting: () => Promise.resolve(),

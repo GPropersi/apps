@@ -70,7 +70,7 @@ export function datesWebPushServer(timeoutMs: number = SERVER_TIMEOUT_MS): WebPu
       };
     },
     async register(b) {
-      const r = await postWebPush(b, signal());
+      const r = await postWebPush({ ...b, standalone: isStandalone() }, signal());
       if (r.kind !== "ok") {
         return { ok: false, kind: failKind(r, REGISTER_KINDS) };
       }
@@ -89,6 +89,14 @@ export function datesWebPushServer(timeoutMs: number = SERVER_TIMEOUT_MS): WebPu
 
 type IosNavigator = Navigator & { standalone?: boolean };
 
+// Whether this page runs as an installed app (Home Screen); shared by the push environment and the registration.
+export function isStandalone(): boolean {
+  return (
+    (navigator as IosNavigator).standalone === true ||
+    (typeof matchMedia === "function" && matchMedia("(display-mode: standalone)").matches)
+  );
+}
+
 export function datesPushEnv(registrationTimeoutMs: number = REGISTRATION_TIMEOUT_MS): PushEnv {
   return {
     get userAgent() {
@@ -98,10 +106,7 @@ export function datesPushEnv(registrationTimeoutMs: number = REGISTRATION_TIMEOU
       return navigator.maxTouchPoints;
     },
     get standalone() {
-      return (
-        (navigator as IosNavigator).standalone === true ||
-        (typeof matchMedia === "function" && matchMedia("(display-mode: standalone)").matches)
-      );
+      return isStandalone();
     },
     get hasPush() {
       return "serviceWorker" in navigator && "PushManager" in window && "Notification" in window;

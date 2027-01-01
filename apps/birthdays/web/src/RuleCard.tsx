@@ -131,6 +131,7 @@ export function RuleCard({
   onKey: (e: KeyboardEvent<HTMLFieldSetElement>) => void;
 }) {
   const { custom, ntfy, rows, note } = shown;
+  const allDests = rows.flatMap((r) => (r.dest === null ? [] : [r.dest]));
   const ad = busy ? true : undefined;
   const href = setupUrl === null ? null : safeHref(setupUrl);
   return (
@@ -182,7 +183,7 @@ export function RuleCard({
             <label key={r.id} className="check">
               <input type="checkbox" checked={r.ticked} aria-disabled={ad} onChange={() => onToggle(r.id)} />
               <span>
-                {r.dest === null ? "Removed destination" : destLabel(r.dest)}
+                {r.dest === null ? "Removed destination" : destLabel(r.dest, allDests)}
                 {r.dest === null && <span className="meta"> untick to drop it</span>}
                 {r.dest !== null && r.dest.stale && <span className="meta"> stopped working</span>}
               </span>

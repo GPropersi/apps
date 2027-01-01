@@ -10,6 +10,7 @@ import {
   kindMatch,
   metaText,
   ordinal,
+  rowName,
   sentAtText,
   splitPast,
   whenText,
@@ -38,9 +39,22 @@ function birthday(over: Partial<Birthday> = {}): Birthday {
 describe("destLabel", () => {
   const base: Destination = { id: 1, kind: "discord", label: "Family", hint: "abcd", stale: false };
   it("names each kind", () => {
-    expect(destLabel(base)).toBe("Discord: Family");
-    expect(destLabel({ ...base, kind: "webhook" })).toBe("Webhook: Family");
-    expect(destLabel({ ...base, kind: "webpush" })).toBe("Browser: Family (abcd)");
+    expect(destLabel(base, [base])).toBe("Discord: Family");
+    expect(destLabel({ ...base, kind: "webhook" }, [base])).toBe("Webhook: Family");
+    const push: Destination = { ...base, kind: "webpush" };
+    expect(destLabel(push, [push])).toBe("Device: Family");
+  });
+  it("adds the code to a push device only when another push device has the same name, ignoring case", () => {
+    const a: Destination = { ...base, id: 1, kind: "webpush", label: "iPhone", hint: "b631" };
+    const b: Destination = { ...base, id: 2, kind: "webpush", label: "iphone", hint: "c742" };
+    const c: Destination = { ...base, id: 3, kind: "webpush", label: "Laptop", hint: "d853" };
+    expect(destLabel(a, [a, b, c])).toBe("Device: iPhone (b631)");
+    expect(destLabel(b, [a, b, c])).toBe("Device: iphone (c742)");
+    expect(destLabel(c, [a, b, c])).toBe("Device: Laptop");
+    expect(rowName(a, [a, c])).toBe("iPhone");
+    const discord: Destination = { ...base, id: 4, label: "iPhone" };
+    expect(rowName(a, [a, discord])).toBe("iPhone");
+    expect(rowName(discord, [a, discord])).toBe("iPhone");
   });
 });
 

@@ -99,6 +99,17 @@ describe("register", () => {
     });
   });
 
+  it("sends standalone from the page, true in an installed app and false in a tab", async () => {
+    const f = stub(json(201, { destination: DEST, settings: SETTINGS }));
+    vi.stubGlobal("navigator", { standalone: true });
+    await datesWebPushServer().register(REG);
+    expect(JSON.parse(String(((f.mock.calls[0] as unknown[])[1] as RequestInit).body)).standalone).toBe(true);
+    vi.stubGlobal("navigator", { standalone: false });
+    vi.stubGlobal("matchMedia", () => ({ matches: false }));
+    await datesWebPushServer().register(REG);
+    expect(JSON.parse(String(((f.mock.calls[1] as unknown[])[1] as RequestInit).body)).standalone).toBe(false);
+  });
+
   it("maps each server kind to itself and a network or generic failure to unavailable", async () => {
     const s = datesWebPushServer();
     for (const kind of [
