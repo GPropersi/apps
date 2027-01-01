@@ -28,7 +28,7 @@ const meBody = (scheme: string = "confetti", name: string = "") => ({
   email: "alex@example.com",
   notifs: true,
   phone: PHONE,
-  settings: { color_scheme: scheme, display_name: name },
+  settings: { color_scheme: scheme, display_name: name, send_hour: 7, time_zone: "America/Los_Angeles" },
 });
 const ME: Handler = () => json(meBody());
 const TRIPS_H = "Your trips";
@@ -311,7 +311,7 @@ describe("colour scheme", () => {
   });
 
   it("choosing Candlelight sends the PATCH and shows Saved.", async () => {
-    const { user } = mount({ "PATCH /api/settings": () => json({ color_scheme: "candle" }) }, "#/settings");
+    const { user } = mount({ "PATCH /api/settings": () => json({ color_scheme: "candle", display_name: "", send_hour: 7, time_zone: "America/Los_Angeles" }) }, "#/settings");
     await screen.findByRole("heading", { level: 2, name: "Settings" });
     await user.click(radio("Candlelight"));
     await waitFor(() => expect(settingsStatus()).toBe("Saved."));
@@ -339,11 +339,11 @@ describe("colour scheme", () => {
     await user.click(radio("Candlelight"));
     expect(held).toHaveLength(2);
     await act(async () => {
-      held[1]!.resolve(json({ color_scheme: "candle" }));
+      held[1]!.resolve(json({ color_scheme: "candle", display_name: "", send_hour: 7, time_zone: "America/Los_Angeles" }));
     });
     await waitFor(() => expect(settingsStatus()).toBe("Saved."));
     await act(async () => {
-      held[0]!.resolve(json({ color_scheme: "frosting" }));
+      held[0]!.resolve(json({ color_scheme: "frosting", display_name: "", send_hour: 7, time_zone: "America/Los_Angeles" }));
     });
     await act(async () => {
       await new Promise((r) => setTimeout(r, 20));
@@ -361,7 +361,7 @@ describe("colour scheme", () => {
     await user.click(radio("Frosting"));
     await user.click(radio("Candlelight"));
     await act(async () => {
-      held[1]!.resolve(json({ color_scheme: "candle" }));
+      held[1]!.resolve(json({ color_scheme: "candle", display_name: "", send_hour: 7, time_zone: "America/Los_Angeles" }));
     });
     await waitFor(() => expect(settingsStatus()).toBe("Saved."));
     await act(async () => {
@@ -385,7 +385,7 @@ describe("colour scheme", () => {
     await waitFor(() => expect(settingsStatus()).toBe("Something went wrong on our side. Try again in a minute."));
     expect(palette()).toBe("candle");
     await act(async () => {
-      held[0]!.resolve(json({ color_scheme: "frosting" }));
+      held[0]!.resolve(json({ color_scheme: "frosting", display_name: "", send_hour: 7, time_zone: "America/Los_Angeles" }));
     });
     await waitFor(() => expect(palette()).toBe("frosting"));
     expect(cached()).toBe("frosting");
@@ -417,7 +417,7 @@ describe("colour scheme", () => {
     await user.click(radio("Frosting"));
     await user.click(radio("Candlelight"));
     await act(async () => {
-      held[0]!.resolve(json({ color_scheme: "frosting" }));
+      held[0]!.resolve(json({ color_scheme: "frosting", display_name: "", send_hour: 7, time_zone: "America/Los_Angeles" }));
     });
     expect(palette()).toBe("candle");
     await act(async () => {
@@ -430,7 +430,7 @@ describe("colour scheme", () => {
   it("pick, leave Settings and return: the picker keeps the pick and a later failure rolls back to it", async () => {
     let n = 0;
     const { user } = mount(
-      { "PATCH /api/settings": () => (++n === 1 ? json({ color_scheme: "candle" }) : json({ error: "internal" }, 500)) },
+      { "PATCH /api/settings": () => (++n === 1 ? json({ color_scheme: "candle", display_name: "", send_hour: 7, time_zone: "America/Los_Angeles" }) : json({ error: "internal" }, 500)) },
       "#/settings",
     );
     await screen.findByRole("heading", { level: 2, name: "Settings" });

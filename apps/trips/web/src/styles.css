@@ -93,6 +93,13 @@ section { background: var(--surface); border-radius: 1rem; padding: 1.125rem; mi
 .row { display: flex; flex-wrap: wrap; gap: 0.5rem; align-items: center; }
 .row.heading { justify-content: space-between; align-items: baseline; margin-bottom: 0.75rem; }
 .row.heading h2 { margin: 0; }
+.spaced-top { margin-top: .75rem; }
+fieldset.spaced { margin-bottom: 1rem; }
+.offnote { margin: 0 0 .75rem; padding: .625rem .875rem; border-radius: .75rem; background: var(--accent-soft); color: var(--text); font-size: .9375rem; }
+@media (max-width: 29.99rem) {
+  .row.zonebtns { flex-direction: column; align-items: stretch; }
+  .row.zonebtns button { width: 100%; }
+}
 label, legend { font-size: 0.9375rem; font-weight: 700; }
 .field { display: grid; gap: 0.25rem; flex: 1 1 5rem; align-content: start; min-width: 0; }
 input[type=text], input[type=email], input[type=url], input[type=date], input[type=time], select, textarea {

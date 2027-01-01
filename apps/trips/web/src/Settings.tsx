@@ -4,6 +4,8 @@ import { useApi } from "./apiContext";
 import { failureText } from "./messages";
 import type { ColorScheme, Phone } from "./api";
 import { type Fail, PhoneNotifications } from "./PhoneNotifications";
+import { ReminderTimeSettings } from "./ReminderTimeSettings";
+import type { ReminderTime } from "./ReminderTimeSettings";
 
 // `sw` is the swatch class prefix in styles.css (CSP forbids inline style attributes).
 const SCHEMES: { value: ColorScheme; label: string; sw: string }[] = [
@@ -24,6 +26,7 @@ export function Settings({
   nameInvalid,
   nameSaving,
   onSaveName,
+  time,
   phone,
 }: {
   // False unless /api/me answered ok: the picker and phone section need it.
@@ -38,6 +41,8 @@ export function Settings({
   nameSaving: boolean;
   // Resolves to the stored name, or null when nothing was saved.
   onSaveName: (sent: string) => Promise<string | null>;
+  // The send hour and time zone, held by App like the scheme and name.
+  time: ReminderTime;
   // Null when the account has no phone notifications section.
   phone: {
     initialPhone: Phone | null;
@@ -153,6 +158,7 @@ export function Settings({
           {nameStatus}
         </p>
       </section>
+      <ReminderTimeSettings time={time} />
       {phone !== null && (
         <PhoneNotifications
           initialPhone={phone.initialPhone}
