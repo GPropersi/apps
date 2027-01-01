@@ -96,12 +96,6 @@ func (hn *harness) detail(email string, id int64) (detail, int) {
 	return d, rec.Code
 }
 
-// share seeds a share row directly (the share routes are retired; the access rule still reads these rows).
-func (hn *harness) share(id int64, to string) {
-	hn.t.Helper()
-	hn.store.shares = append(hn.store.shares, fShare{BirthdayID: id, Email: to})
-}
-
 func (hn *harness) addGift(email string, id int64, text string, shared bool) gift {
 	hn.t.Helper()
 	rec := hn.as(email, "POST", fmt.Sprintf("/api/birthdays/%d/gifts", id), fmt.Sprintf(`{"text":%q,"shared":%t}`, text, shared))
@@ -292,17 +286,16 @@ func TestDismissCutoverNoticeFailureIs500(t *testing.T) {
 	}
 }
 
-func TestMixedCaseIdentityIsLowercasedAndMatchesAShare(t *testing.T) {
+func TestMixedCaseIdentityIsLowercasedAndSeesItsOwnDate(t *testing.T) {
 	hn := newHarness(t)
-	b := hn.create(alice, sam)
-	hn.share(b.ID, "sam@example.com")
+	b := hn.create("sam@example.com", sam)
 	rec := hn.as("Sam@Example.com", "GET", "/api/birthdays", "")
 	var got struct{ Birthdays []bday }
 	decode(t, rec.Body.String(), &got)
 	if len(got.Birthdays) != 1 || got.Birthdays[0].ID != b.ID {
-		t.Fatalf("a mixed-case identity did not see the share: %s", rec.Body.String())
+		t.Fatalf("a mixed-case identity did not see its own date: %s", rec.Body.String())
 	}
-	if _, ok := hn.store.users["sam@example.com"]; !ok || len(hn.store.users) != 2 {
+	if _, ok := hn.store.users["sam@example.com"]; !ok || len(hn.store.users) != 1 {
 		t.Fatalf("users = %v, want the lowercase address", hn.store.users)
 	}
 }
@@ -386,10 +379,9 @@ func TestCreateValidation(t *testing.T) {
 func TestPutBirthdayAndOwnerOnlyRule(t *testing.T) {
 	hn := newHarness(t)
 	b := hn.create(alice, sam)
-	hn.share(b.ID, bob)
 	path := fmt.Sprintf("/api/birthdays/%d", b.ID)
 
-	hn.wantStatus(hn.as(bob, "PUT", path, `{"name":"X","month":1,"day":1,"year":null}`), 403, "not_owner")
+	hn.wantStatus(hn.as(bob, "PUT", path, `{"name":"X","month":1,"day":1,"year":null}`), 404, "not_found")
 	hn.wantStatus(hn.as(carol, "PUT", path, `{"name":"X","month":1,"day":1,"year":null}`), 404, "not_found")
 	hn.wantStatus(hn.as(alice, "PUT", path, `{"name":"X","month":2,"day":30,"year":null}`), 400, "invalid_date")
 
@@ -400,8 +392,8 @@ func TestPutBirthdayAndOwnerOnlyRule(t *testing.T) {
 	if got.Name != "Samantha" || got.Month != 12 || got.Year != nil || !got.IsMine {
 		t.Fatalf("put = %+v", got)
 	}
-	if d, _ := hn.detail(bob, b.ID); d.Birthday.Name != "Samantha" || d.Birthday.IsMine || d.Birthday.OwnerEmail != alice {
-		t.Fatalf("the recipient sees %+v", d.Birthday)
+	if _, code := hn.detail(bob, b.ID); code != 404 {
+		t.Fatalf("a non-owner reads the date: %d", code)
 	}
 }
 
@@ -442,40 +434,29 @@ func TestStrangerGets404OnEveryPerIDRoute(t *testing.T) {
 func TestGiftVisibility(t *testing.T) {
 	hn := newHarness(t)
 	b := hn.create(alice, sam)
-	hn.share(b.ID, bob)
-	hn.share(b.ID, carol)
-	hn.addGift(alice, b.ID, "a-private", false)
+	priv := hn.addGift(alice, b.ID, "a-private", false)
 	hn.addGift(alice, b.ID, "a-shared", true)
-	hn.wantStatus(hn.as(alice, "PUT", fmt.Sprintf("/api/birthdays/%d/reminders", b.ID), `{"offsets":[1]}`), 200, "")
-	bobPrivate := hn.addGift(bob, b.ID, "b-private", false)
-	hn.addGift(bob, b.ID, "b-shared", true)
-	hn.wantStatus(hn.as(bob, "PUT", fmt.Sprintf("/api/birthdays/%d/reminders", b.ID), `{"offsets":[0,7]}`), 200, "")
 
-	for who, want := range map[string][]string{
-		alice: {"a-private", "a-shared", "b-shared"},
-		bob:   {"a-shared", "b-private", "b-shared"},
-		carol: {"a-shared", "b-shared"},
-	} {
-		d, _ := hn.detail(who, b.ID)
-		if got := giftTexts(d); !slices.Equal(got, want) {
-			t.Errorf("%s sees %v, want %v", who, got, want)
-		}
-		for _, g := range d.Gifts {
-			if g.Mine != (g.AuthorEmail == who) {
-				t.Errorf("%s: gift %q mine=%t author=%s", who, g.Text, g.Mine, g.AuthorEmail)
-			}
+	d, _ := hn.detail(alice, b.ID)
+	if got := giftTexts(d); !slices.Equal(got, []string{"a-private", "a-shared"}) {
+		t.Errorf("owner sees %v", got)
+	}
+	for _, g := range d.Gifts {
+		if !g.Mine || g.AuthorEmail != alice {
+			t.Errorf("gift %q mine=%t author=%s", g.Text, g.Mine, g.AuthorEmail)
 		}
 	}
-
-	// Only the author edits a gift; a recipient who can see a shared idea still gets 404.
-	hn.wantStatus(hn.as(alice, "PATCH", fmt.Sprintf("/api/gifts/%d", bobPrivate.ID), `{"shared":true}`), 404, "not_found")
-	hn.wantStatus(hn.as(alice, "DELETE", fmt.Sprintf("/api/gifts/%d", bobPrivate.ID), `{}`), 404, "not_found")
-	rec := hn.as(bob, "PATCH", fmt.Sprintf("/api/gifts/%d", bobPrivate.ID), `{"shared":true}`)
-	hn.wantStatus(rec, 200, "")
-	if d, _ := hn.detail(carol, b.ID); !slices.Contains(giftTexts(d), "b-private") {
-		t.Fatal("a gift marked shared is not visible to a recipient")
+	// A non-owner cannot read the date or touch its gifts, shared or not.
+	for _, who := range []string{bob, carol} {
+		if _, code := hn.detail(who, b.ID); code != 404 {
+			t.Errorf("%s reads the date: %d", who, code)
+		}
+		hn.wantStatus(hn.as(who, "POST", fmt.Sprintf("/api/birthdays/%d/gifts", b.ID), `{"text":"x"}`), 404, "not_found")
+		hn.wantStatus(hn.as(who, "PATCH", fmt.Sprintf("/api/gifts/%d", priv.ID), `{"shared":true}`), 404, "not_found")
+		hn.wantStatus(hn.as(who, "DELETE", fmt.Sprintf("/api/gifts/%d", priv.ID), `{}`), 404, "not_found")
 	}
-	hn.wantStatus(hn.as(bob, "PATCH", fmt.Sprintf("/api/gifts/%d", bobPrivate.ID), `{}`), 400, "invalid_shared")
+	hn.wantStatus(hn.as(alice, "PATCH", fmt.Sprintf("/api/gifts/%d", priv.ID), `{"shared":true}`), 200, "")
+	hn.wantStatus(hn.as(alice, "PATCH", fmt.Sprintf("/api/gifts/%d", priv.ID), `{}`), 400, "invalid_shared")
 }
 
 func TestReminderOffsetsValidatedAndDeduped(t *testing.T) {
@@ -693,34 +674,29 @@ func TestGiftValidation(t *testing.T) {
 	hn.wantStatus(hn.as(alice, "DELETE", fmt.Sprintf("/api/gifts/%d", g.ID), `{}`), 404, "not_found")
 }
 
-func TestListBirthdaysLabelsOwnedAndShared(t *testing.T) {
+func TestListBirthdaysListsOnlyOwnedDates(t *testing.T) {
 	hn := newHarness(t)
 	own := hn.create(bob, `{"name":"Mine","month":1,"day":2,"remind":true}`)
+	bare := hn.create(bob, `{"name":"Bare","month":3,"day":4}`)
 	theirs := hn.create(alice, sam)
-	hn.share(theirs.ID, bob)
 	rec := hn.as(bob, "GET", "/api/birthdays", "")
 	var list struct{ Birthdays []bday }
 	decode(t, rec.Body.String(), &list)
 	if len(list.Birthdays) != 2 {
 		t.Fatalf("list = %s", rec.Body.String())
 	}
-	seen := map[int64]bool{}
-	defer func() {
-		if !seen[own.ID] || !seen[theirs.ID] {
-			t.Errorf("rows seen %v, want both %d and %d", seen, own.ID, theirs.ID)
-		}
-	}()
 	for _, b := range list.Birthdays {
-		seen[b.ID] = true
 		switch b.ID {
 		case own.ID:
 			if !b.IsMine || b.OwnerEmail != bob || !slices.Equal(b.ReminderOffsets, []int16{14, 7, 1}) {
 				t.Errorf("owned row %+v", b)
 			}
-		case theirs.ID:
-			if b.IsMine || b.OwnerEmail != alice || b.ReminderOffsets == nil || len(b.ReminderOffsets) != 0 {
-				t.Errorf("shared row %+v", b)
+		case bare.ID:
+			if !b.IsMine || b.ReminderOffsets == nil || len(b.ReminderOffsets) != 0 {
+				t.Errorf("bare row %+v", b)
 			}
+		default:
+			t.Errorf("listed a date bob does not own: %d (alice's is %d)", b.ID, theirs.ID)
 		}
 	}
 	if !strings.Contains(rec.Body.String(), `"reminder_offsets":[]`) {

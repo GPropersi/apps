@@ -139,20 +139,21 @@ func TestDateTestSendsTheRealReminderToOneDevice(t *testing.T) {
 	}
 }
 
-func TestDateTestOwnerAndSharedViewerEachTestTheirOwnDevice(t *testing.T) {
+func TestDateTestEachOwnerTestsTheirOwnDevice(t *testing.T) {
 	hn, dateID, aliceDev := dateTestFx(t)
 	bobDev := hn.addWebPush(bob)
-	hn.share(dateID, bob)
+	bobDate := hn.create(bob, sam).ID
 
 	hn.wantStatus(hn.dateTest(alice, dateID, aliceDev), 204, "")
-	hn.wantStatus(hn.dateTest(bob, dateID, bobDev), 204, "")
+	hn.wantStatus(hn.dateTest(bob, bobDate, bobDev), 204, "")
 	if len(hn.notifs.sends) != 2 || hn.notifs.sends[1].Recipient != bob {
 		t.Fatalf("sends = %+v", hn.notifs.sends)
 	}
-	// A shared viewer cannot reach the owner's device, and the owner cannot reach the viewer's.
-	hn.wantStatus(hn.dateTest(bob, dateID, aliceDev), 404, "destination_not_found")
+	// One owner cannot reach another's device, even on their own date.
+	hn.wantStatus(hn.dateTest(bob, bobDate, aliceDev), 404, "destination_not_found")
 	hn.wantStatus(hn.dateTest(alice, dateID, bobDev), 404, "destination_not_found")
-	// A third person cannot see the date at all.
+	// Another person's date is not visible at all.
+	hn.wantStatus(hn.dateTest(bob, dateID, bobDev), 404, "not_found")
 	carolDev := hn.addWebPush(carol)
 	hn.wantStatus(hn.dateTest(carol, dateID, carolDev), 404, "not_found")
 	if len(hn.notifs.sends) != 2 {

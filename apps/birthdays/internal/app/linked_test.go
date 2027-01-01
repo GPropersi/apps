@@ -222,22 +222,24 @@ func TestLinkedOneMemberAndEmptiedGroups(t *testing.T) {
 	f.hn.wantLinkedWith(alice, f.a)
 }
 
-func TestLinkedLiveShareViewerGetsNothing(t *testing.T) {
-	f := newLinkedFx(t)
-	hn := f.hn
-	hn.viewerOf(dave)
-	hn.share(f.a, dave)
-	hn.putNote(dave, f.a, `{"text":"N-dave","shared":true}`)
-	hn.wantNotes(dave, f.a, "N-dave", "N-alice")
-	hn.wantGifts(dave, f.a, "G-alice")
-	hn.wantLinkedWith(dave, f.a)
+// seedAuthorNote writes a note row straight into the fake: a non-owner can no longer write one through the API, but the
+// merge still has to handle a row whose author is not the date's owner (the multi-author ordering tests).
+func (hn *harness) seedAuthorNote(email string, id int64, text string) {
+	hn.t.Helper()
+	hn.store.notes = append(hn.store.notes, fNote{BirthdayID: id, AuthorID: hn.uid(email), Text: text, Shared: true, UpdatedAt: time.Now()})
+}
+
+// seedAuthorGift is seedAuthorNote for a shared gift idea.
+func (hn *harness) seedAuthorGift(email string, id int64, text string) {
+	hn.t.Helper()
+	hn.store.nextID++
+	hn.store.gifts = append(hn.store.gifts, fGift{ID: hn.store.nextID, BirthdayID: id, AuthorID: hn.uid(email), Text: text, Shared: true})
 }
 
 func TestLinkedDedupesAuthorAlreadyListed(t *testing.T) {
 	f := newLinkedFx(t)
 	hn := f.hn
-	hn.share(f.a, bob)
-	hn.putNote(bob, f.a, `{"text":"N-bob-on-A","shared":true}`)
+	hn.seedAuthorNote(bob, f.a, "N-bob-on-A")
 	hn.wantNotes(alice, f.a, "N-alice", "N-bob-on-A", "N-carol")
 	hn.wantGifts(alice, f.a, "G-alice", "P-alice", "G-bob", "G-carol")
 }
@@ -245,13 +247,11 @@ func TestLinkedDedupesAuthorAlreadyListed(t *testing.T) {
 func TestLinkedExistingOrderIsNeverResorted(t *testing.T) {
 	hn := threeUsers(t)
 	hn.viewerOf(dave)
-	// Live-share only date (no group): rows keep exactly the fake's override order.
+	// Ungrouped date with other authors' rows: rows keep exactly the fake's override order.
 	a := hn.mkDates(alice, 1)[0]
-	hn.share(a, carol)
-	hn.share(a, bob)
 	hn.putNote(alice, a, `{"text":"N-alice","shared":true}`)
-	hn.putNote(carol, a, `{"text":"N-carol","shared":true}`)
-	hn.putNote(bob, a, `{"text":"N-bob","shared":true}`)
+	hn.seedAuthorNote(carol, a, "N-carol")
+	hn.seedAuthorNote(bob, a, "N-bob")
 	hn.store.existingNotesOrder = []string{carol, alice, bob}
 	hn.wantNotes(alice, a, "N-carol", "N-alice", "N-bob")
 	// A grouped date: linked rows land before the first non-own row with a greater email, else at the end.
@@ -279,11 +279,9 @@ func TestLinkedRecipientNoteOnMembersCopyIsNotLinked(t *testing.T) {
 	f := newLinkedFx(t)
 	hn := f.hn
 	hn.viewerOf(dave)
-	hn.share(f.b, dave)
-	hn.share(f.b, carol)
-	hn.putNote(dave, f.b, `{"text":"N-dave-on-B","shared":true}`)
-	hn.putNote(carol, f.b, `{"text":"N-carol-on-B","shared":true}`)
-	hn.addGift(dave, f.b, "G-dave-on-B", true)
+	hn.seedAuthorNote(dave, f.b, "N-dave-on-B")
+	hn.seedAuthorNote(carol, f.b, "N-carol-on-B")
+	hn.seedAuthorGift(dave, f.b, "G-dave-on-B")
 	hn.wantNotes(alice, f.a, "N-alice", "N-bob", "N-carol")
 	hn.wantNotes(carol, f.c, "N-carol", "N-alice", "N-bob")
 	hn.wantGifts(alice, f.a, "G-alice", "P-alice", "G-bob", "G-carol")
@@ -292,8 +290,7 @@ func TestLinkedRecipientNoteOnMembersCopyIsNotLinked(t *testing.T) {
 func TestLinkedNoteInsertedBeforeGreaterExistingRow(t *testing.T) {
 	f := newLinkedFx(t)
 	hn := f.hn
-	hn.share(f.a, carol) // carol also notes on alice's own date: an existing non-own row
-	hn.putNote(carol, f.a, `{"text":"N-carol-on-A","shared":true}`)
+	hn.seedAuthorNote(carol, f.a, "N-carol-on-A") // carol also has a note on alice's own date: an existing non-own row
 	hn.store.existingNotesOrder = []string{carol, alice}
 	// existing [carol-on-A, alice(own)]; the linked bob sorts before carol, so it lands first; the linked carol is
 	// dropped (already present).

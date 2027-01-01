@@ -188,35 +188,26 @@ func TestKindTogglesFlagsOnEveryDateResponse(t *testing.T) {
 	wantFlags(t, "custom after patch", hn.view(alice, c.ID).Kind, true, false)
 }
 
-func TestKindTogglesFollowTheViewerEffectiveKind(t *testing.T) {
+func TestKindTogglesFollowTheOwnersSettings(t *testing.T) {
 	hn := newHarness(t)
 	bobPets := hn.mkKind(bob, "Pets", 0) // bob's Pets: gift off, notes on
 	hn.patchKind(bob, bobPets.ID, `{"gift_ideas":true,"notes":true}`)
 	d := hn.create(bob, sam)
 	hn.setKind(d.ID, bobPets.ID)
-	hn.share(d.ID, alice)
 	hn.wantStatus(hn.as(alice, "GET", "/api/me", ""), 200, "")
 
 	wantFlags(t, "owner", hn.view(bob, d.ID).Kind, true, true)
-	wantFlags(t, "recipient, no match: Other kinds", hn.view(alice, d.ID).Kind, true, true)
-
-	hn.mkKind(alice, "Pets", 0) // gift off, notes on
-	wantFlags(t, "recipient name-match", hn.view(alice, d.ID).Kind, false, true)
-	wantFlags(t, "recipient name-match in the list", hn.listDates(alice)[0].Kind, false, true)
-	wantFlags(t, "owner unaffected by the recipient's kind", hn.view(bob, d.ID).Kind, true, true)
-
+	if _, code := hn.detail(alice, d.ID); code != 404 {
+		t.Errorf("a non-owner reads the date: %d, want 404", code)
+	}
+	hn.mkKind(alice, "Pets", 0)
 	hn.patchKind(alice, kindAnniversaryID, `{"gift_ideas":false,"notes":false}`)
-	hn.wantStatus(hn.refile(alice, d.ID, kindAnniversaryID), 200, "")
-	wantFlags(t, "re-file beats the name-match", hn.view(alice, d.ID).Kind, false, false)
-	wantFlags(t, "owner unaffected by the recipient's built-in toggles", hn.view(bob, d.ID).Kind, true, true)
+	wantFlags(t, "owner unaffected by another user's kinds and toggles", hn.view(bob, d.ID).Kind, true, true)
 
-	hn.wantStatus(hn.as(alice, "DELETE", kindPath(d.ID), ""), 204, "")
-	wantFlags(t, "cleared re-file returns to the name-match", hn.view(alice, d.ID).Kind, false, true)
-
-	// A built-in stored kind: each viewer reads it through their own settings.
+	// A built-in stored kind is read through the owner's own settings only.
 	b := hn.create(bob, sam)
-	hn.share(b.ID, alice)
 	hn.patchKind(alice, kindBirthdayID, `{"notes":false}`)
-	wantFlags(t, "recipient of a Birthday date", hn.view(alice, b.ID).Kind, true, false)
-	wantFlags(t, "owner of the same date", hn.view(bob, b.ID).Kind, true, true)
+	wantFlags(t, "owner of a Birthday date", hn.view(bob, b.ID).Kind, true, true)
+	hn.patchKind(bob, kindBirthdayID, `{"notes":false}`)
+	wantFlags(t, "owner after their own toggle", hn.view(bob, b.ID).Kind, true, false)
 }

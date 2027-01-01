@@ -110,70 +110,40 @@ func TestDateCreateCapBeatsInvalidKindTarget(t *testing.T) {
 	}
 }
 
-func TestDateKindIsViewerEffectiveAndLeaksNothing(t *testing.T) {
+func TestDateKindIsTheOwnersAndLeaksNothing(t *testing.T) {
 	hn := newHarness(t)
 	alicePets := hn.mkKind(alice, "Pets", 3)
-	bobPets := hn.mkKind(bob, "pets", 4) // same name, different case, id and tint
-	hn.mkKind(bob, "Other", 5)
+	hn.mkKind(bob, "pets", 4) // same name, different case, id and tint
 	d := hn.create(alice, withKind(fmt.Sprint(alicePets.ID)))
 	ann := hn.create(alice, withKind(`2`))
-	for _, id := range []int64{d.ID, ann.ID} {
-		hn.share(id, bob)
-		hn.share(id, carol)
-	}
-	hn.mkKind(carol, "Elsewhere", 1)
 
-	// The owner sees the stored kind, with no owner_kind_name.
+	// The owner sees the stored kind as their own, with no owner_kind_name.
 	owner := hn.dateFor(alice, d.ID)
 	wantKind(t, owner.Kind, alicePets.ID, "Pets", false, 3)
-	if owner.OwnerKindName != "" {
-		t.Errorf("owner_kind_name %q for the owner", owner.OwnerKindName)
+	if owner.OwnerKindName != "" || owner.KindSource != "owner" || !owner.IsMine {
+		t.Errorf("owner view = %+v", owner)
 	}
+	wantKind(t, hn.dateFor(alice, ann.ID).Kind, kindAnniversaryID, "Anniversary", true, 1)
 
-	// A recipient with a same-named custom kind (case-insensitive) sees their own, never the owner's id or tint.
-	rec := hn.dateFor(bob, d.ID)
-	wantKind(t, rec.Kind, bobPets.ID, "pets", false, 4)
-	if rec.Kind.ID == alicePets.ID || rec.Kind.Tint == alicePets.Tint {
-		t.Errorf("recipient kind leaks the owner's: %+v", rec.Kind)
-	}
-	if rec.OwnerKindName != "Pets" {
-		t.Errorf("owner_kind_name %q, want Pets", rec.OwnerKindName)
-	}
-
-	// No match: Other kinds with its own built-in tint; owner_kind_name is the only owner-derived field.
-	none := hn.dateFor(carol, d.ID)
-	wantKind(t, none.Kind, kindOtherID, "Other kinds", true, 2)
-	if none.OwnerKindName != "Pets" {
-		t.Errorf("owner_kind_name %q, want Pets", none.OwnerKindName)
-	}
-
-	// A built-in kind is itself for everyone.
+	// Anyone else gets nothing: no row, no list entry, no kind of the owner's.
 	for _, who := range []string{bob, carol} {
-		wantKind(t, hn.dateFor(who, ann.ID).Kind, kindAnniversaryID, "Anniversary", true, 1)
+		if _, code := hn.detail(who, d.ID); code != 404 {
+			t.Errorf("%s detail = %d, want 404", who, code)
+		}
+		if got := hn.listDates(who); len(got) != 0 {
+			t.Errorf("%s list = %+v, want empty", who, got)
+		}
 	}
-
-	// Renaming the owner's kind changes the recipient's result by name match.
-	hn.wantStatus(hn.as(alice, "PATCH", fmt.Sprintf("/api/kinds/%d", alicePets.ID), `{"name":"Cats"}`), 200, "")
-	got := hn.dateFor(bob, d.ID)
-	wantKind(t, got.Kind, kindOtherID, "Other kinds", true, 2)
-	if got.OwnerKindName != "Cats" {
-		t.Errorf("owner_kind_name %q after the rename, want Cats", got.OwnerKindName)
-	}
-	hn.wantStatus(hn.as(bob, "PATCH", fmt.Sprintf("/api/kinds/%d", bobPets.ID), `{"name":"CATS"}`), 200, "")
-	wantKind(t, hn.dateFor(bob, d.ID).Kind, bobPets.ID, "CATS", false, 4)
 }
 
 func TestDateListAndDetailAgreeOnKind(t *testing.T) {
 	hn := newHarness(t)
 	alicePets := hn.mkKind(alice, "Pets", 3)
 	bobPets := hn.mkKind(bob, "Pets", 4)
-	custom := hn.create(alice, withKind(fmt.Sprint(alicePets.ID)))
-	plain := hn.create(alice, sam)
-	hn.share(custom.ID, bob)
-	hn.share(plain.ID, bob)
-	hn.share(custom.ID, carol)
+	hn.create(alice, withKind(fmt.Sprint(alicePets.ID)))
+	hn.create(alice, sam)
 	own := hn.create(bob, withKind(fmt.Sprint(bobPets.ID)))
-	for _, who := range []string{alice, bob, carol} {
+	for _, who := range []string{alice, bob} {
 		for _, b := range hn.listDates(who) {
 			want := hn.dateFor(who, b.ID)
 			if b.Kind != want.Kind || b.OwnerKindName != want.OwnerKindName {
@@ -181,8 +151,10 @@ func TestDateListAndDetailAgreeOnKind(t *testing.T) {
 			}
 		}
 	}
+	if got := hn.listDates(alice); len(got) != 2 {
+		t.Errorf("alice lists %d dates, want her 2", len(got))
+	}
 	wantKind(t, hn.dateFor(bob, own.ID).Kind, bobPets.ID, "Pets", false, 4)
-	wantKind(t, hn.dateFor(bob, custom.ID).Kind, bobPets.ID, "Pets", false, 4)
 }
 
 func TestDatePutKind(t *testing.T) {
@@ -246,9 +218,6 @@ func TestDatePutOrdering(t *testing.T) {
 	hn.wantStatus(hn.putDate(alice, 9999, withKind(`3`)), 404, "not_found")
 	hn.wantStatus(hn.putDate(bob, b.ID, withKind(`3`)), 404, "not_found")
 	hn.wantStatus(hn.putDate(bob, b.ID, withKind(`"x"`)), 404, "not_found") // a stranger cannot see it
-	hn.share(b.ID, bob)
-	hn.wantStatus(hn.putDate(bob, b.ID, withKind(`"x"`)), 403, "not_owner")
-	hn.wantStatus(hn.putDate(bob, b.ID, withKind(`3`)), 403, "not_owner")
 	// A bad field beats a bad kind_id.
 	hn.wantStatus(hn.putDate(alice, b.ID, `{"name":"","month":11,"day":21,"kind_id":"x"}`), 400, "invalid_name")
 	hn.wantStatus(hn.putDate(alice, b.ID, `{"name":"Sam","month":2,"day":31,"kind_id":"x"}`), 400, "invalid_date")

@@ -121,8 +121,7 @@ func TestSendRefusalsBeforeLimiterConsumeNoBudget(t *testing.T) {
 	a := hn.viewerOf(alice)
 	hn.viewerOf(bob)
 	mine := hn.create(alice, sam)
-	sharedToMe := hn.create(bob, sam)
-	hn.share(sharedToMe.ID, alice)
+	theirs := hn.create(bob, sam)
 	over := make([]int64, maxBulkIDs+1)
 	for i := range over {
 		over[i] = int64(i + 1)
@@ -137,7 +136,7 @@ func TestSendRefusalsBeforeLimiterConsumeNoBudget(t *testing.T) {
 		{sendBody(alice, true, mine.ID), sendSelf},
 		{sendBody("  ALICE@example.test ", true, mine.ID), sendSelf},
 		{sendBody(bob, true, mine.ID, 99999), sendNotFound},
-		{sendBody(bob, true, sharedToMe.ID), sendNotOwned},
+		{sendBody(bob, true, theirs.ID), sendNotFound},
 		{sendBody("ghost@example.test", true, 99999), sendNotFound}, // missing id before any recipient lookup
 	}
 	for _, c := range cases {
@@ -155,16 +154,15 @@ func TestSendRefusalsBeforeLimiterConsumeNoBudget(t *testing.T) {
 	hn.nothingSent()
 }
 
-func TestSendNotFoundWinsOverNotOwned(t *testing.T) {
+func TestSendNonOwnedIdIsNotFound(t *testing.T) {
 	hn := newHarness(t)
 	a := hn.viewerOf(alice)
 	hn.viewerOf(bob)
 	foreign := hn.create(carol, sam)
-	shared := hn.create(bob, sam)
-	hn.share(shared.ID, alice)
-	hn.wantSend(a, sendBody(bob, false, foreign.ID, shared.ID), sendNotFound)
-	hn.wantSend(a, sendBody(bob, false, 0, shared.ID), sendNotFound)
-	hn.wantSend(a, sendBody(bob, false, shared.ID), sendNotOwned)
+	theirs := hn.create(bob, sam)
+	hn.wantSend(a, sendBody(bob, false, foreign.ID, theirs.ID), sendNotFound)
+	hn.wantSend(a, sendBody(bob, false, 0, theirs.ID), sendNotFound)
+	hn.wantSend(a, sendBody(bob, false, theirs.ID), sendNotFound)
 	hn.nothingSent()
 }
 
@@ -182,7 +180,7 @@ func TestSendStatusTable(t *testing.T) {
 		want int
 	}{
 		{sendResult{code: sendEmpty}, 400}, {sendResult{code: sendTooManyIDs}, 400}, {sendResult{code: sendInvalidEmail}, 400},
-		{sendResult{code: sendSelf}, 400}, {sendResult{code: sendNotOwned}, 400},
+		{sendResult{code: sendSelf}, 400},
 		{sendResult{code: sendNotFound}, 404}, {sendResult{code: sendUnknownRecipient}, 404},
 		{sendResult{code: sendPendingPair}, 409}, {sendResult{code: sendPendingTotal}, 409},
 		{sendResult{code: sendRateLimited, retry: time.Second}, 429},
@@ -434,16 +432,6 @@ func TestSendUnderLockRecheckRefuses(t *testing.T) {
 				}
 			}}
 		}, []string{sendNotFound}},
-		{"stays visible as a shared date", func(hn *harness, d, _ int64) *lockHook {
-			return &lockHook{fn: func(tx *fakeStore, _ int64) {
-				for i := range tx.birthdays {
-					if tx.birthdays[i].ID == d {
-						tx.birthdays[i].OwnerID = tx.users[bob].ID
-					}
-				}
-				tx.shares = append(tx.shares, fShare{BirthdayID: d, Email: alice})
-			}}
-		}, []string{sendNotFound, sendNotOwned}},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {

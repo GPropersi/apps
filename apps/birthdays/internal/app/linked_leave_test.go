@@ -227,18 +227,6 @@ func (f *linkedFx) groupOf(id int64) int64 {
 	return b.LinkGroupID
 }
 
-func TestLiveShareViewerGets404OnLinkWrites(t *testing.T) {
-	f := newLinkedFx(t)
-	f.hn.viewerOf(dave)
-	f.hn.share(f.a, dave)
-	f.hn.wantSendError(f.hn.as(dave, "PUT", linkedWithPath(f.a), cutBody(bob, false)), 404, "not_found")
-	f.hn.wantSendError(f.hn.as(dave, "DELETE", unlinkPath(f.a), ""), 404, "not_found")
-	f.wantCuts()
-	if b, _ := f.hn.store.birthdayByID(f.a); b.LinkGroupID == 0 {
-		t.Fatal("a live-share viewer unlinked the owner's copy")
-	}
-}
-
 // Each sent date sits in its own group, so Unlinking one of them leaves exactly that copy unjoinable.
 func TestAcceptAfterSenderUnlinkedOneDateLandsOneUnlinked(t *testing.T) {
 	hn := threeUsers(t)

@@ -31,11 +31,6 @@ func oneOffViolation() error {
 	return &pgconn.PgError{Code: "23514", ConstraintName: oneOffConstraint}
 }
 
-type fShare struct {
-	BirthdayID int64
-	Email      string
-}
-
 type fReminder struct {
 	BirthdayID, UserID int64
 	Offsets            []int16
@@ -65,13 +60,9 @@ func (s *fakeStore) birthdayByID(id int64) (fBirthday, bool) {
 	return fBirthday{}, false
 }
 
-func (s *fakeStore) shared(birthdayID int64, email string) bool {
-	return slices.Contains(s.shares, fShare{BirthdayID: birthdayID, Email: email})
-}
-
-// canSee is the access rule: owner, or a share row for the viewer's email.
-func (s *fakeStore) canSee(b fBirthday, viewerID int64, viewerEmail string) bool {
-	return b.OwnerID == viewerID || s.shared(b.ID, viewerEmail)
+// canSee is the access rule: only the owner sees a date.
+func (s *fakeStore) canSee(b fBirthday, viewerID int64) bool {
+	return b.OwnerID == viewerID
 }
 
 func (s *fakeStore) offsetsOf(birthdayID, userID int64) []int16 {
@@ -368,11 +359,11 @@ func (s *fakeStore) DeleteOwnDestination(_ context.Context, a db.DeleteOwnDestin
 	return int64(before - len(s.dests)), nil
 }
 
-func (s *fakeStore) ListViewerBirthdays(_ context.Context, a db.ListViewerBirthdaysParams) ([]db.ListViewerBirthdaysRow, error) {
+func (s *fakeStore) ListViewerBirthdays(_ context.Context, viewerID int64) ([]db.ListViewerBirthdaysRow, error) {
 	var out []db.ListViewerBirthdaysRow
 	for _, b := range s.birthdays {
-		if s.canSee(b, a.ViewerID, a.ViewerEmail) {
-			r := s.viewerRow(b, a.ViewerID)
+		if s.canSee(b, viewerID) {
+			r := s.viewerRow(b, viewerID)
 			out = append(out, db.ListViewerBirthdaysRow(r))
 		}
 	}
@@ -381,7 +372,7 @@ func (s *fakeStore) ListViewerBirthdays(_ context.Context, a db.ListViewerBirthd
 
 func (s *fakeStore) GetViewerBirthday(_ context.Context, a db.GetViewerBirthdayParams) (db.GetViewerBirthdayRow, error) {
 	b, ok := s.birthdayByID(a.BirthdayID)
-	if !ok || !s.canSee(b, a.ViewerID, a.ViewerEmail) || (s.inTx && s.rereadGone) {
+	if !ok || !s.canSee(b, a.ViewerID) || (s.inTx && s.rereadGone) {
 		return db.GetViewerBirthdayRow{}, pgx.ErrNoRows
 	}
 	return s.viewerRow(b, a.ViewerID), nil
@@ -444,7 +435,6 @@ func (s *fakeStore) DeleteOwnedBirthday(_ context.Context, a db.DeleteOwnedBirth
 		return 0, nil
 	}
 	s.birthdays = slices.DeleteFunc(s.birthdays, func(x fBirthday) bool { return x.ID == b.ID })
-	s.shares = slices.DeleteFunc(s.shares, func(x fShare) bool { return x.BirthdayID == b.ID })
 	s.reminders = slices.DeleteFunc(s.reminders, func(x fReminder) bool { return x.BirthdayID == b.ID })
 	s.gifts = slices.DeleteFunc(s.gifts, func(x fGift) bool { return x.BirthdayID == b.ID })
 	s.notes = slices.DeleteFunc(s.notes, func(x fNote) bool { return x.BirthdayID == b.ID })
@@ -483,8 +473,8 @@ func (s *fakeStore) LockUser(_ context.Context, id int64) (int64, error) {
 	return id, nil
 }
 
-func (s *fakeStore) LockBirthdayShared(_ context.Context, id int64) (int64, error) {
-	s.logLock("lock-shared:" + strconv.FormatInt(id, 10))
+func (s *fakeStore) LockBirthdayRow(_ context.Context, id int64) (int64, error) {
+	s.logLock("lock-row:" + strconv.FormatInt(id, 10))
 	s.fireLockHook(id) // before the existence check, so the check sees what the hook changed
 	if _, ok := s.birthdayByID(id); !ok {
 		return 0, pgx.ErrNoRows
@@ -498,7 +488,7 @@ func (s *fakeStore) UpsertViewerReminder(_ context.Context, a db.UpsertViewerRem
 		return 0, s.failUpsertRem
 	}
 	b, ok := s.birthdayByID(a.BirthdayID)
-	if !ok || !s.canSee(b, a.ViewerID, a.ViewerEmail) {
+	if !ok || !s.canSee(b, a.ViewerID) {
 		return 0, nil
 	}
 	for i, r := range s.reminders {
@@ -513,7 +503,7 @@ func (s *fakeStore) UpsertViewerReminder(_ context.Context, a db.UpsertViewerRem
 
 func (s *fakeStore) DeleteViewerReminder(_ context.Context, a db.DeleteViewerReminderParams) (int64, error) {
 	b, ok := s.birthdayByID(a.BirthdayID)
-	if !ok || !s.canSee(b, a.ViewerID, a.ViewerEmail) {
+	if !ok || !s.canSee(b, a.ViewerID) {
 		return 0, nil
 	}
 	before := len(s.reminders)
@@ -523,7 +513,7 @@ func (s *fakeStore) DeleteViewerReminder(_ context.Context, a db.DeleteViewerRem
 
 func (s *fakeStore) ListViewerGifts(_ context.Context, a db.ListViewerGiftsParams) ([]db.ListViewerGiftsRow, error) {
 	b, ok := s.birthdayByID(a.BirthdayID)
-	if !ok || !s.canSee(b, a.ViewerID, a.ViewerEmail) {
+	if !ok || !s.canSee(b, a.ViewerID) {
 		return nil, nil
 	}
 	var out []db.ListViewerGiftsRow
@@ -549,7 +539,7 @@ func (s *fakeStore) CountViewerGifts(_ context.Context, a db.CountViewerGiftsPar
 
 func (s *fakeStore) InsertViewerGift(_ context.Context, a db.InsertViewerGiftParams) (db.InsertViewerGiftRow, error) {
 	b, ok := s.birthdayByID(a.BirthdayID)
-	if !ok || !s.canSee(b, a.ViewerID, a.ViewerEmail) {
+	if !ok || !s.canSee(b, a.ViewerID) {
 		return db.InsertViewerGiftRow{}, pgx.ErrNoRows
 	}
 	s.nextID++

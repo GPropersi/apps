@@ -187,7 +187,6 @@ func TestRuleForeignAndMissingTargetsAnswer404(t *testing.T) {
 	bobKind := hn.mkKind(bob, "Cats", 0)
 	own := hn.create(alice, sam)
 	hidden := hn.create(bob, sam)
-	shared := hn.sharedDate(alice)
 
 	cases := []struct {
 		name, method, path, body string
@@ -196,7 +195,6 @@ func TestRuleForeignAndMissingTargetsAnswer404(t *testing.T) {
 	}{
 		{"foreign destination, kind rule", "PUT", kindRoutingPath(kindBirthdayID), ruleBodyJSON("main", 201), 404, "destination_not_found"},
 		{"foreign destination, date rule", "PUT", dateRoutingPath(own.ID), ruleBodyJSON("main", 201), 404, "destination_not_found"},
-		{"foreign destination on a shared date", "PUT", dateRoutingPath(shared.ID), ruleBodyJSON("main", 201), 404, "destination_not_found"},
 		{"one foreign among own", "PUT", kindRoutingPath(kindBirthdayID), ruleBodyJSON("main", 101, 201), 404, "destination_not_found"},
 		{"missing destination", "PUT", kindRoutingPath(kindBirthdayID), ruleBodyJSON("main", 9999), 404, "destination_not_found"},
 		{"foreign kind, own topic", "PUT", kindRoutingPath(bobKind.ID), ruleBodyJSON("own"), 404, "kind_not_found"},
@@ -227,7 +225,7 @@ func TestRuleForeignAndMissingTargetsAnswer404(t *testing.T) {
 	hn.wantNoRules()
 
 	// The single-date re-file, re-asserted: a foreign target is 404 kind_not_found.
-	hn.wantStatus(hn.refile(alice, shared.ID, bobKind.ID), 404, "kind_not_found")
+	hn.wantStatus(hn.refile(alice, own.ID, bobKind.ID), 404, "kind_not_found")
 	if len(hn.store.overrides) != 0 {
 		t.Errorf("overrides: %v", hn.store.overrides)
 	}
@@ -238,13 +236,14 @@ func TestRuleForeignAndMissingTargetsAnswer404(t *testing.T) {
 
 func TestRulesArePerViewer(t *testing.T) {
 	hn := newHarness(t)
-	d := hn.sharedDate(alice, carol)
+	d := hn.create(alice, sam)
+	cd := hn.create(carol, sam)
 	hn.seedDests(alice, 101, 102)
 	hn.seedDests(carol, 301)
 	hn.wantStatus(hn.as(alice, "PUT", dateRoutingPath(d.ID), ruleBodyJSON("own", 102, 101)), 200, "")
-	hn.wantStatus(hn.as(carol, "PUT", dateRoutingPath(d.ID), ruleBodyJSON("off", 301)), 200, "")
+	hn.wantStatus(hn.as(carol, "PUT", dateRoutingPath(cd.ID), ruleBodyJSON("off", 301)), 200, "")
 	hn.wantStatus(hn.as(alice, "PUT", kindRoutingPath(kindBirthdayID), ruleBodyJSON("main")), 200, "")
-	hn.wantStatus(hn.as(bob, "PUT", dateRoutingPath(d.ID), ruleBodyJSON("main")), 200, "")
+	hn.wantStatus(hn.as(bob, "PUT", dateRoutingPath(d.ID), ruleBodyJSON("main")), 404, "not_found") // not bob's date
 
 	a, c, b := hn.routing(alice), hn.routing(carol), hn.routing(bob)
 	if len(a.DateRules) != 1 || a.DateRules[0].Ntfy != "own" || !slices.Equal(a.DateRules[0].DestinationIDs, []int64{101, 102}) || len(a.KindRules) != 1 {
@@ -253,7 +252,7 @@ func TestRulesArePerViewer(t *testing.T) {
 	if len(c.DateRules) != 1 || c.DateRules[0].Ntfy != "off" || !slices.Equal(c.DateRules[0].DestinationIDs, []int64{301}) || len(c.KindRules) != 0 {
 		t.Errorf("carol = %+v", c)
 	}
-	if len(b.DateRules) != 1 || b.DateRules[0].Ntfy != "main" || len(b.KindRules) != 0 {
+	if len(b.DateRules) != 0 || len(b.KindRules) != 0 {
 		t.Errorf("bob = %+v", b)
 	}
 	// A clear touches only the caller's row.
@@ -264,7 +263,7 @@ func TestRulesArePerViewer(t *testing.T) {
 	if got := hn.routing(alice); len(got.DateRules) != 0 || len(got.KindRules) != 1 {
 		t.Errorf("alice after clear = %+v", got)
 	}
-	if len(hn.store.dateRoutes) != 2 {
+	if len(hn.store.dateRoutes) != 1 {
 		t.Errorf("date routes = %v", hn.store.dateRoutes)
 	}
 }
@@ -336,26 +335,20 @@ func TestKindDeleteRemovesItsRuleThroughTheAPI(t *testing.T) {
 	}
 }
 
-func TestDateRuleLockOrderUserFirstPerRole(t *testing.T) {
+func TestDateRuleLockOrderUserFirst(t *testing.T) {
 	hn := newHarness(t)
-	d := hn.sharedDate(alice)
+	d := hn.create(bob, sam)
 	var log []string
 	hn.store.lockLog = &log
-	hn.wantStatus(hn.as(alice, "PUT", dateRoutingPath(d.ID), ruleBodyJSON("main")), 200, "")
-	want := []string{fmt.Sprintf("lock-user:%d", hn.uid(alice)), fmt.Sprintf("lock-shared:%d", d.ID)}
-	if !slices.Equal(log, want) {
-		t.Errorf("recipient lock order = %v, want %v", log, want)
-	}
-	log = nil
 	hn.wantStatus(hn.as(bob, "PUT", dateRoutingPath(d.ID), ruleBodyJSON("main")), 200, "")
-	want = []string{fmt.Sprintf("lock-user:%d", hn.uid(bob)), fmt.Sprintf("lock-shared:%d", d.ID)}
+	want := []string{fmt.Sprintf("lock-user:%d", hn.uid(bob)), fmt.Sprintf("lock-row:%d", d.ID)}
 	if !slices.Equal(log, want) {
 		t.Errorf("owner lock order = %v, want %v", log, want)
 	}
 	// A kind rule takes LockUser only.
 	log = nil
-	hn.wantStatus(hn.as(alice, "PUT", kindRoutingPath(kindBirthdayID), ruleBodyJSON("main")), 200, "")
-	want = []string{fmt.Sprintf("lock-user:%d", hn.uid(alice))}
+	hn.wantStatus(hn.as(bob, "PUT", kindRoutingPath(kindBirthdayID), ruleBodyJSON("main")), 200, "")
+	want = []string{fmt.Sprintf("lock-user:%d", hn.uid(bob))}
 	if !slices.Equal(log, want) {
 		t.Errorf("kind rule locks = %v, want %v", log, want)
 	}
@@ -367,30 +360,16 @@ func TestDateRuleVanishesBetweenCheckAndTx(t *testing.T) {
 			tx.birthdays = slices.DeleteFunc(tx.birthdays, func(b fBirthday) bool { return b.ID == id })
 		}}
 	}
-	t.Run("recipient unshared", func(t *testing.T) {
-		hn := newHarness(t)
-		d := hn.sharedDate(alice)
-		hn.store.onLockShared = unshareHook()
-		hn.wantStatus(hn.as(alice, "PUT", dateRoutingPath(d.ID), ruleBodyJSON("main")), 404, "not_found")
-		hn.wantNoRules()
-	})
-	t.Run("recipient date deleted", func(t *testing.T) {
-		hn := newHarness(t)
-		d := hn.sharedDate(alice)
-		hn.store.onLockShared = deleteHook()
-		hn.wantStatus(hn.as(alice, "PUT", dateRoutingPath(d.ID), ruleBodyJSON("main")), 404, "not_found")
-		hn.wantNoRules()
-	})
 	t.Run("owner date deleted", func(t *testing.T) {
 		hn := newHarness(t)
 		d := hn.create(alice, sam)
-		hn.store.onLockShared = deleteHook()
+		hn.store.onLockRow = deleteHook()
 		hn.wantStatus(hn.as(alice, "PUT", dateRoutingPath(d.ID), ruleBodyJSON("main")), 404, "not_found")
 		hn.wantNoRules()
 	})
-	t.Run("share gone at the re-check, after the lock", func(t *testing.T) {
+	t.Run("date gone at the re-check, after the lock", func(t *testing.T) {
 		hn := newHarness(t)
-		d := hn.sharedDate(alice)
+		d := hn.create(alice, sam)
 		hn.store.rereadGone = true
 		hn.wantStatus(hn.as(alice, "PUT", dateRoutingPath(d.ID), ruleBodyJSON("main")), 404, "not_found")
 		hn.wantNoRules()

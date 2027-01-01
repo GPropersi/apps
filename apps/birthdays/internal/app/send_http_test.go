@@ -99,8 +99,7 @@ func TestSendHTTPErrors(t *testing.T) {
 	}
 	t.Run("not owned by the sender", func(t *testing.T) {
 		d := hn.create(bob, sam)
-		hn.share(d.ID, alice)
-		hn.wantSendError(hn.postSend(sendBody(bob, false, d.ID)), 400, "not_owned")
+		hn.wantSendError(hn.postSend(sendBody(bob, false, d.ID)), 404, "not_found")
 	})
 	hn.nothingSent()
 	if len(hn.queue.calls) != 0 {

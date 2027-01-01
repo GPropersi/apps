@@ -48,16 +48,6 @@ func (f *sendFx) refile(userID, kindID int64) {
 	f.store.overrides = append(f.store.overrides, fOverride{UserID: userID, BirthdayID: 1, KindID: kindID})
 }
 
-// addViewer shares birthday 1 with a second user (id 2) who has their own reminder, ntfy id and destination 601, and
-// switches the payload to that user.
-func (f *sendFx) addViewer() {
-	f.store.users["pat@example.test"] = testUserNtfy(2, "pat@example.test", "nu2")
-	f.store.shares = append(f.store.shares, fShare{BirthdayID: 1, Email: "pat@example.test"})
-	f.store.reminders = append(f.store.reminders, fReminder{BirthdayID: 1, UserID: 2, Offsets: []int16{1}})
-	f.store.dests = append(f.store.dests, fDest{ID: 900, UserID: 2, NotifsID: 601, Kind: "discord", Label: "v", Hint: "abc"})
-	f.p.UserID = 2
-}
-
 // wantEnvelope asserts the i-th notifs send and the delivery contract (no ids with ntfy, ids with personal and both).
 func (f *sendFx) wantEnvelope(i int, via, channel string, ids []int64) {
 	f.t.Helper()
@@ -348,47 +338,6 @@ func TestSendRoutePrecedence(t *testing.T) {
 		f.setKindRoute(kindOtherID, "own")
 		f.mustRun()
 		f.wantEnvelope(0, "ntfy", "k3", nil)
-	})
-}
-
-func TestSendRouteSharedDatePerViewer(t *testing.T) {
-	gym := func(f *sendFx) {
-		f.store.kinds = append(f.store.kinds, fKind{ID: 4, UserID: 1, Name: "Gym day"}, fKind{ID: 5, UserID: 2, Name: "gym DAY"})
-		f.store.birthdays[0].KindID = 4
-	}
-	t.Run("a name-matching kind uses the recipient's rule for it", func(t *testing.T) {
-		f := newSendFx(t)
-		gym(f)
-		f.addViewer()
-		f.setKindRoute(5, "own", 900)
-		f.mustRun()
-		f.wantEnvelope(0, "both", "k5", []int64{601})
-	})
-	t.Run("a re-file beats the name-match", func(t *testing.T) {
-		f := newSendFx(t)
-		gym(f)
-		f.addViewer()
-		f.setKindRoute(5, "off")
-		f.setKindRoute(kindAnniversaryID, "own", 900)
-		f.refile(2, kindAnniversaryID)
-		f.mustRun()
-		f.wantEnvelope(0, "both", "k2", []int64{601})
-	})
-	t.Run("the owner's rule never affects the recipient and vice versa", func(t *testing.T) {
-		f := newSendFx(t)
-		gym(f)
-		f.addViewer()
-		f.setKindRouteFor(1, 4, "off")
-		f.setDateRouteFor(1, "off")
-		f.mustRun() // the recipient has no rule: the default
-		f.wantEnvelope(0, "both", "all", []int64{601})
-		// Now only the recipient has a rule (off): the owner has none and still sends by the default.
-		f.store.kindRoutes, f.store.dateRoutes = nil, nil
-		f.setKindRouteFor(2, 5, "off")
-		f.p.UserID = 1
-		f.qid = "01QUEUE000000000000000002"
-		f.mustRun()
-		f.wantEnvelope(1, "ntfy", "all", nil)
 	})
 }
 

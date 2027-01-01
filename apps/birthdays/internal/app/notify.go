@@ -130,8 +130,8 @@ func topicLabel(kindID int64, name string) string {
 }
 
 // ownTopics reads the viewer's own-topic kinds (in the Settings card order) as setup-link channels, at most 20.
-func ownTopics(ctx context.Context, q db.Querier, dbUserID int64, viewerEmail string) ([]ownTopic, error) {
-	rows, err := q.ListOwnTopicKinds(ctx, db.ListOwnTopicKindsParams{UserID: dbUserID, ViewerEmail: viewerEmail})
+func ownTopics(ctx context.Context, q db.Querier, dbUserID int64) ([]ownTopic, error) {
+	rows, err := q.ListOwnTopicKinds(ctx, dbUserID)
 	if err != nil {
 		return nil, err
 	}
@@ -270,7 +270,7 @@ func (s *Server) handleNtfy(w http.ResponseWriter, r *http.Request) {
 			return err
 		}
 		// Read the own topics before any password can be issued: a failure must leave no provisioned user.
-		topics, err = ownTopics(ctx, q, v.user.ID, v.email)
+		topics, err = ownTopics(ctx, q, v.user.ID)
 		if err != nil {
 			return err
 		}
@@ -325,7 +325,7 @@ func (s *Server) handleNtfyReset(w http.ResponseWriter, r *http.Request) {
 		s.notifyUnavailable(w, r, "ntfy reset", nil)
 		return
 	}
-	topics, err := ownTopics(r.Context(), s.Store, v.user.ID, v.email)
+	topics, err := ownTopics(r.Context(), s.Store, v.user.ID)
 	if err != nil {
 		s.internal(w, r, "own topics", err)
 		return

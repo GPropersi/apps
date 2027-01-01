@@ -1319,48 +1319,14 @@ func TestSendKindWordingOneOffHasNoCount(t *testing.T) {
 	}
 }
 
-// TestSendWordingUsesViewerEffectiveKind: the reminder is worded with the kind the receiving person files the date
-// under (re-file, then a same-name custom kind of theirs, then Other kinds), not the owner's stored kind.
-func TestSendWordingUsesViewerEffectiveKind(t *testing.T) {
-	tests := []struct {
-		name      string
-		ownerKind int64 // the owner's stored kind for the date
-		viewerID  int64 // 1 = the owner, 2 = a recipient
-		recipient func(f *sendFx)
-		want      string
-	}{
-		{"owner keeps own stored kind", 4, 1, nil, "Sam Rivera's 31st Gym day is tomorrow"},
-		{"recipient with no same-name kind gets Other kinds", 4, 2, func(f *sendFx) {
-			f.store.kinds = append(f.store.kinds, fKind{ID: 5, UserID: 2, Name: "Walk"})
-		}, "Sam Rivera is tomorrow"},
-		{"recipient with a same-name kind gets their own kind name", 4, 2, func(f *sendFx) {
-			f.store.kinds = append(f.store.kinds, fKind{ID: 5, UserID: 2, Name: "gym DAY"})
-		}, "Sam Rivera's 31st gym DAY is tomorrow"},
-		{"re-file beats the same-name kind", 4, 2, func(f *sendFx) {
-			f.store.kinds = append(f.store.kinds, fKind{ID: 5, UserID: 2, Name: "gym DAY"})
-			f.store.overrides = append(f.store.overrides, fOverride{UserID: 2, BirthdayID: 1, KindID: kindAnniversaryID})
-		}, "Sam Rivera's 31st anniversary is tomorrow"},
-		{"recipient of a built-in kind keeps the built-in", kindAnniversaryID, 2, nil, "Sam Rivera's 31st anniversary is tomorrow"},
-	}
-	for _, tc := range tests {
-		t.Run(tc.name, func(t *testing.T) {
-			f := newSendFx(t)
-			f.store.kinds = append(f.store.kinds, fKind{ID: 4, UserID: 1, Name: "Gym day"})
-			f.store.birthdays[0].KindID = tc.ownerKind
-			if tc.viewerID == 2 {
-				f.store.users["pat@example.test"] = testUserNtfy(2, "pat@example.test", "nu2")
-				f.store.shares = append(f.store.shares, fShare{BirthdayID: 1, Email: "pat@example.test"})
-				f.store.reminders = append(f.store.reminders, fReminder{BirthdayID: 1, UserID: 2, Offsets: []int16{1}})
-				f.p.UserID = 2
-			}
-			if tc.recipient != nil {
-				tc.recipient(f)
-			}
-			f.mustRun()
-			if got := f.n.sent[0].Title; got != tc.want {
-				t.Fatalf("title = %q, want %q", got, tc.want)
-			}
-		})
+// TestSendWordingUsesOwnersStoredKind: the reminder is worded with the owner's stored kind.
+func TestSendWordingUsesOwnersStoredKind(t *testing.T) {
+	f := newSendFx(t)
+	f.store.kinds = append(f.store.kinds, fKind{ID: 4, UserID: 1, Name: "Gym day"})
+	f.store.birthdays[0].KindID = 4
+	f.mustRun()
+	if got, want := f.n.sent[0].Title, "Sam Rivera's 31st Gym day is tomorrow"; got != want {
+		t.Fatalf("title = %q, want %q", got, want)
 	}
 }
 

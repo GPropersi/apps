@@ -112,7 +112,7 @@ func (s *Server) routingView(ctx context.Context, v viewer) (map[string]any, err
 	if err != nil {
 		return nil, err
 	}
-	dr, err := s.Store.ListDateRoutes(ctx, db.ListDateRoutesParams{UserID: v.user.ID, ViewerEmail: v.email})
+	dr, err := s.Store.ListDateRoutes(ctx, v.user.ID)
 	if err != nil {
 		return nil, err
 	}
@@ -126,7 +126,7 @@ func (s *Server) routingView(ctx context.Context, v viewer) (map[string]any, err
 	}
 	var setup any
 	if v.user.NtfyUserID.Valid {
-		topics, err := ownTopics(ctx, s.Store, v.user.ID, v.email)
+		topics, err := ownTopics(ctx, s.Store, v.user.ID)
 		if err != nil {
 			return nil, err
 		}
@@ -238,9 +238,9 @@ func (s *Server) handleDeleteKindRouting(w http.ResponseWriter, r *http.Request)
 }
 
 // handlePutBirthdayRouting stores the caller's rule for one date. Check order: path id (404 not_found), body (400
-// invalid_rule), visibility (404 not_found), then in one transaction the locks (LockUser, then
-// LockBirthdayShared, for owner and recipient alike), the visibility re-check and the destinations before the upsert. A date
-// that vanished or was unshared at any step answers 404 not_found and stores nothing.
+// invalid_rule), ownership (404 not_found), then in one transaction the locks (LockUser, then
+// LockBirthdayRow), the ownership re-check and the destinations before the upsert. A date that vanished at any step
+// answers 404 not_found and stores nothing.
 func (s *Server) handlePutBirthdayRouting(w http.ResponseWriter, r *http.Request) {
 	v, ok := s.ensureUser(w, r)
 	if !ok {
@@ -261,24 +261,18 @@ func (s *Server) handlePutBirthdayRouting(w http.ResponseWriter, r *http.Request
 	}
 	ctx := r.Context()
 	var gone, noDest bool
-	lockShared := func(q db.Querier) (bool, error) {
-		if _, err := q.LockBirthdayShared(ctx, id); err != nil {
-			if errors.Is(err, pgx.ErrNoRows) {
-				return false, nil
-			}
-			return false, err
-		}
-		return true, nil
-	}
 	err := s.Tx.InTx(ctx, func(q db.Querier) error {
 		if _, err := q.LockUser(ctx, v.user.ID); err != nil {
 			return err
 		}
-		if found, err := lockShared(q); err != nil || !found {
-			gone = err == nil
+		if _, err := q.LockBirthdayRow(ctx, id); err != nil {
+			if errors.Is(err, pgx.ErrNoRows) {
+				gone = true
+				return nil
+			}
 			return err
 		}
-		if _, err := q.GetViewerBirthday(ctx, db.GetViewerBirthdayParams{ViewerID: v.user.ID, BirthdayID: id, ViewerEmail: v.email}); err != nil {
+		if _, err := q.GetViewerBirthday(ctx, db.GetViewerBirthdayParams{ViewerID: v.user.ID, BirthdayID: id}); err != nil {
 			if errors.Is(err, pgx.ErrNoRows) {
 				gone = true
 				return nil

@@ -85,8 +85,8 @@ type Querier interface {
 	InsertViewerGift(ctx context.Context, arg InsertViewerGiftParams) (InsertViewerGiftRow, error)
 	// A batch's item ids and snapshot groups, ascending id.
 	ListBatchItems(ctx context.Context, batchID int64) ([]ListBatchItemsRow, error)
-	// Only dates the user can still view (owner, or a share row for their email).
-	ListDateRoutes(ctx context.Context, arg ListDateRoutesParams) ([]ListDateRoutesRow, error)
+	// Only dates the user still owns.
+	ListDateRoutes(ctx context.Context, userID int64) ([]ListDateRoutesRow, error)
 	// ---------------------------------------------------------------- notification destinations (owner-scoped)
 	ListDestinations(ctx context.Context, userID int64) ([]ListDestinationsRow, error)
 	// ---------------------------------------------------------------- send copies: recipient side
@@ -111,7 +111,7 @@ type Querier interface {
 	// The kinds that need an own-topic channel: a kind rule with ntfy 'own', or the viewer-effective kind (same CASE as the
 	// viewer queries, override first) of a viewable date with a date rule ntfy 'own'. Order: Birthday, Anniversary, the
 	// caller's custom kinds by lower(name), Other kinds last.
-	ListOwnTopicKinds(ctx context.Context, arg ListOwnTopicKindsParams) ([]ListOwnTopicKindsRow, error)
+	ListOwnTopicKinds(ctx context.Context, userID int64) ([]ListOwnTopicKindsRow, error)
 	// Every reminder setting with the birthday's date; the scan applies the date rules in Go.
 	// Pre-filter: keep a viewer only when they can receive something (a non-stale destination or an ntfy id) or hold a
 	// rule that applies to this very date (its date rule, or the kind rule for the viewer-effective kind; same CASE as
@@ -124,8 +124,8 @@ type Querier interface {
 	ListSentBatches(ctx context.Context, senderID int64) ([]ListSentBatchesRow, error)
 	// The groups (out of the given ones) the user already has a date in.
 	ListUserLinkGroups(ctx context.Context, arg ListUserLinkGroupsParams) ([]int64, error)
-	// Which of the ids the viewer can see (owner, or shared with their email) and whether each is theirs. An id with no
-	// access and an id that does not exist both return no row.
+	// Which of the ids the viewer owns and can therefore see. An id they do not own and an id that does not exist both
+	// return no row.
 	ListViewerAccessForIds(ctx context.Context, arg ListViewerAccessForIdsParams) ([]ListViewerAccessForIdsRow, error)
 	// ---------------------------------------------------------------- birthdays (viewer-scoped)
 	// Viewer-effective kind (ListViewerBirthdays and GetViewerBirthday share the same joins and column list): sk is the
@@ -133,16 +133,17 @@ type Querier interface {
 	// same name (case-insensitive, vk), else Other kinds (3). A non-owner's kind_overrides row (ko) wins over all of that.
 	// owner_kind_name is the stored kind's name (the handler blanks it for the owner). kind_source is 'owner', 'refiled'
 	// (an override row exists) or 'default'.
-	ListViewerBirthdays(ctx context.Context, arg ListViewerBirthdaysParams) ([]ListViewerBirthdaysRow, error)
+	ListViewerBirthdays(ctx context.Context, viewerID int64) ([]ListViewerBirthdaysRow, error)
 	// ---------------------------------------------------------------- gift ideas (viewer-scoped)
 	// The viewer's own ideas plus the shared ideas of other people, on a birthday the viewer can see.
 	ListViewerGifts(ctx context.Context, arg ListViewerGiftsParams) ([]ListViewerGiftsRow, error)
 	// The viewer's own note first, then the shared notes of other people ordered by author email, on a birthday the viewer
 	// can see.
 	ListViewerNotes(ctx context.Context, arg ListViewerNotesParams) ([]ListViewerNotesRow, error)
-	// A recipient's write takes this lock, so it waits for a concurrent owner delete (which removes the row) and then
-	// fails its own access check instead of leaving an orphan row.
-	LockBirthdayShared(ctx context.Context, birthdayID int64) (int64, error)
+	// The locked existence check an owner write runs after LockUser: a date deleted since the handler's first check returns
+	// no row, so the write answers 404 instead of failing on the foreign key (the owner delete already serializes on the
+	// user row through LockUserNoKey).
+	LockBirthdayRow(ctx context.Context, birthdayID int64) (int64, error)
 	// No row for a missing, answered, cancelled or another recipient's batch.
 	LockIncomingBatch(ctx context.Context, arg LockIncomingBatchParams) (LockIncomingBatchRow, error)
 	// ---------------------------------------------------------------- link groups: cut, Unlink and last-copy cleanup (write paths)
@@ -191,9 +192,9 @@ type Querier interface {
 	UpsertKindRoute(ctx context.Context, arg UpsertKindRouteParams) error
 	// One person's overrides of a built-in kind (1 or 2). A null toggle leaves that column as it was.
 	UpsertKindSettings(ctx context.Context, arg UpsertKindSettingsParams) error
-	// Access rule, used by every viewer-scoped query: a viewer sees birthday B iff B.owner_id = viewer id, or a
-	// birthday_shares row (B.id, viewer email) exists. No query takes a birthday id without the viewer. The viewer email is
-	// already trimmed and lowercased (ensureUser / EmailOf), so no query lowercases it.
+	// Access rule, used by every viewer-scoped query: a viewer sees a date only when they own it. Linked-copy queries
+	// (ListLinked*) add other members' shared notes and gifts to the viewer's own date. No query takes a birthday id without
+	// the viewer.
 	// ---------------------------------------------------------------- users and settings
 	// The no-op DO UPDATE makes RETURNING work for an existing row.
 	UpsertUser(ctx context.Context, email string) (User, error)

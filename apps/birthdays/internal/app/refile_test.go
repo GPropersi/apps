@@ -5,11 +5,9 @@ import (
 	"net/http/httptest"
 	"slices"
 	"testing"
-
-	"github.com/jackc/pgx/v5/pgconn"
 )
 
-// The per-viewer re-file API, bulk on shared ids and the cleanup on kind delete and share removal.
+// The re-file API for an owner, bulk on owned ids and the kind_overrides cleanup on kind delete.
 
 func kindPath(id int64) string { return fmt.Sprintf("/api/birthdays/%d/kind", id) }
 
@@ -45,57 +43,36 @@ func (hn *harness) wantView(email string, id, kind int64, source string) {
 	}
 }
 
-// sharedDate is a date bob owns (Birthday kind) shared with each recipient; every user has made a request.
-func (hn *harness) sharedDate(to ...string) bday {
-	hn.t.Helper()
-	d := hn.create(bob, sam)
-	for _, e := range to {
-		hn.share(d.ID, e)
-		hn.wantStatus(hn.as(e, "GET", "/api/me", ""), 200, "") // makes the user exist
-	}
-	return d
-}
-
-func TestRefileOwnerVersusRecipient(t *testing.T) {
+func TestRefileOwnerChangesStoredKind(t *testing.T) {
 	hn := newHarness(t)
-	d := hn.sharedDate(alice, carol)
-	pets := hn.mkKind(alice, "Pets", 0)
-
-	rec := hn.refile(alice, d.ID, pets.ID)
+	d := hn.create(bob, sam)
+	rec := hn.refile(bob, d.ID, kindAnniversaryID)
 	hn.wantStatus(rec, 200, "")
 	var got struct {
 		Birthday bday `json:"birthday"`
 	}
 	decode(t, rec.Body.String(), &got)
-	if got.Birthday.Kind.ID != pets.ID || got.Birthday.KindSource != "refiled" || got.Birthday.OwnerKindName != "Birthday" {
-		t.Errorf("recipient re-file response = %+v", got.Birthday)
+	if got.Birthday.Kind.ID != kindAnniversaryID || got.Birthday.KindSource != "owner" {
+		t.Errorf("owner re-file response = %+v", got.Birthday)
 	}
-	hn.wantView(bob, d.ID, kindBirthdayID, "owner")
-	hn.wantView(carol, d.ID, kindBirthdayID, "default")
-	hn.wantKinds(kindBirthdayID, d.ID) // the stored kind is the owner's
-
-	// The list carries the marker too.
-	rec = hn.as(alice, "GET", "/api/birthdays", "")
-	var list struct {
-		Birthdays []bday `json:"birthdays"`
-	}
-	decode(t, rec.Body.String(), &list)
-	if len(list.Birthdays) != 1 || list.Birthdays[0].KindSource != "refiled" {
-		t.Errorf("list = %+v", list.Birthdays)
-	}
-
-	hn.wantStatus(hn.as(alice, "DELETE", kindPath(d.ID), ""), 204, "")
-	hn.wantView(alice, d.ID, kindBirthdayID, "default")
-	hn.wantStatus(hn.as(alice, "DELETE", kindPath(d.ID), ""), 204, "") // nothing to clear
-
-	// The owner re-file changes the stored kind and never writes an override.
-	hn.wantStatus(hn.refile(bob, d.ID, kindAnniversaryID), 200, "")
 	hn.wantKinds(kindAnniversaryID, d.ID)
 	hn.wantView(bob, d.ID, kindAnniversaryID, "owner")
 	if len(hn.store.overrides) != 0 {
 		t.Errorf("owner re-file stored overrides: %v", hn.store.overrides)
 	}
-	hn.wantStatus(hn.as(bob, "DELETE", kindPath(d.ID), ""), 204, "")
+	hn.wantStatus(hn.as(bob, "DELETE", kindPath(d.ID), ""), 204, "") // nothing to clear
+}
+
+func TestRefileNonOwnerIsNotFound(t *testing.T) {
+	hn := newHarness(t)
+	d := hn.create(bob, sam)
+	hn.wantStatus(hn.as(alice, "GET", "/api/me", ""), 200, "") // makes the user exist
+	hn.wantStatus(hn.refile(alice, d.ID, kindAnniversaryID), 404, "not_found")
+	hn.wantStatus(hn.as(alice, "DELETE", kindPath(d.ID), ""), 404, "not_found")
+	hn.wantKinds(kindBirthdayID, d.ID)
+	if len(hn.store.overrides) != 0 {
+		t.Errorf("a non-owner re-file stored overrides: %v", hn.store.overrides)
+	}
 }
 
 func TestRefileCreateReportsOwnerMarker(t *testing.T) {
@@ -105,36 +82,12 @@ func TestRefileCreateReportsOwnerMarker(t *testing.T) {
 	}
 }
 
-func TestRefileBeatsNameMatchAndClearReturnsToDefault(t *testing.T) {
-	hn := newHarness(t)
-	bobPets := hn.mkKind(bob, "Pets", 0)
-	d := hn.create(bob, sam)
-	hn.setKind(d.ID, bobPets.ID)
-	hn.share(d.ID, alice)
-	alicePets := hn.mkKind(alice, "Pets", 0)
-	hn.wantView(alice, d.ID, alicePets.ID, "default") // name-match
-
-	hn.wantStatus(hn.refile(alice, d.ID, kindAnniversaryID), 200, "")
-	hn.wantView(alice, d.ID, kindAnniversaryID, "refiled")
-
-	// The owner renames the kind: the re-file still wins.
-	hn.wantStatus(hn.as(bob, "PATCH", fmt.Sprintf("/api/kinds/%d", bobPets.ID), `{"name":"Cats"}`), 200, "")
-	hn.wantView(alice, d.ID, kindAnniversaryID, "refiled")
-
-	hn.wantStatus(hn.as(alice, "DELETE", kindPath(d.ID), ""), 204, "")
-	hn.wantView(alice, d.ID, kindOtherID, "default") // no name-match any more: Other kinds
-
-	// A re-file into a custom kind and a later match.
-	hn.wantStatus(hn.refile(alice, d.ID, alicePets.ID), 200, "")
-	hn.wantView(alice, d.ID, alicePets.ID, "refiled")
-}
-
 func TestRefileTargetAndBodyCases(t *testing.T) {
 	hn := newHarness(t)
-	d := hn.sharedDate(alice)
+	d := hn.create(alice, sam)
 	mine := hn.create(alice, sam)
 	foreign := hn.mkKind(bob, "Cats", 0)
-	hidden := hn.create(bob, sam) // alice cannot view it
+	hidden := hn.create(bob, sam) // alice does not own it
 	cases := []struct {
 		name, method string
 		id           int64
@@ -143,7 +96,7 @@ func TestRefileTargetAndBodyCases(t *testing.T) {
 		code         string
 	}{
 		{"Other kinds", "PUT", d.ID, `{"kind_id":3}`, 400, "invalid_kind_target"},
-		{"Other kinds on an owned date", "PUT", mine.ID, `{"kind_id":3}`, 400, "invalid_kind_target"},
+		{"Other kinds on a second date", "PUT", mine.ID, `{"kind_id":3}`, 400, "invalid_kind_target"},
 		{"foreign custom", "PUT", d.ID, fmt.Sprintf(`{"kind_id":%d}`, foreign.ID), 404, "kind_not_found"},
 		{"missing kind", "PUT", d.ID, `{"kind_id":9999}`, 404, "kind_not_found"},
 		{"zero kind", "PUT", d.ID, `{"kind_id":0}`, 404, "kind_not_found"},
@@ -153,10 +106,10 @@ func TestRefileTargetAndBodyCases(t *testing.T) {
 		{"float kind_id", "PUT", d.ID, `{"kind_id":1.5}`, 400, "invalid_kind_target"},
 		{"not an object", "PUT", d.ID, `[1]`, 400, "invalid_kind_target"},
 		{"malformed", "PUT", d.ID, `{"kind_id":`, 400, "invalid_kind_target"},
-		{"malformed body on a hidden date: body first", "PUT", hidden.ID, `{"kind_id":"x"}`, 400, "invalid_kind_target"},
-		{"hidden date, valid body", "PUT", hidden.ID, `{"kind_id":1}`, 404, "not_found"},
+		{"malformed body on a foreign date: body first", "PUT", hidden.ID, `{"kind_id":"x"}`, 400, "invalid_kind_target"},
+		{"foreign date, valid body", "PUT", hidden.ID, `{"kind_id":1}`, 404, "not_found"},
 		{"missing date", "PUT", 9999, `{"kind_id":1}`, 404, "not_found"},
-		{"hidden date delete", "DELETE", hidden.ID, "", 404, "not_found"},
+		{"foreign date delete", "DELETE", hidden.ID, "", 404, "not_found"},
 		{"missing date delete", "DELETE", 9999, "", 404, "not_found"},
 	}
 	for _, c := range cases {
@@ -174,66 +127,16 @@ func TestRefileTargetAndBodyCases(t *testing.T) {
 	hn.wantStatus(hn.as(alice, "PUT", "/api/birthdays/abc/kind", `{"kind_id":1}`), 404, "not_found")
 }
 
-func TestRefileTwoRecipientsAreIndependentAndOwnerDeleteKeepsWinner(t *testing.T) {
+func TestRefileOwnerLocksUserOnly(t *testing.T) {
 	hn := newHarness(t)
-	bobPets := hn.mkKind(bob, "Pets", 0)
 	d := hn.create(bob, sam)
-	hn.setKind(d.ID, bobPets.ID)
-	hn.share(d.ID, alice)
-	hn.share(d.ID, carol)
-	hn.mkKind(alice, "Pets", 0)
-	hn.mkKind(carol, "x", 0)
-	hn.wantStatus(hn.refile(alice, d.ID, kindAnniversaryID), 200, "")
-	hn.wantStatus(hn.refile(carol, d.ID, kindBirthdayID), 200, "")
-	hn.wantView(alice, d.ID, kindAnniversaryID, "refiled")
-	hn.wantView(carol, d.ID, kindBirthdayID, "refiled")
-	hn.wantView(bob, d.ID, bobPets.ID, "owner")
-
-	hn.wantStatus(hn.as(bob, "DELETE", fmt.Sprintf("/api/kinds/%d", bobPets.ID), `{"target_kind_id":1}`), 204, "")
-	hn.wantView(alice, d.ID, kindAnniversaryID, "refiled")
-	hn.wantView(carol, d.ID, kindBirthdayID, "refiled")
-	hn.wantView(bob, d.ID, kindBirthdayID, "owner")
-}
-
-func TestRefileRecipientLocksUserThenBirthday(t *testing.T) {
-	hn := newHarness(t)
-	d := hn.sharedDate(alice)
 	var log []string
 	hn.store.lockLog = &log
-	hn.wantStatus(hn.refile(alice, d.ID, kindAnniversaryID), 200, "")
-	want := []string{fmt.Sprintf("lock-user:%d", hn.uid(alice)), fmt.Sprintf("lock-shared:%d", d.ID)}
-	if !slices.Equal(log, want) {
-		t.Errorf("recipient lock order = %v, want %v", log, want)
-	}
-	log = nil
-	hn.wantStatus(hn.refile(bob, d.ID, kindBirthdayID), 200, "")
-	want = []string{fmt.Sprintf("lock-user:%d", hn.uid(bob))}
+	hn.wantStatus(hn.refile(bob, d.ID, kindAnniversaryID), 200, "")
+	want := []string{fmt.Sprintf("lock-user:%d", hn.uid(bob))}
 	if !slices.Equal(log, want) {
 		t.Errorf("owner lock order = %v, want %v", log, want)
 	}
-}
-
-func unshareHook() *lockHook {
-	return &lockHook{fn: func(tx *fakeStore, id int64) {
-		tx.shares = slices.DeleteFunc(tx.shares, func(x fShare) bool { return x.BirthdayID == id })
-	}}
-}
-
-func TestRefileShareVanishesBetweenCheckAndTx(t *testing.T) {
-	hn := newHarness(t)
-	d := hn.sharedDate(alice)
-	hn.store.onLockShared = unshareHook()
-	hn.wantStatus(hn.refile(alice, d.ID, kindAnniversaryID), 404, "not_found")
-	if len(hn.store.overrides) != 0 {
-		t.Errorf("override stored for an unshared date: %v", hn.store.overrides)
-	}
-	// The date deleted at the lock: the same answer.
-	hn = newHarness(t)
-	d = hn.sharedDate(alice)
-	hn.store.onLockShared = &lockHook{fn: func(tx *fakeStore, id int64) {
-		tx.birthdays = slices.DeleteFunc(tx.birthdays, func(b fBirthday) bool { return b.ID == id })
-	}}
-	hn.wantStatus(hn.refile(alice, d.ID, kindAnniversaryID), 404, "not_found")
 }
 
 func TestRefileOwnerDateVanishes(t *testing.T) {
@@ -248,111 +151,49 @@ func TestRefileOwnerDateVanishes(t *testing.T) {
 
 func TestRefileStoreFailures(t *testing.T) {
 	hn := newHarness(t)
-	d := hn.sharedDate(alice)
 	own := hn.create(alice, sam)
-	hn.store.failUpsertOverride = errBoom
-	hn.wantStatus(hn.refile(alice, d.ID, kindAnniversaryID), 500, "internal")
-	hn.store.failUpsertOverride = &pgconn.PgError{Code: "40P01"} // a deadlock abort is the generic 500
-	hn.wantStatus(hn.refile(alice, d.ID, kindAnniversaryID), 500, "internal")
-	hn.store.failUpsertOverride = nil
 	hn.store.failSetKind = errBoom
 	hn.wantStatus(hn.refile(alice, own.ID, kindAnniversaryID), 500, "internal")
 	hn.wantKinds(kindBirthdayID, own.ID)
 	hn.store.failSetKind = nil
 	hn.store.failDeleteOverride = errBoom
-	hn.wantStatus(hn.as(alice, "DELETE", kindPath(d.ID), ""), 500, "internal")
+	hn.wantStatus(hn.as(alice, "DELETE", kindPath(own.ID), ""), 500, "internal")
 	if len(hn.store.overrides) != 0 {
 		t.Errorf("failed re-file left overrides: %v", hn.store.overrides)
 	}
 }
 
-func TestBulkSharedIDsWriteOverrides(t *testing.T) {
+func TestBulkOwnedIDsWriteStoredKind(t *testing.T) {
 	hn := newHarness(t)
-	s1, s2 := hn.sharedDate(alice), hn.sharedDate(alice)
-	mine := hn.create(alice, sam)
+	a, b := hn.create(alice, sam), hn.create(alice, sam)
 	pets := hn.mkKind(alice, "Pets", 0)
-	hn.wantStatus(hn.as(alice, "POST", bulkPath, bulkBody(pets.ID, mine.ID, s1.ID, s2.ID)), 204, "")
-	hn.wantKinds(pets.ID, mine.ID)
-	hn.wantKinds(kindBirthdayID, s1.ID, s2.ID) // the owner's stored kind never moves
-	hn.wantView(alice, s1.ID, pets.ID, "refiled")
-	hn.wantView(alice, s2.ID, pets.ID, "refiled")
-	// Shared ids only: SetOwnedBirthdaysKind is not asked to match anything.
-	hn.wantStatus(hn.as(alice, "POST", bulkPath, bulkBody(kindAnniversaryID, s1.ID)), 204, "")
-	hn.wantView(alice, s1.ID, kindAnniversaryID, "refiled")
-}
-
-func TestBulkLockOrderUserThenSharedAscending(t *testing.T) {
-	hn := newHarness(t)
-	s1, s2 := hn.sharedDate(alice), hn.sharedDate(alice)
-	mine := hn.create(alice, sam)
-	var log []string
-	hn.store.lockLog = &log
-	hn.wantStatus(hn.as(alice, "POST", bulkPath, bulkBody(kindAnniversaryID, s2.ID, mine.ID, s1.ID)), 204, "")
-	want := []string{fmt.Sprintf("lock-user:%d", hn.uid(alice)), fmt.Sprintf("lock-shared:%d", s1.ID), fmt.Sprintf("lock-shared:%d", s2.ID)}
-	if !slices.Equal(log, want) {
-		t.Errorf("bulk lock order = %v, want %v", log, want)
+	hn.wantStatus(hn.as(alice, "POST", bulkPath, bulkBody(pets.ID, a.ID, b.ID)), 204, "")
+	hn.wantKinds(pets.ID, a.ID, b.ID)
+	if len(hn.store.overrides) != 0 {
+		t.Errorf("overrides stored: %v", hn.store.overrides)
 	}
 }
 
-func TestBulkBadTargetBeatsGoneSharedID(t *testing.T) {
+func TestBulkForeignIDAmongOwnedChangesNothing(t *testing.T) {
 	hn := newHarness(t)
-	s := hn.sharedDate(alice)
-	hn.store.onLockShared = unshareHook()
-	hn.wantStatus(hn.as(alice, "POST", bulkPath, bulkBody(kindOtherID, s.ID)), 400, "invalid_kind_target")
-	if hn.store.onLockShared.fired {
-		t.Error("a bad target took a lock")
-	}
-}
-
-func TestBulkInvisibleIDAmongSharedChangesNothing(t *testing.T) {
-	hn := newHarness(t)
-	s := hn.sharedDate(alice)
 	mine := hn.create(alice, sam)
 	hidden := hn.create(bob, sam)
-	hn.wantStatus(hn.as(alice, "POST", bulkPath, bulkBody(kindAnniversaryID, mine.ID, s.ID, hidden.ID)), 404, "not_found")
-	hn.wantKinds(kindBirthdayID, mine.ID, s.ID, hidden.ID)
+	hn.wantStatus(hn.as(alice, "POST", bulkPath, bulkBody(kindAnniversaryID, mine.ID, hidden.ID)), 404, "not_found")
+	hn.wantKinds(kindBirthdayID, mine.ID, hidden.ID)
 	if len(hn.store.overrides) != 0 {
 		t.Errorf("overrides stored: %v", hn.store.overrides)
 	}
 }
 
-func TestBulkOverrideFailureRollsBackOwnedWrites(t *testing.T) {
-	hn := newHarness(t)
-	s := hn.sharedDate(alice)
-	mine := hn.create(alice, sam)
-	hn.store.failUpsertOverride = errBoom
-	hn.wantStatus(hn.as(alice, "POST", bulkPath, bulkBody(kindAnniversaryID, mine.ID, s.ID)), 500, "internal")
-	hn.wantKinds(kindBirthdayID, mine.ID)
-}
-
-func TestBulkSharedIDRemovedMidBatchRollsBackOwnedWrites(t *testing.T) {
-	hn := newHarness(t)
-	s := hn.sharedDate(alice)
-	mine := hn.create(alice, sam)
-	hn.store.onLockShared = unshareHook()
-	hn.wantStatus(hn.as(alice, "POST", bulkPath, bulkBody(kindAnniversaryID, mine.ID, s.ID)), 404, "not_found")
-	hn.wantKinds(kindBirthdayID, mine.ID)
-	if len(hn.store.overrides) != 0 {
-		t.Errorf("overrides stored: %v", hn.store.overrides)
-	}
-	// The date deleted at the lock answers the same.
-	hn = newHarness(t)
-	s = hn.sharedDate(alice)
-	mine = hn.create(alice, sam)
-	hn.store.onLockShared = &lockHook{fn: func(tx *fakeStore, id int64) {
-		tx.birthdays = slices.DeleteFunc(tx.birthdays, func(b fBirthday) bool { return b.ID == id })
-	}}
-	hn.wantStatus(hn.as(alice, "POST", bulkPath, bulkBody(kindAnniversaryID, mine.ID, s.ID)), 404, "not_found")
-	hn.wantKinds(kindBirthdayID, mine.ID)
-}
-
-// kindDeleteSetup is alice's custom kind with a re-file of bob's shared date pointing at it, plus a kind rule.
-func kindDeleteSetup(hn *harness) (pets kindT, d bday) {
-	d = hn.sharedDate(alice)
+// kindDeleteSetup is alice's custom kind with a kind_overrides row of hers on bob's date pointing at it (seeded in the
+// fake: the delete cleanup still repoints and removes such rows), plus a kind rule.
+func kindDeleteSetup(hn *harness) (pets kindT) {
+	d := hn.create(bob, sam)
+	hn.wantStatus(hn.as(alice, "GET", "/api/me", ""), 200, "") // makes the user exist
 	pets = hn.mkKind(alice, "Pets", 0)
-	hn.wantStatus(hn.refile(alice, d.ID, pets.ID), 200, "")
+	hn.store.overrides = append(hn.store.overrides, fOverride{UserID: hn.uid(alice), BirthdayID: d.ID, KindID: pets.ID})
 	hn.store.kindRoutes = append(hn.store.kindRoutes, fKindRoute{UserID: hn.uid(alice), KindID: pets.ID, Ntfy: "own"})
-	return pets, d
+	return pets
 }
 
 func (hn *harness) wantRouting(overrides, routes int) {
@@ -362,25 +203,31 @@ func (hn *harness) wantRouting(overrides, routes int) {
 	}
 }
 
+func (hn *harness) wantOverrideKind(kind int64) {
+	hn.t.Helper()
+	if len(hn.store.overrides) != 1 || hn.store.overrides[0].KindID != kind {
+		hn.t.Errorf("overrides = %v, want one pointing at kind %d", hn.store.overrides, kind)
+	}
+}
+
 func TestKindDeleteWithTargetRepointsOverrides(t *testing.T) {
 	hn := newHarness(t)
-	pets, d := kindDeleteSetup(hn)
+	pets := kindDeleteSetup(hn)
 	hn.wantStatus(hn.as(alice, "DELETE", fmt.Sprintf("/api/kinds/%d", pets.ID), `{"target_kind_id":2}`), 204, "")
-	hn.wantView(alice, d.ID, kindAnniversaryID, "refiled")
+	hn.wantOverrideKind(kindAnniversaryID)
 	hn.wantRouting(1, 0)
 }
 
 func TestKindDeleteWithoutTargetRemovesOverridesAndRules(t *testing.T) {
 	hn := newHarness(t)
-	pets, d := kindDeleteSetup(hn) // no dates of alice's own use the kind
+	pets := kindDeleteSetup(hn) // no dates of alice's own use the kind
 	hn.wantStatus(hn.as(alice, "DELETE", fmt.Sprintf("/api/kinds/%d", pets.ID), ``), 204, "")
-	hn.wantView(alice, d.ID, kindBirthdayID, "default")
 	hn.wantRouting(0, 0)
 }
 
 func TestKindDeleteRefusalsLeaveOverridesAndRules(t *testing.T) {
 	hn := newHarness(t)
-	pets, d := kindDeleteSetup(hn)
+	pets := kindDeleteSetup(hn)
 	hn.wantStatus(hn.as(alice, "DELETE", "/api/kinds/9999", ``), 404, "kind_not_found")
 	hn.wantRouting(1, 1)
 	hn.wantStatus(hn.as(alice, "DELETE", fmt.Sprintf("/api/kinds/%d", pets.ID), `{"target_kind_id":3}`), 400, "invalid_kind_target")
@@ -392,7 +239,7 @@ func TestKindDeleteRefusalsLeaveOverridesAndRules(t *testing.T) {
 	hn.setKind(own.ID, pets.ID)
 	hn.wantStatus(hn.as(alice, "DELETE", fmt.Sprintf("/api/kinds/%d", pets.ID), ``), 400, "invalid_kind_target")
 	hn.wantRouting(1, 1)
-	hn.wantView(alice, d.ID, pets.ID, "refiled")
+	hn.wantOverrideKind(pets.ID)
 }
 
 func TestKindDeleteCleanupFailureRestoresEverything(t *testing.T) {
@@ -406,10 +253,10 @@ func TestKindDeleteCleanupFailureRestoresEverything(t *testing.T) {
 	}
 	for _, c := range cases {
 		hn := newHarness(t)
-		pets, d := kindDeleteSetup(hn)
+		pets := kindDeleteSetup(hn)
 		c.set(hn.store)
 		hn.wantStatus(hn.as(alice, "DELETE", fmt.Sprintf("/api/kinds/%d", pets.ID), c.body), 500, "internal")
 		hn.wantRouting(1, 1)
-		hn.wantView(alice, d.ID, pets.ID, "refiled")
+		hn.wantOverrideKind(pets.ID)
 	}
 }

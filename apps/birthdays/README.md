@@ -72,7 +72,7 @@ is logged as `destination test refused` with the `destination_id` and status onl
 
 `POST /api/birthdays/{id}/test` with body `{"destination_id": <id>}` sends that date's real reminder now (same title,
 body and click link as the hourly job) to one of the caller's own web push devices, and to nothing else. The owner or
-anyone who can view the date (a linked copy's owner sees their own) can test their own view of it. It never writes `reminders_sent`, `job_runs` or the queue,
+only the owner can test a date (a linked copy's owner tests their own copy). It never writes `reminders_sent`, `job_runs` or the queue,
 and its idempotency key starts `test-date-`, so the real reminder still goes out once.
 
 | Status | Code | When |
@@ -116,7 +116,7 @@ person in the copy's link group with a per-person Sharing switch (`PUT /api/birt
 "Unlink from everyone" button (set apart below the rows, with a line saying it stops sharing with everyone at once)
 behind an inline confirm (`DELETE /api/birthdays/{id}/link`). The send flow (`POST /api/birthdays/send`) lives in
 the Dates tab's select bar (the "Send copies…" row) and in the date's own **Send a copy** section; both open the same
-send dialog. A non-owner `DELETE /api/birthdays/{id}` is `403 not_owner`.
+send dialog. A non-owner `DELETE /api/birthdays/{id}` is `404 not_found`.
 
 ### Share cutover (migration `00012`)
 
@@ -132,9 +132,8 @@ same group (intended; they may delete either).
   signed in (those were dropped and need a resend). The Dates tab shows the notice until it is dismissed.
 - `POST /api/me/cutover-notice/dismiss` clears both fields for the caller on every device and answers `204`
   (idempotent; a JSON content type is required, like every write).
-- Retired addresses answer `410 {"error":"gone"}` for every method, after authentication, without reading the body:
-  `/api/members` and `/api/birthdays/{id}/shares`. A stale browser tab learns the endpoint is gone. The old suggestion
-  search is replaced by the recipient picker below. Rollback past this change is unsupported (forward-fix only).
+- The old `/api/members` and `/api/birthdays/{id}/shares` addresses are gone and answer the ordinary `404 not_found`
+  (401 when signed out). The old suggestion search is replaced by the recipient picker below.
 
 ### Send-copies routes
 
@@ -156,7 +155,7 @@ same group (intended; they may delete either).
 - `POST /api/birthdays/send` (16 KiB body cap): body `{"ids":[int],"email":"...","link":bool}`. `201
   {"batch_id","created","skipped"}` when a pending batch was made (one `notify-batch` job is queued after the commit);
   `200 {"created":0,"skipped":N}` (no `batch_id`) when every date was skipped. Errors: `400` `empty`, `too_many_ids`,
-  `invalid_email`, `self_send`, `not_owned`; `404` `not_found`, `unknown_recipient`; `409` `too_many_pending_pair`,
+  `invalid_email`, `self_send`; `404` `not_found` (also another user's date id), `unknown_recipient`; `409` `too_many_pending_pair`,
   `too_many_pending`; `413 too_large`; `429 rate_limited` with an integer `Retry-After` (10 sends per minute). Each send
   logs one `send copies` line with the code, counts and link flag, never an email or id.
 - `GET /api/birthdays/incoming`: the viewer's incoming batches, newest first, each with its snapshot items.
@@ -196,12 +195,10 @@ Every date has a kind (Birthday, Anniversary or a custom one). Naming: the route
   The delete also cleans up the caller's re-files and kind rules for that kind: with a target the re-files follow it,
   without one they are removed, and the kind rules are removed either way (a refused delete changes none of them).
 - `POST /api/birthdays/kind` with `{"ids": [...], "kind_id": N}` moves many dates to one kind, all or nothing (at most
-  500 ids): an owned date's stored kind changes, a date shared with the caller gets their own re-file (the owner's
-  kind never moves). An invisible id is `404 not_found`, a bad target `400 invalid_kind_target` (checked first). This
+  500 ids): each date's stored kind changes. An id that is not the caller's own date is `404 not_found`, a bad target `400 invalid_kind_target` (checked first). This
   route has its own 16 KiB body cap; every other write keeps 4 KiB.
-- `PUT /api/birthdays/{id}/kind` with `{"kind_id": N}` re-files one date and answers `200 {"birthday": ...}`: for the
-  owner it sets the stored kind, for a recipient it sets their own re-file. `DELETE /api/birthdays/{id}/kind` clears
-  the re-file (`204`, also when none exists). Errors: `404 not_found` (bad id or a date the caller cannot view; also a
+- `PUT /api/birthdays/{id}/kind` with `{"kind_id": N}` re-files one date and answers `200 {"birthday": ...}`, setting its stored kind.
+  `DELETE /api/birthdays/{id}/kind` clears a re-file (`204`, also when none exists). Errors: `404 not_found` (bad id or a date the caller does not own; also a
   date that vanished mid-write), `400 invalid_kind_target` (missing, null or non-integer `kind_id`, or Other kinds),
   `404 kind_not_found` (a missing or foreign custom kind). A malformed body is `400` before the visibility `404`.
 - Every date response carries `kind_source`: `owner` (the caller owns it), `refiled` (the caller re-filed it) or
@@ -216,8 +213,8 @@ Every date has a kind (Birthday, Anniversary or a custom one). Naming: the route
 
 ## Date notes and hidden sections
 
-Each viewer of a date keeps one note on it (table `date_notes`, one row per date and author), private or shared with
-the date's other viewers (the same visibility rule as gift ideas; the owner is not special).
+Only the owner views a date, and keeps one note on it (table `date_notes`, one row per date and author), private or
+shared with the holders of linked copies (the same visibility rule as gift ideas).
 
 - `PUT /api/birthdays/{id}/note` with `{"text": string, "shared"?: bool}` creates or replaces the caller's note and
   answers `200` with `{"text", "shared", "author_email", "mine", "updated_at"}` (`updated_at` is RFC 3339). `shared`
@@ -263,7 +260,7 @@ With no override the viewer's Settings hour applies; both are read in the viewer
 ## Re-files and routing rules (storage)
 
 Migration `00006_routing.sql` adds three tables, all new (no existing table changes): `kind_overrides` (a viewer's
-re-file of a shared date into one of their kinds), `kind_routes` (a routing rule per kind) and `date_routes` (a routing
+re-file of a date into one of their kinds; no longer written for another person's date), `kind_routes` (a routing rule per kind) and `date_routes` (a routing
 rule per date). The viewer queries make a re-file win over the name-match and the built-in identity and report
 `kind_source` (`owner`, `refiled` or `default`). `destination_ids` hold local `destinations.id` values with no foreign key.
 The send path reads them (see "Reminder routing" below).

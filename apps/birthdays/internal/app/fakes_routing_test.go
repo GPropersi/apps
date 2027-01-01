@@ -27,7 +27,7 @@ type fDateRoute struct {
 	DestIDs            []int64
 }
 
-// lockHook is a one-shot hook for LockBirthdayShared and the in-tx visibility re-check: the first call runs fn against
+// lockHook is a one-shot hook for LockBirthdayRow and the in-tx visibility re-check: the first call runs fn against
 // the in-transaction store (so a test can remove the share or delete the date after the handler's first check), then
 // the hook is spent. The pointer is shared by the transaction copies, so it fires once across the whole request.
 type lockHook struct {
@@ -37,11 +37,11 @@ type lockHook struct {
 
 // fire runs the hook once; it runs before the existence check so the check sees what the hook changed.
 func (s *fakeStore) fireLockHook(id int64) {
-	if s.onLockShared == nil || s.onLockShared.fired || s.onLockShared.fn == nil {
+	if s.onLockRow == nil || s.onLockRow.fired || s.onLockRow.fn == nil {
 		return
 	}
-	s.onLockShared.fired = true
-	s.onLockShared.fn(s, id)
+	s.onLockRow.fired = true
+	s.onLockRow.fn(s, id)
 }
 
 func (s *fakeStore) logLock(name string) {
@@ -194,16 +194,16 @@ func (s *fakeStore) DeleteDateRoute(_ context.Context, a db.DeleteDateRouteParam
 }
 
 // ListDateRoutes lists only dates the user can still view, matched by birthday_id, ordered by it.
-func (s *fakeStore) ListDateRoutes(_ context.Context, a db.ListDateRoutesParams) ([]db.ListDateRoutesRow, error) {
+func (s *fakeStore) ListDateRoutes(_ context.Context, userID int64) ([]db.ListDateRoutesRow, error) {
 	if s.failListDateRoutes != nil {
 		return nil, s.failListDateRoutes
 	}
 	var out []db.ListDateRoutesRow
 	for _, r := range s.dateRoutes {
-		if r.UserID != a.UserID {
+		if r.UserID != userID {
 			continue
 		}
-		if b, ok := s.birthdayByID(r.BirthdayID); ok && s.canSee(b, a.UserID, a.ViewerEmail) {
+		if b, ok := s.birthdayByID(r.BirthdayID); ok && s.canSee(b, userID) {
 			out = append(out, db.ListDateRoutesRow{BirthdayID: r.BirthdayID, Ntfy: r.Ntfy, DestinationIds: slices.Clone(r.DestIDs)})
 		}
 	}
@@ -245,22 +245,22 @@ func (s *fakeStore) CountOwnDestinationsByIds(_ context.Context, a db.CountOwnDe
 
 // ListOwnTopicKinds returns each kind a kind rule or a date rule (by the date's viewer-effective kind, override first)
 // names with ntfy 'own', in the Contract order: Birthday, Anniversary, customs by lower(name), Other kinds last.
-func (s *fakeStore) ListOwnTopicKinds(_ context.Context, a db.ListOwnTopicKindsParams) ([]db.ListOwnTopicKindsRow, error) {
+func (s *fakeStore) ListOwnTopicKinds(_ context.Context, userID int64) ([]db.ListOwnTopicKindsRow, error) {
 	if s.failListOwnTopics != nil {
 		return nil, s.failListOwnTopics
 	}
 	ids := map[int64]bool{}
 	for _, r := range s.kindRoutes {
-		if r.UserID == a.UserID && r.Ntfy == "own" {
+		if r.UserID == userID && r.Ntfy == "own" {
 			ids[r.KindID] = true
 		}
 	}
 	for _, r := range s.dateRoutes {
-		if r.UserID != a.UserID || r.Ntfy != "own" {
+		if r.UserID != userID || r.Ntfy != "own" {
 			continue
 		}
-		if b, ok := s.birthdayByID(r.BirthdayID); ok && s.canSee(b, a.UserID, a.ViewerEmail) {
-			ids[s.effectiveKind(b, a.UserID).ID] = true
+		if b, ok := s.birthdayByID(r.BirthdayID); ok && s.canSee(b, userID) {
+			ids[s.effectiveKind(b, userID).ID] = true
 		}
 	}
 	var out []db.ListOwnTopicKindsRow

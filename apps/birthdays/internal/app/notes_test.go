@@ -116,54 +116,54 @@ func TestNoteValidation(t *testing.T) {
 	hn.wantStatus(hn.as(alice, "PUT", path, `{"text":"`+strings.Repeat("\U0001F600", 1001)+`"}`), 400, "invalid_text")
 }
 
-func TestNoteVisibilityAndAuthorOnlyWrites(t *testing.T) {
+// seedNote stores a note by another author straight in the fake (no route lets a non-owner write on the date).
+func (hn *harness) seedNote(email string, id int64, text string, shared bool) {
+	hn.t.Helper()
+	if _, ok := hn.store.users[email]; !ok {
+		hn.store.seedUsers(email)
+	}
+	hn.store.notes = append(hn.store.notes, fNote{BirthdayID: id, AuthorID: hn.uid(email), Text: text, Shared: shared})
+}
+
+func TestNoteVisibilityAndOwnerOnlyAccess(t *testing.T) {
 	hn := newHarness(t)
 	b := hn.create(alice, sam)
-	hn.share(b.ID, bob)
-	hn.share(b.ID, carol)
 	hn.putNote(alice, b.ID, `{"text":"a-private"}`)
-	hn.putNote(bob, b.ID, `{"text":"b-shared","shared":true}`)
-	hn.putNote(carol, b.ID, `{"text":"c-private"}`)
-	for who, want := range map[string][]string{
-		alice: {"a-private", "b-shared"},
-		bob:   {"b-shared"},
-		carol: {"c-private", "b-shared"}, // own note first
-	} {
-		ns := hn.notesOf(who, b.ID)
-		if got := noteTexts(ns); !slices.Equal(got, want) {
-			t.Errorf("%s sees %v, want %v", who, got, want)
+	hn.seedNote(bob, b.ID, "b-shared", true)
+	hn.seedNote(carol, b.ID, "c-private", false)
+	ns := hn.notesOf(alice, b.ID)
+	if got := noteTexts(ns); !slices.Equal(got, []string{"a-private", "b-shared"}) {
+		t.Errorf("alice sees %v, want her own note then the shared one", got)
+	}
+	for _, n := range ns {
+		if n.Mine != (n.AuthorEmail == alice) {
+			t.Errorf("note %q mine=%t author=%s", n.Text, n.Mine, n.AuthorEmail)
 		}
-		for _, n := range ns {
-			if n.Mine != (n.AuthorEmail == who) {
-				t.Errorf("%s: note %q mine=%t author=%s", who, n.Text, n.Mine, n.AuthorEmail)
-			}
-		}
+	}
+	// A non-owner cannot read or write anything on the date.
+	hn.wantStatus(hn.as(bob, "GET", fmt.Sprintf("/api/birthdays/%d", b.ID), ""), 404, "not_found")
+	hn.wantStatus(hn.as(bob, "PUT", notePath(b.ID), `{"text":"x"}`), 404, "not_found")
+	hn.wantStatus(hn.as(bob, "DELETE", notePath(b.ID), `{}`), 404, "not_found")
+	if len(hn.store.notes) != 3 {
+		t.Fatalf("%d notes remain, want the three untouched", len(hn.store.notes))
 	}
 	// DELETE touches only the caller's note; with none it is a 204 no-op.
-	hn.wantStatus(hn.as(bob, "DELETE", notePath(b.ID), `{}`), 204, "")
-	hn.wantStatus(hn.as(bob, "DELETE", notePath(b.ID), `{}`), 204, "")
+	hn.wantStatus(hn.as(alice, "DELETE", notePath(b.ID), `{}`), 204, "")
+	hn.wantStatus(hn.as(alice, "DELETE", notePath(b.ID), `{}`), 204, "")
 	if len(hn.store.notes) != 2 {
-		t.Fatalf("%d notes remain, want alice's and carol's", len(hn.store.notes))
-	}
-	if got := noteTexts(hn.notesOf(alice, b.ID)); !slices.Equal(got, []string{"a-private"}) {
-		t.Fatalf("alice sees %v", got)
+		t.Fatalf("%d notes remain, want bob's and carol's", len(hn.store.notes))
 	}
 }
 
 func TestDetailNotesOrderOwnFirstThenByAuthorEmail(t *testing.T) {
 	hn := newHarness(t)
-	b := hn.create(bob, sam)
-	hn.share(b.ID, alice)
-	hn.share(b.ID, carol)
+	b := hn.create(alice, sam)
 	// Creation order carol, bob; the author emails sort bob < carol, and alice (the viewer) is first regardless.
-	hn.putNote(carol, b.ID, `{"text":"c","shared":true}`)
-	hn.putNote(bob, b.ID, `{"text":"b","shared":true}`)
+	hn.seedNote(carol, b.ID, "c", true)
+	hn.seedNote(bob, b.ID, "b", true)
 	hn.putNote(alice, b.ID, `{"text":"a"}`)
 	if got := noteTexts(hn.notesOf(alice, b.ID)); !slices.Equal(got, []string{"a", "b", "c"}) {
 		t.Fatalf("alice sees %v", got)
-	}
-	if got := noteTexts(hn.notesOf(carol, b.ID)); !slices.Equal(got, []string{"c", "b"}) {
-		t.Fatalf("carol sees %v", got)
 	}
 }
 
@@ -216,33 +216,13 @@ func TestHiddenNotesFollowRefile(t *testing.T) {
 	}
 }
 
-func TestSectionsFollowEachViewersOwnToggles(t *testing.T) {
+func TestNoteWriteLockOrderAndRaceWithDelete(t *testing.T) {
 	hn := newHarness(t)
-	b := hn.create(alice, sam)
-	hn.share(b.ID, bob)
-	hn.wantStatus(hn.as(bob, "GET", "/api/me", ""), 200, "")
-	hn.addGift(alice, b.ID, "g", true)
-	hn.putNote(alice, b.ID, `{"text":"n","shared":true}`)
-	hn.patchKind(alice, kindBirthdayID, `{"gift_ideas":false,"notes":false}`)
-	if m := hn.rawDetail(alice, b.ID); string(m["gifts"]) != "[]" || m["notes"] != nil {
-		t.Fatal("the owner's toggles did not hide her sections")
-	}
-	d, _ := hn.detail(bob, b.ID)
-	if !slices.Equal(giftTexts(d), []string{"g"}) {
-		t.Fatalf("the owner's toggle hid the recipient's gifts: %v", giftTexts(d))
-	}
-	if got := noteTexts(hn.notesOf(bob, b.ID)); !slices.Equal(got, []string{"n"}) {
-		t.Fatalf("the owner's toggle hid the recipient's notes: %v", got)
-	}
-}
-
-func TestNoteWriteLockOrderAndRaceWithUnshare(t *testing.T) {
-	hn := newHarness(t)
-	d := hn.sharedDate(alice)
+	d := hn.create(alice, sam)
 	var log []string
 	hn.store.lockLog = &log
 	hn.putNote(alice, d.ID, `{"text":"n"}`)
-	want := []string{fmt.Sprintf("lock-user:%d", hn.uid(alice)), fmt.Sprintf("lock-shared:%d", d.ID)}
+	want := []string{fmt.Sprintf("lock-user:%d", hn.uid(alice)), fmt.Sprintf("lock-row:%d", d.ID)}
 	if !slices.Equal(log, want) {
 		t.Errorf("lock order = %v, want %v", log, want)
 	}
@@ -251,13 +231,73 @@ func TestNoteWriteLockOrderAndRaceWithUnshare(t *testing.T) {
 	if !slices.Equal(log, want) {
 		t.Errorf("delete lock order = %v, want %v", log, want)
 	}
-	// An unshare that wins the lock race removes access: the PUT is a 404 and stores nothing.
+	// An owner delete that wins the lock race removes the date: the PUT is a 404 and stores nothing.
 	hn.store.lockLog = nil
-	hn.store.onLockShared = &lockHook{fn: func(tx *fakeStore, id int64) {
-		tx.shares = slices.DeleteFunc(tx.shares, func(s fShare) bool { return s.BirthdayID == id && s.Email == alice })
+	hn.store.onLockRow = &lockHook{fn: func(tx *fakeStore, id int64) {
+		tx.birthdays = slices.DeleteFunc(tx.birthdays, func(b fBirthday) bool { return b.ID == id })
 	}}
 	hn.wantStatus(hn.as(alice, "PUT", notePath(d.ID), `{"text":"late"}`), 404, "not_found")
 	if len(hn.store.notes) != 0 {
 		t.Fatalf("a raced PUT stored %+v", hn.store.notes)
+	}
+}
+
+// Every owner write that goes through inDateLock takes LockUser then LockBirthdayRow, and a date deleted since the
+// handler's first check answers 404 and stores nothing; a write that skips the row lock fails here.
+func TestOwnerWritesRaceWithDeleteTakeUserThenRowLock(t *testing.T) {
+	cases := []struct {
+		name, method, body string
+		path               func(id int64) string
+		seed               func(hn *harness, id int64)
+	}{
+		{"note put", "PUT", `{"text":"late"}`, notePath, nil},
+		{"note delete", "DELETE", `{}`, notePath, func(hn *harness, id int64) { hn.putNote(alice, id, `{"text":"n"}`) }},
+		{"gift add", "POST", `{"text":"late"}`, func(id int64) string { return fmt.Sprintf("/api/birthdays/%d/gifts", id) }, nil},
+		{"send-hour put", "PUT", `{"send_hour":9}`, sendHourPath, nil},
+		{"send-hour delete", "DELETE", `{}`, sendHourPath, nil},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			hn := newHarness(t)
+			d := hn.create(alice, sam)
+			if c.seed != nil {
+				c.seed(hn, d.ID)
+			}
+			notes, gifts, hours := len(hn.store.notes), len(hn.store.gifts), len(hn.store.sendHours)
+			var log []string
+			hn.store.lockLog = &log
+			hn.store.onLockRow = &lockHook{fn: func(tx *fakeStore, id int64) {
+				tx.birthdays = slices.DeleteFunc(tx.birthdays, func(b fBirthday) bool { return b.ID == id })
+			}}
+			hn.wantStatus(hn.as(alice, c.method, c.path(d.ID), c.body), 404, "not_found")
+			want := []string{fmt.Sprintf("lock-user:%d", hn.uid(alice)), fmt.Sprintf("lock-row:%d", d.ID)}
+			if !slices.Equal(log, want) {
+				t.Errorf("lock log = %v, want %v", log, want)
+			}
+			if len(hn.store.notes) != notes || len(hn.store.gifts) != gifts || len(hn.store.sendHours) != hours {
+				t.Errorf("a raced write changed stored rows")
+			}
+		})
+	}
+}
+
+func TestGiftWriteLockOrderAndRaceWithDelete(t *testing.T) {
+	hn := newHarness(t)
+	d := hn.create(alice, sam)
+	var log []string
+	hn.store.lockLog = &log
+	hn.addGift(alice, d.ID, "socks", false)
+	want := []string{fmt.Sprintf("lock-user:%d", hn.uid(alice)), fmt.Sprintf("lock-row:%d", d.ID)}
+	if !slices.Equal(log, want) {
+		t.Errorf("lock order = %v, want %v", log, want)
+	}
+	// An owner delete that wins the lock race removes the date: the POST is a 404 and stores nothing more.
+	hn.store.lockLog = nil
+	hn.store.onLockRow = &lockHook{fn: func(tx *fakeStore, id int64) {
+		tx.birthdays = slices.DeleteFunc(tx.birthdays, func(b fBirthday) bool { return b.ID == id })
+	}}
+	hn.wantStatus(hn.as(alice, "POST", fmt.Sprintf("/api/birthdays/%d/gifts", d.ID), `{"text":"late"}`), 404, "not_found")
+	if len(hn.store.gifts) != 1 {
+		t.Fatalf("a raced POST left %+v, want only the first gift", hn.store.gifts)
 	}
 }

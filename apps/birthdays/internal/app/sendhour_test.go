@@ -39,14 +39,11 @@ func (hn *harness) listHour(email string, id int64) int {
 	return -2
 }
 
-func TestSendHourPutIsPerViewer(t *testing.T) {
+func TestSendHourPutIsPerOwner(t *testing.T) {
 	hn := newHarness(t)
-	d := hn.sharedDate(alice)
-	hn.wantStatus(hn.as(alice, "PUT", sendHourPath(d.ID), `{"send_hour":9}`), 200, "")
-	if hn.hourOf(bob, d.ID) != -1 {
-		t.Fatal("alice's override leaked to the owner")
-	}
-	rec := hn.as(bob, "PUT", sendHourPath(d.ID), `{"send_hour":9}`)
+	da := hn.create(alice, sam)
+	db := hn.create(bob, sam)
+	rec := hn.as(alice, "PUT", sendHourPath(da.ID), `{"send_hour":9}`)
 	hn.wantStatus(rec, 200, "")
 	var got struct {
 		SendHour int `json:"send_hour"`
@@ -55,30 +52,17 @@ func TestSendHourPutIsPerViewer(t *testing.T) {
 	if got.SendHour != 9 {
 		t.Fatalf("body = %q", rec.Body.String())
 	}
-	for _, e := range []string{alice, bob} {
-		if got := hn.hourOf(e, d.ID); got != 9 {
-			t.Errorf("%s detail = %d, want 9", e, got)
-		}
-		if got := hn.listHour(e, d.ID); got != 9 {
-			t.Errorf("%s list = %d, want 9", e, got)
-		}
+	if hn.hourOf(alice, da.ID) != 9 || hn.listHour(alice, da.ID) != 9 {
+		t.Errorf("alice detail = %d list = %d, want 9", hn.hourOf(alice, da.ID), hn.listHour(alice, da.ID))
 	}
-	// Replace, and one viewer's change leaves the other's alone.
-	hn.wantStatus(hn.as(bob, "PUT", sendHourPath(d.ID), `{"send_hour":0}`), 200, "")
-	if hn.hourOf(bob, d.ID) != 0 || hn.hourOf(alice, d.ID) != 9 {
-		t.Errorf("bob=%d alice=%d, want 0 and 9", hn.hourOf(bob, d.ID), hn.hourOf(alice, d.ID))
+	if hn.hourOf(bob, db.ID) != -1 {
+		t.Fatal("alice's override leaked to bob's date")
 	}
-}
-
-func TestSendHourOwnerOverrideHiddenFromRecipient(t *testing.T) {
-	hn := newHarness(t)
-	d := hn.sharedDate(alice)
-	hn.wantStatus(hn.as(bob, "PUT", sendHourPath(d.ID), `{"send_hour":9}`), 200, "")
-	if got := hn.hourOf(alice, d.ID); got != -1 {
-		t.Errorf("recipient detail = %d, want null", got)
-	}
-	if got := hn.listHour(alice, d.ID); got != -1 {
-		t.Errorf("recipient list = %d, want null", got)
+	// Replace; a non-owner gets 404 and changes nothing.
+	hn.wantStatus(hn.as(alice, "PUT", sendHourPath(da.ID), `{"send_hour":0}`), 200, "")
+	hn.wantStatus(hn.as(bob, "PUT", sendHourPath(da.ID), `{"send_hour":5}`), 404, "not_found")
+	if hn.hourOf(alice, da.ID) != 0 {
+		t.Errorf("alice = %d, want 0", hn.hourOf(alice, da.ID))
 	}
 }
 
@@ -123,11 +107,12 @@ func TestSendHourStrangerAndBadID(t *testing.T) {
 	}
 }
 
-func TestSendHourPutLostAccessBetweenCheckAndTx(t *testing.T) {
+// An owner PUT racing the date's removal is a 404 (the row lock finds no date) and stores nothing.
+func TestSendHourPutDateGoneBetweenCheckAndTx(t *testing.T) {
 	hn := newHarness(t)
-	d := hn.sharedDate(alice)
-	hn.store.onLockShared = &lockHook{fn: func(tx *fakeStore, id int64) {
-		tx.shares = slices.DeleteFunc(tx.shares, func(s fShare) bool { return s.BirthdayID == id && s.Email == alice })
+	d := hn.create(alice, sam)
+	hn.store.onLockRow = &lockHook{fn: func(tx *fakeStore, id int64) {
+		tx.birthdays = slices.DeleteFunc(tx.birthdays, func(b fBirthday) bool { return b.ID == id })
 	}}
 	hn.wantStatus(hn.as(alice, "PUT", sendHourPath(d.ID), `{"send_hour":9}`), 404, "not_found")
 	if len(hn.store.sendHours) != 0 {
@@ -137,7 +122,7 @@ func TestSendHourPutLostAccessBetweenCheckAndTx(t *testing.T) {
 
 func TestSendHourInjectedFailures(t *testing.T) {
 	hn := newHarness(t)
-	d := hn.sharedDate(alice)
+	d := hn.create(alice, sam)
 	hn.store.failUpsertSendHour = errBoom
 	hn.wantStatus(hn.as(alice, "PUT", sendHourPath(d.ID), `{"send_hour":9}`), 500, "internal")
 	hn.store.failUpsertSendHour = nil
@@ -147,11 +132,11 @@ func TestSendHourInjectedFailures(t *testing.T) {
 	hn.wantStatus(hn.as(alice, "PUT", sendHourPath(d.ID), `{"send_hour":9}`), 200, "")
 }
 
-// A DELETE racing the date's removal is a 404 (an unshare alone leaves a harmless 204 no-op: the clear has no row).
+// A DELETE racing the date's removal is a 404.
 func TestSendHourDeleteDateGoneBetweenCheckAndTx(t *testing.T) {
 	hn := newHarness(t)
-	d := hn.sharedDate(alice)
-	hn.store.onLockShared = &lockHook{fn: func(tx *fakeStore, id int64) {
+	d := hn.create(alice, sam)
+	hn.store.onLockRow = &lockHook{fn: func(tx *fakeStore, id int64) {
 		tx.birthdays = slices.DeleteFunc(tx.birthdays, func(b fBirthday) bool { return b.ID == id })
 	}}
 	hn.wantStatus(hn.as(alice, "DELETE", sendHourPath(d.ID), `{}`), 404, "not_found")
@@ -273,17 +258,5 @@ func TestSendHourOnEveryDateResponse(t *testing.T) {
 	decode(t, rec.Body.String(), &kc)
 	if kc.Birthday.SendHour == nil || *kc.Birthday.SendHour != 6 {
 		t.Errorf("kind change send_hour = %v, want 6", kc.Birthday.SendHour)
-	}
-	// A viewer with no override sees null in the PUT response of the same shape: the recipient's kind change.
-	hn.share(d.ID, bob)
-	hn.wantStatus(hn.as(bob, "GET", "/api/me", ""), 200, "")
-	rec = hn.refile(bob, d.ID, kindBirthdayID)
-	hn.wantStatus(rec, 200, "")
-	var rk struct {
-		Birthday bday `json:"birthday"`
-	}
-	decode(t, rec.Body.String(), &rk)
-	if rk.Birthday.SendHour != nil {
-		t.Errorf("recipient kind change send_hour = %d, want null", *rk.Birthday.SendHour)
 	}
 }

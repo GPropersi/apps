@@ -2,6 +2,7 @@ package app
 
 import (
 	"fmt"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -55,9 +56,7 @@ func TestBulkKindNoOpToCurrentKindAndDuplicateIDs(t *testing.T) {
 func TestBulkKindRefusalsChangeNothing(t *testing.T) {
 	hn := newHarness(t)
 	mine := hn.create(alice, sam)
-	theirs := hn.create(bob, sam) // alice has no access
-	shared := hn.create(bob, sam)
-	hn.share(shared.ID, alice)
+	theirs := hn.create(bob, sam) // alice does not own it
 	cases := []struct {
 		name   string
 		ids    []int64
@@ -65,15 +64,14 @@ func TestBulkKindRefusalsChangeNothing(t *testing.T) {
 		code   string
 	}{
 		{"foreign id", []int64{mine.ID, theirs.ID}, 404, "not_found"},
-		{"foreign and shared: 404 wins", []int64{shared.ID, theirs.ID, mine.ID}, 404, "not_found"},
 		{"missing id", []int64{mine.ID, 9999}, 404, "not_found"},
 		{"zero id", []int64{mine.ID, 0}, 404, "not_found"},
 		{"negative id", []int64{mine.ID, -5}, 404, "not_found"},
-		{"zero and shared: 404 wins", []int64{0, shared.ID}, 404, "not_found"},
+		{"zero and foreign: 404 wins", []int64{0, theirs.ID}, 404, "not_found"},
 	}
 	for _, c := range cases {
 		hn.wantStatus(hn.as(alice, "POST", bulkPath, bulkBody(kindAnniversaryID, c.ids...)), c.status, c.code)
-		hn.wantKinds(kindBirthdayID, mine.ID, theirs.ID, shared.ID)
+		hn.wantKinds(kindBirthdayID, mine.ID, theirs.ID)
 	}
 	if len(hn.store.overrides) != 0 {
 		t.Errorf("a refused bulk stored %d overrides", len(hn.store.overrides))
@@ -132,14 +130,13 @@ func TestBulkKindBodyShapeAndOrder(t *testing.T) {
 	hn.wantKinds(kindBirthdayID, mine.ID, theirs.ID)
 }
 
-func TestBulkKindTargetOtherAndForeignWithSharedID(t *testing.T) {
+func TestBulkKindTargetOtherAndForeignWithOwnedID(t *testing.T) {
 	hn := newHarness(t)
-	shared := hn.create(bob, sam)
-	hn.share(shared.ID, alice)
+	own := hn.create(alice, sam)
 	foreign := hn.mkKind(bob, "Cats", 0)
-	hn.wantStatus(hn.as(alice, "POST", bulkPath, bulkBody(kindOtherID, shared.ID)), 400, "invalid_kind_target")
-	hn.wantStatus(hn.as(alice, "POST", bulkPath, bulkBody(foreign.ID, shared.ID)), 400, "invalid_kind_target")
-	hn.wantKinds(kindBirthdayID, shared.ID)
+	hn.wantStatus(hn.as(alice, "POST", bulkPath, bulkBody(kindOtherID, own.ID)), 400, "invalid_kind_target")
+	hn.wantStatus(hn.as(alice, "POST", bulkPath, bulkBody(foreign.ID, own.ID)), 400, "invalid_kind_target")
+	hn.wantKinds(kindBirthdayID, own.ID)
 }
 
 func TestBulkKindExactly500Passes(t *testing.T) {
@@ -187,6 +184,28 @@ func TestBulkKindDateDeletedBetweenClassifyAndUpdateRollsBack(t *testing.T) {
 	hn.store.failSetKindShort = true
 	hn.wantStatus(hn.as(alice, "POST", bulkPath, bulkBody(kindAnniversaryID, d1.ID, d2.ID)), 404, "not_found")
 	hn.wantKinds(kindBirthdayID, d1.ID, d2.ID)
+}
+
+// A date deleted after the unlocked pre-check, seen only when the bulk transaction re-classifies under LockUser:
+// 404 not_found, no kind changed, and the transaction took LockUser and nothing else.
+func TestBulkKindDateVanishesUnderLockUserAnswers404AndLocksUserOnly(t *testing.T) {
+	hn := newHarness(t)
+	d1, d2 := hn.create(alice, sam), hn.create(alice, sam)
+	var log []string
+	hn.store.lockLog = &log
+	hn.store.onLockUser = &lockHook{fn: func(tx *fakeStore, _ int64) {
+		tx.birthdays = slices.DeleteFunc(tx.birthdays, func(b fBirthday) bool { return b.ID == d2.ID })
+	}}
+	hn.wantStatus(hn.as(alice, "POST", bulkPath, bulkBody(kindAnniversaryID, d1.ID, d2.ID)), 404, "not_found")
+	if !hn.store.onLockUser.fired {
+		t.Fatal("the LockUser hook did not fire")
+	}
+	hn.store.lockLog = nil
+	hn.wantKinds(kindBirthdayID, d1.ID)
+	want := []string{fmt.Sprintf("lock-user:%d", hn.uid(alice))}
+	if !slices.Equal(log, want) {
+		t.Errorf("bulk lock order = %v, want %v", log, want)
+	}
 }
 
 func TestBulkKindFailureMidUpdateRollsBack(t *testing.T) {

@@ -255,7 +255,7 @@ func (s *fakeStore) ListViewerAccessForIds(_ context.Context, a db.ListViewerAcc
 	}
 	var out []db.ListViewerAccessForIdsRow
 	for _, b := range s.birthdays {
-		if slices.Contains(a.Ids, b.ID) && s.canSee(b, a.ViewerID, a.ViewerEmail) {
+		if slices.Contains(a.Ids, b.ID) && s.canSee(b, a.ViewerID) {
 			out = append(out, db.ListViewerAccessForIdsRow{ID: b.ID, IsMine: b.OwnerID == a.ViewerID})
 		}
 	}

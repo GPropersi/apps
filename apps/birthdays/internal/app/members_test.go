@@ -62,9 +62,8 @@ func recipientsAs(hn *harness, as, q string) *httptest.ResponseRecorder {
 
 func TestSearchRecipientsExcludesOnlyViewerAndIsLiteral(t *testing.T) {
 	hn := newHarness(t)
-	b := hn.create(alice, sam)
-	hn.store.seedUsers("ab@x.test", "abc@x.test", "a_b@x.test", "a%b@x.test", `a\b@x.test`, "aa-shared@x.test", "zz@x.test")
-	hn.share(b.ID, "aa-shared@x.test") // already shared: still suggested
+	hn.create(alice, sam)
+	hn.store.seedUsers("ab@x.test", "abc@x.test", "a_b@x.test", "a%b@x.test", `a\b@x.test`, "aa-other@x.test", "zz@x.test")
 	if got := decodeMembers(t, recipientsAs(hn, alice, "AB")); !reflect.DeepEqual(got, []string{"ab@x.test", "abc@x.test"}) {
 		t.Errorf("ab = %v", got)
 	}
@@ -76,8 +75,8 @@ func TestSearchRecipientsExcludesOnlyViewerAndIsLiteral(t *testing.T) {
 			t.Errorf("q=%s = %v, want [%s]", q, got, want)
 		}
 	}
-	if got := decodeMembers(t, recipientsAs(hn, alice, "aa")); !reflect.DeepEqual(got, []string{"aa-shared@x.test"}) {
-		t.Errorf("a person already shared with was excluded: %v", got)
+	if got := decodeMembers(t, recipientsAs(hn, alice, "aa")); !reflect.DeepEqual(got, []string{"aa-other@x.test"}) {
+		t.Errorf("a matching person was excluded: %v", got)
 	}
 	if got := decodeMembers(t, recipientsAs(hn, alice, "al")); len(got) != 0 {
 		t.Errorf("the viewer was suggested: %v", got)
