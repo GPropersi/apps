@@ -1,6 +1,7 @@
 package app
 
-// milestones is the all-time-total thresholds a write can celebrate; the stats step reuses this list.
+// milestones is the all-time-tally thresholds a write can celebrate; the stats step reuses this list. The tally is the
+// sum of counts, except for a once-a-day item where it is the number of done days (a Together day counts once).
 var milestones = []int{10, 50, 100, 250, 500}
 
 // dayGoal is the count that makes a day done for a `days` target: 1 for a once item, the daily goal for counts.
