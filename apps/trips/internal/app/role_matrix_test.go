@@ -42,7 +42,7 @@ var matrixPersonas = []persona{
 	{"draft editor", pEditor, true},
 }
 
-type matrixIDs struct{ trip, draft, typ, item, item2, choice, idea, option int64 }
+type matrixIDs struct{ trip, draft, typ, item, item2, choice, idea, option, todo int64 }
 
 // matrixRow is the contract of one trip-scoped route.
 type matrixRow struct {
@@ -109,6 +109,12 @@ func matrixRows() []matrixRow {
 		{"PUT", "/api/trips/{tripID}/marks", func(i matrixIDs) string {
 			return fmt.Sprintf(`{"kind":"option","id":%d,"in":true}`, i.option)
 		}, wants(200, true, true)},
+		// To-dos need the edit-plan right. The seeded to-do is at version 1 and assigned to the owner.
+		{"POST", "/api/trips/{tripID}/todos", constBody(todoGoodBody), wants(201, true, false)},
+		{"PUT", "/api/trips/{tripID}/todos/{todoID}", constBody(todoPutBody), wants(200, true, false)},
+		{"DELETE", "/api/trips/{tripID}/todos/{todoID}", constBody(versionBody), wants(204, true, false)},
+		// Ticking is open to every member, viewers included.
+		{"PUT", "/api/trips/{tripID}/todos/{todoID}/done", constBody(`{"done":true,"op_id":"matrix-op"}`), wants(200, true, true)},
 	}
 }
 
@@ -256,13 +262,14 @@ func seedMatrix(hn *harness) matrixIDs {
 	ids.option = seedFood(hn.store, ids.trip, "Tour A", "2027-03-05", 1)
 	ids.choice = hn.store.seedChoice(db.Choice{TripID: ids.trip}, ids.option, seedFood(hn.store, ids.trip, "Tour B", "2027-03-05", 1))
 	ids.idea = seedIdeaBy(hn.store, ids.trip, pOwner, "Tapas")
+	ids.todo = hn.store.seedTodo(db.Todo{TripID: ids.trip, Title: "Book", StartDate: dateOf("2027-03-01")}, pOwner)
 	hn.store.seedConversion(db.IdeaConversion{ItemID: ids.item, TripID: ids.trip, ItemVersion: 1, IdeaID: 9000, IdeaVersion: 1,
 		Type: "food", Title: "Tapas", WasAnytime: true})
 	return ids
 }
 
 func fillPath(pattern string, trip int64, ids matrixIDs) string {
-	return strings.NewReplacer("{tripID}", fmt.Sprint(trip), "{typeID}", fmt.Sprint(ids.typ), "{itemID}", fmt.Sprint(ids.item), "{ideaID}", fmt.Sprint(ids.idea), "{choiceID}", fmt.Sprint(ids.choice)).Replace(pattern)
+	return strings.NewReplacer("{tripID}", fmt.Sprint(trip), "{typeID}", fmt.Sprint(ids.typ), "{itemID}", fmt.Sprint(ids.item), "{ideaID}", fmt.Sprint(ids.idea), "{choiceID}", fmt.Sprint(ids.choice), "{todoID}", fmt.Sprint(ids.todo)).Replace(pattern)
 }
 
 func errorCode(t *testing.T, label, body string) string {

@@ -68,6 +68,8 @@ type Server struct {
 
 	Choices *choiceService // the only path to choice writes
 
+	Todos *todoService // the only path to to-do writes
+
 	limiterOnce sync.Once
 	limiter     *platform.TestLimiter
 
@@ -130,6 +132,10 @@ func (s *Server) Handler() http.Handler {
 		api.With(s.stateChanging).Put("/trips/{tripID}/choices/{choiceID}", s.handleChoiceUpdate)
 		api.With(s.stateChanging).Delete("/trips/{tripID}/choices/{choiceID}", s.handleChoiceDelete)
 		api.With(s.stateChanging).Put("/trips/{tripID}/marks", s.handleMarkSet)
+		api.With(s.stateChangingItems).Post("/trips/{tripID}/todos", s.handleTodoCreate)
+		api.With(s.stateChangingItems).Put("/trips/{tripID}/todos/{todoID}", s.handleTodoUpdate)
+		api.With(s.stateChanging).Delete("/trips/{tripID}/todos/{todoID}", s.handleTodoDelete)
+		api.With(s.stateChanging).Put("/trips/{tripID}/todos/{todoID}/done", s.handleTodoDone)
 	})
 
 	r.Handle("/*", spaHandler{files: s.Static})

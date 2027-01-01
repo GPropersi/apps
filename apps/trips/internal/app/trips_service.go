@@ -50,6 +50,7 @@ const (
 	actManageMembers // add, re-role and remove people, owner only
 	actAddIdea       // add an idea, and change or remove one's own: every member (owner, editor, viewer)
 	actMark          // say "I'm in" on an option or an idea, and take it back: every member (owner, editor, viewer)
+	actTick          // tick a to-do done or not done: every member (owner, editor, viewer)
 )
 
 // allows is the one role table. Fail closed: only the pairs listed here are true; an unknown role or action is false.
@@ -57,17 +58,17 @@ func (r role) allows(a tripAction) bool {
 	switch r {
 	case roleOwner:
 		switch a {
-		case actRead, actEdit, actDelete, actEditPlan, actManageMembers, actAddIdea, actMark:
+		case actRead, actEdit, actDelete, actEditPlan, actManageMembers, actAddIdea, actMark, actTick:
 			return true
 		}
 	case roleEditor:
 		switch a {
-		case actRead, actEdit, actEditPlan, actAddIdea, actMark:
+		case actRead, actEdit, actEditPlan, actAddIdea, actMark, actTick:
 			return true
 		}
 	case roleViewer:
 		switch a {
-		case actRead, actAddIdea, actMark:
+		case actRead, actAddIdea, actMark, actTick:
 			return true
 		}
 	}
