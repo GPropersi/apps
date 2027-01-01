@@ -34,11 +34,13 @@ func TestBrowserHarness(t *testing.T) {
 	edit, editEmpty := seedEditingTrips(store)
 	share, shareDraft := seedSharingTrips(store)
 	ideas := seedIdeasTrip(store)
+	choices := seedChoicesTrip(store)
 	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
 	srv := &Server{Store: store, Queue: &fakeQueue{}, Jobs: http.NotFoundHandler(), Static: os.DirFS(static), Logger: logger,
 		Auth: fakeAuth.Middleware, EmailOf: fakeAuth.EmailOf, Tx: store,
 		Trips: newTripService(store, store, logger), Items: newItemService(store, store, logger),
-		Members: newMemberService(store, store, logger), Ideas: newIdeaService(store, store, logger)}
+		Members: newMemberService(store, store, logger), Ideas: newIdeaService(store, store, logger),
+		Choices: newChoiceService(store, store, logger)}
 	ts := httptest.NewUnstartedServer(srv.Handler())
 	ts.StartTLS()
 	defer ts.Close()
@@ -48,7 +50,7 @@ func TestBrowserHarness(t *testing.T) {
 		t.Fatalf("listener address is %T, want *net.TCPAddr", ts.Listener.Addr())
 	}
 	body, err := json.Marshal(map[string]any{"port": addr.Port, "trip": trip, "empty": empty, "stays": stays,
-		"edit": edit, "editEmpty": editEmpty, "share": share, "shareDraft": shareDraft, "ideas": ideas})
+		"edit": edit, "editEmpty": editEmpty, "share": share, "shareDraft": shareDraft, "ideas": ideas, "choices": choices})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -157,6 +159,30 @@ func seedIdeasTrip(st *fakeStore) int64 {
 	st.seedIdea(db.Idea{TripID: id, Type: "activity", Title: "Day trip to Sintra", Day: dateOf("2027-05-04"), AuthorEmail: textOf(pEditor)})
 	st.seedIdea(db.Idea{TripID: id, Type: "rest", Title: "Bookshop browse", AuthorEmail: textOf(pViewer)})
 	st.seedIdea(db.Idea{TripID: id, Type: "food", Title: "Fado night", Note: "Book ahead"})
+	return id
+}
+
+// seedChoicesTrip seeds the one trip only the choices spec uses ("Choices": owner@x.y owns, editor@x.y edits, viewer@x.y
+// views). On 2027-05-03 a two-option afternoon choice ("Choices castle tour" with an address, "Choices pasteis") with marks
+// from the owner and the editor on the castle tour, an idea on the castle tour, and an outside plan ("Choices tram ride")
+// that overlaps the castle tour. On 2027-05-05 two together plans in no choice ("Choices lunch one" and "two").
+func seedChoicesTrip(st *fakeStore) int64 {
+	id := seedTripWithMembers(st, "Choices", "2027-05-01", "2027-05-07")
+	st.seedTripMember(id, pEditor, "editor")
+	castle := st.seedItem(db.Item{TripID: id, Type: "activity", Title: "Choices castle tour", StartDate: dateOf("2027-05-03"), StartTime: tmOf(13, 0),
+		EndTime: tmOf(15, 0), Address: "Castelo de Sao Jorge, Lisbon", Version: 1, TimeZone: "Europe/Lisbon"})
+	pasteis := st.seedItem(db.Item{TripID: id, Type: "food", Title: "Choices pasteis", StartDate: dateOf("2027-05-03"), StartTime: tmOf(15, 0),
+		EndTime: tmOf(16, 0), Version: 1, TimeZone: "Europe/Lisbon"})
+	st.seedItem(db.Item{TripID: id, Type: "explore", Title: "Choices tram ride", StartDate: dateOf("2027-05-03"), StartTime: tmOf(14, 0),
+		EndTime: tmOf(15, 30), Version: 1, TimeZone: "Europe/Lisbon"})
+	st.seedChoice(db.Choice{TripID: id}, castle, pasteis)
+	st.seedMark(db.Mark{TripID: id, Email: pOwner, ItemID: pgInt8(castle)})
+	st.seedMark(db.Mark{TripID: id, Email: pEditor, ItemID: pgInt8(castle)})
+	st.seedIdea(db.Idea{TripID: id, Type: "activity", Title: "Choices audio guide", ItemID: pgInt8(castle), AuthorEmail: textOf(pOwner)})
+	seedItemDefaults(st, db.Item{TripID: id, Type: "food", Title: "Choices lunch one", StartDate: dateOf("2027-05-05"), StartTime: tmOf(12, 30),
+		EndTime: tmOf(13, 15)})
+	seedItemDefaults(st, db.Item{TripID: id, Type: "food", Title: "Choices lunch two", StartDate: dateOf("2027-05-05"), StartTime: tmOf(13, 30),
+		EndTime: tmOf(14, 15)})
 	return id
 }
 
