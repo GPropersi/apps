@@ -13,6 +13,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5/pgtype"
+
 	"github.com/gpropersi/apps/apps/birthdays/internal/platform"
 )
 
@@ -610,9 +612,10 @@ func TestDestinationLifecycleCountersAndStoredFields(t *testing.T) {
 	}
 
 	// The stored rows hold only notifs_id, kind, label and the 3-char hint (fDest has exactly the table's columns).
+	added := pgtype.Timestamptz{Time: fakeAddedAt, Valid: true} // created_at is the table's default
 	want := []fDest{
-		{ID: wh.Destination.ID, UserID: 1, NotifsID: 901, Kind: "webhook", Label: "Family", Hint: "xyz"},
-		{ID: dc.Destination.ID, UserID: 1, NotifsID: 902, Kind: "discord", Label: "Family", Hint: "abc"},
+		{ID: wh.Destination.ID, UserID: 1, NotifsID: 901, Kind: "webhook", Label: "Family", Hint: "xyz", CreatedAt: added},
+		{ID: dc.Destination.ID, UserID: 1, NotifsID: 902, Kind: "discord", Label: "Family", Hint: "abc", CreatedAt: added},
 	}
 	if fmt.Sprint(hn.store.dests) != fmt.Sprint(want) {
 		t.Fatalf("stored rows %+v, want %+v", hn.store.dests, want)

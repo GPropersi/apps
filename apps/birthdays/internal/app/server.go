@@ -142,6 +142,7 @@ func (s *Server) Handler() http.Handler {
 		write.Post("/notify/destinations/{id}/check", s.handleCheckDestination)
 		write.Post("/notify/destinations/{id}/test", s.handleDestinationTest)
 		write.Delete("/notify/destinations/{id}", s.handleDeleteDestination)
+		write.Patch("/notify/destinations/{id}", s.handleRenameDestination)
 	})
 
 	r.Handle("/*", spaHandler{files: s.Static})

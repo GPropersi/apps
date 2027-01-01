@@ -48,6 +48,18 @@ A `webpush` destination has one local row per device, keyed by an endpoint finge
 in place so routing rules keep working. Its JSON adds `fingerprint` (32 hex) and `expired` (equal to `stale`); no row
 carries the endpoint or keys. Discord and webhook rows are unchanged.
 
+A web push row also carries the device naming fields. `label` is the person's own name for the device; a new device
+starts with the system part of its automatic text ("iPhone" for "Safari on iPhone", the whole text when no system is
+known) and a re-register or `replaces` never renames it. `device_type` is the automatic text (set once at insert),
+`standalone` says whether the page ran as an installed app (optional `standalone` boolean in the register body; an
+absent value keeps the stored one, null means unknown), `created_at` is when the device was added and `last_sent_at` is
+when the notification service last accepted a send for it (any reminder, Send test or date test; a failed or refused
+send marks nothing, and a failed write is only logged). Dates are RFC 3339 UTC and omitted when empty.
+
+| Route | Answers |
+|---|---|
+| `PATCH /api/notify/destinations/{id}` (body: `{"label": "..."}`) | 200 `{"destination"}`; 400 `invalid_label`; 404 `not_found`; 409 `not_webpush` (Discord and webhook rows are not renamed here) |
+
 Every write that follows a read of a destination (stale, delete) is a compare-and-set on `notifs_id`. When a replace
 committed in between, Remove, Check again and Send test answer 409 `destination_changed` with no write, and the web
 reloads the list.

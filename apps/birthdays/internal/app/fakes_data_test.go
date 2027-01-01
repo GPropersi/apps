@@ -219,6 +219,16 @@ type fDest struct {
 	Kind, Label, Hint    string
 	Stale                bool
 	Fingerprint          string // "" is NULL (discord/webhook rows)
+	DeviceType           pgtype.Text
+	Standalone           pgtype.Bool
+	CreatedAt            pgtype.Timestamptz
+	LastSentAt           pgtype.Timestamptz
+}
+
+// dRow is the full destination row every destination query returns.
+func (d fDest) dRow() destRow {
+	return destRow{ID: d.ID, NotifsID: d.NotifsID, Kind: d.Kind, Label: d.Label, Hint: d.Hint, Stale: d.Stale,
+		Fingerprint: textOf(d.Fingerprint), DeviceType: d.DeviceType, Standalone: d.Standalone, CreatedAt: d.CreatedAt, LastSentAt: d.LastSentAt}
 }
 
 func (s *fakeStore) logCall(name string) {
@@ -263,7 +273,7 @@ func (s *fakeStore) ListDestinations(_ context.Context, userID int64) ([]db.List
 	var out []db.ListDestinationsRow
 	for _, d := range s.dests {
 		if d.UserID == userID {
-			out = append(out, db.ListDestinationsRow{ID: d.ID, NotifsID: d.NotifsID, Kind: d.Kind, Label: d.Label, Hint: d.Hint, Stale: d.Stale, Fingerprint: textOf(d.Fingerprint)})
+			out = append(out, db.ListDestinationsRow(d.dRow()))
 		}
 	}
 	return out, nil
@@ -298,8 +308,10 @@ func (s *fakeStore) InsertDestination(_ context.Context, a db.InsertDestinationP
 		}
 	}
 	s.nextID++
-	s.dests = append(s.dests, fDest{ID: s.nextID, UserID: a.UserID, NotifsID: a.NotifsID, Kind: a.Kind, Label: a.Label, Hint: a.Hint, Fingerprint: a.Fingerprint.String})
-	return db.InsertDestinationRow{ID: s.nextID, NotifsID: a.NotifsID, Kind: a.Kind, Label: a.Label, Hint: a.Hint, Fingerprint: a.Fingerprint}, nil
+	d := fDest{ID: s.nextID, UserID: a.UserID, NotifsID: a.NotifsID, Kind: a.Kind, Label: a.Label, Hint: a.Hint, Fingerprint: a.Fingerprint.String,
+		DeviceType: a.DeviceType, Standalone: a.Standalone, CreatedAt: pgtype.Timestamptz{Time: fakeAddedAt, Valid: true}}
+	s.dests = append(s.dests, d)
+	return db.InsertDestinationRow(d.dRow()), nil
 }
 
 func (s *fakeStore) GetOwnDestination(_ context.Context, a db.GetOwnDestinationParams) (db.GetOwnDestinationRow, error) {
@@ -315,7 +327,7 @@ func (s *fakeStore) GetOwnDestination(_ context.Context, a db.GetOwnDestinationP
 	}
 	for _, d := range s.dests {
 		if d.ID == a.DestinationID && d.UserID == a.UserID {
-			row := db.GetOwnDestinationRow{ID: d.ID, NotifsID: d.NotifsID, Kind: d.Kind, Label: d.Label, Hint: d.Hint, Stale: d.Stale, Fingerprint: textOf(d.Fingerprint)}
+			row := db.GetOwnDestinationRow(d.dRow())
 			fireHook(s.afterGetDest, s, d.ID) // a replace commits between this read and the caller's write
 			return row, nil
 		}

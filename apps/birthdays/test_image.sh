@@ -411,6 +411,32 @@ rejects_by "a duplicate (user, fingerprint) webpush row" destinations_user_finge
 expect_eq "the same fingerprint under another user is accepted" \
   "$(dbq "INSERT INTO destinations (user_id, notifs_id, kind, label, hint, fingerprint) VALUES ($friend_id, 8009, 'webpush', 'wp-f', 'aaaa', '$wp_fp1') RETURNING kind" | head -n 1)" webpush
 dbq "DELETE FROM destinations WHERE notifs_id BETWEEN 8001 AND 8009" > /dev/null
+
+# Device naming (migration 00013): three nullable columns with no default, so the previous app version's INSERT still works
+# (checked above and below with the old column lists). The backfill statements of the shipped migration run here against
+# rows shaped like the old data: push rows get device_type = label, and a label ending " on <system>" becomes the system
+# name. Discord and webhook rows, even one labelled "Alerts on iPhone", are untouched.
+dn_fp1="$(printf '1%.0s' {1..32})"
+dn_fp2="$(printf '2%.0s' {1..32})"
+dn_fp3="$(printf '3%.0s' {1..32})"
+dn_fp4="$(printf '4%.0s' {1..32})"
+dbq "INSERT INTO destinations (user_id, notifs_id, kind, label, hint, fingerprint) VALUES
+  ($owner_id, 8101, 'webpush', 'Safari on iPhone', 'aaaa', '$dn_fp1'),
+  ($owner_id, 8102, 'webpush', 'Chrome on Windows', 'aaaa', '$dn_fp2'),
+  ($owner_id, 8103, 'webpush', 'Safari on device', 'aaaa', '$dn_fp3'),
+  ($owner_id, 8104, 'webpush', 'My phone', 'aaaa', '$dn_fp4')" > /dev/null
+dbq "INSERT INTO destinations (user_id, notifs_id, kind, label, hint) VALUES ($owner_id, 8105, 'discord', 'Alerts on iPhone', 'abc'), ($owner_id, 8106, 'webhook', 'Hook on Linux', 'abc')" > /dev/null
+expect_eq "a new push row has NULL device_type, standalone and last_sent_at" \
+  "$(dbq "SELECT count(*) FROM destinations WHERE notifs_id BETWEEN 8101 AND 8106 AND device_type IS NULL AND standalone IS NULL AND last_sent_at IS NULL")" 6
+backfill_sql="$(awk '/^-- Backfill/ { f = 1 } /^-- \+goose Down/ { f = 0 } f { print }' "$here/migrations/00013_device_naming.sql")"
+[ -n "$backfill_sql" ] || { echo "FAIL: cannot read the backfill from migrations/00013_device_naming.sql"; exit 1; }
+dbq "$backfill_sql" > /dev/null
+expect_eq "the backfill names push rows by system and keeps the automatic text as the type; other kinds are untouched" \
+  "$(dbq "SELECT string_agg(label || '/' || coalesce(device_type, 'NULL'), ',' ORDER BY notifs_id) FROM destinations WHERE notifs_id BETWEEN 8101 AND 8106")" \
+  "iPhone/Safari on iPhone,Windows/Chrome on Windows,Safari on device/Safari on device,My phone/My phone,Alerts on iPhone/NULL,Hook on Linux/NULL"
+rejects "a 33-character device_type" destinations_device_type_check "UPDATE destinations SET device_type = '$(printf 'x%.0s' {1..33})' WHERE notifs_id = 8101"
+rejects "an empty device_type" destinations_device_type_check "UPDATE destinations SET device_type = '' WHERE notifs_id = 8101"
+dbq "DELETE FROM destinations WHERE notifs_id BETWEEN 8101 AND 8106" > /dev/null
 expect_eq "built-in kinds are ids 1,2,3 with a NULL owner" "$(dbq "SELECT string_agg(id || ':' || name, ',' ORDER BY id) FROM kinds WHERE user_id IS NULL")" "1:Birthday,2:Anniversary,3:Other kinds"
 expect_eq "there are exactly three kinds before any custom one" "$(dbq "SELECT count(*) FROM kinds")" 3
 k_a="$(dbq "INSERT INTO kinds (user_id, name) VALUES ($owner_id, 'Pet') RETURNING id" | head -n 1)"
@@ -1118,13 +1144,31 @@ expect_eq "DeleteOwnDestination: the owner deletes their row" "$(dest_state)" "s
 # UpdateOwnWebPushDestination replaces a device in place: only the caller's own webpush row matches.
 wp_fp3="$(printf 'c%.0s' {1..32})"
 wp_fp4="$(printf 'd%.0s' {1..32})"
-dbq "INSERT INTO destinations (user_id, notifs_id, kind, label, hint, fingerprint, stale) VALUES ($o5, 6001, 'webpush', 'phone', 'cccc', '$wp_fp3', true)" > /dev/null
+dbq "INSERT INTO destinations (user_id, notifs_id, kind, label, hint, fingerprint, stale, device_type, standalone) VALUES ($o5, 6001, 'webpush', 'phone', 'cccc', '$wp_fp3', true, 'Safari on iPhone', true)" > /dev/null
 d_wp="$(dbq "SELECT id FROM destinations WHERE label = 'phone'")"
 d_second="$(dbq "SELECT id FROM destinations WHERE label = 'second'")"
-expect_eq "UpdateOwnWebPushDestination: another user's id matches nothing" "$(db -c "$(gen_query updateOwnWebPushDestination 6002 "'tablet'" "'$wp_fp4'" "'dddd'" "$d_wp" "$x5")" < /dev/null | head -n 1)" "UPDATE 0"
-expect_eq "UpdateOwnWebPushDestination: a discord row matches nothing" "$(db -c "$(gen_query updateOwnWebPushDestination 6002 "'tablet'" "'$wp_fp4'" "'dddd'" "$d_second" "$o5")" < /dev/null | head -n 1)" "UPDATE 0"
-expect_eq "UpdateOwnWebPushDestination: the owner's webpush row is replaced in place and un-staled" \
-  "$(db -c "$(gen_query updateOwnWebPushDestination 6002 "'tablet'" "'$wp_fp4'" "'dddd'" "$d_wp" "$o5")" < /dev/null | head -n 1)" "$d_wp|6002|webpush|tablet|dddd|f|$wp_fp4"
+# Parameters: notifs_id, fingerprint, hint, standalone (NULL keeps the stored value), destination id, user id.
+expect_eq "UpdateOwnWebPushDestination: another user's id matches nothing" "$(db -c "$(gen_query updateOwnWebPushDestination 6002 "'$wp_fp4'" "'dddd'" NULL "$d_wp" "$x5")" < /dev/null | head -n 1)" "UPDATE 0"
+expect_eq "UpdateOwnWebPushDestination: a discord row matches nothing" "$(db -c "$(gen_query updateOwnWebPushDestination 6002 "'$wp_fp4'" "'dddd'" NULL "$d_second" "$o5")" < /dev/null | head -n 1)" "UPDATE 0"
+expect_eq "UpdateOwnWebPushDestination: the owner's webpush row is replaced in place and un-staled; label, device_type and a NULL standalone are kept" \
+  "$(db -c "$(gen_query updateOwnWebPushDestination 6002 "'$wp_fp4'" "'dddd'" NULL "$d_wp" "$o5")" < /dev/null | head -n 1 | cut -d '|' -f 1-9)" "$d_wp|6002|webpush|phone|dddd|f|$wp_fp4|Safari on iPhone|t"
+expect_eq "UpdateOwnWebPushDestination: a non-NULL standalone replaces the stored value" \
+  "$(db -c "$(gen_query updateOwnWebPushDestination 6002 "'$wp_fp4'" "'dddd'" false "$d_wp" "$o5")" < /dev/null | head -n 1 | cut -d '|' -f 4,8,9)" "phone|Safari on iPhone|f"
+# RenameOwnWebPushDestination: the owner's webpush row only; label changes, device_type and the dates do not.
+expect_eq "RenameOwnWebPushDestination: another user's id matches nothing" "$(db -c "$(gen_query renameOwnWebPushDestination "'Mine'" "$d_wp" "$x5")" < /dev/null | head -n 1)" "UPDATE 0"
+expect_eq "RenameOwnWebPushDestination: a discord row matches nothing" "$(db -c "$(gen_query renameOwnWebPushDestination "'Mine'" "$d_second" "$o5")" < /dev/null | head -n 1)" "UPDATE 0"
+expect_eq "RenameOwnWebPushDestination: the owner renames; type and standalone stay" \
+  "$(db -c "$(gen_query renameOwnWebPushDestination "'Kitchen'" "$d_wp" "$o5")" < /dev/null | head -n 1 | cut -d '|' -f 4,8,9)" "Kitchen|Safari on iPhone|f"
+expect_eq "the discord row kept its name through the rename attempts" "$(dbq "SELECT label FROM destinations WHERE id = $d_second")" "second"
+# MarkWebPushSent: only the listed notifs ids, only this user, only webpush rows; the row count is returned.
+dbq "INSERT INTO destinations (user_id, notifs_id, kind, label, hint, fingerprint) VALUES ($o5, 6010, 'webpush', 'other phone', 'eeee', '$(printf 'e%.0s' {1..32})'), ($x5, 6011, 'webpush', 'foreign phone', 'ffff', '$(printf 'f%.0s' {1..32})')" > /dev/null
+sent_state() { dbq "SELECT string_agg(label || ':' || (last_sent_at IS NOT NULL)::text, ',' ORDER BY id) FROM destinations WHERE kind = 'webpush' AND user_id IN ($o5, $x5)"; }
+expect_eq "MarkWebPushSent: nothing is marked before a send" "$(sent_state)" "Kitchen:false,other phone:false,foreign phone:false"
+expect_eq "MarkWebPushSent: marks the listed push row, ignores a discord id and another user's id, and returns the count" \
+  "$(db -c "$(gen_query markWebPushSent "$o5" "'{6002,5001,6011}'")" < /dev/null | head -n 1)" "UPDATE 1"
+expect_eq "MarkWebPushSent: only the listed owner row is marked" "$(sent_state)" "Kitchen:true,other phone:false,foreign phone:false"
+expect_eq "MarkWebPushSent: an empty list marks nothing" "$(db -c "$(gen_query markWebPushSent "$o5" "'{}'")" < /dev/null | head -n 1)" "UPDATE 0"
+dbq "DELETE FROM destinations WHERE notifs_id IN (6010, 6011)" > /dev/null
 expect_eq "GetOwnWebPushByFingerprint: finds the replaced row by its new fingerprint" "$(db -c "$(gen_query getOwnWebPushByFingerprint "$o5" "'$wp_fp4'")" < /dev/null | head -n 1 | cut -d '|' -f 1)" "$d_wp"
 expect_eq "GetOwnWebPushByFingerprint: another user finds nothing" "$(db -c "$(gen_query getOwnWebPushByFingerprint "$x5" "'$wp_fp4'")" < /dev/null | head -n 1)" ""
 dbq "DELETE FROM destinations WHERE id = $d_wp" > /dev/null

@@ -127,6 +127,7 @@ func (s *Server) handleBirthdayTest(w http.ResponseWriter, r *http.Request) {
 		s.mapDateTestSendError(w, r, v, dest, err)
 		return
 	}
+	s.markSent(ctx, v.user.ID, []int64{dest.NotifsID})
 	w.WriteHeader(http.StatusNoContent)
 }
 

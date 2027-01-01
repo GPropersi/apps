@@ -35,7 +35,7 @@ func TestFakeWebPushKnobsFireOnlyOnTxCopyAndOnce(t *testing.T) {
 	}
 	s.fpMiss, s.updateNoRows, s.insert23505NoRow = &oneShot{}, &oneShot{}, &oneShot{}
 	get := db.GetOwnWebPushByFingerprintParams{UserID: 1, Fingerprint: "fp"}
-	upd := db.UpdateOwnWebPushDestinationParams{NotifsID: 2, Label: "n", Fingerprint: "fp", Hint: "h", DestinationID: row.ID, UserID: 1}
+	upd := db.UpdateOwnWebPushDestinationParams{NotifsID: 2, Fingerprint: "fp", Hint: "h", DestinationID: row.ID, UserID: 1}
 
 	// Outer store: nothing fires or is consumed.
 	if _, err := s.GetOwnWebPushByFingerprint(ctx, get); err != nil {
@@ -89,7 +89,7 @@ func TestFakeWebPushQueries(t *testing.T) {
 	if _, err := wpInsert(s, 2, "fp"); err != nil {
 		t.Fatalf("same fingerprint under another user: %v", err)
 	}
-	upd := db.UpdateOwnWebPushDestinationParams{NotifsID: 2, Label: "n", Fingerprint: "fp", Hint: "h", DestinationID: row.ID, UserID: 2}
+	upd := db.UpdateOwnWebPushDestinationParams{NotifsID: 2, Fingerprint: "fp", Hint: "h", DestinationID: row.ID, UserID: 2}
 	if _, err := s.UpdateOwnWebPushDestination(ctx, upd); !errors.Is(err, pgx.ErrNoRows) {
 		t.Fatalf("another user's id: err = %v, want ErrNoRows", err)
 	}

@@ -52,6 +52,27 @@ type destinationJSON struct {
 	Stale       bool   `json:"stale"`
 	Fingerprint string `json:"fingerprint,omitempty"`
 	Expired     *bool  `json:"expired,omitempty"`
+	// Push rows only. DeviceType, Standalone and LastSentAt are left out when unknown; CreatedAt is RFC 3339.
+	DeviceType string `json:"device_type,omitempty"`
+	Standalone *bool  `json:"standalone,omitempty"`
+	CreatedAt  string `json:"created_at,omitempty"`
+	LastSentAt string `json:"last_sent_at,omitempty"`
+}
+
+// destRow is the destination columns every destination answer needs, whichever query produced them. The destination
+// queries' row types have these fields in this order, so each converts with destRow(row).
+type destRow struct {
+	ID          int64
+	NotifsID    int64
+	Kind        string
+	Label       string
+	Hint        string
+	Stale       bool
+	Fingerprint pgtype.Text
+	DeviceType  pgtype.Text
+	Standalone  pgtype.Bool
+	CreatedAt   pgtype.Timestamptz
+	LastSentAt  pgtype.Timestamptz
 }
 
 // noStore marks a response as uncacheable: notify answers can carry one-time secrets.
@@ -202,12 +223,25 @@ func (s *Server) casRowGone(w http.ResponseWriter, r *http.Request, userID, id, 
 	return false
 }
 
-func destJSON(id int64, kind, label, hint string, stale bool, fingerprint pgtype.Text) destinationJSON {
-	out := destinationJSON{ID: id, Kind: kind, Label: label, Hint: hint, Stale: stale}
-	if kind == "webpush" {
-		out.Fingerprint = fingerprint.String
-		expired := stale
+func destJSON(d destRow) destinationJSON {
+	out := destinationJSON{ID: d.ID, Kind: d.Kind, Label: d.Label, Hint: d.Hint, Stale: d.Stale}
+	if d.Kind == "webpush" {
+		out.Fingerprint = d.Fingerprint.String
+		expired := d.Stale
 		out.Expired = &expired
+		if d.DeviceType.Valid {
+			out.DeviceType = d.DeviceType.String
+		}
+		if d.Standalone.Valid {
+			standalone := d.Standalone.Bool
+			out.Standalone = &standalone
+		}
+		if d.CreatedAt.Valid {
+			out.CreatedAt = d.CreatedAt.Time.UTC().Format(time.RFC3339)
+		}
+		if d.LastSentAt.Valid {
+			out.LastSentAt = d.LastSentAt.Time.UTC().Format(time.RFC3339)
+		}
 	}
 	return out
 }
@@ -337,7 +371,7 @@ func (s *Server) handleListDestinations(w http.ResponseWriter, r *http.Request) 
 	}
 	out := make([]destinationJSON, 0, len(rows))
 	for _, d := range rows {
-		out = append(out, destJSON(d.ID, d.Kind, d.Label, d.Hint, d.Stale, d.Fingerprint))
+		out = append(out, destJSON(destRow(d)))
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"destinations": out})
 }
@@ -459,7 +493,7 @@ func (s *Server) handlePostDestination(w http.ResponseWriter, r *http.Request) {
 		s.internal(w, r, "settings", err)
 		return
 	}
-	resp := map[string]any{"destination": destJSON(row.ID, row.Kind, row.Label, row.Hint, row.Stale, row.Fingerprint), "settings": set}
+	resp := map[string]any{"destination": destJSON(destRow(row)), "settings": set}
 	if signingSecret != "" {
 		resp["signing_secret"] = signingSecret
 	}
@@ -514,7 +548,7 @@ func (s *Server) handleCheckDestination(w http.ResponseWriter, r *http.Request) 
 				s.internal(w, r, "settings", err)
 				return
 			}
-			writeJSON(w, http.StatusOK, map[string]any{"destination": destJSON(d.ID, d.Kind, d.Label, d.Hint, d.Stale, d.Fingerprint), "gone": true, "settings": set})
+			writeJSON(w, http.StatusOK, map[string]any{"destination": destJSON(destRow(d)), "gone": true, "settings": set})
 			return
 		}
 		// Only a deliverable id (enabled and opted in) clears the flag; opt-in is never changed here.
@@ -538,7 +572,7 @@ func (s *Server) handleCheckDestination(w http.ResponseWriter, r *http.Request) 
 		s.internal(w, r, "settings", err)
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"destination": destJSON(d.ID, d.Kind, d.Label, d.Hint, d.Stale, d.Fingerprint), "settings": set})
+	writeJSON(w, http.StatusOK, map[string]any{"destination": destJSON(destRow(d)), "settings": set})
 }
 
 func (s *Server) handleDeleteDestination(w http.ResponseWriter, r *http.Request) {

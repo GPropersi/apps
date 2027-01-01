@@ -3,7 +3,9 @@ package app
 import (
 	"context"
 	"errors"
+	"log/slog"
 	"net/http"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
@@ -19,6 +21,9 @@ var errWebPushRowGone = errors.New("webpush row gone")
 
 // pgUniqueViolation is the SQLSTATE of a unique index violation.
 const pgUniqueViolation = "23505"
+
+// markSentTimeout bounds the last-sent write, which runs detached from the request's cancellation.
+const markSentTimeout = 5 * time.Second
 
 // handleWebPushKey relays whether the hub has browser push on. It always answers 200 with exactly one state: only the
 // hub's own disabled answer and a missing Notifier are "disabled"; any failure to learn the state (5xx, timeout,
@@ -55,16 +60,6 @@ func (s *Server) handleWebPushKey(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
-// webPushRow is the destination columns a register answers with, whichever query produced them.
-type webPushRow struct {
-	ID          int64
-	NotifsID    int64
-	Kind, Label string
-	Hint        string
-	Stale       bool
-	Fingerprint pgtype.Text
-}
-
 // cleanupHubDestination deletes a just-created hub destination best effort: a failure is warn-logged with the step and
 // status only and never changes the answer.
 func (s *Server) cleanupHubDestination(ctx context.Context, email string, notifsID int64, step string) {
@@ -92,8 +87,9 @@ func (s *Server) handleRegisterWebPush(w http.ResponseWriter, r *http.Request) {
 				Auth   string `json:"auth"`
 			} `json:"keys"`
 		} `json:"subscription"`
-		Device   string `json:"device"`
-		Replaces *int64 `json:"replaces"`
+		Device     string `json:"device"`
+		Replaces   *int64 `json:"replaces"`
+		Standalone *bool  `json:"standalone"` // absent: unknown, so an update keeps the stored value
 	}
 	if ok, handled := decodeBody(w, r, &body); !ok {
 		if !handled {
@@ -183,7 +179,11 @@ func (s *Server) handleRegisterWebPush(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	var row webPushRow
+	var standalone pgtype.Bool
+	if body.Standalone != nil {
+		standalone = pgtype.Bool{Bool: *body.Standalone, Valid: true}
+	}
+	var row destRow
 	var oldNotifsID int64
 	inserted, full := false, false
 	err = s.Tx.InTx(ctx, func(q db.Querier) error {
@@ -212,15 +212,15 @@ func (s *Server) handleRegisterWebPush(w http.ResponseWriter, r *http.Request) {
 			target, oldNotifsID = a.ID, a.NotifsID
 		}
 		if target != 0 {
-			u, err := q.UpdateOwnWebPushDestination(ctx, db.UpdateOwnWebPushDestinationParams{NotifsID: notifsID, Label: label,
-				Fingerprint: fp, Hint: fp[:4], DestinationID: target, UserID: v.user.ID})
+			u, err := q.UpdateOwnWebPushDestination(ctx, db.UpdateOwnWebPushDestinationParams{NotifsID: notifsID,
+				Fingerprint: fp, Hint: fp[:4], Standalone: standalone, DestinationID: target, UserID: v.user.ID})
 			if errors.Is(err, pgx.ErrNoRows) {
 				return errWebPushRowGone // a Remove deleted the row after the lookup
 			}
 			if err != nil {
 				return err
 			}
-			row = webPushRow{u.ID, u.NotifsID, u.Kind, u.Label, u.Hint, u.Stale, u.Fingerprint}
+			row = destRow(u)
 			return nil
 		}
 		n, err := q.CountDestinations(ctx, v.user.ID)
@@ -232,11 +232,12 @@ func (s *Server) handleRegisterWebPush(w http.ResponseWriter, r *http.Request) {
 			return nil
 		}
 		i, err := q.InsertDestination(ctx, db.InsertDestinationParams{UserID: v.user.ID, NotifsID: notifsID, Kind: "webpush",
-			Label: label, Hint: fp[:4], Fingerprint: pgtype.Text{String: fp, Valid: true}})
+			Label: DefaultDeviceName(label), Hint: fp[:4], Fingerprint: pgtype.Text{String: fp, Valid: true},
+			DeviceType: pgtype.Text{String: label, Valid: true}, Standalone: standalone})
 		if err != nil {
 			return err
 		}
-		row = webPushRow{i.ID, i.NotifsID, i.Kind, i.Label, i.Hint, i.Stale, i.Fingerprint}
+		row = destRow(i)
 		inserted = true
 		return nil
 	})
@@ -269,7 +270,7 @@ func (s *Server) handleRegisterWebPush(w http.ResponseWriter, r *http.Request) {
 			s.internal(w, r, "reread webpush by fingerprint", rerr)
 			return
 		}
-		row, oldNotifsID = webPushRow{b.ID, b.NotifsID, b.Kind, b.Label, b.Hint, b.Stale, b.Fingerprint}, 0
+		row, oldNotifsID = destRow(b), 0
 	}
 	if oldNotifsID != 0 && oldNotifsID != notifsID {
 		s.cleanupHubDestination(ctx, v.email, oldNotifsID, "delete replaced destination")
@@ -283,5 +284,80 @@ func (s *Server) handleRegisterWebPush(w http.ResponseWriter, r *http.Request) {
 	if inserted {
 		status = http.StatusCreated
 	}
-	writeJSON(w, status, map[string]any{"destination": destJSON(row.ID, row.Kind, row.Label, row.Hint, row.Stale, row.Fingerprint), "settings": set})
+	writeJSON(w, status, map[string]any{"destination": destJSON(row), "settings": set})
+}
+
+// handleRenameDestination renames one of the caller's push devices. Only `label` changes: the type, the added date and the
+// last-sent date stay. Discord and webhook rows are not renamed (409), and nothing is sent to the hub.
+func (s *Server) handleRenameDestination(w http.ResponseWriter, r *http.Request) {
+	v, ok := s.ensureUser(w, r)
+	if !ok {
+		return
+	}
+	id, ok := pathID(r)
+	if !ok {
+		writeError(w, http.StatusNotFound, "not_found")
+		return
+	}
+	var body struct {
+		Label string `json:"label"`
+	}
+	if ok, handled := decodeBody(w, r, &body); !ok {
+		if !handled {
+			writeError(w, http.StatusBadRequest, "invalid_label")
+		}
+		return
+	}
+	label, err := platform.CleanDeviceLabel(body.Label)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, "invalid_label")
+		return
+	}
+	ctx := r.Context()
+	d, err := s.Store.GetOwnDestination(ctx, db.GetOwnDestinationParams{DestinationID: id, UserID: v.user.ID})
+	if errors.Is(err, pgx.ErrNoRows) {
+		writeError(w, http.StatusNotFound, "not_found")
+		return
+	}
+	if err != nil {
+		s.internal(w, r, "get destination", err)
+		return
+	}
+	if d.Kind != "webpush" {
+		writeError(w, http.StatusConflict, "not_webpush")
+		return
+	}
+	row, err := s.Store.RenameOwnWebPushDestination(ctx, db.RenameOwnWebPushDestinationParams{Label: label, DestinationID: id, UserID: v.user.ID})
+	if errors.Is(err, pgx.ErrNoRows) {
+		writeError(w, http.StatusNotFound, "not_found") // removed after the lookup
+		return
+	}
+	if err != nil {
+		s.internal(w, r, "rename destination", err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"destination": destJSON(destRow(row))})
+}
+
+// markWebPushSent records last_sent_at for the push devices among notifsIDs after the hub accepted a send. A failed
+// write is a warning (user id and count) and never changes the answer or the job result.
+func markWebPushSent(ctx context.Context, store db.Querier, log *slog.Logger, userID int64, notifsIDs []int64) {
+	if len(notifsIDs) == 0 {
+		return
+	}
+	writeCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), markSentTimeout)
+	defer cancel()
+	if _, err := store.MarkWebPushSent(writeCtx, db.MarkWebPushSentParams{UserID: userID, NotifsIds: notifsIDs}); err != nil {
+		log.Warn("mark webpush sent failed", "user_id", userID, "count", len(notifsIDs), "err", err)
+	}
+}
+
+// markSent is Server's owner of the last-sent write.
+func (s *Server) markSent(ctx context.Context, userID int64, notifsIDs []int64) {
+	markWebPushSent(ctx, s.Store, s.Logger, userID, notifsIDs)
+}
+
+// markSent is Jobs' owner of the last-sent write.
+func (j *Jobs) markSent(ctx context.Context, userID int64, notifsIDs []int64) {
+	markWebPushSent(ctx, j.Store, j.log(), userID, notifsIDs)
 }

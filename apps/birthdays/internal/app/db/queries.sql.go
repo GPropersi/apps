@@ -523,7 +523,7 @@ func (q *Queries) GetNtfyUser(ctx context.Context, userID int64) (pgtype.Text, e
 }
 
 const getOwnDestination = `-- name: GetOwnDestination :one
-SELECT id, notifs_id, kind, label, hint, stale, fingerprint
+SELECT id, notifs_id, kind, label, hint, stale, fingerprint, device_type, standalone, created_at, last_sent_at
 FROM destinations
 WHERE id = $1 AND user_id = $2
 `
@@ -541,6 +541,10 @@ type GetOwnDestinationRow struct {
 	Hint        string
 	Stale       bool
 	Fingerprint pgtype.Text
+	DeviceType  pgtype.Text
+	Standalone  pgtype.Bool
+	CreatedAt   pgtype.Timestamptz
+	LastSentAt  pgtype.Timestamptz
 }
 
 func (q *Queries) GetOwnDestination(ctx context.Context, arg GetOwnDestinationParams) (GetOwnDestinationRow, error) {
@@ -554,6 +558,10 @@ func (q *Queries) GetOwnDestination(ctx context.Context, arg GetOwnDestinationPa
 		&i.Hint,
 		&i.Stale,
 		&i.Fingerprint,
+		&i.DeviceType,
+		&i.Standalone,
+		&i.CreatedAt,
+		&i.LastSentAt,
 	)
 	return i, err
 }
@@ -577,7 +585,7 @@ func (q *Queries) GetOwnGiftBirthday(ctx context.Context, arg GetOwnGiftBirthday
 }
 
 const getOwnWebPushByFingerprint = `-- name: GetOwnWebPushByFingerprint :one
-SELECT id, notifs_id, kind, label, hint, stale, fingerprint
+SELECT id, notifs_id, kind, label, hint, stale, fingerprint, device_type, standalone, created_at, last_sent_at
 FROM destinations
 WHERE user_id = $1 AND kind = 'webpush' AND fingerprint = $2::text
 `
@@ -595,6 +603,10 @@ type GetOwnWebPushByFingerprintRow struct {
 	Hint        string
 	Stale       bool
 	Fingerprint pgtype.Text
+	DeviceType  pgtype.Text
+	Standalone  pgtype.Bool
+	CreatedAt   pgtype.Timestamptz
+	LastSentAt  pgtype.Timestamptz
 }
 
 func (q *Queries) GetOwnWebPushByFingerprint(ctx context.Context, arg GetOwnWebPushByFingerprintParams) (GetOwnWebPushByFingerprintRow, error) {
@@ -608,6 +620,10 @@ func (q *Queries) GetOwnWebPushByFingerprint(ctx context.Context, arg GetOwnWebP
 		&i.Hint,
 		&i.Stale,
 		&i.Fingerprint,
+		&i.DeviceType,
+		&i.Standalone,
+		&i.CreatedAt,
+		&i.LastSentAt,
 	)
 	return i, err
 }
@@ -909,9 +925,10 @@ func (q *Queries) InsertCopyReminders(ctx context.Context, arg InsertCopyReminde
 }
 
 const insertDestination = `-- name: InsertDestination :one
-INSERT INTO destinations (user_id, notifs_id, kind, label, hint, fingerprint)
-VALUES ($1, $2, $3, $4, $5, $6)
-RETURNING id, notifs_id, kind, label, hint, stale, fingerprint
+INSERT INTO destinations (user_id, notifs_id, kind, label, hint, fingerprint, device_type, standalone)
+VALUES ($1, $2, $3, $4, $5, $6,
+        $7, $8)
+RETURNING id, notifs_id, kind, label, hint, stale, fingerprint, device_type, standalone, created_at, last_sent_at
 `
 
 type InsertDestinationParams struct {
@@ -921,6 +938,8 @@ type InsertDestinationParams struct {
 	Label       string
 	Hint        string
 	Fingerprint pgtype.Text
+	DeviceType  pgtype.Text
+	Standalone  pgtype.Bool
 }
 
 type InsertDestinationRow struct {
@@ -931,6 +950,10 @@ type InsertDestinationRow struct {
 	Hint        string
 	Stale       bool
 	Fingerprint pgtype.Text
+	DeviceType  pgtype.Text
+	Standalone  pgtype.Bool
+	CreatedAt   pgtype.Timestamptz
+	LastSentAt  pgtype.Timestamptz
 }
 
 func (q *Queries) InsertDestination(ctx context.Context, arg InsertDestinationParams) (InsertDestinationRow, error) {
@@ -941,6 +964,8 @@ func (q *Queries) InsertDestination(ctx context.Context, arg InsertDestinationPa
 		arg.Label,
 		arg.Hint,
 		arg.Fingerprint,
+		arg.DeviceType,
+		arg.Standalone,
 	)
 	var i InsertDestinationRow
 	err := row.Scan(
@@ -951,6 +976,10 @@ func (q *Queries) InsertDestination(ctx context.Context, arg InsertDestinationPa
 		&i.Hint,
 		&i.Stale,
 		&i.Fingerprint,
+		&i.DeviceType,
+		&i.Standalone,
+		&i.CreatedAt,
+		&i.LastSentAt,
 	)
 	return i, err
 }
@@ -1239,7 +1268,7 @@ func (q *Queries) ListDateRoutes(ctx context.Context, arg ListDateRoutesParams) 
 
 const listDestinations = `-- name: ListDestinations :many
 
-SELECT id, notifs_id, kind, label, hint, stale, fingerprint
+SELECT id, notifs_id, kind, label, hint, stale, fingerprint, device_type, standalone, created_at, last_sent_at
 FROM destinations
 WHERE user_id = $1
 ORDER BY id
@@ -1253,6 +1282,10 @@ type ListDestinationsRow struct {
 	Hint        string
 	Stale       bool
 	Fingerprint pgtype.Text
+	DeviceType  pgtype.Text
+	Standalone  pgtype.Bool
+	CreatedAt   pgtype.Timestamptz
+	LastSentAt  pgtype.Timestamptz
 }
 
 // ---------------------------------------------------------------- notification destinations (owner-scoped)
@@ -1273,6 +1306,10 @@ func (q *Queries) ListDestinations(ctx context.Context, userID int64) ([]ListDes
 			&i.Hint,
 			&i.Stale,
 			&i.Fingerprint,
+			&i.DeviceType,
+			&i.Standalone,
+			&i.CreatedAt,
+			&i.LastSentAt,
 		); err != nil {
 			return nil, err
 		}
@@ -2272,6 +2309,25 @@ func (q *Queries) LockUserNtfy(ctx context.Context, userID int64) error {
 	return err
 }
 
+const markWebPushSent = `-- name: MarkWebPushSent :execrows
+UPDATE destinations SET last_sent_at = now()
+WHERE user_id = $1 AND notifs_id = ANY($2::bigint[]) AND kind = 'webpush'
+`
+
+type MarkWebPushSentParams struct {
+	UserID    int64
+	NotifsIds []int64
+}
+
+// Record that the notification service accepted a send for these notifs ids: only the caller's own webpush rows.
+func (q *Queries) MarkWebPushSent(ctx context.Context, arg MarkWebPushSentParams) (int64, error) {
+	result, err := q.db.Exec(ctx, markWebPushSent, arg.UserID, arg.NotifsIds)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
 const reassignKindDates = `-- name: ReassignKindDates :execrows
 UPDATE birthdays SET kind_id = $1::bigint
 WHERE owner_id = $2::bigint AND kind_id = $3::bigint
@@ -2289,6 +2345,52 @@ func (q *Queries) ReassignKindDates(ctx context.Context, arg ReassignKindDatesPa
 		return 0, err
 	}
 	return result.RowsAffected(), nil
+}
+
+const renameOwnWebPushDestination = `-- name: RenameOwnWebPushDestination :one
+UPDATE destinations SET label = $1
+WHERE id = $2 AND user_id = $3 AND kind = 'webpush'
+RETURNING id, notifs_id, kind, label, hint, stale, fingerprint, device_type, standalone, created_at, last_sent_at
+`
+
+type RenameOwnWebPushDestinationParams struct {
+	Label         string
+	DestinationID int64
+	UserID        int64
+}
+
+type RenameOwnWebPushDestinationRow struct {
+	ID          int64
+	NotifsID    int64
+	Kind        string
+	Label       string
+	Hint        string
+	Stale       bool
+	Fingerprint pgtype.Text
+	DeviceType  pgtype.Text
+	Standalone  pgtype.Bool
+	CreatedAt   pgtype.Timestamptz
+	LastSentAt  pgtype.Timestamptz
+}
+
+// Only the caller's own webpush row matches (another user's id or a discord/webhook row matches nothing).
+func (q *Queries) RenameOwnWebPushDestination(ctx context.Context, arg RenameOwnWebPushDestinationParams) (RenameOwnWebPushDestinationRow, error) {
+	row := q.db.QueryRow(ctx, renameOwnWebPushDestination, arg.Label, arg.DestinationID, arg.UserID)
+	var i RenameOwnWebPushDestinationRow
+	err := row.Scan(
+		&i.ID,
+		&i.NotifsID,
+		&i.Kind,
+		&i.Label,
+		&i.Hint,
+		&i.Stale,
+		&i.Fingerprint,
+		&i.DeviceType,
+		&i.Standalone,
+		&i.CreatedAt,
+		&i.LastSentAt,
+	)
+	return i, err
 }
 
 const repointKindOverrides = `-- name: RepointKindOverrides :exec
@@ -2458,17 +2560,17 @@ func (q *Queries) UpdateOwnGiftShared(ctx context.Context, arg UpdateOwnGiftShar
 
 const updateOwnWebPushDestination = `-- name: UpdateOwnWebPushDestination :one
 UPDATE destinations
-SET notifs_id = $1, label = $2, fingerprint = $3::text,
-    hint = $4, stale = false
+SET notifs_id = $1, fingerprint = $2::text,
+    hint = $3, stale = false, standalone = COALESCE($4::boolean, standalone)
 WHERE id = $5 AND user_id = $6 AND kind = 'webpush'
-RETURNING id, notifs_id, kind, label, hint, stale, fingerprint
+RETURNING id, notifs_id, kind, label, hint, stale, fingerprint, device_type, standalone, created_at, last_sent_at
 `
 
 type UpdateOwnWebPushDestinationParams struct {
 	NotifsID      int64
-	Label         string
 	Fingerprint   string
 	Hint          string
+	Standalone    pgtype.Bool
 	DestinationID int64
 	UserID        int64
 }
@@ -2481,15 +2583,20 @@ type UpdateOwnWebPushDestinationRow struct {
 	Hint        string
 	Stale       bool
 	Fingerprint pgtype.Text
+	DeviceType  pgtype.Text
+	Standalone  pgtype.Bool
+	CreatedAt   pgtype.Timestamptz
+	LastSentAt  pgtype.Timestamptz
 }
 
 // Replace a device in place: only the caller's own webpush row (another user's id or a non-webpush row matches nothing).
+// It never touches label or device_type (the user's name survives a re-register); a NULL standalone keeps the stored value.
 func (q *Queries) UpdateOwnWebPushDestination(ctx context.Context, arg UpdateOwnWebPushDestinationParams) (UpdateOwnWebPushDestinationRow, error) {
 	row := q.db.QueryRow(ctx, updateOwnWebPushDestination,
 		arg.NotifsID,
-		arg.Label,
 		arg.Fingerprint,
 		arg.Hint,
+		arg.Standalone,
 		arg.DestinationID,
 		arg.UserID,
 	)
@@ -2502,6 +2609,10 @@ func (q *Queries) UpdateOwnWebPushDestination(ctx context.Context, arg UpdateOwn
 		&i.Hint,
 		&i.Stale,
 		&i.Fingerprint,
+		&i.DeviceType,
+		&i.Standalone,
+		&i.CreatedAt,
+		&i.LastSentAt,
 	)
 	return i, err
 }
