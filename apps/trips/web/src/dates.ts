@@ -201,8 +201,3 @@ export function zonedInstant(date: string, time: string, zone: string): number {
     return Number.NaN;
   }
 }
-
-// "America/Los_Angeles" reads as "America/Los Angeles".
-export function zoneLabel(zone: string): string {
-  return zone.replace(/_/g, " ");
-}

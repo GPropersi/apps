@@ -3,7 +3,8 @@ import { flushSync } from "react-dom";
 import { listTrips } from "./api";
 import type { Failure, Trip, TripRole } from "./api";
 import { useApi } from "./apiContext";
-import { dayCount, dayLabel, formatRange, localISO, relativeChip, tripCount, tripPhase, zoneLabel } from "./dates";
+import { dayCount, dayLabel, formatRange, localISO, relativeChip, tripCount, tripPhase } from "./dates";
+import { zoneLabel } from "./zones";
 import {
   announce,
   failureText,

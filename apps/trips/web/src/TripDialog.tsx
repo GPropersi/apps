@@ -4,7 +4,7 @@ import { flushSync } from "react-dom";
 import { AccessReason, reasonFor, writeProps } from "./accessUi";
 import { asTrip, tripFieldFor } from "./api";
 import type { Failure, IdeaRef, ItemRef, Trip,TripField, TripInput } from "./api";
-import { formatRange, shortLabel, zoneLabel } from "./dates";
+import { formatRange, shortLabel } from "./dates";
 import { Dialog } from "./Dialog";
 import {
   CONFLICT_HEADING,
@@ -20,7 +20,8 @@ import { useMessages } from "./messageStore";
 import { allows } from "./roles";
 import { isAccessChanged, useTripAccess } from "./tripAccess";
 import type { AccessChanged } from "./tripAccess";
-import { browserZone, zoneOptions } from "./zones";
+import { browserZone, zoneLabel, zoneOptions } from "./zones";
+import { ZoneOptions } from "./ZoneOptions";
 
 // What the dialog asks the screen to do. The screen owns every trip write and resolves with the Failure or null (ok);
 // `reload` resolves with the fetched Trip. use_theirs and keep are local outcomes: no request, they close the dialog.
@@ -571,11 +572,7 @@ export function TripDialog({
                 clear("zone");
               }}
             >
-              {zones.map((z) => (
-                <option key={z} value={z}>
-                  {zoneLabel(z)}
-                </option>
-              ))}
+              <ZoneOptions zones={zones} />
             </select>
             <p className="hint" id="trip-zone-hint">
               Times on this trip are local to this zone.

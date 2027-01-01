@@ -8,6 +8,7 @@ import { MessageProvider } from "./messageStore";
 import { TripDialog } from "./TripDialog";
 import {
   alertLine,
+  bodyOf,
   btn,
   count,
   deferred,
@@ -62,46 +63,67 @@ describe("fields", () => {
   });
 
   describe("zone options", () => {
-    const intl = Intl as unknown as { supportedValuesOf?: unknown };
-    const original = intl.supportedValuesOf;
-    afterEach(() => {
-      Object.defineProperty(Intl, "supportedValuesOf", { value: original, configurable: true, writable: true });
-    });
-    function stubSupported(value: unknown) {
-      Object.defineProperty(Intl, "supportedValuesOf", { value, configurable: true, writable: true });
-    }
-    async function zoneValues(zone: string): Promise<string[]> {
+    async function openZoned(zone: string) {
       const { user } = mountTrips({ "GET /api/trips": listOf([trip({ id: 6, name: "Zoned", time_zone: zone })]) });
       await screen.findByText("Zoned");
       await user.click(btn("Edit Zoned"));
-      const select = screen.getByLabelText("Time zone") as HTMLSelectElement;
-      return Array.from(select.options).map((o) => o.value);
+      return { user, select: screen.getByLabelText("Time zone") as HTMLSelectElement };
     }
+    const optionOf = (select: HTMLSelectElement, id: string) => Array.from(select.options).find((o) => o.value === id);
 
-    it("still offers a usable list when Intl.supportedValuesOf is absent", async () => {
-      stubSupported(undefined);
-      const values = await zoneValues("Mars/Olympus_Mons");
-      expect(values[0]).toBe("Mars/Olympus_Mons");
-      expect(values.includes("America/Denver")).toBe(true);
-      expect(values.includes("UTC")).toBe(true);
+    it("groups the zones and names a common zone in full while submitting its id", async () => {
+      const { user, select } = await openZoned("America/Los_Angeles");
+      const groups = Array.from(select.querySelectorAll("optgroup")).map((g) => g.label);
+      expect(groups.includes("Common time zones")).toBe(true);
+      expect(optionOf(select, "America/Los_Angeles")?.textContent).toBe("Pacific Time (Los Angeles)");
+      expect(select.value).toBe("America/Los_Angeles");
+      await user.click(btn("Cancel"));
     });
 
-    it("still offers a usable list when Intl.supportedValuesOf throws", async () => {
-      stubSupported(() => {
-        throw new RangeError("unsupported");
+    it("keeps a zone outside the common list selected and saves the same id", async () => {
+      const odd = trip({ id: 6, name: "Zoned", time_zone: "Asia/Kathmandu" });
+      const { user } = mountTrips({
+        "GET /api/trips": listOf([odd]),
+        "PUT /api/trips/6": () => json({ trip: { ...odd, name: "Zoned too", version: 2 } }),
       });
-      const values = await zoneValues("Mars/Olympus_Mons");
-      expect(values[0]).toBe("Mars/Olympus_Mons");
-      expect(values.includes("Asia/Tokyo")).toBe(true);
+      await screen.findByText("Zoned");
+      await user.click(btn("Edit Zoned"));
+      const select = screen.getByLabelText("Time zone") as HTMLSelectElement;
+      expect(select.value).toBe("Asia/Kathmandu");
+      expect(select.selectedOptions.length).toBe(1);
+      fillTrip({ name: "Zoned too" });
+      await user.click(btn("Save"));
+      await waitFor(() => expect(count("PUT /api/trips/6")).toBe(1));
+      expect(bodyOf("PUT /api/trips/6").time_zone).toBe("Asia/Kathmandu");
     });
 
-    it("lists a zone once when it is both required and common, required first", async () => {
-      stubSupported(() => ["Europe/Paris", "Africa/Abidjan"]);
-      const values = await zoneValues("Europe/Paris");
-      expect(values[0]).toBe("Europe/Paris");
-      expect(values.filter((v) => v === "Europe/Paris").length).toBe(1);
-      expect(values.includes("Africa/Abidjan")).toBe(true);
-      expect(new Set(values).size).toBe(values.length);
+    it("the conflict view names both zones with the friendly names", async () => {
+      const mine = trip({ id: 6, name: "Zoned", time_zone: "America/Los_Angeles" });
+      const newer = { ...mine, time_zone: "Asia/Tokyo", version: 2 };
+      const { user } = mountTrips({
+        "GET /api/trips": listOf([mine]),
+        "PUT /api/trips/6": () => json({ error: "version_conflict", current: newer }, 409),
+      });
+      await screen.findByText("Zoned");
+      await user.click(btn("Edit Zoned"));
+      fillTrip({ name: "Zoned too" });
+      await user.click(btn("Save"));
+      await waitFor(() => expect(count("PUT /api/trips/6")).toBe(1));
+      const text = await waitFor(() => {
+        const t = screen.getByRole("dialog").textContent ?? "";
+        expect(t.includes("Tokyo")).toBe(true);
+        return t;
+      });
+      expect(text.includes("Pacific Time (Los Angeles)")).toBe(true);
+      expect(text.includes("Asia/Tokyo")).toBe(false);
+    });
+
+    it("a saved zone unknown to both lists is added once, labelled, at the top of the common group", async () => {
+      const { select } = await openZoned("Mars/Olympus_Mons");
+      const first = select.querySelector("optgroup")?.querySelector("option");
+      expect(first?.value).toBe("Mars/Olympus_Mons");
+      expect(first?.textContent).toBe("Mars/Olympus Mons");
+      expect(Array.from(select.options).filter((o) => o.value === "Mars/Olympus_Mons").length).toBe(1);
     });
   });
 

@@ -129,11 +129,11 @@ describe("grouping, chips and roles", () => {
     expect(screen.getByText("4 trips")).toBeInTheDocument();
     expect(screen.getByRole("heading", { level: 3, name: "Now and coming up" })).toBeInTheDocument();
     expect(rowText("Lisbon with the cousins")).toBe("Lisbon with the cousinsDec 24 – 30 · 7 days · Europe/LisbonNowEdit");
-    expect(rowText("Ski week")).toBe("Ski weekJan 3 – 5, 2027 · 3 days · America/Los Angelesin 7 daysEdit");
-    expect(rowText("Grandma's 90th")).toBe("Grandma's 90thJun 5 – 9, 2027 · 5 days · America/Chicagoin 5 monthsViewer");
+    expect(rowText("Ski week")).toBe("Ski weekJan 3 – 5, 2027 · 3 days · Pacific Time (Los Angeles)in 7 daysEdit");
+    expect(rowText("Grandma's 90th")).toBe("Grandma's 90thJun 5 – 9, 2027 · 5 days · Central Time (Chicago)in 5 monthsViewer");
     expect(screen.getByText("Past · 1").tagName).toBe("SUMMARY");
     expect(screen.getByText("Past · 1").closest("details")?.hasAttribute("open")).toBe(false);
-    expect(rowText("Yosemite camping")).toBe("Yosemite campingAug 10 – 14 · 5 days · America/Los AngelesEndedEditorEdit");
+    expect(rowText("Yosemite camping")).toBe("Yosemite campingAug 10 – 14 · 5 days · Pacific Time (Los Angeles)EndedEditorEdit");
   });
 
   it("a single trip reads 1 trip", async () => {

@@ -119,6 +119,28 @@ describe("fields", () => {
     }
   });
 
+  it("the zone select has both groups, names a zone in full and submits its id", async () => {
+    const timed = planItem({ id: 7, title: "Dinner", start_date: "2027-01-04", start_time: "19:00", time_zone: "America/Los_Angeles" });
+    const { user, calls } = mount({ item: timed, script: () => okItem(timed) });
+    const select = screen.getByLabelText("Time zone") as HTMLSelectElement;
+    const groups = Array.from(select.querySelectorAll("optgroup")).map((g) => g.label);
+    expect(groups.includes("Common time zones")).toBe(true);
+    const pacific = Array.from(select.options).find((o) => o.value === "America/Los_Angeles");
+    expect(pacific?.textContent).toBe("Pacific Time (Los Angeles)");
+    await user.click(btn("Save"));
+    await waitFor(() => expect(calls.length).toBe(1));
+    expect(calls[0]).toMatchObject({ kind: "edit", input: { time_zone: "America/Los_Angeles" } });
+  });
+
+  it("an item zone outside the common list opens selected and saves the same id", async () => {
+    const timed = planItem({ id: 8, title: "Trek", start_date: "2027-01-04", start_time: "08:00", time_zone: "Asia/Kathmandu" });
+    const { user, calls } = mount({ item: timed, script: () => okItem(timed) });
+    expect((screen.getByLabelText("Time zone") as HTMLSelectElement).value).toBe("Asia/Kathmandu");
+    await user.click(btn("Save"));
+    await waitFor(() => expect(calls.length).toBe(1));
+    expect(calls[0]).toMatchObject({ kind: "edit", input: { time_zone: "Asia/Kathmandu" } });
+  });
+
   it("has the booking detail fields", () => {
     mount();
     for (const l of ["Confirmation number", "Address", "Link", "Cost", "Notes"]) {
