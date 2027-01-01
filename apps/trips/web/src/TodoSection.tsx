@@ -10,6 +10,9 @@ export type TodoUi = {
   disabled: boolean;
   onTick: ((id: number, want: boolean, box: HTMLInputElement) => void) | undefined;
   isBusy: (id: number) => boolean;
+  // Both are absent when the role cannot edit plans (a viewer sees neither control).
+  onAdd: (() => void) | undefined;
+  onEdit: ((todo: Todo) => void) | undefined;
 };
 
 function TodoRow({ todo, ui }: { todo: Todo; ui: TodoUi }) {
@@ -45,6 +48,18 @@ function TodoRow({ todo, ui }: { todo: Todo; ui: TodoUi }) {
           {plan !== null && <span>with {plan}</span>}
         </p>
       </div>
+      {ui.onEdit !== undefined && (
+        <button
+          className="secondary todoedit"
+          type="button"
+          aria-label={`Edit to-do ${todo.title}`}
+          aria-disabled={ui.disabled ? "true" : undefined}
+          data-edit-todo={todo.id}
+          onClick={() => ui.onEdit?.(todo)}
+        >
+          Edit
+        </button>
+      )}
     </li>
   );
 }
@@ -80,6 +95,17 @@ export function TodoSection({
         <h3 id="todos-heading" tabIndex={-1} data-todos-heading>
           To-dos
         </h3>
+        {ui.onAdd !== undefined && (
+          <button
+            className="secondary todoadd"
+            type="button"
+            aria-disabled={ui.disabled ? "true" : undefined}
+            data-add-todo
+            onClick={() => ui.onAdd?.()}
+          >
+            + Add to-do
+          </button>
+        )}
       </div>
       {open.length > 0 ? (
         <ul className="todolist" role="list" data-open-list>

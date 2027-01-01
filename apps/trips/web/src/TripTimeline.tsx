@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import type { ReactNode, RefObject } from "react";
 import { flushSync } from "react-dom";
 import { getTrip } from "./api";
-import type { Choice, CustomType, Failure, Idea, Item, Mark, MarkKind, Trip, TripMember, TripRole, TripView } from "./api";
+import type { Choice, CustomType, Failure, Idea, Item, Mark, MarkKind, Todo, Trip, TripMember, TripRole, TripView } from "./api";
 import { choiceOfItem, groupable, groupCandidates, optionMarkCount } from "./choices";
 import { forkLabel, joinTitles, whoLine } from "./choiceText";
 import { useApi } from "./apiContext";
@@ -20,6 +20,7 @@ import {
   MSG_CHOICE_NOT_REFRESHED,
   MSG_DRAFT_WHY,
   MSG_IDEA_NOT_REFRESHED,
+  MSG_TODO_NOT_REFRESHED,
   MSG_ITEM_NOT_REFRESHED,
   MSG_TRIP_CONFLICT_NOT_REFRESHED,
   MSG_TRIP_CONFLICT_REFRESH_FAILED,
@@ -56,6 +57,8 @@ import { ideaHeadingKey } from "./ideaForm";
 import { ItemDialog } from "./ItemDialog";
 import type { ItemResult } from "./ItemDialog";
 import { ShareDialog } from "./ShareDialog";
+import { TodoDialog } from "./TodoDialog";
+import type { TodoResult } from "./TodoDialog";
 import { CardTodoLines, StillToBook, todoJump } from "./TodoLines";
 import type { TodoJump } from "./TodoLines";
 import { TodoSection } from "./TodoSection";
@@ -70,6 +73,7 @@ import { useChoiceWrites } from "./useChoiceWrites";
 import type { ChoiceOutcome } from "./useChoiceWrites";
 import { useMarkToggle } from "./useMarkToggle";
 import { useTodoTick } from "./useTodoTick";
+import { useTodoWrites } from "./useTodoWrites";
 import { useIdeaWrites } from "./useIdeaWrites";
 import type { IdeaPatch } from "./useIdeaWrites";
 import { useItemWrites } from "./useItemWrites";
@@ -78,8 +82,8 @@ import { useTypeWrites } from "./useTypeWrites";
 import type { TypePatch } from "./useTypeWrites";
 import { usePlanConversion } from "./usePlanConversion";
 import type { PlanScreen, QuietPark } from "./usePlanConversion";
-import { applyChoicePatch, applyIdeaPatch, applyPatch, applyTypePatch, dayKey } from "./viewPatch";
-import type { ChoicePatch } from "./viewPatch";
+import { applyChoicePatch, applyIdeaPatch, applyPatch, applyTodoPatch, applyTypePatch, dayKey } from "./viewPatch";
+import type { ChoicePatch, TodoPatch } from "./viewPatch";
 import { useTripWrites } from "./useTripWrites";
 import type { WriteResult } from "./useTripWrites";
 
@@ -99,6 +103,13 @@ type PlanDlg = { idea: Idea; seq: number };
 // What the page does with focus after the refetch behind an idea dialog settles ok: the heading the idea was under, the
 // heading it sits under now and whether "Attach to" moved it.
 type IdeaFocus = { heading: string; newHeading: string; ideaId: number | null; moved: boolean };
+
+// The to-do dialog that is open: `todo` is absent for add.
+type TodoDlg = { todo?: Todo; seq: number };
+
+// What the page does with focus after the refetch behind a to-do dialog settles ok: the saved to-do's row (its Edit button,
+// or the "Done (N)" header when the row sits in the closed fold), else the To-dos heading (after a delete).
+type TodoFocus = { todoId: number | null };
 
 // The choice dialog that is open: `choice` is absent for Make a choice; `opener` fixes the day and part of day; `trigger`
 // is the selector of the control that opened it.
@@ -124,6 +135,7 @@ type Parked = {
   focus: ItemFocus | null;
   ideaFocus: IdeaFocus | null;
   choiceFocus?: ChoiceFocus;
+  todoFocus?: TodoFocus;
 };
 
 type Load = { s: "loading" } | { s: "ok"; view: TripView } | { s: "gone" } | { s: "error"; failure: Failure };
@@ -753,6 +765,11 @@ function TripScreen({ id, onDialogOpenChange }: { id: number; onDialogOpenChange
   const [itemDlg, setItemDlg] = useState<ItemDlg | null>(null);
   const [ideaDlg, setIdeaDlg] = useState<IdeaDlg | null>(null);
   const [planDlg, setPlanDlg] = useState<PlanDlg | null>(null);
+  const [todoDlg, setTodoDlg] = useState<TodoDlg | null>(null);
+  const todoDlgRef = useRef(todoDlg);
+  const todoSeqRef = useRef(0);
+  // The record a successful to-do write returned (or the id it removed), applied to the held view when the dialog closes.
+  const todoPatchRef = useRef<TodoPatch | null>(null);
   const planSeqRef = useRef(0);
   const [choiceDlg, setChoiceDlg] = useState<ChoiceDlg | null>(null);
   const [ungroupDlg, setUngroupDlg] = useState<UngroupDlg | null>(null);
@@ -802,8 +819,17 @@ function TripScreen({ id, onDialogOpenChange }: { id: number; onDialogOpenChange
   const onOpenChangeRef = useRef(onDialogOpenChange);
   // One flag for every trip-page dialog (trip, item, types, share): the focus steps and onDialogOpenChange read it.
   const dialogOpen =
-    tripDialogOpen || itemDlg !== null || ideaDlg !== null || planDlg !== null || choiceDlg !== null || ungroupDlg !== null || typesOpen || shareOpen;
+    tripDialogOpen ||
+    itemDlg !== null ||
+    ideaDlg !== null ||
+    todoDlg !== null ||
+    planDlg !== null ||
+    choiceDlg !== null ||
+    ungroupDlg !== null ||
+    typesOpen ||
+    shareOpen;
   dialogRef.current = dialogOpen;
+  todoDlgRef.current = todoDlg;
   choiceDlgRef.current = choiceDlg;
   ungroupDlgRef.current = ungroupDlg;
   typesOpenRef.current = typesOpen;
@@ -815,6 +841,8 @@ function TripScreen({ id, onDialogOpenChange }: { id: number; onDialogOpenChange
   closeItemRef.current = closeItem;
   const closeIdeaRef = useRef(closeIdea);
   closeIdeaRef.current = closeIdea;
+  const closeTodoRef = useRef(closeTodo);
+  closeTodoRef.current = closeTodo;
   const closeChoiceRef = useRef(closeChoice);
   closeChoiceRef.current = closeChoice;
   const closeUngroupRef = useRef(closeUngroup);
@@ -907,6 +935,7 @@ function TripScreen({ id, onDialogOpenChange }: { id: number; onDialogOpenChange
     seqRef.current += 1;
     patchRef.current = null;
     ideaPatchRef.current = null;
+    todoPatchRef.current = null;
     choicePatchRef.current = null;
     typePatchRef.current = null;
   }
@@ -940,6 +969,7 @@ function TripScreen({ id, onDialogOpenChange }: { id: number; onDialogOpenChange
       setTripDialogOpen(false);
       setItemDlg(null);
       setIdeaDlg(null);
+      setTodoDlg(null);
       setPlanDlg(null);
       setChoiceDlg(null);
       setUngroupDlg(null);
@@ -1026,6 +1056,28 @@ function TripScreen({ id, onDialogOpenChange }: { id: number; onDialogOpenChange
     }
   }
 
+  // After a to-do dialog's refetch settled ok: focus goes to the saved row's Edit button (or the "Done (N)" header when the
+  // row sits in the closed fold), else the To-dos heading (after a delete). Only while focus is lost or where the dialog's
+  // own return left it (the control it was opened from); never while a dialog is open.
+  function todoFocusStep(f: TodoFocus) {
+    if (!mountedRef.current || dialogRef.current) {
+      return;
+    }
+    const a = document.activeElement;
+    if (!isLost(a) && a !== fallbackRef.current) {
+      return;
+    }
+    const edit = f.todoId === null ? null : document.querySelector<HTMLElement>(`[data-edit-todo="${f.todoId}"]`);
+    let target: HTMLElement | null = document.querySelector<HTMLElement>("[data-todos-heading]");
+    if (edit !== null) {
+      const fold = edit.closest("details");
+      target = fold !== null && !fold.open ? fold.querySelector<HTMLElement>("[data-done-summary]") : edit;
+    }
+    if (target !== null) {
+      moveFocus(target);
+    }
+  }
+
   // The one place a silent refetch's result is acted on. `fromRetry` skips the focus step after a repeat failure
   // (focus stays on the Try again button).
   function afterSilent(settled: Settle, fromRetry: boolean) {
@@ -1052,6 +1104,9 @@ function TripScreen({ id, onDialogOpenChange }: { id: number; onDialogOpenChange
         }
         if (slot.choiceFocus !== undefined) {
           choiceFocusStep(slot.choiceFocus);
+        }
+        if (slot.todoFocus !== undefined) {
+          todoFocusStep(slot.todoFocus);
         }
       }
       if (!undoBusyRef.current()) {
@@ -1215,6 +1270,42 @@ function TripScreen({ id, onDialogOpenChange }: { id: number; onDialogOpenChange
       notRefreshed: patch === null ? MSG_IDEA_NOT_REFRESHED : result.message,
       focus: null,
       ideaFocus: { heading: dlg.heading, newHeading, ideaId, moved: moved || movedWithin },
+    };
+    afterSilent(await fetchView("silent"), false);
+  }
+
+  // The to-do dialog closed; the same flow as closeIdea: the held view takes the write's result in the flush that closes the
+  // dialog, the outcome is parked, a silent refetch follows and afterSilent posts the message and moves focus.
+  async function closeTodo(result?: TodoResult) {
+    const dlg = todoDlgRef.current;
+    const held = loadRef.current;
+    if (tripAccess.isLost(id)) {
+      leaveLost();
+      return;
+    }
+    if (result === undefined || !result.refresh || dlg === null || held.s !== "ok") {
+      flushSync(() => setTodoDlg(null));
+      return;
+    }
+    const dialogKey = currentDialogKey();
+    const patch = todoPatchRef.current;
+    todoPatchRef.current = null;
+    const saved = patch?.kind === "saved" ? patch.todo : null;
+    const title = saved?.title ?? dlg.todo?.title ?? "This to-do";
+    flushSync(() => {
+      if (patch !== null) {
+        setLoad((prev) => (prev.s === "ok" ? { s: "ok", view: applyTodoPatch(prev.view, patch) } : prev));
+      }
+      setTodoDlg(null);
+    });
+    slotRef.current = {
+      message: result.message,
+      dialogKey,
+      refreshFailed: patch === null ? itemChangedElsewhereRefreshFailedText(title) : itemRefreshFailedText(title),
+      notRefreshed: patch === null ? MSG_TODO_NOT_REFRESHED : result.message,
+      focus: null,
+      ideaFocus: null,
+      todoFocus: { todoId: patch?.kind === "deleted" ? null : (saved?.id ?? dlg.todo?.id ?? null) },
     };
     afterSilent(await fetchView("silent"), false);
   }
@@ -1428,6 +1519,14 @@ function TripScreen({ id, onDialogOpenChange }: { id: number; onDialogOpenChange
     onRoleDenied: () => void refetchQuiet(),
   });
 
+  const { submit: submitTodo } = useTodoWrites({
+    tripId: id,
+    onWritten: (patch) => {
+      todoPatchRef.current = patch;
+    },
+    onRoleDenied: () => void refetchQuiet(),
+  });
+
   const { submit } = useTripWrites({
     surface: "page",
     onChanged,
@@ -1602,6 +1701,26 @@ function TripScreen({ id, onDialogOpenChange }: { id: number; onDialogOpenChange
     setIdeaDlg({ idea, attach: "any", heading, seq: ideaSeqRef.current });
   }
 
+  function openTodoAdd() {
+    if (pageDown || loadRef.current.s !== "ok") {
+      return;
+    }
+    todoPatchRef.current = null;
+    fallbackRef.current = document.querySelector<HTMLElement>("[data-add-todo]");
+    todoSeqRef.current += 1;
+    setTodoDlg({ seq: todoSeqRef.current });
+  }
+
+  function openTodoEdit(todo: Todo) {
+    if (pageDown || loadRef.current.s !== "ok") {
+      return;
+    }
+    todoPatchRef.current = null;
+    fallbackRef.current = document.querySelector<HTMLElement>(`[data-edit-todo="${todo.id}"]`);
+    todoSeqRef.current += 1;
+    setTodoDlg({ todo, seq: todoSeqRef.current });
+  }
+
   // A strip entry or card line: focus that to-do's checkbox (opening the Done fold first when it sits inside the closed one).
   function jumpToTodo(todoId: number) {
     const sel = `input[data-todo="${todoId}"]`;
@@ -1683,6 +1802,8 @@ function TripScreen({ id, onDialogOpenChange }: { id: number; onDialogOpenChange
       disabled: pageDown,
       onTick: allows(role, "tick") ? todoTicking.tick : undefined,
       isBusy: todoTicking.isBusy,
+      onAdd: allows(role, "edit_plan") ? openTodoAdd : undefined,
+      onEdit: allows(role, "edit_plan") ? openTodoEdit : undefined,
     };
     if (load.view.items.length === 0) {
       return (
@@ -1846,6 +1967,19 @@ function TripScreen({ id, onDialogOpenChange }: { id: number; onDialogOpenChange
           onSubmit={submitIdea}
           onRefetch={() => void refetchQuiet()}
           onClose={(r) => void closeIdeaRef.current(r)}
+        />
+      )}
+      {todoDlg !== null && load.s === "ok" && (
+        <TodoDialog
+          key={`todo-${todoDlg.seq}`}
+          view={load.view}
+          todo={todoDlg.todo}
+          today={today}
+          fallbackFocus={fallbackRef}
+          accessFocus={headingRef}
+          onSubmit={submitTodo}
+          onRefetch={() => void refetchQuiet()}
+          onClose={(r) => void closeTodoRef.current(r)}
         />
       )}
       {planDlg !== null && load.s === "ok" && (
