@@ -118,8 +118,8 @@ describe("fork", () => {
   });
 
   it("drops a removed person from the who line after the quiet refetch of a member removal", async () => {
-    const SAM = { email: "sam@example.com", role: "viewer" };
-    const OWNER = { email: "gio@example.com", role: "owner" };
+    const SAM = { email: "sam@example.com", name: "sam", role: "viewer" };
+    const OWNER = { email: "gio@example.com", name: "gio", role: "owner" };
     const fx = { members: [OWNER, SAM], marks: [{ kind: "option", id: 1, name: "sam@example.com", mine: false }] };
     const view = () =>
       viewJson({ trip: { ...LISBON, role: "owner", status: "active" }, items: [BEACH, MUSEUM], types: [], members: fx.members, ideas: [], choices: [CHOICE], marks: fx.marks });

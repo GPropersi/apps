@@ -1,5 +1,5 @@
 // Pure changes to the held trip view: a write's result applied before the silent refetch confirms it.
-import type { Choice, Idea, Item, Mark, MarkResult, Trip, TripView } from "./api";
+import type { Choice, Idea, Item, Mark, MarkResult, TickAnswer, Todo, Trip, TripView } from "./api";
 import type { IdeaPatch } from "./useIdeaWrites";
 import type { ItemPatch } from "./useItemWrites";
 import type { TypePatch } from "./useTypeWrites";
@@ -36,7 +36,12 @@ export function applyPatch(view: TripView, patch: ItemPatch): TripView {
     const ideas =
       gone === undefined ? view.ideas : view.ideas.map((idea) => (idea.item_id === patch.id ? { ...idea, item_id: null, day: gone.start_date } : idea));
     const { choices, marks } = leaveChoice(view, patch.id);
-    return { ...view, items: view.items.filter((i) => i.id !== patch.id), ideas, choices, marks };
+    // The server unlinks each to-do tied to the item and bumps its version. The end date below copies Go's
+    // `todoEndDate` fallback (due date, else the trip's last day) for this patch only; the refetch stays authoritative.
+    const todos = view.todos.map((t) =>
+      t.item_id === patch.id ? { ...t, item_id: null, version: t.version + 1, end_date: t.due_date ?? view.trip.end_date } : t,
+    );
+    return { ...view, items: view.items.filter((i) => i.id !== patch.id), ideas, choices, marks, todos };
   }
   const has = view.items.some((i) => i.id === patch.item.id);
   return { ...view, items: has ? view.items.map((i) => (i.id === patch.item.id ? patch.item : i)) : [...view.items, patch.item] };
@@ -81,6 +86,25 @@ export function applyIdeaPatch(view: TripView, patch: IdeaPatch): TripView {
   }
   const has = view.ideas.some((i) => i.id === patch.idea.id);
   return { ...view, ideas: has ? view.ideas.map((i) => (i.id === patch.idea.id ? patch.idea : i)) : [...view.ideas, patch.idea] };
+}
+
+export type TodoPatch = { kind: "saved"; todo: Todo } | { kind: "deleted"; id: number };
+
+// A to-do created, changed or deleted.
+export function applyTodoPatch(view: TripView, patch: TodoPatch): TripView {
+  if (patch.kind === "deleted") {
+    return { ...view, todos: view.todos.filter((t) => t.id !== patch.id) };
+  }
+  const has = view.todos.some((t) => t.id === patch.todo.id);
+  return { ...view, todos: has ? view.todos.map((t) => (t.id === patch.todo.id ? patch.todo : t)) : [...view.todos, patch.todo] };
+}
+
+// A tick's answer replaces the done fields of that to-do only (a tick never changes the version).
+export function applyTickResult(view: TripView, answer: TickAnswer): TripView {
+  return {
+    ...view,
+    todos: view.todos.map((t) => (t.id === answer.todo_id ? { ...t, done: answer.done, done_by: answer.done_by, done_at: answer.done_at } : t)),
+  };
 }
 
 export function applyTypePatch(view: TripView, patch: TypePatch): TripView {

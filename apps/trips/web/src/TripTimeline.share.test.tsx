@@ -37,14 +37,16 @@ const ANA: Row = { email: "ana@example.com", role: "editor" };
 const LEO: Row = { email: "leo@example.com", role: "viewer" };
 const SAM: Row = { email: "sam@example.com", role: "viewer" };
 const THREE = [OWNER, ANA, LEO, SAM];
-const people = (rows: Row[]) => () => json({ members: rows });
+// The server sends each member's name too (display name, else the email's local part).
+const named = (rows: Row[]) => rows.map((r) => ({ ...r, name: r.email.split("@")[0] }));
+const people = (rows: Row[]) => () => json({ members: named(rows) });
 
 type Opts = { role?: string; status?: string; members?: Row[] };
 
 async function mountShare(routes: Routes = {}, o: Opts = {}) {
   const t = { ...LISBON, role: o.role ?? "owner", status: o.status ?? "active" };
   const members = o.members ?? THREE;
-  const m = mountTrips({ [LIST]: listOf([]), [VIEW]: () => viewJson({ trip: t, items: [WALK], types: [], members }), ...routes }, "#/trips/1");
+  const m = mountTrips({ [LIST]: listOf([]), [VIEW]: () => viewJson({ trip: t, items: [WALK], types: [], members: named(members) }), ...routes }, "#/trips/1");
   await screen.findByRole("heading", { level: 2, name: "Lisbon" });
   return m;
 }
@@ -125,7 +127,7 @@ describe("the Share button and the shared-with line", () => {
   it("a downgraded person's chip reads the provider's role (Viewer), not the held trip's Editor", async () => {
     let role = "editor";
     const { user } = await mountShare({
-      [VIEW]: () => viewJson({ trip: { ...LISBON, role }, items: [WALK], types: [], members: THREE }),
+      [VIEW]: () => viewJson({ trip: { ...LISBON, role }, items: [WALK], types: [], members: named(THREE) }),
       [ITEM_PUT]: () => {
         role = "viewer";
         return json({ error: "role_denied" }, 403);
@@ -208,7 +210,7 @@ describe("adding, changing and removing people", () => {
     const { user } = await mountShare({ [PUT]: () => json({ error: "unavailable" }, 503) });
     await openShare(user);
     fireEvent.change(sel(LEO.email), { target: { value: "editor" } });
-    await waitFor(() => expect(slot()).toContain("leo@example.com can still only view this trip, add ideas and say they're in."));
+    await waitFor(() => expect(slot()).toContain("leo@example.com can still only view this trip, add ideas, say they're in and tick to-dos."));
     expect(sel(LEO.email).value).toBe("viewer");
     expect(focusName()).toBe("Role for leo@example.com");
   });
@@ -219,9 +221,9 @@ describe("adding, changing and removing people", () => {
     const { user } = await mountShare({
       [DEL]: () => {
         left = [OWNER, ANA, LEO];
-        return json({ members: left });
+        return json({ members: named(left) });
       },
-      [VIEW]: () => viewJson({ trip: { ...LISBON, role: "owner", status: "active" }, items: [WALK], types: [], members: left }),
+      [VIEW]: () => viewJson({ trip: { ...LISBON, role: "owner", status: "active" }, items: [WALK], types: [], members: named(left) }),
     });
     await openShare(user);
     await user.click(dlg().getByRole("button", { name: "Remove sam@example.com" }));
@@ -264,7 +266,7 @@ describe("adding, changing and removing people", () => {
     let n = 0;
     const gone = () => json({ error: "member_not_found" }, 404);
     const { user } = await mountShare({
-      [VIEW]: () => viewJson({ trip: LISBON, items: [WALK], types: [], members: ++n === 1 ? THREE : [OWNER, ANA, SAM] }),
+      [VIEW]: () => viewJson({ trip: LISBON, items: [WALK], types: [], members: named(++n === 1 ? THREE : [OWNER, ANA, SAM]) }),
       [PUT]: gone,
       [DEL]: gone,
     });
@@ -302,7 +304,7 @@ describe("one member write at a time", () => {
     expect(aria(dlgBtn("Share"))).toBe("true");
     expect(aria(sel(LEO.email))).toBe("true");
     expect(count(POST) + count(PUT) + count(DEL)).toBe(1);
-    d.resolve(json({ members: [...THREE, { email: "mia@example.com", role: "viewer" }] }));
+    d.resolve(json({ members: named([...THREE, { email: "mia@example.com", role: "viewer" }]) }));
     await waitFor(() => expect(slot()).toBe("Shared with mia@example.com."));
     expect(sel("mia@example.com").value).toBe("viewer");
     expect(aria(dlgBtn("Share"))).toBe(null);
@@ -318,7 +320,7 @@ describe("typing while a share is saving", () => {
     await user.click(dlgBtn("Share"));
     await waitFor(() => expect(slot()).toBe("Saving…"));
     type("zed@example.com");
-    d.resolve(json({ members: [...THREE, { email: "mia@example.com", role: "viewer" }] }));
+    d.resolve(json({ members: named([...THREE, { email: "mia@example.com", role: "viewer" }]) }));
     await waitFor(() => expect(slot()).toBe("Shared with mia@example.com."));
     expect((dlg().getByLabelText(EMAIL) as HTMLInputElement).value).toBe("zed@example.com");
     expect(focusName()).toBe("share-email");
@@ -329,7 +331,7 @@ describe("remove edge cases", () => {
   it("member_not_found on Remove whose refetch fails says so and returns focus to that row's Remove button", async () => {
     let n = 0;
     const { user } = await mountShare({
-      [VIEW]: () => (++n === 1 ? viewJson({ trip: LISBON, items: [WALK], types: [], members: THREE }) : json({ error: "unavailable" }, 503)),
+      [VIEW]: () => (++n === 1 ? viewJson({ trip: LISBON, items: [WALK], types: [], members: named(THREE) }) : json({ error: "unavailable" }, 503)),
       [DEL]: () => json({ error: "member_not_found" }, 404),
     });
     await openShare(user);
@@ -345,7 +347,7 @@ describe("remove edge cases", () => {
   it("member_not_found on a role change whose refetch fails says so, keeps the old role and returns focus to that row's Remove button", async () => {
     let n = 0;
     const { user } = await mountShare({
-      [VIEW]: () => (++n === 1 ? viewJson({ trip: LISBON, items: [WALK], types: [], members: THREE }) : json({ error: "unavailable" }, 503)),
+      [VIEW]: () => (++n === 1 ? viewJson({ trip: LISBON, items: [WALK], types: [], members: named(THREE) }) : json({ error: "unavailable" }, 503)),
       [PUT]: () => json({ error: "member_not_found" }, 404),
     });
     await openShare(user);
@@ -366,7 +368,7 @@ describe("remove edge cases", () => {
     await user.keyboard("{Escape}");
     expect(dlg().queryByText("They won't see it any more.") !== null).toBe(true);
     expect(dialog() !== null).toBe(true);
-    d.resolve(json({ members: [OWNER, ANA, LEO] }));
+    d.resolve(json({ members: named([OWNER, ANA, LEO]) }));
     await waitFor(() => expect(slot()).toBe("Removed sam@example.com."));
     expect(dlg().queryByText("They won't see it any more.") === null).toBe(true);
     expect(count(DEL)).toBe(1);
@@ -477,7 +479,7 @@ describe("access changes inside the Share dialog", () => {
   it("view_only (fail closed): Share, selects and Remove are inert with the reason, Done stays Done", async () => {
     let role = "owner";
     const { user } = await mountShare({
-      [VIEW]: () => viewJson({ trip: { ...LISBON, role }, items: [WALK], types: [], members: THREE }),
+      [VIEW]: () => viewJson({ trip: { ...LISBON, role }, items: [WALK], types: [], members: named(THREE) }),
       [POST]: () => {
         role = "viewer";
         return json({ error: "role_denied" }, 403);
@@ -524,7 +526,7 @@ describe("access changes inside the Share dialog", () => {
     const { user } = await mountShare({
       [POST]: () => {
         n += 1;
-        return n === 1 ? html(401) : json({ members: [...THREE, { email: "mia@example.com", role: "viewer" }] });
+        return n === 1 ? html(401) : json({ members: named([...THREE, { email: "mia@example.com", role: "viewer" }]) });
       },
     });
     await openShare(user);

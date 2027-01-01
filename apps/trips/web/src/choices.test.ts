@@ -47,6 +47,7 @@ function viewOf(items: Item[], choices: Choice[] = []): TripView {
     ideas: [],
     choices,
     marks: [],
+    todos: [],
   };
 }
 

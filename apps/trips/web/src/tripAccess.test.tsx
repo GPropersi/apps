@@ -15,17 +15,19 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
-const ACTIONS: AccessAction[] = ["edit_plan", "edit_trip", "manage_members", "delete_trip", "add_idea", "mark"];
+const ACTIONS: AccessAction[] = ["edit_plan", "edit_trip", "manage_members", "delete_trip", "add_idea", "mark", "tick"];
 
 describe("allows", () => {
-  it("owner allows all, editor plans, trip edits, ideas and marks, viewer only ideas and marks", () => {
-    expect(ACTIONS.map((a) => allows("owner", a))).toEqual([true, true, true, true, true, true]);
-    expect(ACTIONS.map((a) => allows("editor", a))).toEqual([true, true, false, false, true, true]);
-    expect(ACTIONS.map((a) => allows("viewer", a))).toEqual([false, false, false, false, true, true]);
+  it("owner allows all, editor plans, trip edits, ideas, marks and ticks, viewer only ideas, marks and ticks", () => {
+    expect(ACTIONS.map((a) => allows("owner", a))).toEqual([true, true, true, true, true, true, true]);
+    expect(ACTIONS.map((a) => allows("editor", a))).toEqual([true, true, false, false, true, true, true]);
+    expect(ACTIONS.map((a) => allows("viewer", a))).toEqual([false, false, false, false, true, true, true]);
+    expect(allows("viewer", "tick")).toBe(true);
+    expect(allows("viewer", "edit_plan")).toBe(false);
   });
 
   it("denies an unknown role for every action", () => {
-    expect(ACTIONS.map((a) => allows("boss" as TripRole, a))).toEqual([false, false, false, false, false, false]);
+    expect(ACTIONS.map((a) => allows("boss" as TripRole, a))).toEqual([false, false, false, false, false, false, false]);
   });
 });
 

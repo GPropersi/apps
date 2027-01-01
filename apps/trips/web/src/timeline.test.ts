@@ -321,7 +321,7 @@ function idea(over: Partial<Idea> & { id: number }): Idea {
 }
 
 function viewWith(items: Item[], ideas: Idea[]): TripView {
-  return { trip: TRIP, items, types: [], members: [], ideas, choices: [], marks: [] };
+  return { trip: TRIP, items, types: [], members: [], ideas, choices: [], marks: [], todos: [] };
 }
 
 describe("buildTimeline ideas", () => {

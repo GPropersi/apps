@@ -107,11 +107,20 @@ const BY_KIND: Record<Failure["kind"], string> = {
   draft_not_shareable: "A draft trip can't be shared yet.",
   too_many_members: "A trip can be shared with at most 30 people, including you.",
   owner_fixed: "The owner's access can't be changed or removed.",
+  too_many_todos: "This trip has reached its limit of to-dos. Delete one to make room.",
+  due_before_start: "The due date can't be before the start date.",
+  invalid_assignees: "Choose people from this trip, each only once.",
+  not_member: "Someone you picked is no longer on this trip.",
+  // The web never sends these malformed.
+  invalid_cadence: MSG_GENERIC,
+  invalid_done: MSG_GENERIC,
+  invalid_op_id: MSG_GENERIC,
+  invalid_version: MSG_GENERIC,
 };
 
 // Access changes (a role refetch or a lost trip while a dialog was open).
 export const MSG_UNSHARED = "This trip is no longer shared with you.";
-export const MSG_VIEW_ONLY = "You can now only view this trip, add ideas and say you're in.";
+export const MSG_VIEW_ONLY = "You can now only view this trip, add ideas, say you're in and tick to-dos.";
 const CANT_SAVE = "so this change can't be saved. Your text is still here to copy.";
 export const MSG_VIEW_ONLY_REASON = `${MSG_VIEW_ONLY.slice(0, -1)}, ${CANT_SAVE}`;
 export const MSG_LOST_REASON = `${MSG_UNSHARED.slice(0, -1)}, ${CANT_SAVE} Closing goes back to your trips.`;
@@ -140,7 +149,7 @@ export function sharedText(email: string): string {
 }
 
 export function roleChangedText(email: string, role: string): string {
-  return role === "editor" ? `${email} can now edit this trip.` : `${email} can now only view this trip, add ideas and say they're in.`;
+  return role === "editor" ? `${email} can now edit this trip.` : `${email} can now only view this trip, add ideas, say they're in and tick to-dos.`;
 }
 
 export function removedText(email: string): string {
@@ -153,7 +162,7 @@ export function memberGoneText(email: string): string {
 
 // A failed role change: the select went back to the stored role, and the text says which one that is.
 export function roleFailedText(email: string, role: string, failure: string): string {
-  return `${failure} ${email} can still ${role === "editor" ? "edit this trip" : "only view this trip, add ideas and say they're in"}.`;
+  return `${failure} ${email} can still ${role === "editor" ? "edit this trip" : "only view this trip, add ideas, say they're in and tick to-dos"}.`;
 }
 
 export function removeFailedText(email: string, failure: string): string {
@@ -248,6 +257,19 @@ export const MSG_IDEA_NOT_REFRESHED = "This idea was changed somewhere else. Rel
 export const IDEA_DELETED_HEADING = "Removed or added to the plan";
 export const IDEA_DELETED_INSTRUCTION =
   "Your changes are kept. Choose Keep mine to add it again as a new idea, or Use theirs to leave it out.";
+
+// To-do dialog texts.
+export const MSG_TODO_ANCHOR_GONE = "That plan was removed; this to-do now has no plan.";
+export const MSG_TODO_START_REQUIRED = "Enter a start date.";
+export const MSG_TODO_NOT_REFRESHED = "This to-do was changed somewhere else. Reload the page, then try again.";
+export const MSG_TODO_GONE_CUE = "This to-do was deleted. Saving adds it again as a new to-do.";
+export const TODO_DELETED_HEADING = "Deleted by someone else";
+export const TODO_DELETED_INSTRUCTION =
+  "Your changes are kept. Choose Keep mine to add it again as a new to-do, or Use theirs to leave it deleted.";
+export const noLongerMemberText = (names: string[]) =>
+  names.length === 0
+    ? "Someone is no longer on this trip."
+    : `${names.length <= 1 ? names.join("") : `${names.slice(0, -1).join(", ")} and ${names[names.length - 1]}`} ${names.length === 1 ? "is" : "are"} no longer on this trip.`;
 
 // Add to plan and Undo (the page message region). Titles sit inside curly quotes.
 export const addedToPlanText = (title: string, day: number) => `Added “${title}” to Day ${day}.`;
