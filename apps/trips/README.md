@@ -30,9 +30,9 @@ A `trip` is `{id, name, start_date, end_date, time_zone, status, version, role, 
 | `GET /api/trips/{tripID}` | any member (a draft: owner only) | none | 200 `{"trip":...}` | 404 `trip_not_found` |
 | `PUT /api/trips/{tripID}` | owner, editor | the four fields plus `version` | 200 `{"trip":...}` (version + 1) | 404; 403 `role_denied`; 400; 409 `version_conflict`, `dates_strand_items` |
 | `DELETE /api/trips/{tripID}` | owner | `{"version":n}` | 204, no body | 404; 403 `role_denied`; 400 `invalid_body`, `invalid_version`; 409 `version_conflict` |
-| `PATCH /api/settings` | anyone | `{"color_scheme"?, "display_name"?}` (`confetti`, `frosting`, `candle`; a name is trimmed, 0-40 runes, no control characters, `""` clears it; at least one field must be non-null) | 200 `{"color_scheme":...,"display_name":...}` (the full settings object) | 400 `empty`, `invalid_setting`, `invalid_display_name`, `invalid_body`; 413 `too_large` |
+| `PATCH /api/settings` | anyone | `{"color_scheme"?, "display_name"?, "send_hour"?, "time_zone"?}` (`confetti`, `frosting`, `candle`; a name is trimmed, 0-40 runes, no control characters, `""` clears it; `send_hour` an integer 0-23; `time_zone` an IANA name, trimmed, at most 64 bytes; at least one field must be non-null; a refused patch writes nothing) | 200 `{"color_scheme":...,"display_name":...,"send_hour":...,"time_zone":...}` (the full settings object) | 400 `empty`, `invalid_setting`, `invalid_display_name`, `invalid_hour`, `invalid_zone`, `invalid_body`; 413 `too_large` |
 
-`GET /api/me` also returns `"settings":{"color_scheme":...,"display_name":...}`, the defaults (`confetti`, `""` for no name) for anyone who never set them.
+`GET /api/me` also returns `"settings":{"color_scheme":...,"display_name":...,"send_hour":...,"time_zone":...}`, the defaults (`confetti`, `""` for no name, 7, `America/Los_Angeles`) for anyone who never set them.
 
 | Role | Read | Edit trip fields | Delete |
 |---|---|---|---|

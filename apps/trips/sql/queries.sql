@@ -134,11 +134,14 @@ SELECT * FROM person_settings WHERE email = sqlc.arg(email);
 
 -- name: UpsertPersonSettings :one
 -- A NULL narg keeps the stored value; on a new email it inserts the default instead of NULL.
-INSERT INTO person_settings (email, color_scheme, display_name)
-VALUES (sqlc.arg(email), COALESCE(sqlc.narg(color_scheme)::text, 'confetti'), COALESCE(sqlc.narg(display_name)::text, ''))
+INSERT INTO person_settings (email, color_scheme, display_name, send_hour, time_zone)
+VALUES (sqlc.arg(email), COALESCE(sqlc.narg(color_scheme)::text, 'confetti'), COALESCE(sqlc.narg(display_name)::text, ''),
+        COALESCE(sqlc.narg(send_hour)::smallint, 7), COALESCE(sqlc.narg(time_zone)::text, 'America/Los_Angeles'))
 ON CONFLICT (email) DO UPDATE
 SET color_scheme = COALESCE(sqlc.narg(color_scheme)::text, person_settings.color_scheme),
     display_name = COALESCE(sqlc.narg(display_name)::text, person_settings.display_name),
+    send_hour = COALESCE(sqlc.narg(send_hour)::smallint, person_settings.send_hour),
+    time_zone = COALESCE(sqlc.narg(time_zone)::text, person_settings.time_zone),
     updated_at = now()
 RETURNING *;
 

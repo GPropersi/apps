@@ -124,6 +124,8 @@ type PersonSetting struct {
 	ColorScheme string
 	UpdatedAt   pgtype.Timestamptz
 	DisplayName string
+	SendHour    int16
+	TimeZone    string
 }
 
 type Todo struct {

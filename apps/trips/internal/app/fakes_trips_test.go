@@ -333,6 +333,14 @@ func (s *fakeStore) upsertSettingsLocked(arg db.UpsertPersonSettingsParams) (db.
 	row.Email = arg.Email
 	if !existed {
 		row.ColorScheme = "confetti"
+		row.SendHour = 7
+		row.TimeZone = "America/Los_Angeles"
+	}
+	if arg.SendHour.Valid {
+		row.SendHour = arg.SendHour.Int16
+	}
+	if arg.TimeZone.Valid {
+		row.TimeZone = arg.TimeZone.String
 	}
 	if arg.ColorScheme.Valid {
 		row.ColorScheme = arg.ColorScheme.String

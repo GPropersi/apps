@@ -411,19 +411,39 @@ expect_out_has_text "$out" 'violates check constraint "person_settings_color_sch
 out="$(mdb -c "INSERT INTO person_settings (email) VALUES ('Mixed@T.test')")"
 expect_out_has_text "$out" 'violates check constraint "person_settings_email_check"' "a mixed-case settings email is refused"
 expect_eq "UpsertPersonSettings with a NULL colour on a new email inserts the default" \
-  "$(mdb -c "$(cte_of upsertPersonSettings "'new@t.test'" 'NULL::text' 'NULL::text') SELECT color_scheme FROM q")" confetti
+  "$(mdb -c "$(cte_of upsertPersonSettings "'new@t.test'" 'NULL::text' 'NULL::text' 'NULL::smallint' 'NULL::text') SELECT color_scheme FROM q")" confetti
 expect_eq "UpsertPersonSettings sets a colour" \
-  "$(mdb -c "$(cte_of upsertPersonSettings "'new@t.test'" "'candle'" 'NULL::text') SELECT color_scheme FROM q")" candle
+  "$(mdb -c "$(cte_of upsertPersonSettings "'new@t.test'" "'candle'" 'NULL::text' 'NULL::smallint' 'NULL::text') SELECT color_scheme FROM q")" candle
 expect_eq "UpsertPersonSettings with a NULL colour keeps the stored one" \
-  "$(mdb -c "$(cte_of upsertPersonSettings "'new@t.test'" 'NULL::text' 'NULL::text') SELECT color_scheme FROM q")" candle
+  "$(mdb -c "$(cte_of upsertPersonSettings "'new@t.test'" 'NULL::text' 'NULL::text' 'NULL::smallint' 'NULL::text') SELECT color_scheme FROM q")" candle
 expect_eq "UpsertPersonSettings with a NULL name on a new email inserts an empty name" \
-  "$(mdb -c "$(cte_of upsertPersonSettings "'nm@t.test'" 'NULL::text' 'NULL::text') SELECT '[' || display_name || ']' FROM q")" '[]'
+  "$(mdb -c "$(cte_of upsertPersonSettings "'nm@t.test'" 'NULL::text' 'NULL::text' 'NULL::smallint' 'NULL::text') SELECT '[' || display_name || ']' FROM q")" '[]'
 expect_eq "UpsertPersonSettings sets a name and keeps the colour" \
-  "$(mdb -c "$(cte_of upsertPersonSettings "'new@t.test'" 'NULL::text' "'Ann'") SELECT color_scheme || '/' || display_name FROM q")" candle/Ann
+  "$(mdb -c "$(cte_of upsertPersonSettings "'new@t.test'" 'NULL::text' "'Ann'" 'NULL::smallint' 'NULL::text') SELECT color_scheme || '/' || display_name FROM q")" candle/Ann
 expect_eq "UpsertPersonSettings sets a colour and keeps the name" \
-  "$(mdb -c "$(cte_of upsertPersonSettings "'new@t.test'" "'frosting'" 'NULL::text') SELECT color_scheme || '/' || display_name FROM q")" frosting/Ann
+  "$(mdb -c "$(cte_of upsertPersonSettings "'new@t.test'" "'frosting'" 'NULL::text' 'NULL::smallint' 'NULL::text') SELECT color_scheme || '/' || display_name FROM q")" frosting/Ann
 expect_eq "UpsertPersonSettings with an empty name clears it" \
-  "$(mdb -c "$(cte_of upsertPersonSettings "'new@t.test'" 'NULL::text' "''") SELECT '[' || display_name || ']' FROM q")" '[]'
+  "$(mdb -c "$(cte_of upsertPersonSettings "'new@t.test'" 'NULL::text' "''" 'NULL::smallint' 'NULL::text') SELECT '[' || display_name || ']' FROM q")" '[]'
+# Send hour and time zone (migration 00008): arguments are email, colour, name, hour, zone.
+mdb -c "INSERT INTO person_settings (email, color_scheme, display_name) VALUES ('old@t.test', 'confetti', '')" > /dev/null
+expect_eq "a row written by the old three-column upsert reads back hour 7 and Pacific time" \
+  "$(mdb -c "select send_hour || '/' || time_zone from person_settings where email = 'old@t.test'")" "7/America/Los_Angeles"
+out="$(mdb -c "UPDATE person_settings SET send_hour = 24 WHERE email = 'old@t.test'")"
+expect_out_has_text "$out" 'violates check constraint "person_settings_send_hour_check"' "send_hour 24 is refused"
+out="$(mdb -c "UPDATE person_settings SET time_zone = '' WHERE email = 'old@t.test'")"
+expect_out_has_text "$out" 'violates check constraint "person_settings_time_zone_check"' "an empty time_zone is refused"
+out="$(mdb -c "UPDATE person_settings SET time_zone = repeat('a', 65) WHERE email = 'old@t.test'")"
+expect_out_has_text "$out" 'violates check constraint "person_settings_time_zone_check"' "a 65-byte time_zone is refused"
+expect_eq "UpsertPersonSettings with a NULL hour and zone on a new email inserts 7 and Pacific time" \
+  "$(mdb -c "$(cte_of upsertPersonSettings "'st@t.test'" 'NULL::text' 'NULL::text' 'NULL::smallint' 'NULL::text') SELECT send_hour || '/' || time_zone FROM q")" "7/America/Los_Angeles"
+expect_eq "UpsertPersonSettings sets both the hour and the zone" \
+  "$(mdb -c "$(cte_of upsertPersonSettings "'st@t.test'" 'NULL::text' 'NULL::text' '21::smallint' "'Europe/Lisbon'") SELECT send_hour || '/' || time_zone FROM q")" "21/Europe/Lisbon"
+expect_eq "UpsertPersonSettings with a NULL hour and zone keeps both" \
+  "$(mdb -c "$(cte_of upsertPersonSettings "'st@t.test'" "'candle'" 'NULL::text' 'NULL::smallint' 'NULL::text') SELECT send_hour || '/' || time_zone FROM q")" "21/Europe/Lisbon"
+expect_eq "UpsertPersonSettings setting only the hour keeps the zone" \
+  "$(mdb -c "$(cte_of upsertPersonSettings "'st@t.test'" 'NULL::text' 'NULL::text' '0::smallint' 'NULL::text') SELECT send_hour || '/' || time_zone FROM q")" "0/Europe/Lisbon"
+expect_eq "UpsertPersonSettings setting only the zone keeps the hour" \
+  "$(mdb -c "$(cte_of upsertPersonSettings "'st@t.test'" 'NULL::text' 'NULL::text' 'NULL::smallint' "'Asia/Tokyo'") SELECT send_hour || '/' || time_zone FROM q")" "0/Asia/Tokyo"
 
 # ---- custom types and items: the constraints and the shipped queries, against the real Postgres ----
 mdb -c "INSERT INTO trips (id, name, start_date, end_date, time_zone) VALUES (201, 'Items', '2026-04-01', '2026-04-10', 'UTC'), (202, 'Other', '2026-04-01', '2026-04-10', 'UTC'), (203, 'Cascade', '2026-04-01', '2026-04-10', 'UTC'), (204, 'Order', '2026-04-01', '2026-05-10', 'UTC'), (205, 'Outside', '2026-04-01', '2026-04-10', 'UTC')" > /dev/null
