@@ -246,7 +246,7 @@ describe("member search", () => {
   });
 });
 
-const ME_BASE = { email: "a@example.com", notifs: false, phone: null, settings: { color_scheme: "confetti", display_name: "" } };
+const ME_BASE = { email: "a@example.com", notifs: false, phone: null, settings: { color_scheme: "confetti", display_name: "", send_hour: 7, time_zone: "America/Los_Angeles" } };
 const P = { ntfy: true, destinations: 1, stale_destinations: 0 };
 const D = { id: 7, kind: "webhook", label: "Hook", hint: "ends 123", stale: false };
 // Built at runtime so no secret-shaped literal sits in the source.
@@ -458,8 +458,8 @@ describe("trip calls", () => {
   });
 
   it("saveSettings sends PATCH {color_scheme} and returns the bare body", async () => {
-    const f = respond('{"color_scheme":"candle"}', 200, JSON_CT);
-    expect(await saveSettings({ color_scheme: "candle" })).toEqual({ kind: "ok", data: { color_scheme: "candle", display_name: "" } });
+    const f = respond('{"color_scheme":"candle","send_hour":7,"time_zone":"America/Los_Angeles"}', 200, JSON_CT);
+    expect(await saveSettings({ color_scheme: "candle" })).toEqual({ kind: "ok", data: { color_scheme: "candle", display_name: "", send_hour: 7, time_zone: "America/Los_Angeles" } });
     expect(f.mock.calls[0][0]).toBe("/api/settings");
     const init = f.mock.calls[0][1] as RequestInit;
     expect(init.method).toBe("PATCH");
@@ -468,9 +468,39 @@ describe("trip calls", () => {
   });
 
   it("saveSettings sends only the field it was given and reads the name back", async () => {
-    const f = respond('{"color_scheme":"candle","display_name":"Ann"}', 200, JSON_CT);
-    expect(await saveSettings({ display_name: "Ann" })).toEqual({ kind: "ok", data: { color_scheme: "candle", display_name: "Ann" } });
+    const f = respond('{"color_scheme":"candle","display_name":"Ann","send_hour":7,"time_zone":"America/Los_Angeles"}', 200, JSON_CT);
+    expect(await saveSettings({ display_name: "Ann" })).toEqual({
+      kind: "ok",
+      data: { color_scheme: "candle", display_name: "Ann", send_hour: 7, time_zone: "America/Los_Angeles" },
+    });
     expect((f.mock.calls[0][1] as RequestInit).body).toBe('{"display_name":"Ann"}');
+  });
+
+  it("saveSettings treats a missing or bad hour or zone in the answer as a failed save", async () => {
+    const base = { color_scheme: "candle", send_hour: 7, time_zone: "America/Los_Angeles" };
+    const bad = [
+      { ...base, send_hour: undefined },
+      { ...base, send_hour: 24 },
+      { ...base, send_hour: 7.5 },
+      { ...base, send_hour: "7" },
+      { ...base, time_zone: undefined },
+      { ...base, time_zone: "" },
+      { ...base, time_zone: "Z".repeat(65) },
+    ];
+    for (const body of bad) {
+      respond(JSON.stringify(body), 200, JSON_CT);
+      expect(await saveSettings({ send_hour: 7 })).toEqual({ kind: "generic" });
+    }
+  });
+
+  it("getMe falls back to 7 and America/Los_Angeles for a missing or bad hour or zone", async () => {
+    const want = { data: { settings: { send_hour: 7, time_zone: "America/Los_Angeles" } } };
+    respond(JSON.stringify({ email: "a@example.com", settings: { send_hour: 99, time_zone: "" } }), 200, JSON_CT);
+    expect(await getMe()).toMatchObject(want);
+    respond(JSON.stringify({ email: "a@example.com" }), 200, JSON_CT);
+    expect(await getMe()).toMatchObject(want);
+    respond(JSON.stringify({ email: "a@example.com", settings: { send_hour: 18, time_zone: "Asia/Tokyo" } }), 200, JSON_CT);
+    expect(await getMe()).toMatchObject({ data: { settings: { send_hour: 18, time_zone: "Asia/Tokyo" } } });
   });
 
   it("saveSettings fails closed on an unknown scheme or an empty body", async () => {
@@ -502,6 +532,7 @@ describe("trip calls", () => {
     [404, "trip_not_found"],
     [400, "invalid_setting"],
     [400, "invalid_display_name"],
+    [400, "invalid_hour"],
   ])("maps %i %s to its own kind", async (status, code) => {
     respond(JSON.stringify({ error: code }), status, JSON_CT);
     expect(await updateTrip(3, INPUT, 2)).toEqual({ kind: code });

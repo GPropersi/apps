@@ -1,17 +1,21 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
-import { getMe, saveSettings } from "./api";
+import { DEFAULT_SEND_HOUR, DEFAULT_TIME_ZONE, getMe, saveSettings } from "./api";
 import type { ApiResult, ColorScheme, Failure, Phone } from "./api";
 import { ApiContext, SchemeContext } from "./apiContext";
 import type { Api } from "./apiContext";
 import { APP_NAME } from "./appName";
-import { announce, failureText, isSessionFailure } from "./messages";
+import { hourLabel } from "./hours";
+import { announce, announceStatus, failureText, isSessionFailure, NO_STATUS } from "./messages";
+import type { Status } from "./messages";
 import { MessageProvider } from "./messageStore";
 import { applyPalette, cachePalette, readCachedPalette } from "./palette";
+import type { ZoneDraft } from "./ReminderTimeSettings";
 import { currentTab, hrefFor, readRoute, routeKey } from "./route";
 import type { Route } from "./route";
 import { Settings } from "./Settings";
 import { TripsList } from "./TripsList";
 import { TripTimeline } from "./TripTimeline";
+import { zoneLabel } from "./zones";
 
 type Page = "normal" | "expired" | "noidentity";
 type Me =
@@ -47,6 +51,22 @@ export function App() {
   const [nameInvalid, setNameInvalid] = useState(false);
   const [nameSaving, setNameSaving] = useState(false);
   const nameInFlightRef = useRef(false);
+
+  // The send hour and time zone live here too. Each save sends and applies only its own field, so an answer never
+  // overwrites the other control's value (each PATCH answer carries both).
+  const [sendHour, setSendHour] = useState(DEFAULT_SEND_HOUR);
+  const [hourStatus, setHourStatus] = useState<Status>(NO_STATUS);
+  const confirmedHourRef = useRef(DEFAULT_SEND_HOUR);
+  const hourInFlightRef = useRef(false);
+  // The latest pick made while a save was in flight (only the latest is kept), sent once the first returns.
+  const pendingHourRef = useRef<number | null>(null);
+  const [timeZone, setTimeZone] = useState(DEFAULT_TIME_ZONE);
+  const [zoneStatus, setZoneStatus] = useState<Status>(NO_STATUS);
+  const [zoneInvalid, setZoneInvalid] = useState(false);
+  const [zoneSaving, setZoneSaving] = useState(false);
+  const zoneInFlightRef = useRef(false);
+  // Filled by the mounted time section with what its select holds now; null while Settings is closed.
+  const zoneDraftRef = useRef<ZoneDraft | null>(null);
 
   const reloadRef = useRef<HTMLButtonElement>(null);
   const mainRef = useRef<HTMLElement>(null);
@@ -100,6 +120,9 @@ export function App() {
         cachePalette(server);
         setScheme(server);
         setName(res.data.settings.display_name);
+        confirmedHourRef.current = res.data.settings.send_hour;
+        setSendHour(res.data.settings.send_hour);
+        setTimeZone(res.data.settings.time_zone);
         setMe({ s: "ok", email: res.data.email, notifs: res.data.notifs, phone: res.data.phone });
       } else if (!sessionFailure(res)) {
         setMe({ s: "unavailable" });
@@ -235,6 +258,92 @@ export function App() {
     return null;
   }
 
+  // Picks the send hour. One hour save is in flight at a time: a pick made meanwhile shows at once and is sent after
+  // the first returns, whether that one succeeded or failed.
+  async function onPickHour(h: number) {
+    if (pageDown) {
+      return;
+    }
+    setSendHour(h);
+    setHourStatus(NO_STATUS);
+    if (hourInFlightRef.current) {
+      pendingHourRef.current = h;
+      return;
+    }
+    hourInFlightRef.current = true;
+    let next: number = h;
+    for (;;) {
+      const sending = next;
+      const res = await run(() => saveSettings({ send_hour: sending }));
+      const pending = pendingHourRef.current;
+      pendingHourRef.current = null;
+      if (res.kind === "ok") {
+        confirmedHourRef.current = res.data.send_hour;
+      }
+      if (res.kind !== "ok" && isSessionFailure(res)) {
+        // The banner announces it, so the status stays empty; the pending pick is dropped.
+        setSendHour(confirmedHourRef.current);
+        setHourStatus(NO_STATUS);
+        break;
+      }
+      if (pending !== null) {
+        next = pending;
+        continue;
+      }
+      if (res.kind === "ok") {
+        setSendHour(res.data.send_hour);
+        announceStatus(setHourStatus, { text: "Saved.", tone: "ok" });
+      } else {
+        setSendHour(confirmedHourRef.current);
+        const back = `Couldn't save the send hour. It's back to ${hourLabel(confirmedHourRef.current)}.`;
+        announceStatus(setHourStatus, { text: back, tone: "err" });
+      }
+      break;
+    }
+    hourInFlightRef.current = false;
+  }
+
+  // Saves the time zone. Resolves to the zone the server stored, or null when nothing was saved. One save at a time.
+  async function onSaveZone(sent: string): Promise<string | null> {
+    if (pageDown || zoneInFlightRef.current) {
+      return null;
+    }
+    zoneInFlightRef.current = true;
+    setZoneSaving(true);
+    setZoneInvalid(false);
+    setZoneStatus(NO_STATUS);
+    const res = await run(() => saveSettings({ time_zone: sent }));
+    zoneInFlightRef.current = false;
+    setZoneSaving(false);
+    // What the mounted select holds now; a pick or fill other than the sent zone is a newer choice that must survive.
+    const held = zoneDraftRef.current;
+    const newer = held !== null && held.edited && held.zone !== sent;
+    if (res.kind === "ok") {
+      setTimeZone(res.data.time_zone);
+      announceStatus(setZoneStatus, { text: newer ? `Saved ${zoneLabel(sent)}.` : "Saved.", tone: "ok" });
+      return res.data.time_zone;
+    }
+    if (isSessionFailure(res)) {
+      setZoneStatus(NO_STATUS);
+    } else if (res.kind === "invalid_zone") {
+      if (held !== null && held.zone === sent && !newer) {
+        setZoneInvalid(true);
+      } else {
+        const text = `Couldn't save ${zoneLabel(sent)}: that time zone isn't recognised.`;
+        announceStatus(setZoneStatus, { text, tone: "err", refusal: true });
+      }
+    } else {
+      announceStatus(setZoneStatus, { text: failureText(res.kind), tone: "err" });
+    }
+    return null;
+  }
+
+  // Any zone edit drops the field error and the zone status; leaving Settings drops what was already shown.
+  const clearZoneMessages = useCallback(() => {
+    setZoneInvalid(false);
+    setZoneStatus(NO_STATUS);
+  }, []);
+
   const email = me.s === "ok" ? me.email : null;
   const signInExpired = page === "expired";
   const api = useMemo<Api>(() => ({ run, pageDown, signInExpired, setNotice, email }), [run, pageDown, signInExpired, email]);
@@ -291,6 +400,18 @@ export function App() {
           nameInvalid={nameInvalid}
           nameSaving={nameSaving}
           onSaveName={onSaveName}
+          time={{
+            sendHour,
+            hourStatus,
+            onPickHour: (h) => void onPickHour(h),
+            timeZone,
+            zoneStatus,
+            zoneInvalid,
+            zoneSaving,
+            onSaveZone,
+            onZoneEdit: clearZoneMessages,
+            draftRef: zoneDraftRef,
+          }}
           phone={
             me.s === "ok" && me.notifs
               ? { initialPhone: me.phone, onSessionFailure: sessionFailure, resetRef: phoneResetRef }

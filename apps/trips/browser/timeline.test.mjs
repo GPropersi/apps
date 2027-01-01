@@ -9,8 +9,8 @@
 import { createKit } from './kit.mjs';
 
 // The count of distinct checks of a full run; raise it when checks are added, so a silently dropped one fails the run.
-const EXPECTED_MIN_CHECKS = 97;
-const { info, rec, step, newCtx, openTrip, setWidth, noHScroll, styleAttrs, stop, finish } = await createKit({
+const EXPECTED_MIN_CHECKS = 113;
+const { info, BASE, rec, step, newCtx, openTrip, setWidth, noHScroll, styleAttrs, stop, finish } = await createKit({
   runTimeoutMs: 90000,
   expectedMinChecks: EXPECTED_MIN_CHECKS,
 });
@@ -332,6 +332,74 @@ await step('keyboard', async () => {
   rec('focus returns to Edit trip', (await stop(page)) === 'button|Edit trip');
   rec('keyboard run: zero [style] elements', (await styleAttrs(page)) === 0);
   rec('keyboard run: no CSP violation', ctx.cspHits.length === 0, ctx.cspHits.join(' | '));
+  await ctx.close();
+});
+
+// 7. Settings, "When reminders are sent": hour and zone by keyboard only, kept over a reload, layout at 420 and 1280.
+await step('settings reminder time', async () => {
+  const ctx = await newCtx('owner@x.y', { viewport: { width: 1280, height: 900 } });
+  const page = await ctx.newPage();
+  const settingsUrl = `${BASE}/#/settings`;
+  await page.goto(settingsUrl);
+  await page.waitForSelector('#send-hour');
+  const activeId = () => page.evaluate(() => document.activeElement?.id ?? '');
+  const tabTo = async (id) => {
+    for (let i = 0; i < 40 && (await activeId()) !== id; i++) await page.keyboard.press('Tab');
+    return (await activeId()) === id;
+  };
+  const statusText = (testid) => page.locator(`[data-testid="${testid}"]`);
+  const saved = (testid) =>
+    statusText(testid)
+      .filter({ hasText: /^Saved/ })
+      .waitFor({ timeout: 8000 })
+      .then(
+        () => true,
+        () => false,
+      );
+
+  rec('settings: the later-update note is present', (await page.locator('.offnote', { hasText: 'Reminders start working in a later update.' }).count()) === 1);
+  rec('settings: Tab reaches the send hour select', await tabTo('send-hour'));
+  const hour0 = await page.inputValue('#send-hour');
+  await page.keyboard.press('ArrowDown');
+  const hour1 = await page.inputValue('#send-hour');
+  rec('settings: ArrowDown picks the next hour', hour1 !== hour0, `${hour0} -> ${hour1}`);
+  rec('settings: the hour says Saved.', await saved('hour-status'));
+  await page.keyboard.press('Tab');
+  rec('settings: Tab reaches the time zone select', (await activeId()) === 'time-zone', await activeId());
+  const zone0 = await page.inputValue('#time-zone');
+  await page.keyboard.press('ArrowDown');
+  const zone1 = await page.inputValue('#time-zone');
+  rec('settings: ArrowDown picks another zone', zone1 !== zone0, `${zone0} -> ${zone1}`);
+  await page.keyboard.press('Tab');
+  rec('settings: Tab reaches Save time zone', (await stop(page)) === 'button|Save time zone', await stop(page));
+  await page.keyboard.press('Enter');
+  rec('settings: the zone says Saved', await saved('zone-status'));
+
+  await page.reload();
+  await page.waitForSelector('#send-hour');
+  rec('settings: the hour is kept over a reload', (await page.inputValue('#send-hour')) === hour1);
+  rec('settings: the zone is kept over a reload', (await page.inputValue('#time-zone')) === zone1);
+
+  for (const w of [420, 1280]) {
+    await setWidth(page, w);
+    rec(`settings ${w}: no horizontal overflow`, await noHScroll(page));
+    const boxes = await page.evaluate(() =>
+      [...document.querySelectorAll('.zonebtns button')].map((b) => {
+        const r = b.getBoundingClientRect();
+        return { x: r.x, y: r.y, w: r.width, h: r.height };
+      }),
+    );
+    rec(`settings ${w}: both zone buttons are at least 44px tall`, boxes.length === 2 && boxes.every((b) => b.h >= 44), JSON.stringify(boxes));
+    if (w === 420) {
+      const section = await page.evaluate(() => document.querySelector('.zonebtns')?.getBoundingClientRect().width ?? 0);
+      rec(
+        'settings 420: the buttons are stacked and full width',
+        boxes.length === 2 && boxes[1].y > boxes[0].y && boxes.every((b) => Math.abs(b.w - section) <= 1),
+        JSON.stringify(boxes),
+      );
+    }
+  }
+  rec('settings: no CSP violation', ctx.cspHits.length === 0, ctx.cspHits.join(' | '));
   await ctx.close();
 });
 

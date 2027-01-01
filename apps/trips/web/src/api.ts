@@ -42,6 +42,7 @@ const TRIP_CODES = [
   "too_many_trips",
   "invalid_setting",
   "invalid_display_name",
+  "invalid_hour",
   "trip_not_found",
   "invalid_type",
   "invalid_title",
@@ -220,7 +221,12 @@ type Current = Trip | Item | CustomType | Idea | Choice | Todo;
 
 export const COLOR_SCHEMES = ["confetti", "frosting", "candle"] as const;
 export type ColorScheme = (typeof COLOR_SCHEMES)[number];
-export type Settings = { color_scheme: ColorScheme; display_name: string };
+export type Settings = { color_scheme: ColorScheme; display_name: string; send_hour: number; time_zone: string };
+
+// The send-time defaults, the same as the server's (migration 00008).
+export const DEFAULT_SEND_HOUR = 7;
+export const DEFAULT_TIME_ZONE = "America/Los_Angeles";
+const MAX_ZONE_NAME_LEN = 64;
 
 const TRIP_ROLES = ["owner", "editor", "viewer"] as const;
 export type TripRole = (typeof TRIP_ROLES)[number];
@@ -337,13 +343,28 @@ export const validateMe: Validate<Me> = (b) => {
   const notifs = b.notifs === true;
   const scheme = isRecord(b.settings) ? b.settings.color_scheme : undefined;
   const name = isRecord(b.settings) ? b.settings.display_name : undefined;
+  const hour = isRecord(b.settings) ? b.settings.send_hour : undefined;
+  const zone = isRecord(b.settings) ? b.settings.time_zone : undefined;
   return {
     email: b.email,
     notifs,
     phone: notifs ? phoneOf(b) : null,
-    settings: { color_scheme: colorSchemeOf(scheme), display_name: displayNameOf(name) },
+    settings: {
+      color_scheme: colorSchemeOf(scheme),
+      display_name: displayNameOf(name),
+      send_hour: validHour(hour) ? hour : DEFAULT_SEND_HOUR,
+      time_zone: validZoneName(zone) ? zone : DEFAULT_TIME_ZONE,
+    },
   };
 };
+
+function validHour(v: unknown): v is number {
+  return typeof v === "number" && Number.isInteger(v) && v >= 0 && v <= 23;
+}
+
+function validZoneName(v: unknown): v is string {
+  return typeof v === "string" && v !== "" && v.length <= MAX_ZONE_NAME_LEN;
+}
 
 // A missing or non-string display name is '' (no name).
 function displayNameOf(v: unknown): string {
@@ -666,13 +687,17 @@ function toMember(v: unknown): TripMember | null {
 // The members write answer: the full people list, owner first.
 export const validateMemberList: Validate<TripMember[]> = (b) => (isRecord(b) ? mapAll(b.members, toMember) : null);
 
-// Bare {color_scheme, display_name}, not wrapped. An unknown scheme is a failure here (the server rejects those with invalid_setting).
+// Bare {color_scheme, display_name, send_hour, time_zone}, not wrapped. An unknown scheme, or a missing or bad hour or
+// zone, is a failure here (the server rejects bad input with invalid_setting and always sends both).
 export const validateSettings: Validate<Settings> = (b) => {
   if (!isRecord(b)) {
     return null;
   }
   const scheme = COLOR_SCHEMES.find((c) => c === b.color_scheme);
-  return scheme === undefined ? null : { color_scheme: scheme, display_name: displayNameOf(b.display_name) };
+  if (scheme === undefined || !validHour(b.send_hour) || !validZoneName(b.time_zone)) {
+    return null;
+  }
+  return { color_scheme: scheme, display_name: displayNameOf(b.display_name), send_hour: b.send_hour, time_zone: b.time_zone };
 };
 
 // Routes that answer 204 with no body validate with this; it is the only validator a bodyless 204 satisfies.

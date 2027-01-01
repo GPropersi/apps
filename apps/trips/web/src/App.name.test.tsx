@@ -22,7 +22,7 @@ function deferred() {
 const meBody = (name = "") => ({
   email: "alex@example.com",
   notifs: false,
-  settings: { color_scheme: "confetti", display_name: name },
+  settings: { color_scheme: "confetti", display_name: name, send_hour: 7, time_zone: "America/Los_Angeles" },
 });
 
 let calls: string[] = [];
@@ -89,7 +89,7 @@ describe("Settings: Your name", () => {
   });
 
   it("sets the name, shows the trimmed value the server returned and says Saved.", async () => {
-    const { user } = mount({ "PATCH /api/settings": () => json({ color_scheme: "confetti", display_name: "Ann" }) });
+    const { user } = mount({ "PATCH /api/settings": () => json({ color_scheme: "confetti", display_name: "Ann", send_hour: 7, time_zone: "America/Los_Angeles" }) });
     await ready();
     await typeName(user, "  Ann ");
     await user.click(save());
@@ -102,7 +102,7 @@ describe("Settings: Your name", () => {
   it("clears the name with an empty field", async () => {
     const { user } = mount({
       "GET /api/me": () => json(meBody("Ann")),
-      "PATCH /api/settings": () => json({ color_scheme: "confetti", display_name: "" }),
+      "PATCH /api/settings": () => json({ color_scheme: "confetti", display_name: "", send_hour: 7, time_zone: "America/Los_Angeles" }),
     });
     await ready();
     await waitFor(() => expect(field().value).toBe("Ann"));
@@ -167,7 +167,7 @@ describe("Settings: Your name", () => {
     await user.click(save());
     expect(patches()).toBe(1);
     await act(async () => {
-      d.resolve(json({ color_scheme: "confetti", display_name: "Ann" }));
+      d.resolve(json({ color_scheme: "confetti", display_name: "Ann", send_hour: 7, time_zone: "America/Los_Angeles" }));
     });
     await waitFor(() => expect(nameStatus()).toBe("Saved."));
     expect(save().getAttribute("aria-disabled")).toBe(null);
@@ -190,7 +190,7 @@ describe("Settings: Your name", () => {
     await user.type(field(), " Lee");
     expect(field().value).toBe("Ann Lee");
     await act(async () => {
-      held[0]!.resolve(json({ color_scheme: "confetti", display_name: "Ann" }));
+      held[0]!.resolve(json({ color_scheme: "confetti", display_name: "Ann", send_hour: 7, time_zone: "America/Los_Angeles" }));
     });
     await waitFor(() => expect(nameStatus()).toBe("Saved."));
     expect(field().value).toBe("Ann Lee");
@@ -198,7 +198,7 @@ describe("Settings: Your name", () => {
     await waitFor(() => expect(held.length).toBe(2));
     expect(bodies["PATCH /api/settings"]).toEqual(['{"display_name":"Ann"}', '{"display_name":"Ann Lee"}']);
     await act(async () => {
-      held[1]!.resolve(json({ color_scheme: "confetti", display_name: "Ann Lee" }));
+      held[1]!.resolve(json({ color_scheme: "confetti", display_name: "Ann Lee", send_hour: 7, time_zone: "America/Los_Angeles" }));
     });
     await waitFor(() => expect(field().value).toBe("Ann Lee"));
   });
@@ -226,10 +226,10 @@ describe("Settings: Your name", () => {
     await waitFor(() => expect(held.length).toBe(2));
     // The colour save answers first with the name the server had before the name save landed, then the name save.
     await act(async () => {
-      held[1]!.resolve(json({ color_scheme: "candle", display_name: "" }));
+      held[1]!.resolve(json({ color_scheme: "candle", display_name: "", send_hour: 7, time_zone: "America/Los_Angeles" }));
     });
     await act(async () => {
-      held[0]!.resolve(json({ color_scheme: "confetti", display_name: "Ann" }));
+      held[0]!.resolve(json({ color_scheme: "confetti", display_name: "Ann", send_hour: 7, time_zone: "America/Los_Angeles" }));
     });
     await waitFor(() => expect(nameStatus()).toBe("Saved."));
     expect(field().value).toBe("Ann");
@@ -249,7 +249,7 @@ describe("Settings: Your name", () => {
     });
     await screen.findByRole("heading", { level: 2, name: "Your trips" });
     await act(async () => {
-      d.resolve(json({ color_scheme: "confetti", display_name: "Ann" }));
+      d.resolve(json({ color_scheme: "confetti", display_name: "Ann", send_hour: 7, time_zone: "America/Los_Angeles" }));
     });
     act(() => {
       window.location.hash = "#/settings";

@@ -38,6 +38,7 @@ const SPECIFIC_KINDS: Array<Failure["kind"]> = [
   "invalid_zone",
   "invalid_setting",
   "invalid_display_name",
+  "invalid_hour",
   "too_many_trips",
   "version_conflict",
   "dates_strand_items",

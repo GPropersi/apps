@@ -11,6 +11,19 @@ export function announce(set: Dispatch<SetStateAction<string>>, message: string)
   set(message);
 }
 
+// A status line with a tone: `ok` for a success, `err` for a failure, "" when empty.
+export type Status = { text: string; tone: "ok" | "err" | ""; refusal?: boolean };
+export const NO_STATUS: Status = { text: "", tone: "" };
+
+// Like announce, for a toned status.
+export function announceStatus(set: Dispatch<SetStateAction<Status>>, status: Status): void {
+  flushSync(() => set(NO_STATUS));
+  set(status);
+}
+
+// The settings zone field's own refusal text (the dialogs keep invalid_zone's "Choose a time zone from the list.").
+export const MSG_SETTINGS_ZONE_FIELD = "That time zone isn't recognised. Pick one from the list.";
+
 export const MSG_TRIP_GONE = "This trip isn't available. It may have been deleted, or it isn't shared with you.";
 
 // "2 plans", "1 idea", "1 plan and 2 ideas" (a zero count is left out).
@@ -52,6 +65,7 @@ const BY_KIND: Record<Failure["kind"], string> = {
   invalid_zone: "Choose a time zone from the list.",
   invalid_setting: "That setting isn't available.",
   invalid_display_name: "Enter a name of up to 40 characters, with no line breaks or control characters.",
+  invalid_hour: "Choose an hour from the list.",
   too_many_trips: "You've reached the limit of 200 trips. Delete an old one to make room.",
   version_conflict: "This was changed by someone else.",
   item_gone: "This was already deleted.",

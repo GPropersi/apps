@@ -31,7 +31,7 @@ export const rec: { calls: string[]; bodies: Record<string, string[]> } = { call
 const ME = {
   email: "alex@example.com",
   notifs: false,
-  settings: { color_scheme: "confetti", display_name: "" },
+  settings: { color_scheme: "confetti", display_name: "", send_hour: 7, time_zone: "America/Los_Angeles" },
 };
 
 export function mountTrips(routes: Routes = {}, hash = "#/trips"): { user: UserEvent } {

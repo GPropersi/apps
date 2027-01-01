@@ -451,6 +451,8 @@ await step('editor picker', async () => {
     await page.waitForSelector('.dialog');
     rec('picker: the dialog names the idea', (await page.locator('.dialog h2').textContent()).includes(title));
     await page.selectOption('#plan-day', DAY6);
+    // The pick must have landed before the click, or the convert can be sent for another day and the dialog stays open.
+    await page.waitForFunction((d) => document.querySelector('#plan-day')?.value === d, DAY6);
     await dialogBtn(page, 'Add to plan').click();
     await waitClosed(page);
     await page.locator('section.notices.pinned', { hasText: `Added “${title}” to Day 6.` }).waitFor();
