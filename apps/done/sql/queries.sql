@@ -178,6 +178,15 @@ DELETE FROM logs WHERE item_id = sqlc.arg(item_id) AND email = sqlc.arg(email) A
 SELECT COALESCE(SUM(count), 0)::bigint AS total FROM logs
 WHERE item_id = sqlc.arg(item_id) AND (sqlc.narg(email)::text IS NULL OR email = sqlc.narg(email)::text);
 
+-- name: CountItemDoneDays :one
+-- Number of days whose scope total is above 0; a NULL email covers every member's rows. A note-only day is not done.
+SELECT COUNT(*)::bigint AS total FROM (
+  SELECT day FROM logs
+  WHERE item_id = sqlc.arg(item_id) AND (sqlc.narg(email)::text IS NULL OR email = sqlc.narg(email)::text)
+  GROUP BY day
+  HAVING SUM(count) > 0
+) AS done_days;
+
 -- name: ListDayCounts :many
 -- Per-day totals over an inclusive day range; a NULL email covers every member's rows. A note-only row adds 0.
 SELECT day, COALESCE(SUM(count), 0)::bigint AS total FROM logs
@@ -207,3 +216,132 @@ DELETE FROM applied_ops WHERE (item_id, email, op_id) IN (
   LIMIT sqlc.arg(batch)::int
   FOR UPDATE SKIP LOCKED
 );
+
+-- ===== Done read queries (home) =====
+
+-- name: ListViewerItemMembers :many
+-- Every member of every item the viewer belongs to, with whether they are still pending (no members row); one query
+-- for the whole home screen, bounded by the viewer's item count.
+SELECT im.item_id, im.email, im.joined_at,
+       NOT EXISTS (SELECT 1 FROM members m WHERE m.email = im.email) AS pending
+FROM item_members im
+WHERE im.item_id IN (SELECT v.item_id FROM item_members v WHERE v.email = sqlc.arg(viewer_email))
+ORDER BY im.item_id, im.joined_at, im.email;
+
+-- name: ListViewerTodayLogs :many
+-- Counted rows (count > 0) of one day for every item the viewer belongs to, every member's rows included.
+SELECT l.item_id, l.email, l.count
+FROM logs l
+JOIN item_members v ON v.item_id = l.item_id AND v.email = sqlc.arg(viewer_email)
+WHERE l.day = sqlc.arg(day) AND l.count > 0
+ORDER BY l.item_id, l.email;
+
+-- name: ListViewerWeekTotals :many
+-- Per-item, per-day totals over an inclusive range for the items the viewer belongs to. The scope is chosen per item
+-- here: a Together item sums every member's counted rows, any other sharing mode only the viewer's own.
+SELECT l.item_id, l.day, SUM(l.count)::bigint AS total
+FROM logs l
+JOIN item_members v ON v.item_id = l.item_id AND v.email = sqlc.arg(viewer_email)
+JOIN items i ON i.id = l.item_id
+WHERE l.day >= sqlc.arg(from_day) AND l.day <= sqlc.arg(to_day) AND l.count > 0
+  AND (l.email = sqlc.arg(viewer_email) OR i.sharing_mode = 'together')
+GROUP BY l.item_id, l.day
+ORDER BY l.item_id, l.day;
+
+-- ===== Done read queries (item stats) =====
+
+-- name: ItemWindowTallies :one
+-- The week, 30-day and year windows of one item in one pass over the scope's per-day totals (a NULL email covers every
+-- member's rows; only counted rows). Each window gives the sum of counts and the number of done days, so the caller
+-- picks the tally unit by item mode. The 30-day and year windows end at to_day (the viewer's today); the week window
+-- may run past it.
+WITH d AS (
+  SELECT day, SUM(count)::bigint AS total FROM logs
+  WHERE item_id = sqlc.arg(item_id) AND count > 0
+    AND (sqlc.narg(email)::text IS NULL OR email = sqlc.narg(email)::text)
+  GROUP BY day
+)
+SELECT
+  COALESCE(SUM(total) FILTER (WHERE day >= sqlc.arg(week_from)::date AND day <= sqlc.arg(week_to)::date), 0)::bigint AS week_sum,
+  COUNT(*) FILTER (WHERE day >= sqlc.arg(week_from)::date AND day <= sqlc.arg(week_to)::date)::bigint AS week_days,
+  COALESCE(SUM(total) FILTER (WHERE day >= sqlc.arg(month_from)::date AND day <= sqlc.arg(to_day)::date), 0)::bigint AS month_sum,
+  COUNT(*) FILTER (WHERE day >= sqlc.arg(month_from)::date AND day <= sqlc.arg(to_day)::date)::bigint AS month_days,
+  COALESCE(SUM(total) FILTER (WHERE day >= sqlc.arg(year_from)::date AND day <= sqlc.arg(to_day)::date), 0)::bigint AS year_sum,
+  COUNT(*) FILTER (WHERE day >= sqlc.arg(year_from)::date AND day <= sqlc.arg(to_day)::date)::bigint AS year_days
+FROM d;
+
+-- name: ListWeekdayDoneDays :many
+-- Done days of one item per ISO weekday (1 Monday .. 7 Sunday) over all time, future-dated rows included; a NULL email
+-- covers every member's rows. A day is done when its scope total is above 0, so a note-only day adds nothing.
+SELECT EXTRACT(ISODOW FROM day)::int AS isodow, COUNT(*)::bigint AS days FROM (
+  SELECT day FROM logs
+  WHERE item_id = sqlc.arg(item_id)
+    AND (sqlc.narg(email)::text IS NULL OR email = sqlc.narg(email)::text)
+  GROUP BY day
+  HAVING SUM(count) > 0
+) AS done_days
+GROUP BY 1;
+
+-- name: ListRecentNotes :many
+-- The newest notes of an item from every member (note-only rows included), newest day first, then most recently
+-- updated, then email so the order is total.
+SELECT day, email, note FROM logs
+WHERE item_id = sqlc.arg(item_id) AND note IS NOT NULL
+ORDER BY day DESC, updated_at DESC, email
+LIMIT 10;
+
+-- name: ListMemberTallies :many
+-- Each member's own counted rows of an item: the sum of counts and the number of done days, this week (inclusive range)
+-- and all time. A member with no counted row has no row here.
+SELECT email,
+  COALESCE(SUM(count) FILTER (WHERE day >= sqlc.arg(week_from)::date AND day <= sqlc.arg(week_to)::date), 0)::bigint AS week_sum,
+  COUNT(*) FILTER (WHERE day >= sqlc.arg(week_from)::date AND day <= sqlc.arg(week_to)::date)::bigint AS week_days,
+  COALESCE(SUM(count), 0)::bigint AS all_sum,
+  COUNT(*)::bigint AS all_days
+FROM logs
+WHERE item_id = sqlc.arg(item_id) AND count > 0
+GROUP BY email;
+
+-- ===== Done read queries (month calendars) =====
+
+-- name: ListItemMonthLogs :many
+-- One item's rows over an inclusive day range, for the month calendar: every member's counted rows (count > 0) and the
+-- viewer's own rows of any kind. A note is returned only for the viewer's own row (empty otherwise; has_note tells a
+-- real note from none), and another member's note-only row is not returned at all, so the result never carries
+-- another member's note.
+SELECT day, email, count,
+       COALESCE(CASE WHEN email = sqlc.arg(viewer_email)::text THEN note END, '')::text AS note,
+       (email = sqlc.arg(viewer_email)::text AND note IS NOT NULL)::boolean AS has_note
+FROM logs
+WHERE item_id = sqlc.arg(item_id)
+  AND day >= sqlc.arg(from_day) AND day <= sqlc.arg(to_day)
+  AND (count > 0 OR email = sqlc.arg(viewer_email)::text)
+ORDER BY day, email;
+
+-- name: ListViewerCalendarDays :many
+-- The days of an inclusive range on which each of the viewer's non-archived items was done in its scope: a counted row
+-- (count > 0) of any member for a Together item, of the viewer only otherwise. One query for every item, so the cost of
+-- a month does not grow with the item count. Note-only rows add no dot.
+SELECT l.item_id, l.day
+FROM logs l
+JOIN item_members v ON v.item_id = l.item_id AND v.email = sqlc.arg(viewer_email)::text AND v.archived_at IS NULL
+JOIN items i ON i.id = l.item_id
+WHERE l.day >= sqlc.arg(from_day) AND l.day <= sqlc.arg(to_day) AND l.count > 0
+  AND (l.email = sqlc.arg(viewer_email)::text OR i.sharing_mode = 'together')
+GROUP BY l.item_id, l.day
+ORDER BY l.day, l.item_id;
+
+-- ===== Done export =====
+
+-- name: ListExportLogs :many
+-- The viewer's own rows of every item they are a member of (archived items included, note-only rows included), one
+-- keyset batch after (after_item_id, after_day) in (item_id, day) order. The item_members join is the visibility rule
+-- and lets the query use item_members_email_idx and the logs primary key.
+SELECT l.item_id, i.name, l.day, l.count, l.note, l.logged_at
+FROM logs l
+JOIN item_members v ON v.item_id = l.item_id AND v.email = sqlc.arg(viewer_email)::text
+JOIN items i ON i.id = l.item_id
+WHERE l.email = sqlc.arg(viewer_email)::text
+  AND (l.item_id, l.day) > (sqlc.arg(after_item_id)::bigint, sqlc.arg(after_day)::date)
+ORDER BY l.item_id, l.day
+LIMIT sqlc.arg(max_rows)::int;

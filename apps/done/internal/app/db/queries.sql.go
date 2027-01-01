@@ -11,6 +11,28 @@ import (
 	"github.com/jackc/pgx/v5/pgtype"
 )
 
+const countItemDoneDays = `-- name: CountItemDoneDays :one
+SELECT COUNT(*)::bigint AS total FROM (
+  SELECT day FROM logs
+  WHERE item_id = $1 AND ($2::text IS NULL OR email = $2::text)
+  GROUP BY day
+  HAVING SUM(count) > 0
+) AS done_days
+`
+
+type CountItemDoneDaysParams struct {
+	ItemID int64
+	Email  pgtype.Text
+}
+
+// Number of days whose scope total is above 0; a NULL email covers every member's rows. A note-only day is not done.
+func (q *Queries) CountItemDoneDays(ctx context.Context, arg CountItemDoneDaysParams) (int64, error) {
+	row := q.db.QueryRow(ctx, countItemDoneDays, arg.ItemID, arg.Email)
+	var total int64
+	err := row.Scan(&total)
+	return total, err
+}
+
 const countItemMembers = `-- name: CountItemMembers :one
 SELECT count(*)::bigint FROM item_members WHERE item_id = $1
 `
@@ -359,6 +381,70 @@ func (q *Queries) ItemHasLogs(ctx context.Context, itemID int64) (bool, error) {
 	return has_logs, err
 }
 
+const itemWindowTallies = `-- name: ItemWindowTallies :one
+
+WITH d AS (
+  SELECT day, SUM(count)::bigint AS total FROM logs
+  WHERE item_id = $6 AND count > 0
+    AND ($7::text IS NULL OR email = $7::text)
+  GROUP BY day
+)
+SELECT
+  COALESCE(SUM(total) FILTER (WHERE day >= $1::date AND day <= $2::date), 0)::bigint AS week_sum,
+  COUNT(*) FILTER (WHERE day >= $1::date AND day <= $2::date)::bigint AS week_days,
+  COALESCE(SUM(total) FILTER (WHERE day >= $3::date AND day <= $4::date), 0)::bigint AS month_sum,
+  COUNT(*) FILTER (WHERE day >= $3::date AND day <= $4::date)::bigint AS month_days,
+  COALESCE(SUM(total) FILTER (WHERE day >= $5::date AND day <= $4::date), 0)::bigint AS year_sum,
+  COUNT(*) FILTER (WHERE day >= $5::date AND day <= $4::date)::bigint AS year_days
+FROM d
+`
+
+type ItemWindowTalliesParams struct {
+	WeekFrom  pgtype.Date
+	WeekTo    pgtype.Date
+	MonthFrom pgtype.Date
+	ToDay     pgtype.Date
+	YearFrom  pgtype.Date
+	ItemID    int64
+	Email     pgtype.Text
+}
+
+type ItemWindowTalliesRow struct {
+	WeekSum   int64
+	WeekDays  int64
+	MonthSum  int64
+	MonthDays int64
+	YearSum   int64
+	YearDays  int64
+}
+
+// ===== Done read queries (item stats) =====
+// The week, 30-day and year windows of one item in one pass over the scope's per-day totals (a NULL email covers every
+// member's rows; only counted rows). Each window gives the sum of counts and the number of done days, so the caller
+// picks the tally unit by item mode. The 30-day and year windows end at to_day (the viewer's today); the week window
+// may run past it.
+func (q *Queries) ItemWindowTallies(ctx context.Context, arg ItemWindowTalliesParams) (ItemWindowTalliesRow, error) {
+	row := q.db.QueryRow(ctx, itemWindowTallies,
+		arg.WeekFrom,
+		arg.WeekTo,
+		arg.MonthFrom,
+		arg.ToDay,
+		arg.YearFrom,
+		arg.ItemID,
+		arg.Email,
+	)
+	var i ItemWindowTalliesRow
+	err := row.Scan(
+		&i.WeekSum,
+		&i.WeekDays,
+		&i.MonthSum,
+		&i.MonthDays,
+		&i.YearSum,
+		&i.YearDays,
+	)
+	return i, err
+}
+
 const listDayCounts = `-- name: ListDayCounts :many
 SELECT day, COALESCE(SUM(count), 0)::bigint AS total FROM logs
 WHERE item_id = $1
@@ -406,6 +492,70 @@ func (q *Queries) ListDayCounts(ctx context.Context, arg ListDayCountsParams) ([
 	return items, nil
 }
 
+const listExportLogs = `-- name: ListExportLogs :many
+
+SELECT l.item_id, i.name, l.day, l.count, l.note, l.logged_at
+FROM logs l
+JOIN item_members v ON v.item_id = l.item_id AND v.email = $1::text
+JOIN items i ON i.id = l.item_id
+WHERE l.email = $1::text
+  AND (l.item_id, l.day) > ($2::bigint, $3::date)
+ORDER BY l.item_id, l.day
+LIMIT $4::int
+`
+
+type ListExportLogsParams struct {
+	ViewerEmail string
+	AfterItemID int64
+	AfterDay    pgtype.Date
+	MaxRows     int32
+}
+
+type ListExportLogsRow struct {
+	ItemID   int64
+	Name     string
+	Day      pgtype.Date
+	Count    int32
+	Note     pgtype.Text
+	LoggedAt pgtype.Timestamptz
+}
+
+// ===== Done export =====
+// The viewer's own rows of every item they are a member of (archived items included, note-only rows included), one
+// keyset batch after (after_item_id, after_day) in (item_id, day) order. The item_members join is the visibility rule
+// and lets the query use item_members_email_idx and the logs primary key.
+func (q *Queries) ListExportLogs(ctx context.Context, arg ListExportLogsParams) ([]ListExportLogsRow, error) {
+	rows, err := q.db.Query(ctx, listExportLogs,
+		arg.ViewerEmail,
+		arg.AfterItemID,
+		arg.AfterDay,
+		arg.MaxRows,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListExportLogsRow
+	for rows.Next() {
+		var i ListExportLogsRow
+		if err := rows.Scan(
+			&i.ItemID,
+			&i.Name,
+			&i.Day,
+			&i.Count,
+			&i.Note,
+			&i.LoggedAt,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const listItemMembers = `-- name: ListItemMembers :many
 SELECT im.email, im.joined_at,
        NOT EXISTS (SELECT 1 FROM members m WHERE m.email = im.email) AS pending
@@ -438,6 +588,246 @@ func (q *Queries) ListItemMembers(ctx context.Context, arg ListItemMembersParams
 	for rows.Next() {
 		var i ListItemMembersRow
 		if err := rows.Scan(&i.Email, &i.JoinedAt, &i.Pending); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listItemMonthLogs = `-- name: ListItemMonthLogs :many
+
+SELECT day, email, count,
+       COALESCE(CASE WHEN email = $1::text THEN note END, '')::text AS note,
+       (email = $1::text AND note IS NOT NULL)::boolean AS has_note
+FROM logs
+WHERE item_id = $2
+  AND day >= $3 AND day <= $4
+  AND (count > 0 OR email = $1::text)
+ORDER BY day, email
+`
+
+type ListItemMonthLogsParams struct {
+	ViewerEmail string
+	ItemID      int64
+	FromDay     pgtype.Date
+	ToDay       pgtype.Date
+}
+
+type ListItemMonthLogsRow struct {
+	Day     pgtype.Date
+	Email   string
+	Count   int32
+	Note    string
+	HasNote bool
+}
+
+// ===== Done read queries (month calendars) =====
+// One item's rows over an inclusive day range, for the month calendar: every member's counted rows (count > 0) and the
+// viewer's own rows of any kind. A note is returned only for the viewer's own row (empty otherwise; has_note tells a
+// real note from none), and another member's note-only row is not returned at all, so the result never carries
+// another member's note.
+func (q *Queries) ListItemMonthLogs(ctx context.Context, arg ListItemMonthLogsParams) ([]ListItemMonthLogsRow, error) {
+	rows, err := q.db.Query(ctx, listItemMonthLogs,
+		arg.ViewerEmail,
+		arg.ItemID,
+		arg.FromDay,
+		arg.ToDay,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListItemMonthLogsRow
+	for rows.Next() {
+		var i ListItemMonthLogsRow
+		if err := rows.Scan(
+			&i.Day,
+			&i.Email,
+			&i.Count,
+			&i.Note,
+			&i.HasNote,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listMemberTallies = `-- name: ListMemberTallies :many
+SELECT email,
+  COALESCE(SUM(count) FILTER (WHERE day >= $1::date AND day <= $2::date), 0)::bigint AS week_sum,
+  COUNT(*) FILTER (WHERE day >= $1::date AND day <= $2::date)::bigint AS week_days,
+  COALESCE(SUM(count), 0)::bigint AS all_sum,
+  COUNT(*)::bigint AS all_days
+FROM logs
+WHERE item_id = $3 AND count > 0
+GROUP BY email
+`
+
+type ListMemberTalliesParams struct {
+	WeekFrom pgtype.Date
+	WeekTo   pgtype.Date
+	ItemID   int64
+}
+
+type ListMemberTalliesRow struct {
+	Email    string
+	WeekSum  int64
+	WeekDays int64
+	AllSum   int64
+	AllDays  int64
+}
+
+// Each member's own counted rows of an item: the sum of counts and the number of done days, this week (inclusive range)
+// and all time. A member with no counted row has no row here.
+func (q *Queries) ListMemberTallies(ctx context.Context, arg ListMemberTalliesParams) ([]ListMemberTalliesRow, error) {
+	rows, err := q.db.Query(ctx, listMemberTallies, arg.WeekFrom, arg.WeekTo, arg.ItemID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListMemberTalliesRow
+	for rows.Next() {
+		var i ListMemberTalliesRow
+		if err := rows.Scan(
+			&i.Email,
+			&i.WeekSum,
+			&i.WeekDays,
+			&i.AllSum,
+			&i.AllDays,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listRecentNotes = `-- name: ListRecentNotes :many
+SELECT day, email, note FROM logs
+WHERE item_id = $1 AND note IS NOT NULL
+ORDER BY day DESC, updated_at DESC, email
+LIMIT 10
+`
+
+type ListRecentNotesRow struct {
+	Day   pgtype.Date
+	Email string
+	Note  pgtype.Text
+}
+
+// The newest notes of an item from every member (note-only rows included), newest day first, then most recently
+// updated, then email so the order is total.
+func (q *Queries) ListRecentNotes(ctx context.Context, itemID int64) ([]ListRecentNotesRow, error) {
+	rows, err := q.db.Query(ctx, listRecentNotes, itemID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListRecentNotesRow
+	for rows.Next() {
+		var i ListRecentNotesRow
+		if err := rows.Scan(&i.Day, &i.Email, &i.Note); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listViewerCalendarDays = `-- name: ListViewerCalendarDays :many
+SELECT l.item_id, l.day
+FROM logs l
+JOIN item_members v ON v.item_id = l.item_id AND v.email = $1::text AND v.archived_at IS NULL
+JOIN items i ON i.id = l.item_id
+WHERE l.day >= $2 AND l.day <= $3 AND l.count > 0
+  AND (l.email = $1::text OR i.sharing_mode = 'together')
+GROUP BY l.item_id, l.day
+ORDER BY l.day, l.item_id
+`
+
+type ListViewerCalendarDaysParams struct {
+	ViewerEmail string
+	FromDay     pgtype.Date
+	ToDay       pgtype.Date
+}
+
+type ListViewerCalendarDaysRow struct {
+	ItemID int64
+	Day    pgtype.Date
+}
+
+// The days of an inclusive range on which each of the viewer's non-archived items was done in its scope: a counted row
+// (count > 0) of any member for a Together item, of the viewer only otherwise. One query for every item, so the cost of
+// a month does not grow with the item count. Note-only rows add no dot.
+func (q *Queries) ListViewerCalendarDays(ctx context.Context, arg ListViewerCalendarDaysParams) ([]ListViewerCalendarDaysRow, error) {
+	rows, err := q.db.Query(ctx, listViewerCalendarDays, arg.ViewerEmail, arg.FromDay, arg.ToDay)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListViewerCalendarDaysRow
+	for rows.Next() {
+		var i ListViewerCalendarDaysRow
+		if err := rows.Scan(&i.ItemID, &i.Day); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listViewerItemMembers = `-- name: ListViewerItemMembers :many
+
+SELECT im.item_id, im.email, im.joined_at,
+       NOT EXISTS (SELECT 1 FROM members m WHERE m.email = im.email) AS pending
+FROM item_members im
+WHERE im.item_id IN (SELECT v.item_id FROM item_members v WHERE v.email = $1)
+ORDER BY im.item_id, im.joined_at, im.email
+`
+
+type ListViewerItemMembersRow struct {
+	ItemID   int64
+	Email    string
+	JoinedAt pgtype.Timestamptz
+	Pending  bool
+}
+
+// ===== Done read queries (home) =====
+// Every member of every item the viewer belongs to, with whether they are still pending (no members row); one query
+// for the whole home screen, bounded by the viewer's item count.
+func (q *Queries) ListViewerItemMembers(ctx context.Context, viewerEmail string) ([]ListViewerItemMembersRow, error) {
+	rows, err := q.db.Query(ctx, listViewerItemMembers, viewerEmail)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListViewerItemMembersRow
+	for rows.Next() {
+		var i ListViewerItemMembersRow
+		if err := rows.Scan(
+			&i.ItemID,
+			&i.Email,
+			&i.JoinedAt,
+			&i.Pending,
+		); err != nil {
 			return nil, err
 		}
 		items = append(items, i)
@@ -528,6 +918,134 @@ func (q *Queries) ListViewerPositions(ctx context.Context, email string) ([]int6
 			return nil, err
 		}
 		items = append(items, item_id)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listViewerTodayLogs = `-- name: ListViewerTodayLogs :many
+SELECT l.item_id, l.email, l.count
+FROM logs l
+JOIN item_members v ON v.item_id = l.item_id AND v.email = $1
+WHERE l.day = $2 AND l.count > 0
+ORDER BY l.item_id, l.email
+`
+
+type ListViewerTodayLogsParams struct {
+	ViewerEmail string
+	Day         pgtype.Date
+}
+
+type ListViewerTodayLogsRow struct {
+	ItemID int64
+	Email  string
+	Count  int32
+}
+
+// Counted rows (count > 0) of one day for every item the viewer belongs to, every member's rows included.
+func (q *Queries) ListViewerTodayLogs(ctx context.Context, arg ListViewerTodayLogsParams) ([]ListViewerTodayLogsRow, error) {
+	rows, err := q.db.Query(ctx, listViewerTodayLogs, arg.ViewerEmail, arg.Day)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListViewerTodayLogsRow
+	for rows.Next() {
+		var i ListViewerTodayLogsRow
+		if err := rows.Scan(&i.ItemID, &i.Email, &i.Count); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listViewerWeekTotals = `-- name: ListViewerWeekTotals :many
+SELECT l.item_id, l.day, SUM(l.count)::bigint AS total
+FROM logs l
+JOIN item_members v ON v.item_id = l.item_id AND v.email = $1
+JOIN items i ON i.id = l.item_id
+WHERE l.day >= $2 AND l.day <= $3 AND l.count > 0
+  AND (l.email = $1 OR i.sharing_mode = 'together')
+GROUP BY l.item_id, l.day
+ORDER BY l.item_id, l.day
+`
+
+type ListViewerWeekTotalsParams struct {
+	ViewerEmail string
+	FromDay     pgtype.Date
+	ToDay       pgtype.Date
+}
+
+type ListViewerWeekTotalsRow struct {
+	ItemID int64
+	Day    pgtype.Date
+	Total  int64
+}
+
+// Per-item, per-day totals over an inclusive range for the items the viewer belongs to. The scope is chosen per item
+// here: a Together item sums every member's counted rows, any other sharing mode only the viewer's own.
+func (q *Queries) ListViewerWeekTotals(ctx context.Context, arg ListViewerWeekTotalsParams) ([]ListViewerWeekTotalsRow, error) {
+	rows, err := q.db.Query(ctx, listViewerWeekTotals, arg.ViewerEmail, arg.FromDay, arg.ToDay)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListViewerWeekTotalsRow
+	for rows.Next() {
+		var i ListViewerWeekTotalsRow
+		if err := rows.Scan(&i.ItemID, &i.Day, &i.Total); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listWeekdayDoneDays = `-- name: ListWeekdayDoneDays :many
+SELECT EXTRACT(ISODOW FROM day)::int AS isodow, COUNT(*)::bigint AS days FROM (
+  SELECT day FROM logs
+  WHERE item_id = $1
+    AND ($2::text IS NULL OR email = $2::text)
+  GROUP BY day
+  HAVING SUM(count) > 0
+) AS done_days
+GROUP BY 1
+`
+
+type ListWeekdayDoneDaysParams struct {
+	ItemID int64
+	Email  pgtype.Text
+}
+
+type ListWeekdayDoneDaysRow struct {
+	Isodow int32
+	Days   int64
+}
+
+// Done days of one item per ISO weekday (1 Monday .. 7 Sunday) over all time, future-dated rows included; a NULL email
+// covers every member's rows. A day is done when its scope total is above 0, so a note-only day adds nothing.
+func (q *Queries) ListWeekdayDoneDays(ctx context.Context, arg ListWeekdayDoneDaysParams) ([]ListWeekdayDoneDaysRow, error) {
+	rows, err := q.db.Query(ctx, listWeekdayDoneDays, arg.ItemID, arg.Email)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListWeekdayDoneDaysRow
+	for rows.Next() {
+		var i ListWeekdayDoneDaysRow
+		if err := rows.Scan(&i.Isodow, &i.Days); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
 	}
 	if err := rows.Err(); err != nil {
 		return nil, err
