@@ -61,6 +61,9 @@ type Destination struct {
 	Stale       bool
 	CreatedAt   pgtype.Timestamptz
 	Fingerprint pgtype.Text
+	DeviceType  pgtype.Text
+	Standalone  pgtype.Bool
+	LastSentAt  pgtype.Timestamptz
 }
 
 type GiftIdea struct {

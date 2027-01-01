@@ -292,7 +292,7 @@ func TestRegisterWebPushReplaceKeepsIDAndRouting(t *testing.T) {
 	body := hn.wantRegister(alice, registerBody(fx, ep, "Pixel", 7), 200, "")
 	var r pushResp
 	decode(t, body, &r)
-	if r.Destination.ID != 7 || r.Destination.Stale || r.Destination.Label != "Pixel" || r.Destination.Fingerprint != fpOf(ep) {
+	if r.Destination.ID != 7 || r.Destination.Stale || r.Destination.Label != "old" || r.Destination.Fingerprint != fpOf(ep) {
 		t.Fatalf("destination %+v", r.Destination)
 	}
 	row, _ := hn.destByID(7)
@@ -314,7 +314,7 @@ func TestRegisterWebPushSameFingerprintUpdatesInPlace(t *testing.T) {
 	var first, second pushResp
 	decode(t, hn.wantRegister(alice, registerBody(fx, ep, "iPhone", 0), 201, ""), &first)
 	decode(t, hn.wantRegister(alice, registerBody(fx, ep, "iPhone 2", 0), 200, ""), &second)
-	if first.Destination.ID != second.Destination.ID || second.Destination.Label != "iPhone 2" || len(hn.store.dests) != 1 {
+	if first.Destination.ID != second.Destination.ID || second.Destination.Label != "iPhone" || len(hn.store.dests) != 1 {
 		t.Fatalf("first %+v second %+v rows %d", first.Destination, second.Destination, len(hn.store.dests))
 	}
 	hn.wantHubCalls(2, 901)
@@ -335,7 +335,7 @@ func TestRegisterWebPushFingerprintMatchBeatsReplaces(t *testing.T) {
 	if a.NotifsID != 5001 || a.Label != "A" || !a.Stale {
 		t.Fatalf("row A changed: %+v", a)
 	}
-	if b.NotifsID != 901 || b.Label != "New" {
+	if b.NotifsID != 901 || b.Label != "B" { // a re-register never renames
 		t.Fatalf("row B not updated: %+v", b)
 	}
 	hn.wantHubCalls(1, 5002)

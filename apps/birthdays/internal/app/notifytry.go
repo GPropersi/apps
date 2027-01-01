@@ -135,6 +135,7 @@ func (s *Server) handleDestinationTest(w http.ResponseWriter, r *http.Request) {
 		}
 		return
 	}
+	s.markSent(ctx, v.user.ID, []int64{d.NotifsID})
 	s.writeTestOK(w, r, v.user)
 }
 

@@ -53,6 +53,9 @@ type fakeStore struct {
 	failGetReminderCtx       error     // GetReminderContext returns this when set
 	failStaleDest            error     // SetOwnDestinationStale returns this when set
 	failDeleteDest           error     // DeleteOwnDestination returns this when set
+	failMarkSent             error     // MarkWebPushSent returns this when set (a failed last-sent write)
+	failRenameDest           error     // RenameOwnWebPushDestination returns this when set
+	markSentCalls            [][]int64 // the notifs ids of every MarkWebPushSent call, in order
 	deleteReportsZero        bool      // DeleteOwnDestination deletes the row but reports 0 rows affected (removed by someone else first)
 	failUpsertRem            error     // UpsertViewerReminder returns this when set (after the birthday insert in a create)
 	failUpdSettings          error     // UpdateSettings returns this when set (after the reminder upsert in a create)

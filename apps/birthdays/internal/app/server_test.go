@@ -49,7 +49,7 @@ func TestEveryAPIRouteIs401WithoutIdentity(t *testing.T) {
 	}{
 		{"GET", "/api/me", false}, {"POST", "/api/me", false}, {"GET", "/api/unknown", false},
 		{"DELETE", "/api/me", false}, {"GET", "/api", false}, {"POST", "/api/probe", true}, {"PUT", "/api/probe", true},
-		{"DELETE", "/api/probe", true},
+		{"DELETE", "/api/probe", true}, {"PATCH", "/api/notify/destinations/1", false},
 	} {
 		rec := hn.do(req{method: c.method, path: c.path, noAuth: true, json: true, body: `{"x":1}`, probe: c.probe})
 		if rec.Code != 401 {

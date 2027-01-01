@@ -3,7 +3,9 @@ package app
 import (
 	"context"
 	"errors"
+	"slices"
 	"sync/atomic"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
@@ -83,8 +85,7 @@ func (s *fakeStore) GetOwnWebPushByFingerprint(_ context.Context, a db.GetOwnWeb
 	}
 	for _, d := range s.dests {
 		if d.UserID == a.UserID && d.Kind == "webpush" && d.Fingerprint == a.Fingerprint {
-			return db.GetOwnWebPushByFingerprintRow{ID: d.ID, NotifsID: d.NotifsID, Kind: d.Kind, Label: d.Label, Hint: d.Hint,
-				Stale: d.Stale, Fingerprint: textOf(d.Fingerprint)}, nil
+			return db.GetOwnWebPushByFingerprintRow(d.dRow()), nil
 		}
 	}
 	return db.GetOwnWebPushByFingerprintRow{}, pgx.ErrNoRows
@@ -96,14 +97,51 @@ func (s *fakeStore) UpdateOwnWebPushDestination(_ context.Context, a db.UpdateOw
 	}
 	for i, d := range s.dests {
 		if d.ID == a.DestinationID && d.UserID == a.UserID && d.Kind == "webpush" {
-			s.dests[i].NotifsID, s.dests[i].Label, s.dests[i].Fingerprint, s.dests[i].Hint, s.dests[i].Stale =
-				a.NotifsID, a.Label, a.Fingerprint, a.Hint, false
-			d = s.dests[i]
-			return db.UpdateOwnWebPushDestinationRow{ID: d.ID, NotifsID: d.NotifsID, Kind: d.Kind, Label: d.Label, Hint: d.Hint,
-				Stale: d.Stale, Fingerprint: textOf(d.Fingerprint)}, nil
+			s.dests[i].NotifsID, s.dests[i].Fingerprint, s.dests[i].Hint, s.dests[i].Stale =
+				a.NotifsID, a.Fingerprint, a.Hint, false
+			if a.Standalone.Valid { // COALESCE(new, standalone)
+				s.dests[i].Standalone = a.Standalone
+			}
+			return db.UpdateOwnWebPushDestinationRow(s.dests[i].dRow()), nil
 		}
 	}
 	return db.UpdateOwnWebPushDestinationRow{}, pgx.ErrNoRows
+}
+
+// fakeAddedAt is the created_at the fake store gives every inserted row; fakeSentAt is what MarkWebPushSent writes.
+var (
+	fakeAddedAt = time.Date(2026, 12, 1, 8, 0, 0, 0, time.UTC)
+	fakeSentAt  = time.Date(2026, 12, 20, 9, 30, 0, 0, time.UTC)
+)
+
+func (s *fakeStore) RenameOwnWebPushDestination(_ context.Context, a db.RenameOwnWebPushDestinationParams) (db.RenameOwnWebPushDestinationRow, error) {
+	if s.failRenameDest != nil {
+		return db.RenameOwnWebPushDestinationRow{}, s.failRenameDest
+	}
+	for i, d := range s.dests {
+		if d.ID == a.DestinationID && d.UserID == a.UserID && d.Kind == "webpush" {
+			s.dests[i].Label = a.Label
+			return db.RenameOwnWebPushDestinationRow(s.dests[i].dRow()), nil
+		}
+	}
+	return db.RenameOwnWebPushDestinationRow{}, pgx.ErrNoRows
+}
+
+func (s *fakeStore) MarkWebPushSent(_ context.Context, a db.MarkWebPushSentParams) (int64, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.markSentCalls = append(s.markSentCalls, slices.Clone(a.NotifsIds))
+	if s.failMarkSent != nil {
+		return 0, s.failMarkSent
+	}
+	var n int64
+	for i, d := range s.dests {
+		if d.UserID == a.UserID && d.Kind == "webpush" && slices.Contains(a.NotifsIds, d.NotifsID) {
+			s.dests[i].LastSentAt = pgtype.Timestamptz{Time: fakeSentAt, Valid: true}
+			n++
+		}
+	}
+	return n, nil
 }
 
 // casZero reports whether the same-id zero-rows knob is on (and records that it fired).

@@ -255,7 +255,7 @@ WHERE birthday_id = sqlc.arg(birthday_id) AND author_id = sqlc.arg(viewer_id);
 -- ---------------------------------------------------------------- notification destinations (owner-scoped)
 
 -- name: ListDestinations :many
-SELECT id, notifs_id, kind, label, hint, stale, fingerprint
+SELECT id, notifs_id, kind, label, hint, stale, fingerprint, device_type, standalone, created_at, last_sent_at
 FROM destinations
 WHERE user_id = sqlc.arg(user_id)
 ORDER BY id;
@@ -264,27 +264,40 @@ ORDER BY id;
 SELECT count(*)::bigint FROM destinations WHERE user_id = sqlc.arg(user_id);
 
 -- name: InsertDestination :one
-INSERT INTO destinations (user_id, notifs_id, kind, label, hint, fingerprint)
-VALUES (sqlc.arg(user_id), sqlc.arg(notifs_id), sqlc.arg(kind), sqlc.arg(label), sqlc.arg(hint), sqlc.narg(fingerprint))
-RETURNING id, notifs_id, kind, label, hint, stale, fingerprint;
+INSERT INTO destinations (user_id, notifs_id, kind, label, hint, fingerprint, device_type, standalone)
+VALUES (sqlc.arg(user_id), sqlc.arg(notifs_id), sqlc.arg(kind), sqlc.arg(label), sqlc.arg(hint), sqlc.narg(fingerprint),
+        sqlc.narg(device_type), sqlc.narg(standalone))
+RETURNING id, notifs_id, kind, label, hint, stale, fingerprint, device_type, standalone, created_at, last_sent_at;
 
 -- name: GetOwnDestination :one
-SELECT id, notifs_id, kind, label, hint, stale, fingerprint
+SELECT id, notifs_id, kind, label, hint, stale, fingerprint, device_type, standalone, created_at, last_sent_at
 FROM destinations
 WHERE id = sqlc.arg(destination_id) AND user_id = sqlc.arg(user_id);
 
 -- name: GetOwnWebPushByFingerprint :one
-SELECT id, notifs_id, kind, label, hint, stale, fingerprint
+SELECT id, notifs_id, kind, label, hint, stale, fingerprint, device_type, standalone, created_at, last_sent_at
 FROM destinations
 WHERE user_id = sqlc.arg(user_id) AND kind = 'webpush' AND fingerprint = sqlc.arg(fingerprint)::text;
 
 -- name: UpdateOwnWebPushDestination :one
 -- Replace a device in place: only the caller's own webpush row (another user's id or a non-webpush row matches nothing).
+-- It never touches label or device_type (the user's name survives a re-register); a NULL standalone keeps the stored value.
 UPDATE destinations
-SET notifs_id = sqlc.arg(notifs_id), label = sqlc.arg(label), fingerprint = sqlc.arg(fingerprint)::text,
-    hint = sqlc.arg(hint), stale = false
+SET notifs_id = sqlc.arg(notifs_id), fingerprint = sqlc.arg(fingerprint)::text,
+    hint = sqlc.arg(hint), stale = false, standalone = COALESCE(sqlc.narg(standalone)::boolean, standalone)
 WHERE id = sqlc.arg(destination_id) AND user_id = sqlc.arg(user_id) AND kind = 'webpush'
-RETURNING id, notifs_id, kind, label, hint, stale, fingerprint;
+RETURNING id, notifs_id, kind, label, hint, stale, fingerprint, device_type, standalone, created_at, last_sent_at;
+
+-- name: RenameOwnWebPushDestination :one
+-- Only the caller's own webpush row matches (another user's id or a discord/webhook row matches nothing).
+UPDATE destinations SET label = sqlc.arg(label)
+WHERE id = sqlc.arg(destination_id) AND user_id = sqlc.arg(user_id) AND kind = 'webpush'
+RETURNING id, notifs_id, kind, label, hint, stale, fingerprint, device_type, standalone, created_at, last_sent_at;
+
+-- name: MarkWebPushSent :execrows
+-- Record that the notification service accepted a send for these notifs ids: only the caller's own webpush rows.
+UPDATE destinations SET last_sent_at = now()
+WHERE user_id = sqlc.arg(user_id) AND notifs_id = ANY(sqlc.arg(notifs_ids)::bigint[]) AND kind = 'webpush';
 
 -- name: SetOwnDestinationStale :execrows
 -- Compare-and-set on notifs_id: a replace that committed since the caller read the row changes nothing.

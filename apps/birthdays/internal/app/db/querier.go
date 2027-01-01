@@ -159,7 +159,11 @@ type Querier interface {
 	// Per-user transaction-scoped advisory lock taken first in the ntfy provisioning transaction, so two concurrent first
 	// calls provision once (the second waits, then sees the stored id).
 	LockUserNtfy(ctx context.Context, userID int64) error
+	// Record that the notification service accepted a send for these notifs ids: only the caller's own webpush rows.
+	MarkWebPushSent(ctx context.Context, arg MarkWebPushSentParams) (int64, error)
 	ReassignKindDates(ctx context.Context, arg ReassignKindDatesParams) (int64, error)
+	// Only the caller's own webpush row matches (another user's id or a discord/webhook row matches nothing).
+	RenameOwnWebPushDestination(ctx context.Context, arg RenameOwnWebPushDestinationParams) (RenameOwnWebPushDestinationRow, error)
 	RepointKindOverrides(ctx context.Context, arg RepointKindOverridesParams) error
 	// Prefix search as a range (the ~>=~ / ~<~ operators use the text_pattern_ops index users_email_prefix_idx under any
 	// collation; there is no LIKE, so no escaping). COLLATE "C" keeps that index in the plan and gives byte order.
@@ -173,6 +177,7 @@ type Querier interface {
 	SetOwnedBirthdaysKind(ctx context.Context, arg SetOwnedBirthdaysKindParams) (int64, error)
 	UpdateOwnGiftShared(ctx context.Context, arg UpdateOwnGiftSharedParams) (UpdateOwnGiftSharedRow, error)
 	// Replace a device in place: only the caller's own webpush row (another user's id or a non-webpush row matches nothing).
+	// It never touches label or device_type (the user's name survives a re-register); a NULL standalone keeps the stored value.
 	UpdateOwnWebPushDestination(ctx context.Context, arg UpdateOwnWebPushDestinationParams) (UpdateOwnWebPushDestinationRow, error)
 	UpdateOwnedBirthday(ctx context.Context, arg UpdateOwnedBirthdayParams) (UpdateOwnedBirthdayRow, error)
 	// A null name or tint is left unchanged. Returns no row for a name clash (never the row itself, so a case-only

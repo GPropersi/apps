@@ -58,6 +58,9 @@ func reminderMessage(d delivery, e envelope) platform.Message {
 func (j *Jobs) deliver(ctx context.Context, d delivery, env envelope) (deliveryOutcome, error) {
 	send := func(e envelope) error {
 		_, err := j.Notifs.Send(ctx, reminderMessage(d, e))
+		if err == nil {
+			j.markSent(ctx, d.UserID, e.IDs) // the envelope the hub accepted, so a re-plan marks only the survivors
+		}
 		return err
 	}
 	failed := func(err error) (deliveryOutcome, error) { return deliveryOutcome{Kind: deliverFailed, Err: err}, nil }
