@@ -172,4 +172,6 @@ type User struct {
 	SendHour       int16
 	TimeZone       string
 	DefaultNtfy    string
+	CutoverNotice  pgtype.Text
+	CutoverDropped bool
 }

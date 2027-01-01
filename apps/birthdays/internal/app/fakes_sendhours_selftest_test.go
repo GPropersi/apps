@@ -11,7 +11,7 @@ import (
 )
 
 // TestFakeSendHours pins the fake's send-hour queries to the SQL they mirror (access check, replace, per-viewer rows,
-// recipient delete, transaction rollback), so later steps can rely on them.
+// viewer delete, transaction rollback), so later steps can rely on them.
 func TestFakeSendHours(t *testing.T) {
 	ctx := context.Background()
 	s := newFakeStore()
@@ -40,17 +40,17 @@ func TestFakeSendHours(t *testing.T) {
 		t.Fatalf("viewer overrides = %+v / %+v, want 6 / 20", o, f)
 	}
 	if err := s.InTx(ctx, func(q db.Querier) error {
-		if err := q.DeleteRecipientSendHour(ctx, db.DeleteRecipientSendHourParams{Email: "f@example.test", BirthdayID: 1}); err != nil {
+		if err := q.DeleteViewerSendHour(ctx, db.DeleteViewerSendHourParams{UserID: 2, BirthdayID: 1}); err != nil {
 			return err
 		}
 		return errors.New("rollback")
 	}); err == nil || len(s.sendHours) != 2 {
 		t.Fatalf("a failed transaction must keep both rows, got %d", len(s.sendHours))
 	}
-	if err := s.DeleteRecipientSendHour(ctx, db.DeleteRecipientSendHourParams{Email: "f@example.test", BirthdayID: 1}); err != nil {
+	if err := s.DeleteViewerSendHour(ctx, db.DeleteViewerSendHourParams{UserID: 2, BirthdayID: 1}); err != nil {
 		t.Fatal(err)
 	}
 	if len(s.sendHours) != 1 || s.sendHours[0].UserID != 1 {
-		t.Fatalf("recipient delete left %+v, want only the owner's row", s.sendHours)
+		t.Fatalf("viewer delete left %+v, want only the owner's row", s.sendHours)
 	}
 }

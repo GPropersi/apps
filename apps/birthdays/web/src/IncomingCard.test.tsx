@@ -146,6 +146,8 @@ function Tab({ list, filter = new Set(), onNotice, onDatesAdded, onBulkKind }: T
       onListStale={() => undefined}
       onDatesAdded={onDatesAdded}
       routingInfo={routingStub([])}
+      cutover={null}
+      onCutoverDismissed={() => undefined}
     />
   );
 }

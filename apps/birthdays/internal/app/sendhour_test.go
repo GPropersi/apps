@@ -135,29 +135,6 @@ func TestSendHourPutLostAccessBetweenCheckAndTx(t *testing.T) {
 	}
 }
 
-func TestSendHourRemovedWhenAccessEnds(t *testing.T) {
-	hn := newHarness(t)
-	d := hn.sharedDate(alice, carol)
-	for _, e := range []string{alice, carol, bob} {
-		hn.wantStatus(hn.as(e, "PUT", sendHourPath(d.ID), `{"send_hour":9}`), 200, "")
-	}
-	// Unshare by the owner drops alice's row only.
-	hn.wantStatus(hn.as(bob, "DELETE", fmt.Sprintf("/api/birthdays/%d/shares", d.ID), `{"email":"`+alice+`"}`), 204, "")
-	if len(hn.store.sendHours) != 2 || hn.store.sendHourOf(hn.uid(alice), d.ID).Valid {
-		t.Fatalf("after unshare: %+v", hn.store.sendHours)
-	}
-	// Recipient self-removal drops carol's row.
-	hn.wantStatus(hn.as(carol, "DELETE", fmt.Sprintf("/api/birthdays/%d", d.ID), `{}`), 204, "")
-	if len(hn.store.sendHours) != 1 || !hn.store.sendHourOf(hn.uid(bob), d.ID).Valid {
-		t.Fatalf("after self-removal: %+v", hn.store.sendHours)
-	}
-	// A re-share starts with no override.
-	hn.share(bob, d.ID, alice)
-	if got := hn.hourOf(alice, d.ID); got != -1 {
-		t.Errorf("after re-share = %d, want null", got)
-	}
-}
-
 func TestSendHourInjectedFailures(t *testing.T) {
 	hn := newHarness(t)
 	d := hn.sharedDate(alice)
@@ -168,13 +145,6 @@ func TestSendHourInjectedFailures(t *testing.T) {
 	hn.wantStatus(hn.as(alice, "DELETE", sendHourPath(d.ID), `{}`), 500, "internal")
 	hn.store.failDeleteSendHour = nil
 	hn.wantStatus(hn.as(alice, "PUT", sendHourPath(d.ID), `{"send_hour":9}`), 200, "")
-	hn.store.failDeleteRecipientRouting = errBoom
-	hn.wantStatus(hn.as(bob, "DELETE", fmt.Sprintf("/api/birthdays/%d/shares", d.ID), `{"email":"`+alice+`"}`), 500, "internal")
-	hn.store.failDeleteRecipientRouting = nil
-	// The failed unshare rolled back: the share and the override both remain.
-	if got := hn.hourOf(alice, d.ID); got != 9 {
-		t.Errorf("after a failed unshare alice's override = %d, want 9", got)
-	}
 }
 
 // A DELETE racing the date's removal is a 404 (an unshare alone leaves a harmless 204 no-op: the clear has no row).
@@ -305,7 +275,7 @@ func TestSendHourOnEveryDateResponse(t *testing.T) {
 		t.Errorf("kind change send_hour = %v, want 6", kc.Birthday.SendHour)
 	}
 	// A viewer with no override sees null in the PUT response of the same shape: the recipient's kind change.
-	hn.share(alice, d.ID, bob)
+	hn.share(d.ID, bob)
 	hn.wantStatus(hn.as(bob, "GET", "/api/me", ""), 200, "")
 	rec = hn.refile(bob, d.ID, kindBirthdayID)
 	hn.wantStatus(rec, 200, "")

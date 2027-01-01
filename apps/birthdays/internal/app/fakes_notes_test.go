@@ -86,23 +86,3 @@ func (s *fakeStore) DeleteOwnNote(_ context.Context, a db.DeleteOwnNoteParams) e
 	s.notes = slices.DeleteFunc(s.notes, func(x fNote) bool { return x.BirthdayID == a.BirthdayID && x.AuthorID == a.ViewerID })
 	return nil
 }
-
-func (s *fakeStore) DeleteSharedPersonNotes(_ context.Context, a db.DeleteSharedPersonNotesParams) error {
-	if s.failSharedNotes != nil {
-		return s.failSharedNotes
-	}
-	b, ok := s.birthdayByID(a.BirthdayID)
-	u := s.users[a.Email]
-	if ok && b.OwnerID == a.OwnerID {
-		s.notes = slices.DeleteFunc(s.notes, func(x fNote) bool { return x.BirthdayID == b.ID && x.AuthorID == u.ID })
-	}
-	return nil
-}
-
-func (s *fakeStore) DeleteOwnNotes(_ context.Context, a db.DeleteOwnNotesParams) error {
-	if s.failSharedNotes != nil {
-		return s.failSharedNotes
-	}
-	s.notes = slices.DeleteFunc(s.notes, func(x fNote) bool { return x.BirthdayID == a.BirthdayID && x.AuthorID == a.ViewerID })
-	return nil
-}

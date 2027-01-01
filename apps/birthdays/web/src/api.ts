@@ -91,7 +91,6 @@ export type Note = { text: string; shared: boolean; author_email: string; mine: 
 export type LinkedMember = { email: string; i_cut: boolean; sharing: boolean };
 export type BirthdayDetail = {
   birthday: Birthday;
-  shares: string[] | null;
   gifts: Gift[];
   notes?: Note[];
   linked_with: LinkedMember[];
@@ -110,12 +109,10 @@ const SERVER_CODES = [
   "invalid_url",
   "invalid_label",
   "url_not_public",
-  "self_share",
   "empty",
   "not_owner",
   "not_found",
   "too_many_birthdays",
-  "too_many_shares",
   "too_many_gifts",
   "too_many_destinations",
   "ntfy_not_set_up",
@@ -319,14 +316,28 @@ function isDestination(v: unknown): v is Destination {
   );
 }
 
-export type Me = { email: string; settings: Settings };
+export type CutoverKind = "owner" | "recipient" | "both";
+export type Me = { email: string; settings: Settings; cutover_notice: CutoverKind | null; cutover_dropped: boolean };
+
+// Fail closed: a missing or unknown notice kind shows nothing and never fails the sign-in.
+function toCutoverKind(v: unknown): CutoverKind | null {
+  return v === "owner" || v === "recipient" || v === "both" ? v : null;
+}
 
 export const validateMe: Validate<Me> = (b) => {
   if (!isRecord(b) || typeof b.email !== "string" || b.email === "") {
     return null;
   }
   const settings = toSettings(b.settings);
-  return settings === null ? null : { email: b.email, settings };
+  if (settings === null) {
+    return null;
+  }
+  return {
+    email: b.email,
+    settings,
+    cutover_notice: toCutoverKind(b.cutover_notice),
+    cutover_dropped: b.cutover_dropped === true,
+  };
 };
 
 export type NtfyMode = "off" | "main" | "own";
@@ -446,13 +457,6 @@ export const validateDetail: Validate<BirthdayDetail> = (b) => {
   if (birthday === null) {
     return null;
   }
-  if (
-    b.shares !== undefined &&
-    b.shares !== null &&
-    !(Array.isArray(b.shares) && b.shares.every((e) => typeof e === "string"))
-  ) {
-    return null;
-  }
   if (b.notes !== undefined && !(Array.isArray(b.notes) && b.notes.every(isNote))) {
     return null;
   }
@@ -462,7 +466,6 @@ export const validateDetail: Validate<BirthdayDetail> = (b) => {
   }
   const detail: BirthdayDetail = {
     birthday,
-    shares: (b.shares as string[] | undefined) ?? null,
     gifts: b.gifts as Gift[],
     linked_with: linked,
   };
@@ -473,9 +476,6 @@ export const validateDetail: Validate<BirthdayDetail> = (b) => {
 };
 export const validateOffsets: Validate<{ offsets: number[] }> = (b) =>
   isRecord(b) && isIntArray(b.offsets) ? { offsets: b.offsets } : null;
-export const validateEmail: Validate<{ email: string }> = (b) =>
-  isRecord(b) && typeof b.email === "string" ? { email: b.email } : null;
-
 export const validateMembers: Validate<string[]> = (b) =>
   isRecord(b) && Array.isArray(b.members) && b.members.every((m) => typeof m === "string")
     ? (b.members as string[])
@@ -755,6 +755,10 @@ export function getMe(): Promise<ApiResult<Me>> {
   return get("/api/me", validateMe);
 }
 
+export function postDismissCutoverNotice(): Promise<ApiResult<undefined>> {
+  return send("POST", "/api/me/cutover-notice/dismiss", {}, NO_BODY);
+}
+
 export function patchSettings(patch: Partial<Prefs>): Promise<ApiResult<Settings>> {
   return send("PATCH", "/api/settings", patch, validateSettings);
 }
@@ -907,10 +911,6 @@ export function putReminders(id: number, offsets: number[]): Promise<ApiResult<{
   return send("PUT", `/api/birthdays/${id}/reminders`, { offsets }, validateOffsets);
 }
 
-export function searchMembers(birthdayId: number, q: string): Promise<ApiResult<string[]>> {
-  return get(`/api/members?q=${encodeURIComponent(q)}&birthday=${birthdayId}`, validateMembers);
-}
-
 // `request` treats a 204 as success with no data; these two calls always carry a body, so a 204 is an unexpected shape.
 function requireData<T>(res: ApiResult<T>): ApiResult<T> {
   return res.kind === "ok" && res.data === undefined ? GENERIC : res;
@@ -924,20 +924,12 @@ export async function postSend(body: { ids: number[]; email: string; link: boole
   return requireData(await send("POST", "/api/birthdays/send", body, validateSend));
 }
 
-export function postShare(id: number, email: string): Promise<ApiResult<{ email: string }>> {
-  return send("POST", `/api/birthdays/${id}/shares`, { email }, validateEmail);
-}
-
 export function putLinkedWith(id: number, email: string, sharing: boolean): Promise<ApiResult<undefined>> {
   return send("PUT", `/api/birthdays/${id}/linked-with`, { email, sharing }, NO_BODY);
 }
 
 export function deleteLink(id: number): Promise<ApiResult<undefined>> {
   return send("DELETE", `/api/birthdays/${id}/link`, {}, NO_BODY);
-}
-
-export function deleteShare(id: number, email: string): Promise<ApiResult<undefined>> {
-  return send("DELETE", `/api/birthdays/${id}/shares`, { email }, NO_BODY);
 }
 
 export function postGift(id: number, text: string, shared?: boolean): Promise<ApiResult<Gift>> {

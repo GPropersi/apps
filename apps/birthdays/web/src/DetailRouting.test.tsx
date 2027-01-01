@@ -81,7 +81,7 @@ function writeRoutes(): Routes {
     "GET /api/notify/destinations": () => json({ destinations: destList }),
   };
   for (const b of LIST) {
-    t[`GET /api/birthdays/${b.id}`] = () => json({ birthday: b, shares: b.is_mine ? [] : undefined, gifts: [] });
+    t[`GET /api/birthdays/${b.id}`] = () => json({ birthday: b, gifts: [] });
     t[`PUT /api/birthdays/${b.id}/routing`] = (init) => {
       const body = JSON.parse(String(init?.body));
       sent.push({ m: "PUT", id: b.id, body });

@@ -573,6 +573,14 @@ button.incoming-summary .pinfo .meta { font-weight: 400; }
 .override { display: grid; gap: 0.5rem; margin-top: 0.75rem; padding: 0.75rem; border-radius: 0.75rem; background: var(--surface-2); min-width: 0; }
 .override .rhead strong { flex: 1 1 8rem; min-width: 0; overflow-wrap: anywhere; font-size: 0.9375rem; }
 .override select, .override .rhead .chip { background: var(--surface); }
+/* One-time notice about the move to linked copies (Dates tab, above the incoming card) */
+section.cutover { display: grid; gap: 0.5rem; margin: 0.75rem 0 0; padding: 0.875rem; border-radius: 0.875rem; background: var(--accent-soft); border: 1px solid var(--border); color: var(--text); }
+section.cutover h3 { margin: 0; }
+section.cutover p { margin: 0; overflow-wrap: anywhere; font-size: 0.9375rem; color: var(--text); }
+section.cutover p.cutover-error { font-weight: 600; }
+section.cutover .actions { display: flex; justify-content: flex-end; }
+section.cutover .actions button { min-height: 2.75rem; }
+@media (max-width: 40rem) { section.cutover .actions button { width: 100%; } }
 .kindgoes { margin: 0; overflow-wrap: anywhere; font-size: 0.9375rem; }
 .override > button.secondary { justify-self: start; background: var(--surface); }
 details.morekinds summary { min-height: 2.75rem; display: flex; align-items: center; gap: 0.5rem; cursor: pointer; font-weight: 700; color: var(--muted); }

@@ -89,7 +89,7 @@ function mount(routes: Routes = {}) {
     ...routes,
   };
   for (const b of LIST) {
-    table[`GET /api/birthdays/${b.id}`] ??= () => json({ birthday: b, shares: [], gifts: [] });
+    table[`GET /api/birthdays/${b.id}`] ??= () => json({ birthday: b, gifts: [] });
   }
   vi.stubGlobal(
     "fetch",

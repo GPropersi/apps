@@ -93,7 +93,6 @@ const JO_NOTE: Note = {
 function detail(members: LinkedMember[], withJo: boolean) {
   return json({
     birthday: SAM,
-    shares: [],
     gifts: withJo ? [JO_GIFT] : [],
     notes: withJo ? [JO_NOTE] : [],
     linked_with: members,
@@ -370,9 +369,9 @@ describe("Unlink blocked states", () => {
     await user.click(screen.getByRole("button", { name: "Delete" }));
     await user.click(screen.getByRole("button", { name: "Yes, delete" }));
     expect(unlinkBtn().getAttribute("aria-disabled")).toBe("true");
-    expect(unlinkBtn()).toHaveAccessibleDescription(`${NOTE} Wait for the delete or stop to finish.`);
+    expect(unlinkBtn()).toHaveAccessibleDescription(`${NOTE} Wait for the delete to finish.`);
     await user.click(unlinkBtn());
-    expect(live().textContent).toBe("Wait for the delete or stop to finish.");
+    expect(live().textContent).toBe("Wait for the delete to finish.");
     await act(async () => {
       del.resolve(noContent());
     });

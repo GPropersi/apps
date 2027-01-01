@@ -1,12 +1,14 @@
 package app
 
 import (
-	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http/httptest"
 	"slices"
 	"strings"
 	"testing"
+
+	"github.com/jackc/pgx/v5/pgtype"
 )
 
 const (
@@ -71,9 +73,8 @@ type gift struct {
 }
 
 type detail struct {
-	Birthday bday      `json:"birthday"`
-	Shares   *[]string `json:"shares"`
-	Gifts    []gift    `json:"gifts"`
+	Birthday bday   `json:"birthday"`
+	Gifts    []gift `json:"gifts"`
 }
 
 func (hn *harness) create(email, body string) bday {
@@ -95,9 +96,10 @@ func (hn *harness) detail(email string, id int64) (detail, int) {
 	return d, rec.Code
 }
 
-func (hn *harness) share(owner string, id int64, to string) {
+// share seeds a share row directly (the share routes are retired; the access rule still reads these rows).
+func (hn *harness) share(id int64, to string) {
 	hn.t.Helper()
-	hn.wantStatus(hn.as(owner, "POST", fmt.Sprintf("/api/birthdays/%d/shares", id), `{"email":"`+to+`"}`), 201, "")
+	hn.store.shares = append(hn.store.shares, fShare{BirthdayID: id, Email: to})
 }
 
 func (hn *harness) addGift(email string, id int64, text string, shared bool) gift {
@@ -125,8 +127,8 @@ const sam = `{"name":"Sam Rivera","month":11,"day":21,"year":1990}`
 var realWrites = []struct {
 	method, path string
 }{
-	{"PATCH", "/api/settings"}, {"POST", "/api/birthdays"}, {"PUT", "/api/birthdays/1"}, {"DELETE", "/api/birthdays/1"},
-	{"PUT", "/api/birthdays/1/reminders"}, {"POST", "/api/birthdays/1/shares"}, {"DELETE", "/api/birthdays/1/shares"},
+	{"POST", "/api/me/cutover-notice/dismiss"}, {"PATCH", "/api/settings"}, {"POST", "/api/birthdays"}, {"PUT", "/api/birthdays/1"}, {"DELETE", "/api/birthdays/1"},
+	{"PUT", "/api/birthdays/1/reminders"},
 	{"PUT", "/api/birthdays/1/kind"}, {"DELETE", "/api/birthdays/1/kind"},
 	{"POST", "/api/birthdays/1/gifts"}, {"PATCH", "/api/gifts/1"}, {"DELETE", "/api/gifts/1"},
 	{"PUT", "/api/birthdays/1/note"}, {"DELETE", "/api/birthdays/1/note"},
@@ -213,15 +215,87 @@ func TestMeReturnsSettings(t *testing.T) {
 	}
 	var keys map[string]any
 	decode(t, rec.Body.String(), &keys)
-	if len(keys) != 2 || keys["email"] == nil || keys["settings"] == nil {
-		t.Fatalf("me keys = %s, want exactly email and settings", rec.Body.String())
+	if len(keys) != 4 || keys["email"] == nil || keys["settings"] == nil {
+		t.Fatalf("me keys = %s, want exactly email, settings, cutover_notice and cutover_dropped", rec.Body.String())
+	}
+	if n, present := keys["cutover_notice"]; !present || n != nil || keys["cutover_dropped"] != false {
+		t.Fatalf("me = %s, want cutover_notice null and cutover_dropped false", rec.Body.String())
+	}
+}
+
+type meNotice struct {
+	Notice  *string `json:"cutover_notice"`
+	Dropped bool    `json:"cutover_dropped"`
+}
+
+func (hn *harness) meNotice(email string) meNotice {
+	hn.t.Helper()
+	rec := hn.as(email, "GET", "/api/me", "")
+	hn.wantStatus(rec, 200, "")
+	var got meNotice
+	decode(hn.t, rec.Body.String(), &got)
+	return got
+}
+
+func (hn *harness) setNotice(email, notice string, dropped bool) {
+	hn.t.Helper()
+	hn.as(email, "GET", "/api/me", "") // creates the user
+	hn.store.mu.Lock()
+	defer hn.store.mu.Unlock()
+	u := hn.store.users[email]
+	u.CutoverNotice = pgtype.Text{String: notice, Valid: true}
+	u.CutoverDropped = dropped
+	hn.store.users[email] = u
+}
+
+func TestMeReturnsEachCutoverNotice(t *testing.T) {
+	for _, notice := range []string{"owner", "recipient", "both"} {
+		hn := newHarness(t)
+		hn.setNotice(alice, notice, false)
+		if got := hn.meNotice(alice); got.Notice == nil || *got.Notice != notice || got.Dropped {
+			t.Errorf("notice %q: me = %+v", notice, got)
+		}
+	}
+	hn := newHarness(t)
+	hn.setNotice(alice, "owner", true)
+	if got := hn.meNotice(alice); got.Notice == nil || *got.Notice != "owner" || !got.Dropped {
+		t.Errorf("dropped: me = %+v", got)
+	}
+}
+
+func TestDismissCutoverNotice(t *testing.T) {
+	hn := newHarness(t)
+	hn.setNotice(alice, "both", true)
+	hn.setNotice("bob@example.com", "recipient", true)
+	for i := 0; i < 2; i++ {
+		rec := hn.as(alice, "POST", "/api/me/cutover-notice/dismiss", `{}`)
+		if rec.Code != 204 || rec.Body.Len() != 0 {
+			t.Fatalf("dismiss #%d = %d %q, want 204 with no body", i+1, rec.Code, rec.Body.String())
+		}
+		if got := hn.meNotice(alice); got.Notice != nil || got.Dropped {
+			t.Fatalf("after dismiss #%d me = %+v, want null/false", i+1, got)
+		}
+	}
+	if got := hn.meNotice("bob@example.com"); got.Notice == nil || *got.Notice != "recipient" || !got.Dropped {
+		t.Fatalf("another user's notice changed: %+v", got)
+	}
+}
+
+func TestDismissCutoverNoticeFailureIs500(t *testing.T) {
+	hn := newHarness(t)
+	hn.setNotice(alice, "owner", true)
+	hn.store.failClearCutover = errors.New("boom")
+	rec := hn.as(alice, "POST", "/api/me/cutover-notice/dismiss", `{}`)
+	hn.wantStatus(rec, 500, "internal")
+	if got := hn.meNotice(alice); got.Notice == nil {
+		t.Fatal("a failed dismiss cleared the notice")
 	}
 }
 
 func TestMixedCaseIdentityIsLowercasedAndMatchesAShare(t *testing.T) {
 	hn := newHarness(t)
 	b := hn.create(alice, sam)
-	hn.share(alice, b.ID, "sam@example.com")
+	hn.share(b.ID, "sam@example.com")
 	rec := hn.as("Sam@Example.com", "GET", "/api/birthdays", "")
 	var got struct{ Birthdays []bday }
 	decode(t, rec.Body.String(), &got)
@@ -231,8 +305,6 @@ func TestMixedCaseIdentityIsLowercasedAndMatchesAShare(t *testing.T) {
 	if _, ok := hn.store.users["sam@example.com"]; !ok || len(hn.store.users) != 2 {
 		t.Fatalf("users = %v, want the lowercase address", hn.store.users)
 	}
-	// A share typed in mixed case is stored lowercase too.
-	hn.wantStatus(hn.as(alice, "POST", fmt.Sprintf("/api/birthdays/%d/shares", b.ID), `{"email":" SAM@example.com "}`), 200, "")
 }
 
 func TestCreateRemindMatrix(t *testing.T) {
@@ -314,7 +386,7 @@ func TestCreateValidation(t *testing.T) {
 func TestPutBirthdayAndOwnerOnlyRule(t *testing.T) {
 	hn := newHarness(t)
 	b := hn.create(alice, sam)
-	hn.share(alice, b.ID, bob)
+	hn.share(b.ID, bob)
 	path := fmt.Sprintf("/api/birthdays/%d", b.ID)
 
 	hn.wantStatus(hn.as(bob, "PUT", path, `{"name":"X","month":1,"day":1,"year":null}`), 403, "not_owner")
@@ -340,8 +412,8 @@ func TestStrangerGets404OnEveryPerIDRoute(t *testing.T) {
 	id := fmt.Sprintf("/api/birthdays/%d", b.ID)
 	for _, rt := range []struct{ method, path, body string }{
 		{"GET", id, ""}, {"PUT", id, `{"name":"X","month":1,"day":1,"year":null}`}, {"DELETE", id, `{}`},
-		{"PUT", id + "/reminders", `{"offsets":[1]}`}, {"POST", id + "/shares", `{"email":"x@example.test"}`},
-		{"DELETE", id + "/shares", `{"email":"x@example.test"}`}, {"POST", id + "/gifts", `{"text":"hi"}`},
+		{"PUT", id + "/reminders", `{"offsets":[1]}`},
+		{"POST", id + "/gifts", `{"text":"hi"}`},
 		{"PATCH", fmt.Sprintf("/api/gifts/%d", g.ID), `{"shared":false}`}, {"DELETE", fmt.Sprintf("/api/gifts/%d", g.ID), `{}`},
 		{"PUT", id + "/note", `{"text":"hi"}`}, {"DELETE", id + "/note", `{}`},
 		{"GET", "/api/birthdays/999", ""}, {"GET", "/api/birthdays/abc", ""}, {"PATCH", "/api/gifts/999", `{"shared":true}`},
@@ -367,41 +439,11 @@ func TestStrangerGets404OnEveryPerIDRoute(t *testing.T) {
 	}
 }
 
-func TestSharesOwnerOnlyAndValidation(t *testing.T) {
+func TestGiftVisibility(t *testing.T) {
 	hn := newHarness(t)
 	b := hn.create(alice, sam)
-	path := fmt.Sprintf("/api/birthdays/%d/shares", b.ID)
-	hn.share(alice, b.ID, bob)
-	hn.wantStatus(hn.as(alice, "POST", path, `{"email":"bob@example.test"}`), 200, "") // existing share
-	hn.wantStatus(hn.as(alice, "POST", path, `{"email":"ALICE@example.test"}`), 400, "self_share")
-	for _, e := range []string{"", "nope", "a@b", "a b@c.d", "@c.d", strings.Repeat("a", 250) + "@b.cd", "a\u0000@b.co", "é@b.co", "a@b.cé"} {
-		body, _ := json.Marshal(map[string]string{"email": e}) // real JSON escapes, so "\u0000" reaches the handler
-		hn.wantStatus(hn.as(alice, "POST", path, string(body)), 400, "invalid_email")
-	}
-	// A recipient cannot share or unshare (403), and sees no share list.
-	hn.wantStatus(hn.as(bob, "POST", path, `{"email":"c@example.test"}`), 403, "not_owner")
-	hn.wantStatus(hn.as(bob, "DELETE", path, `{"email":"bob@example.test"}`), 403, "not_owner")
-	if d, _ := hn.detail(bob, b.ID); d.Shares != nil {
-		t.Fatalf("a recipient got the share list %v", *d.Shares)
-	}
-	if d, _ := hn.detail(alice, b.ID); d.Shares == nil || !slices.Equal(*d.Shares, []string{bob}) {
-		t.Fatalf("owner share list = %v", d.Shares)
-	}
-	// Unsharing an absent address is 204 and removes nothing, even the owner's own reminders and gifts.
-	hn.wantStatus(hn.as(alice, "PUT", fmt.Sprintf("/api/birthdays/%d/reminders", b.ID), `{"offsets":[1]}`), 200, "")
-	hn.addGift(alice, b.ID, "mine", false)
-	hn.wantStatus(hn.as(alice, "DELETE", path, `{"email":"nobody@example.test"}`), 204, "")
-	hn.wantStatus(hn.as(alice, "DELETE", path, `{"email":"alice@example.test"}`), 204, "")
-	if d, _ := hn.detail(alice, b.ID); len(d.Gifts) != 1 || !slices.Equal(d.Birthday.ReminderOffsets, []int16{1}) {
-		t.Fatalf("an absent-share delete removed the owner's data: %+v", d)
-	}
-}
-
-func TestGiftVisibilityAndUnshareCleanup(t *testing.T) {
-	hn := newHarness(t)
-	b := hn.create(alice, sam)
-	hn.share(alice, b.ID, bob)
-	hn.share(alice, b.ID, carol)
+	hn.share(b.ID, bob)
+	hn.share(b.ID, carol)
 	hn.addGift(alice, b.ID, "a-private", false)
 	hn.addGift(alice, b.ID, "a-shared", true)
 	hn.wantStatus(hn.as(alice, "PUT", fmt.Sprintf("/api/birthdays/%d/reminders", b.ID), `{"offsets":[1]}`), 200, "")
@@ -434,82 +476,6 @@ func TestGiftVisibilityAndUnshareCleanup(t *testing.T) {
 		t.Fatal("a gift marked shared is not visible to a recipient")
 	}
 	hn.wantStatus(hn.as(bob, "PATCH", fmt.Sprintf("/api/gifts/%d", bobPrivate.ID), `{}`), 400, "invalid_shared")
-
-	// Unshare bob: he loses access, his ideas and reminders go, carol and alice no longer see his shared idea.
-	hn.wantStatus(hn.as(alice, "DELETE", fmt.Sprintf("/api/birthdays/%d/shares", b.ID), `{"email":"bob@example.test"}`), 204, "")
-	if _, code := hn.detail(bob, b.ID); code != 404 {
-		t.Fatalf("the ex-recipient still reads the birthday (%d)", code)
-	}
-	hn.wantStatus(hn.as(bob, "PATCH", fmt.Sprintf("/api/gifts/%d", bobPrivate.ID), `{"shared":false}`), 404, "not_found")
-	for _, g := range hn.store.gifts {
-		if g.AuthorID == hn.store.users[bob].ID {
-			t.Fatal("the ex-recipient's gift ideas remain")
-		}
-	}
-	for _, r := range hn.store.reminders {
-		if r.UserID == hn.store.users[bob].ID {
-			t.Fatal("the ex-recipient's reminders remain")
-		}
-	}
-	if d, _ := hn.detail(carol, b.ID); !slices.Equal(giftTexts(d), []string{"a-shared"}) {
-		t.Fatalf("carol sees %v after the unshare", giftTexts(d))
-	}
-	if d, _ := hn.detail(alice, b.ID); !slices.Equal(giftTexts(d), []string{"a-private", "a-shared"}) || !slices.Equal(d.Birthday.ReminderOffsets, []int16{1}) {
-		t.Fatalf("the unshare removed the owner's own data: %+v", d)
-	}
-	// Re-sharing starts clean.
-	hn.share(alice, b.ID, bob)
-	if d, _ := hn.detail(bob, b.ID); len(d.Birthday.ReminderOffsets) != 0 || !slices.Equal(giftTexts(d), []string{"a-shared"}) {
-		t.Fatalf("a re-shared recipient sees old data: %+v", d)
-	}
-}
-
-func TestShareCleanupIsOneTransaction(t *testing.T) {
-	hn := newHarness(t)
-	b := hn.create(alice, sam)
-	hn.share(alice, b.ID, bob)
-	hn.addGift(bob, b.ID, "b-idea", true)
-	hn.wantStatus(hn.as(bob, "PUT", fmt.Sprintf("/api/birthdays/%d/reminders", b.ID), `{"offsets":[1]}`), 200, "")
-
-	hn.store.failSharedGifts = errBoom // the last statement of both cleanups fails
-	hn.wantStatus(hn.as(alice, "DELETE", fmt.Sprintf("/api/birthdays/%d/shares", b.ID), `{"email":"bob@example.test"}`), 500, "internal")
-	hn.wantStatus(hn.as(bob, "DELETE", fmt.Sprintf("/api/birthdays/%d", b.ID), `{}`), 500, "internal")
-	hn.store.failSharedGifts = nil
-
-	if len(hn.store.shares) != 1 || len(hn.store.reminders) != 1 || len(hn.store.gifts) != 1 {
-		t.Fatalf("a failed cleanup was partly kept: shares %d reminders %d gifts %d",
-			len(hn.store.shares), len(hn.store.reminders), len(hn.store.gifts))
-	}
-	if _, code := hn.detail(bob, b.ID); code != 200 {
-		t.Fatalf("the recipient lost access on a failed unshare (%d)", code)
-	}
-}
-
-func TestRecipientRemovesBirthdayFromTheirList(t *testing.T) {
-	hn := newHarness(t)
-	b := hn.create(alice, sam)
-	hn.share(alice, b.ID, bob)
-	hn.addGift(bob, b.ID, "b-shared", true)
-	hn.addGift(alice, b.ID, "a-private", false)
-	hn.wantStatus(hn.as(bob, "PUT", fmt.Sprintf("/api/birthdays/%d/reminders", b.ID), `{"offsets":[1]}`), 200, "")
-	hn.wantStatus(hn.as(alice, "PUT", fmt.Sprintf("/api/birthdays/%d/reminders", b.ID), `{"offsets":[0]}`), 200, "")
-	hn.wantStatus(hn.as(bob, "DELETE", fmt.Sprintf("/api/birthdays/%d", b.ID), `{}`), 204, "")
-	if _, code := hn.detail(bob, b.ID); code != 404 {
-		t.Fatalf("the recipient still sees it (%d)", code)
-	}
-	d, code := hn.detail(alice, b.ID)
-	if code != 200 || !slices.Equal(giftTexts(d), []string{"a-private"}) || len(*d.Shares) != 0 || !slices.Equal(d.Birthday.ReminderOffsets, []int16{0}) {
-		t.Fatalf("owner view after the recipient left: %+v (%d)", d, code)
-	}
-	if len(hn.store.reminders) != 1 {
-		t.Fatal("the recipient's reminders remain (or the owner's were removed)")
-	}
-	// The owner's delete removes it for everyone.
-	hn.share(alice, b.ID, carol)
-	hn.wantStatus(hn.as(alice, "DELETE", fmt.Sprintf("/api/birthdays/%d", b.ID), `{}`), 204, "")
-	if _, code := hn.detail(carol, b.ID); code != 404 || len(hn.store.shares) != 0 {
-		t.Fatal("an owner delete left the birthday or its shares")
-	}
 }
 
 func TestReminderOffsetsValidatedAndDeduped(t *testing.T) {
@@ -698,12 +664,6 @@ func TestLimits(t *testing.T) {
 	hn.create(bob, sam) // the cap is per owner
 
 	b := hn.create(bob, sam)
-	for i := 0; i < 20; i++ {
-		hn.share(bob, b.ID, fmt.Sprintf("p%d@example.test", i))
-	}
-	hn.wantStatus(hn.as(bob, "POST", fmt.Sprintf("/api/birthdays/%d/shares", b.ID), `{"email":"extra@example.test"}`), 409, "too_many_shares")
-	hn.wantStatus(hn.as(bob, "POST", fmt.Sprintf("/api/birthdays/%d/shares", b.ID), `{"email":"p3@example.test"}`), 200, "") // existing is not an extra
-
 	for i := 0; i < 50; i++ {
 		hn.addGift(bob, b.ID, fmt.Sprintf("idea %d", i), false)
 	}
@@ -737,7 +697,7 @@ func TestListBirthdaysLabelsOwnedAndShared(t *testing.T) {
 	hn := newHarness(t)
 	own := hn.create(bob, `{"name":"Mine","month":1,"day":2,"remind":true}`)
 	theirs := hn.create(alice, sam)
-	hn.share(alice, theirs.ID, bob)
+	hn.share(theirs.ID, bob)
 	rec := hn.as(bob, "GET", "/api/birthdays", "")
 	var list struct{ Birthdays []bday }
 	decode(t, rec.Body.String(), &list)

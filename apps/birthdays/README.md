@@ -60,7 +60,7 @@ is logged as `destination test refused` with the `destination_id` and status onl
 
 `POST /api/birthdays/{id}/test` with body `{"destination_id": <id>}` sends that date's real reminder now (same title,
 body and click link as the hourly job) to one of the caller's own web push devices, and to nothing else. The owner or
-anyone the date is shared with can test their own view of it. It never writes `reminders_sent`, `job_runs` or the queue,
+anyone who can view the date (a linked copy's owner sees their own) can test their own view of it. It never writes `reminders_sent`, `job_runs` or the queue,
 and its idempotency key starts `test-date-`, so the real reminder still goes out once.
 
 | Status | Code | When |
@@ -97,40 +97,45 @@ Jobs follow [`platform/jobs/CONTRACT.md`](../../platform/jobs/CONTRACT.md).
   30 days after it was sent (its items go with it; link groups stay). It skips a batch someone is accepting, declining
   or cancelling at that moment, and a repeated or caught-up run deletes nothing more.
 
-## Share suggestions
+## Linked copies
 
-`GET /api/members?q=<prefix>&birthday=<id>` suggests people who have signed in to this app (anyone with a `users` row),
-by the first letters of their email, for the owner composing a share. Typing a full email still shares with someone who
-has not signed in; suggestions are only an aid.
+Dates are shared by sending copies. The web detail of a date you own shows a **Linked with** section: one row per
+person in the copy's link group with a per-person Sharing switch (`PUT /api/birthdays/{id}/linked-with`), and an
+"Unlink from everyone" button (set apart below the rows, with a line saying it stops sharing with everyone at once)
+behind an inline confirm (`DELETE /api/birthdays/{id}/link`). The send flow (`POST /api/birthdays/send`) lives in
+the Dates tab's select bar (the "Send copies…" row) and in the date's own **Send a copy** section; both open the same
+send dialog. A non-owner `DELETE /api/birthdays/{id}` is `403 not_owner`.
 
-- Answer: `200 {"members": [...]}` (never `null`), at most 8 emails in byte order (`ORDER BY email COLLATE "C"`). The
-  viewer and everyone already shared on that birthday are left out. A `q` that is shorter than 2 or longer than 64
-  characters, or holds a character outside printable ASCII, gives `200 {"members": []}` without a query.
-- Order of checks: auth, then ownership (`404 not_found` for a missing, non-numeric or invisible `birthday`; `403
-  not_owner` for a recipient), then the limiter, then `q`. Ownership failures do their cheap lookup without consuming
-  budget.
-- Limit: 60 requests per rolling 60 s per viewer email; over it gives `429 rate_limited` with a `Retry-After` header
-  (whole seconds, minimum 1). Every call that passes authorisation consumes budget, valid `q` or not.
-- Matching is a range query (`~>=~` / `~<~` with bound parameters), so `%`, `_` and `\` are ordinary characters.
-  Migration `00003_users_email_prefix_idx.sql` adds the `text_pattern_ops` index that serves it; it is additive and safe
-  for the previous app version.
-- Privacy: a suggestion reveals that an email has signed in to this app. Mitigations: authenticated only, owner-only,
-  2-character minimum, 8-row cap, per-viewer rate limit, and the term is never logged.
+### Share cutover (migration `00012`)
+
+The cutover migration turned every live share whose recipient had signed in into the recipient's own linked copy (in
+the original's link group), moved everything the recipient had set up on the original (reminders, gift ideas, notes,
+re-file, date rule, send hour, reminder history) onto the copy, flagged every touched user for a one-time notice, and
+deleted all share rows. It logs only counts (`RAISE NOTICE`, surfaced in the app log as `postgres notice`). A share to
+the owner's own email is deleted with no copy. A recipient who already held a linked copy ends with a second one in the
+same group (intended; they may delete either).
+
+- `GET /api/me` answers `{email, settings, cutover_notice, cutover_dropped}`. `cutover_notice` is `"owner"`,
+  `"recipient"`, `"both"` or `null`; `cutover_dropped` is true when the person had shares to people who had never
+  signed in (those were dropped and need a resend). The Dates tab shows the notice until it is dismissed.
+- `POST /api/me/cutover-notice/dismiss` clears both fields for the caller on every device and answers `204`
+  (idempotent; a JSON content type is required, like every write).
+- Retired addresses answer `410 {"error":"gone"}` for every method, after authentication, without reading the body:
+  `/api/members` and `/api/birthdays/{id}/shares`. A stale browser tab learns the endpoint is gone. The old suggestion
+  search is replaced by the recipient picker below. Rollback past this change is unsupported (forward-fix only).
 
 ### Send-copies routes
 
-The web detail of a date you own shows a **Linked with** section: one row per person in the copy's link group with a
-per-person Sharing switch (`PUT /api/birthdays/{id}/linked-with`), and an "Unlink from everyone" button (set apart below the rows, with a line saying it stops sharing with everyone at once) behind an inline confirm
-(`DELETE /api/birthdays/{id}/link`). The send flow (`POST /api/birthdays/send`) lives in
-the Dates tab's select bar (the "Send copies…" row) and in the date's own **Send a copy** section; both open the same
-send dialog. The old live-share section on the date is titled "Share live (being retired)".
-
-- `GET /api/members/recipients?q=<prefix>`: the recipient picker's search, not tied to one date. Same answer shape,
-  `q` rules, 8-row byte-order cap, literal matching and logging as above, but it leaves out only the viewer (people
-  already shared or linked are suggested). `404 not_found` when the viewer owns no date (checked first, spends no
-  budget). It shares the 60 per 60 s member-search budget (`429 rate_limited` + `Retry-After`); an invalid or short `q`
-  answers `[]` without a query and still spends one unit. It never touches the send budget (10 per minute), and
-  sending never touches this one.
+- `GET /api/members/recipients?q=<prefix>`: the recipient picker's search, not tied to one date: people who have signed
+  in to this app (anyone with a `users` row), by the first letters of their email. `200` with at most 8 emails in byte
+  order (`ORDER BY email COLLATE "C"`), leaving out only the viewer. A `q` shorter than 2 or longer than 64 characters,
+  or holding a character outside printable ASCII, answers `[]` without a query. Matching is a range query (`~>=~` /
+  `~<~` with bound parameters), so `%`, `_` and `\` are ordinary characters; migration
+  `00003_users_email_prefix_idx.sql` adds the `text_pattern_ops` index that serves it. The term is never logged. A
+  suggestion reveals that an email has signed in, so it is authenticated only, `404 not_found` when the viewer owns no
+  date (checked first, spends no budget), and limited to 60 requests per rolling 60 s per viewer
+  (`429 rate_limited` + `Retry-After`, whole seconds, minimum 1); an invalid or short `q` still spends one unit. It
+  never touches the send budget (10 per minute), and sending never touches this one.
 - `GET /api/birthdays/sent`: `200 {"batches":[{"id","email","link","created_at","count"}]}`, the viewer's unanswered
   sends newest first (`created_at` RFC 3339 UTC, `count` = dates in the batch), `[]` when none.
 - `DELETE /api/birthdays/sent/{batch_id}`: cancels one of the viewer's unanswered batches (its items go with it), `204`.
@@ -188,8 +193,7 @@ Every date has a kind (Birthday, Anniversary or a custom one). Naming: the route
   date that vanished mid-write), `400 invalid_kind_target` (missing, null or non-integer `kind_id`, or Other kinds),
   `404 kind_not_found` (a missing or foreign custom kind). A malformed body is `400` before the visibility `404`.
 - Every date response carries `kind_source`: `owner` (the caller owns it), `refiled` (the caller re-filed it) or
-  `default` (built-in identity, name-match or Other kinds). A recipient losing the share (unshare or self-remove) also
-  loses their re-file and date rule.
+  `default` (built-in identity, name-match or Other kinds).
 - New error codes: `404 kind_not_found` (a missing or foreign id in a `/api/kinds/{id}` path), `400
   invalid_kind_target` (a missing, foreign or forbidden kind used as a target: create/PUT `kind_id`, bulk `kind_id`,
   delete `target_kind_id`), `403 builtin_kind_immutable`, `409 too_many_kinds`, `409 duplicate_kind`, `400
@@ -208,16 +212,15 @@ the date's other viewers (the same visibility rule as gift ideas; the owner is n
   absent or `null` keeps the stored value (false on create). The text is trimmed and limited to 1000 characters
   (runes); a blank note, a NUL character, a missing or non-string `text` or a non-JSON body is `400 invalid_text`, and a
   non-boolean `shared` is `400 invalid_shared` (when both are mistyped, the first in document order wins). A date the
-  caller cannot view (or that was unshared while the request waited) is `404 not_found`; an oversized body is `413`.
+  caller cannot view (or that was deleted while the request waited) is `404 not_found`; an oversized body is `413`.
 - `DELETE /api/birthdays/{id}/note` removes the caller's own note and answers `204`, also when there is none; a date
   the caller cannot view is `404 not_found`.
-- The detail `GET /api/birthdays/{id}` answers `{birthday, shares?, gifts, notes?}`. `notes` holds the caller's own note
+- The detail `GET /api/birthdays/{id}` answers `{birthday, gifts, notes?}`. `notes` holds the caller's own note
   first, then other authors' shared notes ordered by author email. The sections follow the viewer's own effective
   toggles for the date's viewer-effective kind: when Gift ideas is off, `gifts` is `[]` (never absent, so the deployed
   web keeps working); when Notes is off the `notes` key is omitted. Hiding a section never deletes its data, and writes
   to a hidden section are still accepted. The list endpoint carries no gifts or notes.
-- A recipient's note is deleted when they lose access (unshare, or removing the date from their list), in the same
-  transaction as their gift ideas; deleting a date or a user cascades.
+- Deleting a date or a user cascades to its notes.
 
 ## One-off dates
 

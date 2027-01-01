@@ -194,7 +194,7 @@ func TestKindTogglesFollowTheViewerEffectiveKind(t *testing.T) {
 	hn.patchKind(bob, bobPets.ID, `{"gift_ideas":true,"notes":true}`)
 	d := hn.create(bob, sam)
 	hn.setKind(d.ID, bobPets.ID)
-	hn.share(bob, d.ID, alice)
+	hn.share(d.ID, alice)
 	hn.wantStatus(hn.as(alice, "GET", "/api/me", ""), 200, "")
 
 	wantFlags(t, "owner", hn.view(bob, d.ID).Kind, true, true)
@@ -215,7 +215,7 @@ func TestKindTogglesFollowTheViewerEffectiveKind(t *testing.T) {
 
 	// A built-in stored kind: each viewer reads it through their own settings.
 	b := hn.create(bob, sam)
-	hn.share(bob, b.ID, alice)
+	hn.share(b.ID, alice)
 	hn.patchKind(alice, kindBirthdayID, `{"notes":false}`)
 	wantFlags(t, "recipient of a Birthday date", hn.view(alice, b.ID).Kind, true, false)
 	wantFlags(t, "owner of the same date", hn.view(bob, b.ID).Kind, true, true)

@@ -99,7 +99,7 @@ func TestSendHTTPErrors(t *testing.T) {
 	}
 	t.Run("not owned by the sender", func(t *testing.T) {
 		d := hn.create(bob, sam)
-		hn.share(bob, d.ID, alice)
+		hn.share(d.ID, alice)
 		hn.wantSendError(hn.postSend(sendBody(bob, false, d.ID)), 400, "not_owned")
 	})
 	hn.nothingSent()

@@ -66,7 +66,7 @@ let kindBodies: string[] = [];
 
 const kindById = (id: number): Kind => ALL_KINDS.find((k) => k.id === id) ?? OTHER_KIND;
 
-function mount(start: Birthday, over: Routes = {}, routing: Routing = EMPTY, owner = false) {
+function mount(start: Birthday, over: Routes = {}, routing: Routing = EMPTY) {
   calls = [];
   kindBodies = [];
   date = start;
@@ -79,7 +79,7 @@ function mount(start: Birthday, over: Routes = {}, routing: Routing = EMPTY, own
     "GET /api/kinds": () => json({ kinds: KINDS_BODY }),
     "GET /api/routing": () => json(routingBody),
     "GET /api/notify/destinations": () => json({ destinations: [D_OK] }),
-    [`GET /api/birthdays/${id}`]: () => json({ birthday: date, shares: owner ? [] : undefined, gifts: [] }),
+    [`GET /api/birthdays/${id}`]: () => json({ birthday: date, gifts: [] }),
     [`PUT /api/birthdays/${id}/kind`]: (init) => {
       kindBodies.push(String(init?.body));
       const kind = kindById((JSON.parse(String(init?.body)) as { kind_id: number }).kind_id);
@@ -179,7 +179,7 @@ describe("the name-match marker", () => {
   });
 
   it("the owner sees no re-file block", async () => {
-    mount(bd(3, "Zed Young", { is_mine: true, owner_email: EMAIL, kind_source: "owner" }), {}, EMPTY, true);
+    mount(bd(3, "Zed Young", { is_mine: true, owner_email: EMAIL, kind_source: "owner" }));
     await screen.findByRole("heading", { name: "Zed Young" });
     await screen.findByRole("group", { name: /goes to/ });
     expect(screen.queryByText("Your kind for this date")).toBeNull();
@@ -577,7 +577,7 @@ describe("owner kind changes", () => {
   });
 
   it("announces 'Now filed under {kind}.' and keeps the newer send_hour", async () => {
-    const { user } = mount({ ...OWN, send_hour: 9 }, ownRoutes(), EMPTY, true);
+    const { user } = mount({ ...OWN, send_hour: 9 }, ownRoutes(), EMPTY);
     await user.selectOptions(await screen.findByLabelText("Kind"), "9");
     await user.click(screen.getByRole("button", { name: "Save" }));
     await waitFor(() => expect(live().textContent).toBe("Now filed under Family."));
@@ -595,7 +595,6 @@ describe("owner kind changes", () => {
         },
       }),
       EMPTY,
-      true,
     );
     await user.selectOptions(await screen.findByLabelText("Kind"), "9");
     await user.click(screen.getByRole("button", { name: "Save" }));
@@ -604,7 +603,7 @@ describe("owner kind changes", () => {
   });
 
   it("a save that keeps the same kind sends no kind announcement", async () => {
-    const { user } = mount(OWN, ownRoutes(), EMPTY, true);
+    const { user } = mount(OWN, ownRoutes(), EMPTY);
     const name = await screen.findByLabelText("Title");
     await user.clear(name);
     await user.type(name, "Zed Y");

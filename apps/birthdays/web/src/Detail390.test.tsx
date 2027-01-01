@@ -104,7 +104,7 @@ function mount(start: Birthday, over: Routes = {}) {
     "GET /api/kinds": () => json({ kinds: ALL_KINDS.map((k) => ({ ...k, date_count: 0 })) }),
     "GET /api/routing": () => json(server),
     "GET /api/notify/destinations": () => json({ destinations: [D_OK, D_HOOK] }),
-    [`GET /api/birthdays/${id}`]: () => json({ birthday: date, shares: date.is_mine ? [] : undefined, gifts: [] }),
+    [`GET /api/birthdays/${id}`]: () => json({ birthday: date, gifts: [] }),
     [`PUT /api/birthdays/${id}/routing`]: (init) => {
       server = {
         ...server,

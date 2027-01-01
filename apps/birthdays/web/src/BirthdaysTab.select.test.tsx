@@ -115,6 +115,8 @@ function Harness({ list, view, filter, today = TODAY, pastOpen = false, onBulkKi
         onSessionFailure={() => undefined}
         onListStale={() => undefined}
         routingInfo={ROUTING}
+        cutover={null}
+        onCutoverDismissed={() => undefined}
       />
     </>
   );

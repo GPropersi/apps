@@ -118,8 +118,8 @@ func TestDateKindIsViewerEffectiveAndLeaksNothing(t *testing.T) {
 	d := hn.create(alice, withKind(fmt.Sprint(alicePets.ID)))
 	ann := hn.create(alice, withKind(`2`))
 	for _, id := range []int64{d.ID, ann.ID} {
-		hn.share(alice, id, bob)
-		hn.share(alice, id, carol)
+		hn.share(id, bob)
+		hn.share(id, carol)
 	}
 	hn.mkKind(carol, "Elsewhere", 1)
 
@@ -169,9 +169,9 @@ func TestDateListAndDetailAgreeOnKind(t *testing.T) {
 	bobPets := hn.mkKind(bob, "Pets", 4)
 	custom := hn.create(alice, withKind(fmt.Sprint(alicePets.ID)))
 	plain := hn.create(alice, sam)
-	hn.share(alice, custom.ID, bob)
-	hn.share(alice, plain.ID, bob)
-	hn.share(alice, custom.ID, carol)
+	hn.share(custom.ID, bob)
+	hn.share(plain.ID, bob)
+	hn.share(custom.ID, carol)
 	own := hn.create(bob, withKind(fmt.Sprint(bobPets.ID)))
 	for _, who := range []string{alice, bob, carol} {
 		for _, b := range hn.listDates(who) {
@@ -246,7 +246,7 @@ func TestDatePutOrdering(t *testing.T) {
 	hn.wantStatus(hn.putDate(alice, 9999, withKind(`3`)), 404, "not_found")
 	hn.wantStatus(hn.putDate(bob, b.ID, withKind(`3`)), 404, "not_found")
 	hn.wantStatus(hn.putDate(bob, b.ID, withKind(`"x"`)), 404, "not_found") // a stranger cannot see it
-	hn.share(alice, b.ID, bob)
+	hn.share(b.ID, bob)
 	hn.wantStatus(hn.putDate(bob, b.ID, withKind(`"x"`)), 403, "not_owner")
 	hn.wantStatus(hn.putDate(bob, b.ID, withKind(`3`)), 403, "not_owner")
 	// A bad field beats a bad kind_id.

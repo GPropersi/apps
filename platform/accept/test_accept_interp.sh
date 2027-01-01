@@ -278,6 +278,27 @@ scn s1 '[{"op":"call","as":"alice","method":"POST","path":"/api/birthdays","body
 irun s1
 expect_rc "a saved name from one call is used by a later step" 0
 if grep -q 'PUT /api/birthdays/42/reminders' "$V/log"; then _pass; else _fail "the saved id is in the later path" "$(cat "$V/log")"; fi
+# a dotted save path walks object keys and zero-based list indexes
+world
+printf 'HTTP 200\n{"batches":[{"id":"b1","items":[{"id":5},{"id":6}]}]}' >"$V/call/GET__api_x"
+scn s1 '[{"op":"call","as":"alice","method":"GET","path":"/api/x","save":{"batch":"batches.0.id","item":"batches.0.items.1.id"}},{"op":"call","as":"alice","method":"PUT","path":"/api/p/{{batch}}/{{item}}","body":{}}]'
+irun s1
+expect_rc "a dotted save path reaches a later step" 0
+if grep -q 'PUT /api/p/b1/6' "$V/log"; then _pass; else _fail "the nested saved values are in the later path" "$(cat "$V/log")"; fi
+for bad in 'batches.0.nope' 'nope.0.id' 'batches.1.id' 'batches.x.id' 'batches.-1.id' 'batches.0' 'batches' 'batches.0.items' 'batches.0.id.x' 'batches..id' 'batches.0.items.0.ok' 'batches.99999999999999999999.id' ''; do
+  world
+  printf 'HTTP 200\n{"batches":[{"id":"b1","items":[{"id":5,"ok":true}]}]}' >"$V/call/GET__api_x"
+  scn s1 "[{\"op\":\"call\",\"as\":\"alice\",\"method\":\"GET\",\"path\":\"/api/x\",\"save\":{\"v\":\"$bad\"}}]"
+  irun s1
+  expect_rc "save path '$bad' is rc 2" 2
+  expect_out_lacks "save path '$bad' is no traceback" "Traceback"
+done
+world
+printf 'HTTP 200\n{"plain":"p1","a.b":"dotted-key"}' >"$V/call/GET__api_x"
+scn s1 '[{"op":"call","as":"alice","method":"GET","path":"/api/x","save":{"v":"plain","w":"a.b"}},{"op":"call","as":"alice","method":"PUT","path":"/api/p/{{v}}/{{w}}","body":{}}]'
+irun s1
+expect_rc "a plain field name (even one holding a dot) behaves as before" 0
+if grep -q 'PUT /api/p/p1/dotted-key' "$V/log"; then _pass; else _fail "plain saves are in the later path" "$(cat "$V/log")"; fi
 world
 scn s1 '[{"op":"destination","as":"alice","kind":"discord","label":"A1","save":"db"},{"op":"call","as":"alice","method":"PATCH","path":"/api/p","body":{"destination_ids":["{{dest:db}}"],"hub":"{{hub:db}}","text":"id {{dest:db}}","uid":"{{uid:bob}}"}}]'
 irun s1

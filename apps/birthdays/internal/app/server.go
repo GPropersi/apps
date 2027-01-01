@@ -65,7 +65,7 @@ type Server struct {
 	testLimiter *platform.TestLimiter // test-send cooldown per person+target, see limiter()
 
 	memberLimiterOnce sync.Once
-	memberLimiter     *platform.WindowLimiter // member search budget per viewer, see memberLimit()
+	memberLimiter     *platform.WindowLimiter // member search limiter per viewer, see memberLimit()
 
 	sendLimiterOnce sync.Once
 	sendLimiter     *platform.WindowLimiter // send budget per viewer, see sendLimit()
@@ -91,11 +91,12 @@ func (s *Server) Handler() http.Handler {
 		})
 		write := api.With(s.stateChanging)
 		api.Get("/me", s.handleMe)
+		write.Post("/me/cutover-notice/dismiss", s.handleDismissCutoverNotice)
 		write.Patch("/settings", s.handlePatchSettings)
 		api.Get("/birthdays", s.handleListBirthdays)
 		write.Post("/birthdays", s.handleCreateBirthday)
 		api.With(s.stateChangingBulk).Post("/birthdays/kind", s.handleBulkSetKind)
-		api.Get("/members", s.handleSearchMembers)
+		api.HandleFunc("/members", s.handleGone)
 		api.Get("/members/recipients", s.handleSearchRecipients)
 		api.With(s.stateChangingBulk).Post("/birthdays/send", s.handleSendCopies)
 		api.Get("/birthdays/sent", s.handleListSent)
@@ -110,8 +111,7 @@ func (s *Server) Handler() http.Handler {
 		write.Post("/birthdays/{id}/test", s.handleBirthdayTest)
 		write.Put("/birthdays/{id}/linked-with", s.handlePutLinkedWith)
 		write.Delete("/birthdays/{id}/link", s.handleDeleteLink)
-		write.Post("/birthdays/{id}/shares", s.handlePostShare)
-		write.Delete("/birthdays/{id}/shares", s.handleDeleteShare)
+		api.HandleFunc("/birthdays/{id}/shares", s.handleGone)
 		write.Put("/birthdays/{id}/kind", s.handlePutBirthdayKind)
 		write.Delete("/birthdays/{id}/kind", s.handleDeleteBirthdayKind)
 		write.Post("/birthdays/{id}/gifts", s.handlePostGift)

@@ -129,7 +129,7 @@ func TestOneOffErrorOrdering(t *testing.T) {
 	missing := `{` + oneOffHead + `,"yearly":false`
 	// 404 and 403 beat invalid_year.
 	hn.wantStatus(hn.putDate(alice, 9999, missing+`}`), 404, "not_found")
-	hn.share(alice, b.ID, bob)
+	hn.share(b.ID, bob)
 	hn.wantStatus(hn.putDate(bob, b.ID, missing+`}`), 403, "not_owner")
 	// invalid_year beats invalid_kind_target and invalid_offsets.
 	hn.wantStatus(hn.as(alice, "POST", "/api/birthdays", missing+`,"kind_id":"x"}`), 400, "invalid_year")

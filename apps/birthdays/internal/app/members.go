@@ -52,8 +52,8 @@ func prefixUpper(prefix string) string {
 }
 
 // handleSearchRecipients suggests signed-in users by email prefix for the recipient picker (not tied to one date; only
-// the viewer is excluded). Order: auth, owns-at-least-one-date (404, unthrottled), limiter (shared with the member
-// search, not with send), then q validation (an invalid q answers [] with no query but still spent a unit).
+// the viewer is excluded). Order: auth, owns-at-least-one-date (404, unthrottled), limiter (its own budget, not
+// send's), then q validation (an invalid q answers [] with no query but still spent a unit).
 func (s *Server) handleSearchRecipients(w http.ResponseWriter, r *http.Request) {
 	v, ok := s.ensureUser(w, r)
 	if !ok {
@@ -90,40 +90,8 @@ func (s *Server) handleSearchRecipients(w http.ResponseWriter, r *http.Request) 
 	writeJSON(w, http.StatusOK, map[string][]string{"members": members})
 }
 
-// handleSearchMembers suggests signed-in users by email prefix for the owner composing a share. Order: auth,
-// ownership (the lookup is unthrottled), limiter, then q validation.
-func (s *Server) handleSearchMembers(w http.ResponseWriter, r *http.Request) {
-	v, ok := s.ensureUser(w, r)
-	if !ok {
-		return
-	}
-	id, err := strconv.ParseInt(r.URL.Query().Get("birthday"), 10, 64)
-	if err != nil {
-		writeError(w, http.StatusNotFound, "not_found")
-		return
-	}
-	if _, ok := s.ownedBirthday(w, r, v, id); !ok {
-		return
-	}
-	if retry, allowed := s.memberLimit().Allow(v.email); !allowed {
-		w.Header().Set("Retry-After", strconv.Itoa(platform.RetryAfterSeconds(retry)))
-		writeError(w, http.StatusTooManyRequests, "rate_limited")
-		return
-	}
-	members := []string{}
-	if prefix, valid := normalizeMemberPrefix(r.URL.Query().Get("q")); valid {
-		rows, err := s.Store.SearchUsersByEmailPrefix(r.Context(), db.SearchUsersByEmailPrefixParams{
-			Prefix: prefix, Upper: prefixUpper(prefix), ViewerID: v.user.ID, BirthdayID: id, MaxRows: maxMemberSuggestions,
-		})
-		if err != nil {
-			// The raw error can carry the term or an email, so only its type is logged.
-			s.Logger.Error("search members failed", "class", fmt.Sprintf("%T", err))
-			writeError(w, http.StatusInternalServerError, "internal")
-			return
-		}
-		if rows != nil {
-			members = rows
-		}
-	}
-	writeJSON(w, http.StatusOK, map[string][]string{"members": members})
+// handleGone answers every method on a retired route (the old share and member-suggestion addresses) with 410 and
+// never reads the body, so a stale browser tab learns the endpoint is gone. Auth and no-store come from the api group.
+func (s *Server) handleGone(w http.ResponseWriter, _ *http.Request) {
+	writeError(w, http.StatusGone, "gone")
 }

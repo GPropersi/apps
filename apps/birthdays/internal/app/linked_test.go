@@ -226,7 +226,7 @@ func TestLinkedLiveShareViewerGetsNothing(t *testing.T) {
 	f := newLinkedFx(t)
 	hn := f.hn
 	hn.viewerOf(dave)
-	hn.share(alice, f.a, dave)
+	hn.share(f.a, dave)
 	hn.putNote(dave, f.a, `{"text":"N-dave","shared":true}`)
 	hn.wantNotes(dave, f.a, "N-dave", "N-alice")
 	hn.wantGifts(dave, f.a, "G-alice")
@@ -236,7 +236,7 @@ func TestLinkedLiveShareViewerGetsNothing(t *testing.T) {
 func TestLinkedDedupesAuthorAlreadyListed(t *testing.T) {
 	f := newLinkedFx(t)
 	hn := f.hn
-	hn.share(alice, f.a, bob)
+	hn.share(f.a, bob)
 	hn.putNote(bob, f.a, `{"text":"N-bob-on-A","shared":true}`)
 	hn.wantNotes(alice, f.a, "N-alice", "N-bob-on-A", "N-carol")
 	hn.wantGifts(alice, f.a, "G-alice", "P-alice", "G-bob", "G-carol")
@@ -247,8 +247,8 @@ func TestLinkedExistingOrderIsNeverResorted(t *testing.T) {
 	hn.viewerOf(dave)
 	// Live-share only date (no group): rows keep exactly the fake's override order.
 	a := hn.mkDates(alice, 1)[0]
-	hn.share(alice, a, carol)
-	hn.share(alice, a, bob)
+	hn.share(a, carol)
+	hn.share(a, bob)
 	hn.putNote(alice, a, `{"text":"N-alice","shared":true}`)
 	hn.putNote(carol, a, `{"text":"N-carol","shared":true}`)
 	hn.putNote(bob, a, `{"text":"N-bob","shared":true}`)
@@ -279,8 +279,8 @@ func TestLinkedRecipientNoteOnMembersCopyIsNotLinked(t *testing.T) {
 	f := newLinkedFx(t)
 	hn := f.hn
 	hn.viewerOf(dave)
-	hn.share(bob, f.b, dave)
-	hn.share(bob, f.b, carol)
+	hn.share(f.b, dave)
+	hn.share(f.b, carol)
 	hn.putNote(dave, f.b, `{"text":"N-dave-on-B","shared":true}`)
 	hn.putNote(carol, f.b, `{"text":"N-carol-on-B","shared":true}`)
 	hn.addGift(dave, f.b, "G-dave-on-B", true)
@@ -292,7 +292,7 @@ func TestLinkedRecipientNoteOnMembersCopyIsNotLinked(t *testing.T) {
 func TestLinkedNoteInsertedBeforeGreaterExistingRow(t *testing.T) {
 	f := newLinkedFx(t)
 	hn := f.hn
-	hn.share(alice, f.a, carol) // carol also notes on alice's own date: an existing non-own row
+	hn.share(f.a, carol) // carol also notes on alice's own date: an existing non-own row
 	hn.putNote(carol, f.a, `{"text":"N-carol-on-A","shared":true}`)
 	hn.store.existingNotesOrder = []string{carol, alice}
 	// existing [carol-on-A, alice(own)]; the linked bob sorts before carol, so it lands first; the linked carol is

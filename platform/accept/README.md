@@ -57,7 +57,7 @@ each, validated by `platform/lint/check-accept-manifest.sh` (closed key sets: an
 
 | Op | Keys (required, then optional) |
 | -- | ------------------------------ |
-| `call` | `op`, `as` (an identity), `method` (GET, POST, PUT, PATCH, DELETE), `path` (starts with `/api/`); optional `body` (object) or `body_file` (the stem of a tracked `apps/<app>/testdata/calls/<stem>.json`; never both), `status` (expected HTTP status, 100-599), `save` (name to response field name map) |
+| `call` | `op`, `as` (an identity), `method` (GET, POST, PUT, PATCH, DELETE), `path` (starts with `/api/`); optional `body` (object) or `body_file` (the stem of a tracked `apps/<app>/testdata/calls/<stem>.json`; never both), `status` (expected HTTP status, 100-599), `save` (name to response field map; a field is a key of the answer or a dotted path such as `batches.0.items.0.id`, each segment an object key or, on a list, a zero-based index; the last value must be a string or an integer, and a missing key, a bad or out-of-range index or a non-scalar value is a harness error, rc 2) |
 | `ntfy_setup` | `op`, `as` |
 | `destination` | `op`, `as`, `kind` (`discord` or `webhook`), `label` (1-50 chars), `save` (name) |
 | `run_job` | `op`, `job` (a key of manifest `jobs`), `at` (non-empty string, normally a `{{at:...}}` placeholder) |

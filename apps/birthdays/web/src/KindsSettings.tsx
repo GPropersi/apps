@@ -173,7 +173,7 @@ export function KindsSettings({
       <h2 id="kd-h" tabIndex={-1} ref={headingRef}>
         Kinds
       </h2>
-      <p className="hint">Birthday and Anniversary are built in. People you share a date with see its kind name.</p>
+      <p className="hint">Birthday and Anniversary are built in. When you send a copy of a date, it keeps its kind if the other person has one with the same name.</p>
       {failedUi && <KindsFailedAlert onRetry={refetch} />}
       {!failedUi && status === "loading" && shown.length === 0 && <p className="hint">Loading kinds…</p>}
       {shown.length > 0 && (

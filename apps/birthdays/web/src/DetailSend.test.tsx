@@ -87,7 +87,7 @@ function mount(routes: Routes = {}) {
     "GET /api/kinds": () => json({ kinds: [] }),
     "GET /api/birthdays/sent": () => json({ batches: [] }),
     "GET /api/members/recipients?q=": () => json({ members: [] }),
-    [GET]: () => json({ birthday: SAM, shares: [], gifts: [], notes: [], linked_with: [] }),
+    [GET]: () => json({ birthday: SAM, gifts: [], notes: [], linked_with: [] }),
     ...routes,
   };
   vi.stubGlobal(
@@ -145,10 +145,13 @@ describe("Send a copy on the date", () => {
     expect(screen.queryByRole("button", { name: "Send a copy…" })).toBeNull();
   });
 
-  it("keeps the old section, retitled", async () => {
+  it("has no live-share section, share form or Stop sharing control", async () => {
     await openDetail();
-    expect(screen.getByRole("heading", { name: "Share live (being retired)" })).toBeTruthy();
-    expect(screen.getByRole("button", { name: "Share" })).toBeTruthy();
+    expect(screen.getByRole("heading", { name: "Send a copy" })).toBeTruthy();
+    expect(screen.queryByRole("heading", { name: "Share live (being retired)" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Share" })).toBeNull();
+    expect(screen.queryByRole("form", { name: "Share this date" })).toBeNull();
+    expect(screen.queryByText("Stop sharing", { exact: false })).toBeNull();
   });
 
   it("is disabled and opens nothing with the page down", () => {

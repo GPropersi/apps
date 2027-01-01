@@ -37,8 +37,6 @@ type fakeStore struct {
 	users                    map[string]db.User // by email
 	jobRuns                  map[string]string
 	failJob                  error // InsertJobRun returns this when set
-	failSharedGifts          error // DeleteSharedPersonGifts and DeleteOwnGifts return this when set (a mid-transaction failure)
-	failSharedNotes          error // DeleteSharedPersonNotes and DeleteOwnNotes return this when set (a mid-transaction failure)
 	nextID                   int64 // shared id counter for birthdays and gifts
 	birthdays                []fBirthday
 	forceOneOffViolation     bool // InsertBirthday / UpdateOwnedBirthday fail as the CHECK would after a concurrent flag flip
@@ -59,9 +57,8 @@ type fakeStore struct {
 	failUpsertRem            error     // UpsertViewerReminder returns this when set (after the birthday insert in a create)
 	failUpdSettings          error     // UpdateSettings returns this when set (after the reminder upsert in a create)
 	failAfterUpdSettings     error     // UpdateSettings applies the change, then returns this (the default write must still roll back)
+	failClearCutover         error     // ClearCutoverNotice returns this when set
 	calls                    *[]string // shared call log: "tx-begin", "lock", "provision", "tx-end" (nil = not recording)
-	searchUserCalls          int       // SearchUsersByEmailPrefix calls
-	failSearchUsers          error     // SearchUsersByEmailPrefix returns this when set
 	searchRecipientCalls     int       // SearchRecipientsByEmailPrefix calls
 	failSearchRecipients     error     // SearchRecipientsByEmailPrefix returns this when set
 	kinds                    []fKind   // ids 1-3 are the built-ins
@@ -115,7 +112,6 @@ type fakeStore struct {
 	failDeleteOverride         error // DeleteKindOverride returns this when set
 	failRepointOverrides       error // RepointKindOverrides returns this when set
 	failDeleteOverridesForKind error // DeleteKindOverridesForKind returns this when set
-	failDeleteRecipientRouting error // DeleteRecipientKindOverride, DeleteRecipientDateRoute and DeleteRecipientSendHour return this when set
 	failUpsertKindRoute        error // UpsertKindRoute returns this when set
 	failDeleteKindRoute        error // DeleteKindRoute returns this when set
 	failListKindRoutes         error // ListKindRoutes returns this when set
@@ -162,7 +158,7 @@ func (s *fakeStore) InsertJobRun(_ context.Context, arg db.InsertJobRunParams) (
 func (s *fakeStore) InTx(_ context.Context, fn func(db.Querier) error) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	cp := &fakeStore{users: map[string]db.User{}, jobRuns: map[string]string{}, failJob: s.failJob, failSharedGifts: s.failSharedGifts, failSharedNotes: s.failSharedNotes, nextID: s.nextID,
+	cp := &fakeStore{users: map[string]db.User{}, jobRuns: map[string]string{}, failJob: s.failJob, nextID: s.nextID,
 		birthdays: slices.Clone(s.birthdays), shares: slices.Clone(s.shares), reminders: slices.Clone(s.reminders),
 		gifts: slices.Clone(s.gifts), notes: slices.Clone(s.notes), dests: slices.Clone(s.dests), failSetNtfy: s.failSetNtfy, failInsertDest: s.failInsertDest,
 		failStaleDest: s.failStaleDest, failDeleteDest: s.failDeleteDest, deleteReportsZero: s.deleteReportsZero,
@@ -188,7 +184,7 @@ func (s *fakeStore) InTx(_ context.Context, fn func(db.Querier) error) error {
 		failLinkGroupShort: s.failLinkGroupShort, failSendItemsShort: s.failSendItemsShort, forceRecipientID: s.forceRecipientID,
 		failUpsertOverride: s.failUpsertOverride, failDeleteOverride: s.failDeleteOverride,
 		failRepointOverrides: s.failRepointOverrides, failDeleteOverridesForKind: s.failDeleteOverridesForKind,
-		failDeleteRecipientRouting: s.failDeleteRecipientRouting, failUpsertKindRoute: s.failUpsertKindRoute,
+		failUpsertKindRoute: s.failUpsertKindRoute,
 		failDeleteKindRoute: s.failDeleteKindRoute,
 		failListKindRoutes:  s.failListKindRoutes, failUpsertDateRoute: s.failUpsertDateRoute,
 		failDeleteDateRoute: s.failDeleteDateRoute, failListDateRoutes: s.failListDateRoutes,

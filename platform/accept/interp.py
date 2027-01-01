@@ -107,6 +107,26 @@ def parse_json(raw, what):
         raise HarnessError("%s is not valid JSON: %s" % (what, str(err)[:200])) from err
 
 
+def save_value(doc, field, name):
+    """The scalar a call's `save` field names. A plain field is a key of the answer; a dotted path walks it, each
+    segment an object key or, on a list, a zero-based index (`batches.0.items.0.id`). The last value must be a string
+    or an integer; anything missing, out of range or not scalar is a harness error."""
+    bad = HarnessError("save %s: the answer has no scalar field '%s'" % (name, oneline(field, 80)))
+    if not isinstance(field, str):
+        raise bad
+    cur = doc
+    for segment in [field] if isinstance(doc, dict) and field in doc else field.split("."):
+        if isinstance(cur, dict) and segment in cur:
+            cur = cur[segment]
+        elif isinstance(cur, list) and segment.isascii() and segment.isdigit() and len(segment) <= 9 and int(segment) < len(cur):
+            cur = cur[int(segment)]
+        else:
+            raise bad
+    if not (isinstance(cur, str) or is_int(cur)):
+        raise bad
+    return cur
+
+
 def load_file(path):
     try:
         with open(path, "rb") as handle:
@@ -374,9 +394,7 @@ class Runner:
             raise HarnessError("call as %s %s %s answered %d" % (step["as"], method, path, code))
         for name, field in (step.get("save") or {}).items():
             doc = parse_json(body, "the answer of %s %s" % (method, path))
-            if not isinstance(doc, dict) or field not in doc or not (isinstance(doc[field], str) or is_int(doc[field])):
-                raise HarnessError("save %s: the answer has no scalar field '%s'" % (name, field))
-            self.saved[name] = doc[field]
+            self.saved[name] = save_value(doc, field, name)
 
     def op_ntfy_setup(self, step):
         self.verb("ntfy_setup", self.email(step), step["as"])
