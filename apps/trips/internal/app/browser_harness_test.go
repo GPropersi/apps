@@ -35,12 +35,13 @@ func TestBrowserHarness(t *testing.T) {
 	share, shareDraft := seedSharingTrips(store)
 	ideas := seedIdeasTrip(store)
 	choices := seedChoicesTrip(store)
+	todos := seedTodosTrip(store)
 	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
 	srv := &Server{Store: store, Queue: &fakeQueue{}, Jobs: http.NotFoundHandler(), Static: os.DirFS(static), Logger: logger,
 		Auth: fakeAuth.Middleware, EmailOf: fakeAuth.EmailOf, Tx: store,
 		Trips: newTripService(store, store, logger), Items: newItemService(store, store, logger),
 		Members: newMemberService(store, store, logger), Ideas: newIdeaService(store, store, logger),
-		Choices: newChoiceService(store, store, logger)}
+		Choices: newChoiceService(store, store, logger), Todos: newTodoService(store, store, logger, wallClock)}
 	ts := httptest.NewUnstartedServer(srv.Handler())
 	ts.StartTLS()
 	defer ts.Close()
@@ -50,7 +51,7 @@ func TestBrowserHarness(t *testing.T) {
 		t.Fatalf("listener address is %T, want *net.TCPAddr", ts.Listener.Addr())
 	}
 	body, err := json.Marshal(map[string]any{"port": addr.Port, "trip": trip, "empty": empty, "stays": stays,
-		"edit": edit, "editEmpty": editEmpty, "share": share, "shareDraft": shareDraft, "ideas": ideas, "choices": choices})
+		"edit": edit, "editEmpty": editEmpty, "share": share, "shareDraft": shareDraft, "ideas": ideas, "choices": choices, "todos": todos})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -183,6 +184,29 @@ func seedChoicesTrip(st *fakeStore) int64 {
 		EndTime: tmOf(13, 15)})
 	seedItemDefaults(st, db.Item{TripID: id, Type: "food", Title: "Choices lunch two", StartDate: dateOf("2027-05-05"), StartTime: tmOf(13, 30),
 		EndTime: tmOf(14, 15)})
+	return id
+}
+
+// todosLongTitle is one unbroken run of letters, to prove a long title wraps inside its row at 320 px.
+const todosLongTitle = "Todos-supercalifragilisticexpialidocious-confirmation-of-the-airport-transfer-booking-reference-number"
+
+// seedTodosTrip seeds the one trip only the todos spec uses ("Todos": owner@x.y owns, editor@x.y edits, viewer@x.y views).
+// Every date is fixed and far from any run date, so "overdue" never depends on today: the trip, both plans and the future
+// to-dos are in 2099; the overdue and the done to-do are unlinked with start, due and done_at in 2000. Open to-dos:
+// "Todos overdue passport" (overdue, owner), "Todos hotel deposit" (on the hotel plan, owner and editor), and the unbroken
+// long title (owner); done: "Todos visas" (done by editor). The spec creates, edits and deletes its own beside these.
+func seedTodosTrip(st *fakeStore) int64 {
+	id := seedTripWithMembers(st, "Todos", "2099-05-01", "2099-05-07")
+	st.seedTripMember(id, pEditor, "editor")
+	hotel := st.seedItem(db.Item{TripID: id, Type: "stay", Title: "Todos hotel", StartDate: dateOf("2099-05-02"), StartTime: tmOf(15, 0),
+		EndDate: dateOf("2099-05-05"), EndTime: tmOf(11, 0), Address: "Rua do Alecrim 1, Lisbon", Version: 1, TimeZone: "Europe/Lisbon"})
+	st.seedItem(db.Item{TripID: id, Type: "activity", Title: "Todos castle tour", StartDate: dateOf("2099-05-03"), StartTime: tmOf(10, 0),
+		EndTime: tmOf(12, 0), Version: 1, TimeZone: "Europe/Lisbon"})
+	st.seedTodo(db.Todo{TripID: id, Title: "Todos overdue passport", StartDate: dateOf("2000-01-01"), DueDate: dateOf("2000-01-10")}, pOwner)
+	st.seedTodo(db.Todo{TripID: id, ItemID: pgInt8(hotel), Title: "Todos hotel deposit", StartDate: dateOf("2099-01-01")}, pOwner, pEditor)
+	st.seedTodo(db.Todo{TripID: id, Title: todosLongTitle, StartDate: dateOf("2099-01-01"), DueDate: dateOf("2099-04-01")}, pOwner)
+	st.seedTodo(db.Todo{TripID: id, Title: "Todos visas", StartDate: dateOf("2000-01-01"), DueDate: dateOf("2000-03-01"), Done: true,
+		DoneBy: textOf(pEditor), DoneAt: pgtype.Timestamptz{Time: time.Date(2000, 2, 1, 12, 0, 0, 0, time.UTC), Valid: true}}, pEditor)
 	return id
 }
 

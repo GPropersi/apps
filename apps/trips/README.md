@@ -20,7 +20,7 @@ is never logged).
 ## API
 
 All routes need a signed-in person; every answer is `Cache-Control: no-store`. Writes (POST, PUT, PATCH, DELETE) are JSON
-only, 4 KiB at most (the item create and update routes use the 64 KiB form of the guard), and refuse cross-site requests (403 `cross_site`, 415 `unsupported_media_type`, 413 `too_large`).
+only, 4 KiB at most (the item and to-do create and update routes and every idea write use the 64 KiB form of the guard), and refuse cross-site requests (403 `cross_site`, 415 `unsupported_media_type`, 413 `too_large`).
 A `trip` is `{id, name, start_date, end_date, time_zone, status, version, role, updated_at}`; `role` is the caller's own.
 
 | Method and path | Who | Body | Success | Failures |
@@ -40,7 +40,9 @@ A `trip` is `{id, name, start_date, end_date, time_zone, status, version, role, 
 | editor | yes | yes | no |
 | viewer | yes | no | no |
 
-Every member, viewers included, can also add ideas and say "I'm in" on a choice option or an idea (`PUT /marks`).
+Every member, viewers included, can also add ideas, say "I'm in" on a choice option or an idea (`PUT /marks`) and tick
+or untick a to-do (`PUT /todos/{todoID}/done`, the role action `tick`, allowed for every role). Creating, editing,
+assigning and deleting to-dos is the plan-editing right (owner and editor).
 
 An unknown role gets nothing. 404 `trip_not_found` means the trip is missing, the id is malformed, or the caller is not
 a member (or the trip is a draft and the caller is not its owner); the bodies are identical so a stranger learns nothing.
@@ -223,6 +225,43 @@ travel cannot be options. Creating, changing or ungrouping a choice never change
   (`[{kind:"option"|"idea", id, name, mine}]`; an option mark shows only while its plan is in a choice).
 - A viewer can now say "I'm in" but still cannot change a choice, an item or a type.
 
+### To-dos
+
+A to-do is a thing to book or buy for the trip: a `title` (1-120 characters, trimmed, no NUL), a `start_date`, an optional
+`due_date` (not before the start; both may lie outside the trip, because bookings happen before it), an optional `item_id`
+tying it to one plan, a stored `cadence` (`daily`, `every_few_days` or `weekly`; sent but shown nowhere yet), assignees and a
+done box. A trip holds 500 to-dos (409 `too_many_todos`) and a to-do at most 30 assignees. The trip view carries them as
+`todos` (`[]` when none, in id order). A to-do renders as `{id, version, title, start_date, due_date, cadence, item_id,
+end_date, assignees:[{email, name, mine}], done, done_by:{name, mine}|null, done_at}`. `end_date` is computed by the server
+(one function): the linked plan's `start_date`, else `due_date`, else the trip's last day. A to-do is overdue when its
+`end_date` is before the browser's local date (due today is not overdue); the web does that comparison.
+
+| Route | Who | Body | Success | Errors |
+|---|---|---|---|---|
+| `POST /api/trips/{tripID}/todos` | owner, editor | `title`, `start_date`, optional `due_date`, `item_id`, `cadence` (default `daily`), `assignees` (absent means the caller; a list, possibly empty, is used as is) | 201 `{"todo":...}` | 404; 403 `role_denied`; 400 `invalid_body` (also a bad `item_id`), `invalid_title`, `invalid_date`, `due_before_start`, `invalid_cadence`, `invalid_assignees`; 409 `anchor_gone`, `not_member` (`{error, emails}`), `too_many_todos` |
+| `PUT /api/trips/{tripID}/todos/{todoID}` | owner, editor | the same plus `version`; `assignees` is required and replaces the list; an absent `cadence` keeps the stored one | 200 `{"todo":...}` (version + 1) | as POST plus 400 `invalid_version`; 410 `item_gone`; 409 `version_conflict` (with `"current":todo`) |
+| `DELETE /api/trips/{tripID}/todos/{todoID}` | owner, editor | `{"version":n}` | 204, no body | 404; 403; 400 `invalid_version`; 410 `item_gone`; 409 `version_conflict` |
+| `PUT /api/trips/{tripID}/todos/{todoID}/done` | any member (viewer too) | `{"done":true\|false,"op_id":"<1-64 characters>"}` | 200 `{todo_id, done, done_by, done_at, previous:{done, done_by, done_at}, applied}` | 404; 400 `invalid_done` (missing or not a boolean, never read as false), `invalid_op_id`; 410 `item_gone` |
+
+- A tick sends the wanted state with a client operation id, so a replay is safe: the same person, to-do and `op_id` returns
+  the stored answer and writes nothing. The server's clock decides the last write: a tick applies when it changes the state
+  and is not older than the stored `done_at`; asking for the state already held changes nothing (the first `done_by` and
+  `done_at` stay). A tick never changes the to-do's `version`, so an open edit dialog does not conflict. Tick history
+  (`todo_ticks`) is kept as long as the to-do.
+- A removed person cannot replay (404). Their earlier tick shows as `former member` in another member's `previous`.
+- Every answer that carries `members` (the trip view, member add, role change and remove) sends each member's `name`: the
+  display name as typed, else the part of the email before the `@`.
+- Assignees are trip members only; the view lists only current members, ordered by name then email. Removing a person from
+  a trip drops them from every to-do's assignees there (`deleteMemberData`); a to-do they finished keeps its `done_by`,
+  shown as `former member`.
+- Deleting a plan (item) unlinks its to-dos in the same transaction (`item_id` becomes null) and bumps each to-do's
+  `version`, so an open edit dialog sees a real change; the to-do stays, with a new `end_date` (its due date, else the
+  trip's last day).
+- Check order on the write routes is the others': guard, identity, trip id, body, record id (410 before authorize), role,
+  field validation (400), load (410), version (409), rule checks (409), write. Body limit: 64 KiB for POST and PUT (30
+  emails exceed 4 KiB), 4 KiB for DELETE and the done route. The done route checks, after membership: the to-do (410),
+  `done` (400), `op_id` (400), then the replay lookup, then the write; it has no version check.
+
 ## Ideas storage
 
 Migration `00005_ideas.sql` adds `ideas` (maybe-plans attached to an item, a day or neither, the "Anytime" list),
@@ -253,14 +292,34 @@ option); the view treats it as plain items, still returns it, and editors can un
 marks of a person it removes from a trip, so every mark listing and count returns only marks whose email is a current member
 of the trip.
 
+## To-dos storage
+
+Migration `00007_todos.sql` (expand-only) adds three tables:
+
+- `todos` (`id`, `trip_id`, optional `item_id`, `title`, `start_date`, optional `due_date`, `cadence`, `done`, `done_by`,
+  `done_at`, `version`, timestamps). `done_by` and `done_at` describe the last applied tick. The foreign key
+  `(item_id, trip_id)` to `items` is `ON DELETE SET NULL (item_id)`: deleting a plan unlinks its to-dos (the app does it
+  explicitly and bumps the version; the key action is the safety net for an older image).
+- `todo_assignees` (`todo_id`, `trip_id`, lowercase `email`): no foreign key to members, so every read joins
+  `trip_members`. An older image that removes a member leaves their assignee rows behind, and they never show.
+- `todo_ticks` (one row per applied or ignored tick: who, `op_id`, wanted state, clock time, result and previous state):
+  the replay record, unique on `(todo_id, email, op_id)`, kept as long as the to-do.
+
+**Rolling back to the previous image is safe.** The old image knows nothing of these tables: deleting an item unlinks its
+to-dos through the key action (no version bump), and deleting a trip cascades to all three.
+
 ## Private details
 
 `internal/app/private.go` names six private categories: `confirmation_numbers`, `costs`, `exact_addresses`, `notes`,
-`todos` (no fields yet) and `peoples_names`. Two profiles choose what an export leaves out by default: `download` leaves
+`todos` (a to-do's title, start date, due date and cadence) and `peoples_names` (which also covers the assignees' names). Two profiles choose what an export leaves out by default: `download` leaves
 out all six (a caller may tick categories back on); `copy` leaves out confirmation numbers and costs and keeps people's
 names, which the caller may optionally leave out too. Every stored trip field has a class in `dbFieldClasses`
 (`content`, `structural`, `never` or a category), and a test fails on any unclassified or stale field. Item links are kept as content, so a link that carries a code or
 token in its URL is exported as is.
+
+To-dos join the export as a `todos` section (`id`, `item_id`, `title`, `start_date`, `due_date`, `cadence`, `assignees`).
+Excluding `todos` empties the section (`[]`, never `null`); excluding `peoples_names` empties every `assignees` list. The
+assignee email, who finished a to-do, when, and the tick history are never exported.
 
 Rule, in the same PR: every new table needs a `tripStructs` or `nonTripStructs` entry, and every new trip field a
 `dbFieldClasses` entry.
