@@ -53,7 +53,7 @@ func TestEveryAPIRouteIs401WithoutIdentity(t *testing.T) {
 		{"DELETE", "/api/items/1/members"},
 		{"PUT", "/api/items/1/sharing"}, {"DELETE", "/api/items/1"}, {"POST", "/api/items/1/logs"},
 		{"GET", "/api/unknown"}, {"GET", "/api"}, {"GET", "/api/settings"}, {"PATCH", "/api/settings"},
-		{"GET", "/api/home"}, {"POST", "/api/home"},
+		{"GET", "/api/home"}, {"POST", "/api/home"}, {"GET", "/api/items/1/stats"}, {"POST", "/api/items/1/stats"},
 	} {
 		rec := hn.do(req{method: c.method, path: c.path, noAuth: true, json: true, body: `{"text":"x"}`})
 		if rec.Code != 401 {
@@ -131,6 +131,7 @@ func TestAPIUnknownAndWrongMethod(t *testing.T) {
 	for _, c := range []struct{ method, path string }{
 		{"DELETE", "/api/me"}, {"PUT", "/api/me"}, {"POST", "/api/me"}, {"POST", "/api/members"},
 		{"POST", "/api/home"}, {"PUT", "/api/home"}, {"DELETE", "/api/home"},
+		{"POST", "/api/items/1/stats"}, {"PUT", "/api/items/1/stats"}, {"DELETE", "/api/items/1/stats"}, {"PATCH", "/api/items/1/stats"},
 		{"DELETE", "/api/settings"}, {"DELETE", "/api/items"}, {"PATCH", "/api/items/1"},
 		{"PATCH", "/api/items/1/members"}, {"GET", "/api/items/1/sharing"}, {"GET", "/api/items/1/logs"}, {"PUT", "/api/items/1/logs"}, {"DELETE", "/api/items/1/logs"}, {"PATCH", "/api/items/1/logs"}, {"POST", "/api/items/1/sharing"}, {"GET", "/api/items/1/archive"}, {"POST", "/api/items/1/archive"}, {"GET", "/api/items/1/position"}, {"POST", "/api/items/1/position"},
 	} {
