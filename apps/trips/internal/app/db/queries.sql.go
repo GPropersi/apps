@@ -603,7 +603,7 @@ func (q *Queries) GetOwnDestination(ctx context.Context, arg GetOwnDestinationPa
 }
 
 const getPersonSettings = `-- name: GetPersonSettings :one
-SELECT email, color_scheme, updated_at, display_name FROM person_settings WHERE email = $1
+SELECT email, color_scheme, updated_at, display_name, send_hour, time_zone FROM person_settings WHERE email = $1
 `
 
 func (q *Queries) GetPersonSettings(ctx context.Context, email string) (PersonSetting, error) {
@@ -614,6 +614,8 @@ func (q *Queries) GetPersonSettings(ctx context.Context, email string) (PersonSe
 		&i.ColorScheme,
 		&i.UpdatedAt,
 		&i.DisplayName,
+		&i.SendHour,
+		&i.TimeZone,
 	)
 	return i, err
 }
@@ -2455,30 +2457,43 @@ func (q *Queries) UpdateTripVersioned(ctx context.Context, arg UpdateTripVersion
 }
 
 const upsertPersonSettings = `-- name: UpsertPersonSettings :one
-INSERT INTO person_settings (email, color_scheme, display_name)
-VALUES ($1, COALESCE($2::text, 'confetti'), COALESCE($3::text, ''))
+INSERT INTO person_settings (email, color_scheme, display_name, send_hour, time_zone)
+VALUES ($1, COALESCE($2::text, 'confetti'), COALESCE($3::text, ''),
+        COALESCE($4::smallint, 7), COALESCE($5::text, 'America/Los_Angeles'))
 ON CONFLICT (email) DO UPDATE
 SET color_scheme = COALESCE($2::text, person_settings.color_scheme),
     display_name = COALESCE($3::text, person_settings.display_name),
+    send_hour = COALESCE($4::smallint, person_settings.send_hour),
+    time_zone = COALESCE($5::text, person_settings.time_zone),
     updated_at = now()
-RETURNING email, color_scheme, updated_at, display_name
+RETURNING email, color_scheme, updated_at, display_name, send_hour, time_zone
 `
 
 type UpsertPersonSettingsParams struct {
 	Email       string
 	ColorScheme pgtype.Text
 	DisplayName pgtype.Text
+	SendHour    pgtype.Int2
+	TimeZone    pgtype.Text
 }
 
 // A NULL narg keeps the stored value; on a new email it inserts the default instead of NULL.
 func (q *Queries) UpsertPersonSettings(ctx context.Context, arg UpsertPersonSettingsParams) (PersonSetting, error) {
-	row := q.db.QueryRow(ctx, upsertPersonSettings, arg.Email, arg.ColorScheme, arg.DisplayName)
+	row := q.db.QueryRow(ctx, upsertPersonSettings,
+		arg.Email,
+		arg.ColorScheme,
+		arg.DisplayName,
+		arg.SendHour,
+		arg.TimeZone,
+	)
 	var i PersonSetting
 	err := row.Scan(
 		&i.Email,
 		&i.ColorScheme,
 		&i.UpdatedAt,
 		&i.DisplayName,
+		&i.SendHour,
+		&i.TimeZone,
 	)
 	return i, err
 }

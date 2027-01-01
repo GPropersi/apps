@@ -22,10 +22,29 @@ var colorSchemes = []string{"confetti", "frosting", "candle"}
 
 const defaultColorScheme = "confetti"
 
+// The send-time defaults and range match migration 00008 (person_settings_send_hour_check and the column defaults); a
+// test compares them. Hour 0 is midnight, so a fallback must set the hour explicitly, never leave the zero value.
+const (
+	defaultSendHour = 7
+	defaultTimeZone = "America/Los_Angeles"
+	maxSendHour     = 23
+)
+
 // settingsJSON is one person's settings as the web sees them: the PATCH answer and the "settings" part of /api/me.
 type settingsJSON struct {
 	ColorScheme string `json:"color_scheme"`
 	DisplayName string `json:"display_name"`
+	SendHour    int    `json:"send_hour"`
+	TimeZone    string `json:"time_zone"`
+}
+
+// defaultSettings is what a person with no row (or an unreadable row) sees.
+func defaultSettings() settingsJSON {
+	return settingsJSON{ColorScheme: defaultColorScheme, SendHour: defaultSendHour, TimeZone: defaultTimeZone}
+}
+
+func settingsFromRow(row db.PersonSetting) settingsJSON {
+	return settingsJSON{ColorScheme: row.ColorScheme, DisplayName: row.DisplayName, SendHour: int(row.SendHour), TimeZone: row.TimeZone}
 }
 
 // maxDisplayNameRunes matches the varchar(40) of person_settings.display_name (migration 00005).
@@ -35,18 +54,68 @@ const maxDisplayNameRunes = 40
 type settingsPatch struct {
 	ColorScheme *string `json:"color_scheme"`
 	DisplayName *string `json:"display_name"`
+	SendHour    *int    `json:"send_hour"`
+	TimeZone    *string `json:"time_zone"`
 }
 
 // settingsFor reads one person's settings. A person with no row gets the defaults, and nothing is written.
 func (s *Server) settingsFor(ctx context.Context, email string) (settingsJSON, error) {
 	row, err := s.Store.GetPersonSettings(ctx, email)
 	if errors.Is(err, pgx.ErrNoRows) {
-		return settingsJSON{ColorScheme: defaultColorScheme}, nil
+		return defaultSettings(), nil
 	}
 	if err != nil {
 		return settingsJSON{}, err
 	}
-	return settingsJSON{ColorScheme: row.ColorScheme, DisplayName: row.DisplayName}, nil
+	return settingsFromRow(row), nil
+}
+
+// settingsErrorCode names the 400 code for a body that does not decode into settingsPatch.
+func settingsErrorCode(err error) string {
+	var ute *json.UnmarshalTypeError
+	if !errors.As(err, &ute) {
+		return "invalid_body"
+	}
+	switch ute.Field {
+	case "send_hour":
+		return "invalid_hour"
+	case "time_zone":
+		return "invalid_zone"
+	}
+	return "invalid_setting"
+}
+
+// patchParams checks every field of a patch and builds the upsert params; a non-empty code means the patch is refused
+// and nothing may be written.
+func patchParams(email string, patch settingsPatch) (db.UpsertPersonSettingsParams, string) {
+	params := db.UpsertPersonSettingsParams{Email: email}
+	if patch.ColorScheme != nil {
+		if !slices.Contains(colorSchemes, *patch.ColorScheme) {
+			return params, "invalid_setting"
+		}
+		params.ColorScheme = pgtype.Text{String: *patch.ColorScheme, Valid: true}
+	}
+	if patch.DisplayName != nil {
+		name, ok := cleanDisplayName(*patch.DisplayName)
+		if !ok {
+			return params, "invalid_display_name"
+		}
+		params.DisplayName = pgtype.Text{String: name, Valid: true}
+	}
+	if patch.SendHour != nil {
+		if *patch.SendHour < 0 || *patch.SendHour > maxSendHour {
+			return params, "invalid_hour"
+		}
+		params.SendHour = pgtype.Int2{Int16: int16(*patch.SendHour), Valid: true}
+	}
+	if patch.TimeZone != nil {
+		zone, ok := validZone(*patch.TimeZone)
+		if !ok {
+			return params, "invalid_zone"
+		}
+		params.TimeZone = pgtype.Text{String: zone, Valid: true}
+	}
+	return params, ""
 }
 
 func (s *Server) handleSettingsPatch(w http.ResponseWriter, r *http.Request) {
@@ -66,33 +135,17 @@ func (s *Server) handleSettingsPatch(w http.ResponseWriter, r *http.Request) {
 	}
 	var patch settingsPatch
 	if err := json.Unmarshal(trimmed, &patch); err != nil {
-		var ute *json.UnmarshalTypeError
-		if errors.As(err, &ute) {
-			writeError(w, http.StatusBadRequest, "invalid_setting")
-		} else {
-			writeError(w, http.StatusBadRequest, "invalid_body")
-		}
+		writeError(w, http.StatusBadRequest, settingsErrorCode(err))
 		return
 	}
-	if patch.ColorScheme == nil && patch.DisplayName == nil {
+	if patch.ColorScheme == nil && patch.DisplayName == nil && patch.SendHour == nil && patch.TimeZone == nil {
 		writeError(w, http.StatusBadRequest, "empty")
 		return
 	}
-	params := db.UpsertPersonSettingsParams{Email: email}
-	if patch.ColorScheme != nil {
-		if !slices.Contains(colorSchemes, *patch.ColorScheme) {
-			writeError(w, http.StatusBadRequest, "invalid_setting")
-			return
-		}
-		params.ColorScheme = pgtype.Text{String: *patch.ColorScheme, Valid: true}
-	}
-	if patch.DisplayName != nil {
-		name, ok := cleanDisplayName(*patch.DisplayName)
-		if !ok {
-			writeError(w, http.StatusBadRequest, "invalid_display_name")
-			return
-		}
-		params.DisplayName = pgtype.Text{String: name, Valid: true}
+	params, code := patchParams(email, patch)
+	if code != "" {
+		writeError(w, http.StatusBadRequest, code)
+		return
 	}
 	row, err := s.Store.UpsertPersonSettings(r.Context(), params)
 	if err != nil {
@@ -100,7 +153,7 @@ func (s *Server) handleSettingsPatch(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, "internal")
 		return
 	}
-	writeJSON(w, http.StatusOK, settingsJSON{ColorScheme: row.ColorScheme, DisplayName: row.DisplayName})
+	writeJSON(w, http.StatusOK, settingsFromRow(row))
 }
 
 // cleanDisplayName trims a name and reports whether it is allowed: at most maxDisplayNameRunes runes, no control (Cc),

@@ -246,7 +246,7 @@ func (s *Server) handleMe(w http.ResponseWriter, r *http.Request) {
 	settings, err := s.settingsFor(r.Context(), email)
 	if err != nil {
 		s.Logger.Error("settings read failed", "class", errClass(err))
-		settings = settingsJSON{ColorScheme: defaultColorScheme}
+		settings = defaultSettings()
 	}
 	me.Settings = settings
 	if s.NotifsEnabled {
