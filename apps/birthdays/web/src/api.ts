@@ -115,7 +115,6 @@ const SERVER_CODES = [
   "invalid_label",
   "url_not_public",
   "empty",
-  "not_owner",
   "not_found",
   "too_many_birthdays",
   "too_many_gifts",
@@ -142,11 +141,9 @@ const SERVER_CODES = [
   "webpush_unavailable",
   "destination_changed",
   "batch_not_found",
-  "gone",
   "invalid_destination",
   "date_passed",
   "self_send",
-  "not_owned",
   "unknown_recipient",
   "too_many_pending_pair",
   "too_many_pending",
@@ -796,16 +793,6 @@ export function putDateSendHour(id: number, hour: number): Promise<ApiResult<{ s
 
 export function deleteDateSendHour(id: number): Promise<ApiResult<undefined>> {
   return send("DELETE", `/api/birthdays/${id}/send-hour`, {}, NO_BODY);
-}
-
-export function putBirthdayKind(id: number, kindId: number): Promise<ApiResult<Birthday>> {
-  return send("PUT", `/api/birthdays/${id}/kind`, { kind_id: kindId }, (b) =>
-    isRecord(b) ? toBirthday(b.birthday) : null,
-  );
-}
-
-export function deleteBirthdayKind(id: number): Promise<ApiResult<undefined>> {
-  return send("DELETE", `/api/birthdays/${id}/kind`, {}, NO_BODY);
 }
 
 export function getBirthdays(): Promise<ApiResult<Birthday[]>> {

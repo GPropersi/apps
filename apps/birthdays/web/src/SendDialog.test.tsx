@@ -39,7 +39,7 @@ function setup(over: Over = {}) {
     onLate: vi.fn<(t: string) => void>(),
     onLateNotFound: vi.fn(),
   };
-  const props = { ids: [3, 1, 3, 2], sharedCount: 0, ...cb, ...over };
+  const props = { ids: [3, 1, 3, 2], ...cb, ...over };
   const user = userEvent.setup({ delay: null });
   const r = render(<SendDialog {...props} />);
   const input = screen.getByRole("combobox") as HTMLInputElement;
@@ -195,7 +195,7 @@ describe("SendDialog", () => {
     expect(alerts().filter((t) => t !== "")).toEqual(["They need to open Dates once first."]);
   });
 
-  it("a 429 shows retryText; both pending caps and not_owned stay open with an alert on Send", async () => {
+  it("a 429 shows retryText; both pending caps stay open with an alert on Send", async () => {
     const { user, input, sendBtn, cb } = setup();
     await user.type(input, "pat@x.test");
     const cases: [ApiResult<SendResult>, string][] = [
@@ -205,10 +205,6 @@ describe("SendDialog", () => {
         "They already have too many sends waiting from you. Wait for an answer, or cancel one in Sent, waiting.",
       ],
       [fail("too_many_pending"), "You have too many sends waiting. Wait for answers, or cancel some in Sent, waiting."],
-      [
-        fail("not_owned"),
-        "Some of these dates aren't yours to send any more. Close this and check your selection.",
-      ],
     ];
     for (const [res, text] of cases) {
       postSend.mockResolvedValueOnce(res);
@@ -257,27 +253,19 @@ describe("SendDialog", () => {
     expect(alerts().filter((t) => t !== "")).toEqual([text]);
   });
 
-  it("the left-out line names the shared dates; with none owned Send is aria-disabled with that reason", async () => {
-    const { user, input, sendBtn } = setup({ ids: [], sharedCount: 2 });
-    const line = "2 shared dates left out: only dates you own can be sent. Select at least one of your own dates.";
-    expect(screen.getByRole("dialog")).toHaveAccessibleDescription(line);
+  it("with no ids Send is aria-disabled and nothing is posted", async () => {
+    const { user, input, sendBtn } = setup({ ids: [] });
     expect(sendBtn().getAttribute("aria-disabled")).toBe("true");
-    expect(sendBtn()).toHaveAccessibleDescription(line);
     expect(screen.getByRole("heading").textContent).toBe("Send copies");
     expect(sendBtn().textContent).toBe("Send");
     await user.type(input, "pat@x.test{Enter}");
     expect(postSend).not.toHaveBeenCalled();
   });
 
-  it("with some owned, the dialog description is the left-out line and it is absent without shared dates", () => {
-    const a = setup({ ids: [1], sharedCount: 1 });
-    expect(screen.getByRole("dialog")).toHaveAccessibleDescription(
-      "1 shared date left out: only dates you own can be sent.",
-    );
-    expect(a.sendBtn().textContent).toBe("Send 1 date");
-    a.unmount();
-    setup({ ids: [1, 2], sharedCount: 0 });
+  it("the dialog has no description and no left-out text", () => {
+    setup({ ids: [1, 2] });
     expect(screen.getByRole("dialog").getAttribute("aria-describedby")).toBe(null);
+    expect(screen.queryByText(/left out/)).toBeNull();
   });
 
   it("n = 1 reads it / it's; the title and button name the count", () => {

@@ -4,7 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { App } from "./App";
 import type { Birthday, Settings } from "./api";
 import { failureText } from "./messages";
-import { withEmptyShares } from "./test-helpers";
+import { withEmptyCopyLists } from "./test-helpers";
 
 // The Dates tab's Send copies flow, driven through <App/> so the real banner, notice and list-refetch wiring is proven.
 
@@ -54,7 +54,7 @@ function bd(id: number, name: string, day: number, over: Partial<Birthday> = {})
 
 const ADA = bd(2, "Ada Lovelace", 17);
 const BOB = bd(5, "Bob Stone", 18);
-const CAL = bd(7, "Cal Reed", 19, { is_mine: false, owner_email: "pat@example.com" });
+const CAL = bd(7, "Cal Reed", 19);
 
 function json(body: unknown, status = 200): Response {
   return new Response(JSON.stringify(body), { status, headers: JSON_CT });
@@ -82,7 +82,7 @@ function mount(routes: Routes = {}) {
   calls = [];
   sendBodies = [];
   const table: Routes = {
-    ...withEmptyShares({}),
+    ...withEmptyCopyLists({}),
     "GET /api/me": () => json({ email: EMAIL, settings: SETTINGS }),
     [LIST]: () => json({ birthdays: rows }),
     "GET /api/routing": () => json({ kind_rules: [], date_rules: [], setup_url: null }),
@@ -233,25 +233,18 @@ describe("Dates tab Send copies", () => {
     expect((bar().querySelector(".count") as HTMLElement).textContent).toBe("1 selected");
   });
 
-  it("with owned and shared dates selected the dialog names the shared count and only the owned ids are posted, sorted", async () => {
+  it("with three dates selected the dialog has no left-out line and every id is posted, sorted", async () => {
     const { user } = await enter(["Cal Reed", "Bob Stone", "Ada Lovelace"], {
-      [SEND]: () => json({ batch_id: 1, created: 2, skipped: 0 }, 201),
+      [SEND]: () => json({ batch_id: 1, created: 3, skipped: 0 }, 201),
     });
     await user.click(sendRow());
     await screen.findByRole("dialog");
-    expect(screen.getByText(/^1 shared date left out: only dates you own can be sent\.$/)).toBeTruthy();
+    expect(screen.queryByText(/left out/)).toBeNull();
+    expect(screen.getByRole("dialog").getAttribute("aria-describedby")).toBeNull();
     await user.type(within(screen.getByRole("dialog")).getByRole("combobox"), TO);
-    await user.click(screen.getByRole("button", { name: /^Send 2 dates$/ }));
+    await user.click(screen.getByRole("button", { name: /^Send 3 dates$/ }));
     await waitFor(() => expect(dialog()).toBeNull());
-    expect(sendBodies).toEqual([{ ids: [2, 5], email: TO, link: true }]);
-  });
-
-  it("only shared dates selected: the dialog opens with Send disabled", async () => {
-    const { user } = await enter(["Cal Reed"]);
-    await user.click(sendRow());
-    await screen.findByRole("dialog");
-    expect(screen.getByText(/Select at least one of your own dates\./)).toBeTruthy();
-    expect(screen.getByRole("button", { name: "Send" }).getAttribute("aria-disabled")).toBe("true");
+    expect(sendBodies).toEqual([{ ids: [2, 5, 7], email: TO, link: true }]);
   });
 
   it("a not_found closes the dialog, refetches the list and the vanished id leaves the selection", async () => {

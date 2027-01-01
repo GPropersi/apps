@@ -6,10 +6,8 @@ import {
   deleteGift,
   deleteKind,
   deleteKindRouting,
-  deleteBirthdayKind,
   deleteDateRouting,
   deleteDateSendHour,
-  putBirthdayKind,
   putDateRouting,
   putDateSendHour,
   getRouting,
@@ -212,7 +210,6 @@ describe("api result mapping", () => {
     [400, "invalid_year"],
     [409, "too_many_birthdays"],
     [409, "too_many_gifts"],
-    [403, "not_owner"],
     [404, "not_found"],
     [400, "invalid_offsets"],
     [400, "invalid_setting"],
@@ -628,30 +625,6 @@ describe("per-date override calls", () => {
     expect(await deleteDateSendHour(5)).toEqual({ kind: "ok" });
     const [url, init] = f.mock.calls[0];
     expect(url).toBe("/api/birthdays/5/send-hour");
-    expect(init.method).toBe("DELETE");
-    expect(init.body).toBe("{}");
-    expect(new Headers(init.headers).get("Content-Type")).toBe("application/json");
-  });
-
-  it("putBirthdayKind unwraps the birthday and rejects a missing or invalid one", async () => {
-    const f = respond(JSON.stringify({ birthday: { ...BIRTHDAY, send_hour: 9 } }), 200, JSON_CT);
-    expect(await putBirthdayKind(5, 7)).toEqual({ kind: "ok", data: { ...BIRTHDAY, send_hour: 9 } });
-    const [url, init] = f.mock.calls[0];
-    expect(url).toBe("/api/birthdays/5/kind");
-    expect(init.method).toBe("PUT");
-    expect(new Headers(init.headers).get("Content-Type")).toBe("application/json");
-    expect(JSON.parse(init.body)).toEqual({ kind_id: 7 });
-    for (const bad of [{}, { birthday: { id: 1 } }, { birthday: { ...BIRTHDAY, send_hour: 24 } }]) {
-      respond(JSON.stringify(bad), 200, JSON_CT);
-      expect(await putBirthdayKind(5, 7)).toEqual({ kind: "generic" });
-    }
-  });
-
-  it("deleteBirthdayKind sends an empty JSON body and maps 204 to ok", async () => {
-    const f = respond(null, 204, {});
-    expect(await deleteBirthdayKind(5)).toEqual({ kind: "ok" });
-    const [url, init] = f.mock.calls[0];
-    expect(url).toBe("/api/birthdays/5/kind");
     expect(init.method).toBe("DELETE");
     expect(init.body).toBe("{}");
     expect(new Headers(init.headers).get("Content-Type")).toBe("application/json");

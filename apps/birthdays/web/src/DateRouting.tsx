@@ -17,7 +17,6 @@ const NOT_BUSY: KindBusy = { ids: new Set(), has: () => false, begin: () => unde
 export function DateRouting({
   b,
   routingInfo,
-  linkHeldExtra = false,
   settings,
   disabled,
   track,
@@ -26,8 +25,6 @@ export function DateRouting({
 }: {
   b: Birthday;
   routingInfo: RoutingInfo;
-  // Detail's own hold while the post re-file routing refetch is pending (`refetch()` does not set `settling`).
-  linkHeldExtra?: boolean;
   settings: Settings | null;
   disabled: boolean;
   track: Track;
@@ -182,7 +179,7 @@ export function DateRouting({
             emptyText="No places yet. Add one in Settings under Where reminders go."
             shown={describe(shownRule, dests, hasNtfy, { t: "date" }, true)}
             setupUrl={routing.setup_url}
-            linkHeld={settling || linkHeldExtra || writingDates.has(b.id) || overlay?.t === "rule"}
+            linkHeld={settling || writingDates.has(b.id) || overlay?.t === "rule"}
             busy={queue.blocked(b.id)}
             err={err}
             errTestId="routing-err-date"

@@ -4,7 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { App } from "./App";
 import type { Birthday, Settings } from "./api";
 import { RELOAD_PLAIN, failureText } from "./messages";
-import { withEmptyShares } from "./test-helpers";
+import { withEmptyCopyLists } from "./test-helpers";
 
 // The one-time cutover notice on the Dates tab, driven through <App/> so the real /api/me wiring is proven.
 
@@ -75,7 +75,7 @@ let rows: Birthday[] = [];
 function mount(me: Record<string, unknown>, routes: Routes = {}, settings: Settings = SETTINGS) {
   calls = [];
   const table: Routes = {
-    ...withEmptyShares({}),
+    ...withEmptyCopyLists({}),
     "GET /api/me": () => json({ email: EMAIL, settings, ...me }),
     "GET /api/birthdays": () => json({ birthdays: rows }),
     "GET /api/routing": () => json({ kind_rules: [], date_rules: [], setup_url: null }),

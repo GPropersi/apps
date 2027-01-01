@@ -158,11 +158,6 @@ export function chipClass(days: number): string {
   return days <= 0 ? "chip today" : days <= 7 ? "chip soon" : "chip";
 }
 
-// The part of the owner's email before the "@".
-export function ownerName(b: Birthday): string {
-  return b.owner_email.split("@")[0] ?? b.owner_email;
-}
-
 // True for a Feb 29 birthday observed on another day (Feb 28) on `date`.
 export function isObservedEarly(b: Birthday, date: string): boolean {
   return b.month === 2 && b.day === 29 && observedDay(b.month, b.day, parseDate(date).y) !== b.day;
@@ -190,11 +185,6 @@ export function metaText(d: Dated): string {
   return parts.join(" · ");
 }
 
-// "from X" for a birthday someone shared with you, null for your own; the row shows it on its own meta line.
-export function fromText(b: Birthday): string | null {
-  return b.is_mine ? null : `from ${ownerName(b)}`;
-}
-
 // "Added Sam · Birthday · Nov 14, in 5 days." A one-off that has already passed names its full date and where it went.
 export function addedText(b: Birthday, today: string): string {
   const d = withDates([b], today)[0];
@@ -207,18 +197,6 @@ export function addedText(b: Birthday, today: string): string {
   }
   const when = d.days === 0 ? "today" : d.days === 1 ? "tomorrow" : `in ${d.days} days`;
   return `${head}${shortDate(d.occ)}, ${when}.`;
-}
-
-// How a shared date's kind was chosen for the viewer: "name" (their same-named custom kind), "other" (the Other kinds
-// fallback), or "none" (own date, an explicit re-file, a built-in owner kind, or filed under Other kinds by the owner).
-export function kindMatch(b: Birthday): "none" | "name" | "other" {
-  if (b.is_mine || b.kind_source !== "default" || b.owner_kind_name === "") {
-    return "none";
-  }
-  if (b.kind.id === OTHER_KINDS_ID) {
-    return b.owner_kind_name !== b.kind.name ? "other" : "none";
-  }
-  return b.kind.built_in === false ? "name" : "none";
 }
 
 // No usable place to send a reminder: no ntfy and no non-stale destination. "stale" when destinations exist but all

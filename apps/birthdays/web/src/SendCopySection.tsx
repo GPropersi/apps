@@ -92,7 +92,6 @@ export function SendCopySection({
       {open && (
         <SendDialog
           ids={[id]}
-          sharedCount={0}
           name={name}
           onClose={() => close({ say: null })}
           onResult={onResult}

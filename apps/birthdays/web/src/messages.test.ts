@@ -30,7 +30,6 @@ describe("goneText", () => {
 
 describe("failureText", () => {
   it.each([
-    ["not_owner", "Only the person who added this date can change it."],
     ["invalid_url", "That address doesn't look right. Check it and try again."],
     ["url_not_public", "That address isn't reachable from the internet."],
     ["notify_unavailable", "Reminders are unavailable right now. Try again in a minute."],
@@ -63,11 +62,9 @@ describe("failureText", () => {
     ["webpush_unavailable", "Could not reach the notification service. Try again."],
     ["destination_changed", "That device was just replaced. Reload the page to see the current list."],
     ["batch_not_found", "That send is no longer available."],
-    ["gone", "This action is no longer available. Refresh the app."],
     ["date_passed", "This date has passed, so there is no reminder to test."],
     ["invalid_destination", MSG_GENERIC],
     ["self_send", "You can't send dates to yourself."],
-    ["not_owned", "Some of these dates aren't yours to send any more. Close this and check your selection."],
     ["unknown_recipient", "They need to open Dates once first."],
     [
       "too_many_pending_pair",

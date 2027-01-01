@@ -3,7 +3,7 @@ import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { App } from "./App";
 import type { Birthday, Gift, LinkedMember, Note, Settings } from "./api";
-import { withEmptyShares, withNotes } from "./test-helpers";
+import { withEmptyCopyLists, withNotes } from "./test-helpers";
 
 type Handler = (init?: RequestInit) => Response | Promise<Response>;
 type Routes = Record<string, Handler>;
@@ -76,7 +76,7 @@ function bd(id: number, name: string, over: Partial<Birthday> = {}): Birthday {
 }
 
 const SAM = bd(1, "Sam Rivera");
-const ZED = bd(3, "Zed Young", { is_mine: false, owner_email: "pat@example.com" });
+const ZED = bd(3, "Zed Young");
 const MEMBERS: LinkedMember[] = [
   { email: AL, i_cut: false, sharing: true },
   { email: BO, i_cut: false, sharing: true },
@@ -104,7 +104,7 @@ let calls: string[] = [];
 function mount(routes: Routes = {}) {
   calls = [];
   const table: Routes = {
-    ...withEmptyShares({}),
+    ...withEmptyCopyLists({}),
     "GET /api/me": () => json({ email: EMAIL, settings: SETTINGS }),
     "GET /api/birthdays": () => json({ birthdays: [SAM, ZED] }),
     "GET /api/routing": () => json({ kind_rules: [], date_rules: [], setup_url: null }),
@@ -159,13 +159,6 @@ describe("Linked with on the detail", () => {
     await screen.findByRole("heading", { level: 2, name: "Linked with" });
     expect(screen.getByText("Not linked with anyone.")).toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "Unlink from everyone" })).toBeNull();
-  });
-
-  it("is absent on a date you do not own", async () => {
-    window.history.replaceState(null, "", "#/b/3");
-    mount({ "GET /api/birthdays/3": () => json({ birthday: ZED, gifts: [] }) });
-    await screen.findByRole("heading", { level: 2, name: "Zed Young" });
-    expect(screen.queryByRole("heading", { level: 2, name: "Linked with" })).toBeNull();
   });
 
   it("sets the Unlink button apart with a line saying it unlinks everyone", async () => {

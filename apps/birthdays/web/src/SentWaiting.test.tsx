@@ -4,7 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { SentBatch } from "./api";
 import { failureText } from "./messages";
 import { SentWaiting } from "./SentWaiting";
-import { withEmptyShares } from "./test-helpers";
+import { withEmptyCopyLists } from "./test-helpers";
 import type { SentInfo } from "./useSent";
 
 // Lets a test trigger a refetch of the hook the section owns and call remove on it.
@@ -52,7 +52,7 @@ let inits: Record<string, RequestInit | undefined> = {};
 function stub(routes: Record<string, Handler>) {
   calls = [];
   inits = {};
-  const table = withEmptyShares(routes);
+  const table = withEmptyCopyLists(routes);
   vi.stubGlobal(
     "fetch",
     vi.fn((path: string, init?: RequestInit) => {

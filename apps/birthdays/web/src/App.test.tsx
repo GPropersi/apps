@@ -6,7 +6,7 @@ import type { Birthday, Settings } from "./api";
 import { groupByLetter, groupByMonth, letterOf, shownIds } from "./BirthdaysTab";
 import { draftTag } from "./draft";
 import { sortUpcoming, splitPast, withDates } from "./format";
-import { withEmptyShares, withNotes } from "./test-helpers";
+import { withEmptyCopyLists, withNotes } from "./test-helpers";
 
 type Handler = (init?: RequestInit) => Response | Promise<Response>;
 type Routes = Record<string, Handler>;
@@ -69,7 +69,7 @@ function bd(id: number, name: string, month: number, day: number, over: Partial<
 // Pinned "today" is Monday 2026-11-16.
 const SAM = bd(1, "Sam Rivera", 11, 16, { year: 1990, reminder_offsets: [7, 1] });
 const ADA = bd(2, "Ada Lovelace", 11, 17);
-const ZED = bd(3, "Zed Young", 11, 20, { is_mine: false, owner_email: "pat@example.com" });
+const ZED = bd(3, "Zed Young", 11, 20);
 const ELO = bd(4, "Élodie Martin", 12, 25);
 const BOB = bd(5, "Bob Stone", 3, 1);
 const NUM = bd(6, "1st Boy", 5, 5);
@@ -88,7 +88,7 @@ let calls: { key: string; body: unknown }[] = [];
 function mount(routes: Routes = {}) {
   calls = [];
   const table: Routes = {
-    ...withEmptyShares({}),
+    ...withEmptyCopyLists({}),
     "GET /api/me": ME(),
     "GET /api/birthdays": BIRTHDAYS(LIST),
     "GET /api/routing": () => json({ kind_rules: [], date_rules: [], setup_url: null }),
@@ -572,12 +572,12 @@ describe("Dates tab", () => {
     expect(screen.getByText("6 dates")).toBeInTheDocument();
   });
 
-  it("shows the meta line with the owner for shared birthdays, and a bell only with reminders on", async () => {
+  it("shows the meta line without an owner, and a bell only with reminders on", async () => {
     go("#/birthdays");
     mount();
     const zed = (await screen.findByRole("link", { name: "Zed Young" })).closest("li") as HTMLElement;
     const zedMeta = Array.from(zed.querySelectorAll(".meta"), (el) => el.textContent);
-    expect(zedMeta).toEqual(["Birthday Fri, Nov 20", "from pat"]);
+    expect(zedMeta).toEqual(["Birthday Fri, Nov 20"]);
     expect(within(zed).queryByText("Reminders on")).not.toBeInTheDocument();
     const ada = screen.getByRole("link", { name: "Ada Lovelace" }).closest("li") as HTMLElement;
     expect(Array.from(ada.querySelectorAll(".meta"), (el) => el.textContent)).toEqual(["Birthday Tue, Nov 17"]);
@@ -855,18 +855,6 @@ describe("detail and history", () => {
     await waitFor(() => expect(window.location.hash).toBe("#/birthdays"));
     expect(screen.getByTestId("app-notice")).toHaveTextContent("Deleted Ada Lovelace.");
     expect(await screen.findByRole("heading", { level: 2, name: "Dates" })).toBeInTheDocument();
-  });
-
-  it("a shared birthday offers Remove from my list", async () => {
-    go("#/b/3");
-    const { user } = mount({
-      "GET /api/birthdays/3": () => json({ birthday: ZED, gifts: [] }),
-      "DELETE /api/birthdays/3": () => new Response(null, { status: 204 }),
-    });
-    await user.click(await screen.findByRole("button", { name: "Remove from my list" }));
-    expect(screen.getByText("Remove Zed Young from your list?")).toBeInTheDocument();
-    await user.click(screen.getByRole("button", { name: "Yes, remove" }));
-    await waitFor(() => expect(screen.getByTestId("app-notice")).toHaveTextContent("Removed Zed Young from your list."));
   });
 
   it("focuses the new screen's h2 after a tab change", async () => {
@@ -1684,7 +1672,7 @@ describe("Calendar view", () => {
     expect(screen.getByTestId("day-status")).toHaveTextContent("November 20 - 1 date");
     const line = heading("Friday, November 20").parentElement as HTMLElement;
     const zed = within(line).getByRole("link", { name: "Zed Young" }).closest("li") as HTMLElement;
-    expect(Array.from(zed.querySelectorAll(".meta"), (el) => el.textContent)).toEqual(["Birthday Fri, Nov 20", "from pat"]);
+    expect(Array.from(zed.querySelectorAll(".meta"), (el) => el.textContent)).toEqual(["Birthday Fri, Nov 20"]);
     await user.click(dayButton("November 3"));
     expect(screen.getByTestId("day-status")).toHaveTextContent("November 3 - 0 dates");
     expect(screen.getByText("No dates on this day.")).toBeInTheDocument();
@@ -1820,7 +1808,8 @@ describe("Calendar view", () => {
     const sam = within(rows[1] as HTMLElement).getByRole("link", { name: "Sam Rivera" });
     expect(sam).toHaveAttribute("href", "#/b/1");
     expect(rows[1]).toHaveTextContent("turns 36");
-    expect(rows[5]).toHaveTextContent("shared by pat");
+    expect(rows[5]).toHaveTextContent("Zed Young");
+    expect(rows[5]).not.toHaveTextContent("shared by");
     expect(screen.getAllByText("No dates")).toHaveLength(4);
     expect(bodyOf("PATCH /api/settings")).toEqual({ calendar_zoom: "week" });
   });

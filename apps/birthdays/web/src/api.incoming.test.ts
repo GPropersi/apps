@@ -91,7 +91,7 @@ describe("incoming and sent calls", () => {
     respond('{"error":"batch_not_found"}', 404, JSON_CT);
     expect(await postDeclineIncoming(3)).toEqual({ kind: "batch_not_found" });
     respond('{"error":"gone"}', 410, JSON_CT);
-    expect(await deleteSentBatch(4)).toEqual({ kind: "gone" });
+    expect(await deleteSentBatch(4)).toEqual({ kind: "generic" });
     respond("<html>nf</html>", 404, HTML);
     expect(await postDeclineIncoming(3)).toEqual({ kind: "generic" });
   });

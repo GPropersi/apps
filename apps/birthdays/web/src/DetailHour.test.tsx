@@ -6,7 +6,7 @@ import { App } from "./App";
 import type { Birthday, Settings } from "./api";
 import { DateHour } from "./DateHour";
 import { failureText } from "./messages";
-import { withEmptyShares, withNotes } from "./test-helpers";
+import { withEmptyCopyLists, withNotes } from "./test-helpers";
 
 type Handler = (init?: RequestInit) => Response | Promise<Response>;
 type Routes = Record<string, Handler>;
@@ -60,7 +60,7 @@ function mount(over: Routes = {}, birthday: Birthday = bd(1, "Sam Rivera")) {
   calls = [];
   bodies = [];
   const table: Routes = {
-    ...withEmptyShares({}),
+    ...withEmptyCopyLists({}),
     "GET /api/me": () => json({ email: EMAIL, settings: SETTINGS }),
     "GET /api/birthdays": () => json({ birthdays: [birthday] }),
     "GET /api/kinds": () => json({ kinds: [{ ...KIND, date_count: 1 }] }),
@@ -318,12 +318,6 @@ describe("the per-date send hour", () => {
     await user.click(screen.getByRole("button", { name: "Reset to default" }));
     expect(await screen.findByText("That date isn't here.")).toBeInTheDocument();
   });
-
-  it("a recipient's hint gains the Sent at sentence", async () => {
-    mount({}, bd(1, "Sam Rivera", { is_mine: false, owner_email: "pat@example.com", kind_source: "default" }));
-    await hourBlock();
-    expect(document.getElementById("rm-hint")).toHaveTextContent("Only you get these. Sent at 7am Pacific.");
-  });
 });
 
 describe("Advanced options on the date page", () => {
@@ -444,15 +438,6 @@ describe("Advanced options on the date page", () => {
     mount({}, bd(1, "Sam Rivera", { yearly: false, year: 2020 }));
     await screen.findByText("passed");
     expect(screen.queryByText("Advanced options")).toBeNull();
-  });
-
-  it("a recipient sees it collapsed, or open with a custom hour", async () => {
-    const r = { is_mine: false, owner_email: "pat@example.com", kind_source: "default" as const };
-    const { unmount } = mount({}, bd(1, "Sam Rivera", r));
-    expect((await advDetails()).open).toBe(false);
-    unmount();
-    mount({}, bd(1, "Sam Rivera", { ...r, send_hour: 9 }));
-    expect((await advDetails()).open).toBe(true);
   });
 });
 

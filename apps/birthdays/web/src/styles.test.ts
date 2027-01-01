@@ -529,7 +529,6 @@ describe("detail override block styles", () => {
     expect(decl(bodyOf("button"), "min-width")).toBe("2.75rem");
     expect(decl(bodyOf(".rhead"), "flex-wrap")).toBe("wrap");
     expect(decl(bodyOf(".override .rhead strong"), "flex")).toBe("1 1 8rem");
-    expect(/\.refile\s*[{,]/.test(strippedCss)).toBe(false);
   });
 
   it("keeps a place's checkbox and label on one row, wrapping the label text instead", () => {

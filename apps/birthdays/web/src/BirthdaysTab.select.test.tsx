@@ -3,7 +3,7 @@ import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { ApiResult, Birthday, KindsInfo, ListView } from "./api";
 import { BirthdaysTab } from "./BirthdaysTab";
-import { routingStub, withEmptyShares } from "./test-helpers";
+import { routingStub, withEmptyCopyLists } from "./test-helpers";
 import { useCalendar } from "./useCalendar";
 import type * as SelectMode from "./useSelectMode";
 
@@ -17,7 +17,7 @@ vi.mock("./useSelectMode", async (importOriginal) => {
   };
 });
 beforeEach(() => {
-  const table = withEmptyShares({});
+  const table = withEmptyCopyLists({});
   vi.stubGlobal(
     "fetch",
     vi.fn((path: string, init?: RequestInit) => {

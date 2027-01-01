@@ -18,7 +18,6 @@ export type Track = <T extends { kind: string }>(send: () => Promise<T>) => Prom
 export function Reminders({
   id,
   offsets,
-  owner,
   sendHour,
   passed,
   settings,
@@ -31,7 +30,6 @@ export function Reminders({
   offsets: number[];
   // The date's saved send-hour override (null follows Settings).
   sendHour: number | null;
-  owner: boolean;
   passed: boolean;
   settings: Settings | null;
   disabled: boolean;
@@ -95,9 +93,7 @@ export function Reminders({
       <section aria-labelledby="rm-h">
         <h2 id="rm-h">My reminders</h2>
         <p className="hint" id="rm-passed" tabIndex={-1}>
-          {owner
-            ? "This date has passed, so no reminders are sent. Change its date or make it repeat to get reminders again."
-            : "This date has passed, so no reminders are sent."}
+          This date has passed, so no reminders are sent. Change its date or make it repeat to get reminders again.
         </p>
       </section>
     );

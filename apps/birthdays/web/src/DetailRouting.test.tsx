@@ -4,7 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { App } from "./App";
 import type { Birthday, Destination, Routing, Settings } from "./api";
 import { failureText } from "./messages";
-import { withEmptyShares, withNotes } from "./test-helpers";
+import { withEmptyCopyLists, withNotes } from "./test-helpers";
 
 type Handler = (init?: RequestInit) => Response | Promise<Response>;
 type Routes = Record<string, Handler>;
@@ -66,7 +66,7 @@ function bd(id: number, name: string, over: Partial<Birthday> = {}): Birthday {
 
 const SAM = bd(1, "Sam Rivera");
 const ANNIV = bd(2, "Our Anniversary", { kind: ANNIV_KIND });
-const ZED = bd(3, "Zed Young", { is_mine: false, owner_email: "pat@example.com", kind_source: "default" });
+const ZED = bd(3, "Zed Young");
 const NONE = bd(4, "No Offsets", { reminder_offsets: [] });
 const LIST = [SAM, ANNIV, ZED, NONE];
 
@@ -109,7 +109,7 @@ function mount(
   server = { ...EMPTY, ...rules };
   destList = dests;
   const table: Routes = {
-    ...withEmptyShares({}),
+    ...withEmptyCopyLists({}),
     "GET /api/me": () => json({ email: EMAIL, settings }),
     "GET /api/birthdays": () => json({ birthdays: LIST }),
     "GET /api/kinds": () => json({ kinds: KINDS }),
