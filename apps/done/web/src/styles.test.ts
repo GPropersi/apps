@@ -80,18 +80,21 @@ const BASE_PAIRS: [string, string, number][] = [
   ["--muted", "--bg", 4.5],
   ["--muted", "--surface", 4.5], // counters
   ["--muted", "--surface-2", 4.5],
-  ["--accent-text", "--accent", 4.5], // primary button, chosen month
+  ["--accent-text", "--accent", 4.5], // primary button, chosen month, emoji grid check badge
   ["--highlight-text", "--highlight", 4.5], // Today chip, today's circle
   ["--accent", "--surface", 4.5], // group headings, active tab label, dashed border of a "+ New" pill
   ["--accent", "--bg", 4.5],
   ["--accent", "--accent-soft", 4.5], // active tab label on its pill
-  ["--error", "--surface", 4.5], // needs-attention marker
+  ["--error", "--surface", 4.5], // needs-attention marker, .fielderr (item form field error)
   ["--error", "--bg", 4.5],
   ["--error", "--surface-2", 4.5],
   ["--ok", "--surface", 4.5],
+  ["--ok", "--bg", 4.5], // .status on the page and in the sign-in prompt
   ["--focus", "--bg", 3],
   ["--focus", "--surface", 3],
-  ["--accent", "--surface-2", 3], // focus ring on an input
+  ["--accent", "--surface-2", 3], // focus ring on an input, .emoji-grid .on border against the unselected cell
+  ["--muted", "--surface-2", 4.5], // .locked reason text
+  ["--text", "--surface-2", 4.5], // .locked text
   ["--muted", "--accent-soft", 4.5], // meta line of a selected row
   ["--focus", "--accent-soft", 3], // the focus ring over the offline banner
   ["--bg", "--text", 3], // inset focus ring on the toast
@@ -235,6 +238,18 @@ describe("base rules", () => {
     expect(css).not.toMatch(/\.tint\d/);
   });
 
+  it("lets the emoji grid fill the card width, with no max-width cap", () => {
+    const body = bodyOf(".emoji-grid");
+    expect(decl(body, "max-width")).toBeUndefined();
+    expect(decl(body, "grid-template-columns")).toBe("repeat(auto-fill, minmax(2.75rem, 1fr))");
+  });
+
+  it("leaves room above a scrolled-to alert, field and focused control", () => {
+    expect(decl(bodyOf(".alert"), "scroll-margin-top")).toBeDefined();
+    expect(decl(bodyOf(".field"), "scroll-margin-top")).toBeDefined();
+    expect(decl(bodyOf(".field input"), "scroll-margin-top")).toBeDefined();
+  });
+
   it("keeps the zinc tokens out", () => {
     expect(css).not.toContain("--btn");
   });
@@ -247,7 +262,7 @@ describe("base rules", () => {
 
   it("keeps a rule for every class and element App.tsx and Combobox.tsx use", () => {
     const all = declRules.flatMap((r) => r.selectors);
-    const used = [".app", ".bar", ".who", ".signout", ".alert", ".hint", ".combobox", ".combobox-list", ".combobox-option", "button.primary", "section", "h1", "h2"];
+    const used = [".app", ".bar", ".who", ".signout", ".alert", ".hint", ".combobox", ".combobox-list", ".combobox-option", "button.primary", "section", "h1", "h2", "nav.tabs", "a.back", "a.button", "a.button.secondary", ".skeleton", ".skeleton.w1", ".skeleton.w2", ".skeleton.w3", ".actions", ".status", ".status.err", "h3", "fieldset", "legend", ".field", ".opts", ".check-row", ".offer", ".stack", ".setting", ".banner", ".seg", ".emoji-grid", ".fielderr", ".locked", "input[type=number]"];
     for (const sel of used) {
       const before = sel.startsWith(".") ? "" : "(^|[^\\w-])";
       const re = new RegExp(`${before}${sel.replace(/[\\.[\]]/g, "\\$&")}($|[^\\w-])`);
@@ -290,7 +305,7 @@ function scanBlocks(src: string, ctx: string[] = []): Block[] {
   return out;
 }
 
-const OPACITY_ALLOWED = [".seg input", ".swatches input"];
+const OPACITY_ALLOWED = [".seg input", ".swatches input", ".emoji-grid input"];
 const REDUCED = norm("@media (prefers-reduced-motion: no-preference)");
 
 function opacityOffenders(source: string): string[] {
@@ -329,13 +344,29 @@ describe("no opacity", () => {
   });
 
   it("names an offender (mutation check on the detector itself)", () => {
-    const bad = `${css}\nbutton[aria-disabled=true] { opacity: .6; }\n@keyframes pulse { 50% { opacity: .4; } }\n.months input, .seg input { opacity: 0; }\n@media (min-width: 1px) { .x { opacity: .5; } }`;
-    expect(opacityOffenders(bad)).toEqual(["button[aria-disabled=true]", "@keyframes pulse", ".months input", ".x"]);
+    const bad = `${css}\nbutton[aria-disabled=true] { opacity: .6; }\n@keyframes wobble { 50% { opacity: .4; } }\n.months input, .seg input { opacity: 0; }\n@media (min-width: 1px) { .x { opacity: .5; } }`;
+    expect(opacityOffenders(bad)).toEqual(["button[aria-disabled=true]", "@keyframes wobble", ".months input", ".x"]);
   });
 
   it("allows the skeleton pulse only under prefers-reduced-motion: no-preference", () => {
     const ok = `${css}\n@media (prefers-reduced-motion: no-preference) { .skeleton { animation: pulse 1.4s infinite; } }\n@keyframes pulse { 50% { opacity: .4; } }`;
     expect(opacityOffenders(ok)).toEqual([]);
+    // The shipped skeleton animates only under the reduced-motion query, and its keyframe is the only keyframe with opacity.
+    const blocks = scanBlocks(strippedCss);
+    const animated = blocks.filter((b) => b.selector === ".skeleton" && decl(b.body, "animation") !== undefined);
+    expect(animated.length).toBe(1);
+    expect(animated[0]?.ctx).toEqual([REDUCED]);
+    const base = blocks.filter((b) => b.selector === ".skeleton" && b.ctx.length === 0);
+    expect(base.some((b) => decl(b.body, "animation") !== undefined)).toBe(false);
+    const keyframes = blocks.filter((b) => b.ctx.some((c) => c.startsWith("@keyframes")) && decl(b.body, "opacity") !== undefined);
+    expect(keyframes.map((b) => b.ctx[0])).toEqual(["@keyframespulse"]);
+  });
+
+  it("hides the tab bar for the open keyboard only inside the max-width: 39.99rem block", () => {
+    const hits = scanBlocks(strippedCss).filter((b) => b.selector.split(",").some((s) => norm(s) === "nav.tabs[data-kbd=open]"));
+    expect(hits.length).toBe(1);
+    expect(hits[0]?.ctx).toEqual([norm("@media (max-width: 39.99rem)")]);
+    expect(decl(hits[0]?.body ?? "", "display")).toBe("none");
   });
 });
 
