@@ -56,6 +56,10 @@ import { ideaHeadingKey } from "./ideaForm";
 import { ItemDialog } from "./ItemDialog";
 import type { ItemResult } from "./ItemDialog";
 import { ShareDialog } from "./ShareDialog";
+import { CardTodoLines, StillToBook, todoJump } from "./TodoLines";
+import type { TodoJump } from "./TodoLines";
+import { TodoSection } from "./TodoSection";
+import type { TodoUi } from "./TodoSection";
 import { TripDialog } from "./TripDialog";
 import { TypeIcon } from "./TypeIcon";
 import { TypesDialog } from "./TypesDialog";
@@ -65,6 +69,7 @@ import type { UngroupResult } from "./UngroupConfirm";
 import { useChoiceWrites } from "./useChoiceWrites";
 import type { ChoiceOutcome } from "./useChoiceWrites";
 import { useMarkToggle } from "./useMarkToggle";
+import { useTodoTick } from "./useTodoTick";
 import { useIdeaWrites } from "./useIdeaWrites";
 import type { IdeaPatch } from "./useIdeaWrites";
 import { useItemWrites } from "./useItemWrites";
@@ -164,7 +169,7 @@ type ChoiceEdit = {
 };
 
 // Edit controls for the cards: absent for viewers (`onEdit` and `choice` undefined).
-type CardEdit = { onEdit: ((item: Item) => void) | undefined; choice: ChoiceEdit | undefined; disabled: boolean };
+type CardEdit = { onEdit: ((item: Item) => void) | undefined; choice: ChoiceEdit | undefined; disabled: boolean; todos: TodoJump };
 
 // The subject of a choice's settle text when nothing names it.
 const CHOICE_SUBJECT = "This choice";
@@ -233,6 +238,7 @@ function PlanCard({ row, types, outside, edit }: { row: Row; types: CustomType[]
         {title}
       </h4>
       {metaParts.length > 0 && <p className="meta">{metaParts.join(" · ")}</p>}
+      {row.kind !== "checkout" && <CardTodoLines itemId={item.id} jump={edit.todos} />}
       {row.overlaps.length > 0 && (
         <p className="overlap">
           <TypeIcon name="overlap" />
@@ -448,6 +454,7 @@ function OptionCard({ option, types, marks, edit, ui }: { option: ForkOption; ty
       <p className={who.length > 0 ? "optwho" : "optwho none"} id={`who-${item.id}`}>
         {whoLine(who)}
       </p>
+      <CardTodoLines itemId={item.id} jump={edit.todos} />
       {option.overlaps.length > 0 && (
         <p className="overlap">
           <TypeIcon name="overlap" />
@@ -762,6 +769,8 @@ function TripScreen({ id, onDialogOpenChange }: { id: number; onDialogOpenChange
   // A text for the open Types dialog's slot (its refetch failed); a higher seq is newer.
   const [typeNote, setTypeNote] = useState<TypeNote | null>(null);
   const [today] = useState(() => localISO(new Date()));
+  // Whether the Done fold of the To-dos section is open; held here so a refetch keeps it.
+  const [doneOpen, setDoneOpen] = useState(false);
   const seqRef = useRef(0);
   const mountedRef = useRef(true);
   const headingRef = useRef<HTMLHeadingElement>(null);
@@ -1472,6 +1481,7 @@ function TripScreen({ id, onDialogOpenChange }: { id: number; onDialogOpenChange
   };
   const conversion = usePlanConversion(planScreen, id);
   const marking = useMarkToggle(planScreen, id);
+  const todoTicking = useTodoTick(planScreen, id);
   undoBusyRef.current = conversion.undoBusy;
 
   // A conversion or an Undo posted its outcome already: park only what a failed refetch says, then run the silent refetch.
@@ -1592,6 +1602,27 @@ function TripScreen({ id, onDialogOpenChange }: { id: number; onDialogOpenChange
     setIdeaDlg({ idea, attach: "any", heading, seq: ideaSeqRef.current });
   }
 
+  // A strip entry or card line: focus that to-do's checkbox (opening the Done fold first when it sits inside the closed one).
+  function jumpToTodo(todoId: number) {
+    const sel = `input[data-todo="${todoId}"]`;
+    let box = document.querySelector<HTMLElement>(sel);
+    const fold = box?.closest("details") ?? null;
+    if (fold !== null && !fold.open) {
+      flushSync(() => setDoneOpen(true));
+      box = document.querySelector<HTMLElement>(sel);
+    }
+    if (box !== null) {
+      moveFocus(box);
+    }
+  }
+
+  function focusTodosHeading() {
+    const heading = document.querySelector<HTMLElement>("[data-todos-heading]");
+    if (heading !== null) {
+      moveFocus(heading);
+    }
+  }
+
   function renderBody() {
     if (load.s !== "ok" && pageDown) {
       return <p className="status">{PLACEHOLDER}</p>;
@@ -1633,7 +1664,8 @@ function TripScreen({ id, onDialogOpenChange }: { id: number; onDialogOpenChange
     const choiceEdit: ChoiceEdit | undefined = allows(role, "edit_plan")
       ? { view: load.view, busy: ungroupBusy, onMake: openMake, onChange: openChange, onUngroup: openUngroup }
       : undefined;
-    const edit: CardEdit = { onEdit: allows(role, "edit_plan") ? openItemEdit : undefined, choice: choiceEdit, disabled: pageDown };
+    const jump = todoJump(load.view.todos, today, pageDown, jumpToTodo, focusTodosHeading);
+    const edit: CardEdit = { onEdit: allows(role, "edit_plan") ? openItemEdit : undefined, choice: choiceEdit, disabled: pageDown, todos: jump };
     const ui: IdeaUi = {
       onAdd: allows(role, "add_idea") ? openIdeaAdd : undefined,
       onEdit: openIdeaEdit,
@@ -1643,6 +1675,14 @@ function TripScreen({ id, onDialogOpenChange }: { id: number; onDialogOpenChange
       marks: load.view.marks,
       onMark: allows(role, "mark") ? marking.toggle : undefined,
       markBusy: marking.isBusy,
+    };
+    const todoUi: TodoUi = {
+      today,
+      items: load.view.items,
+      canEdit: allows(role, "edit_plan"),
+      disabled: pageDown,
+      onTick: allows(role, "tick") ? todoTicking.tick : undefined,
+      isBusy: todoTicking.isBusy,
     };
     if (load.view.items.length === 0) {
       return (
@@ -1668,16 +1708,20 @@ function TripScreen({ id, onDialogOpenChange }: { id: number; onDialogOpenChange
               </p>
             )}
           </div>
+          <StillToBook jump={jump} />
           <Days view={load.view} edit={edit} ui={ui} />
           <AnytimeSection view={load.view} headingRef={anytimeRef} ui={ui} />
+          <TodoSection todos={load.view.todos} ui={todoUi} doneOpen={doneOpen} onDoneToggle={setDoneOpen} />
         </>
       );
     }
     return (
       <>
+        <StillToBook jump={jump} />
         <Legend types={load.view.types} />
         <Days view={load.view} edit={edit} ui={ui} />
         <AnytimeSection view={load.view} headingRef={anytimeRef} ui={ui} />
+        <TodoSection todos={load.view.todos} ui={todoUi} doneOpen={doneOpen} onDoneToggle={setDoneOpen} />
       </>
     );
   }

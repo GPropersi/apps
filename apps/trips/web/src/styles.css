@@ -229,6 +229,13 @@ ul.opts .cardactions .maps { margin-left: auto; }
 /* Text-style action (Make a choice, Change, Ungroup): the global 2.75rem target and focus ring stay. */
 button.link { background: none; border: 0; color: var(--accent); font-weight: 700; font-size: 0.875rem; padding: 0 0.5rem; text-decoration: underline; text-underline-offset: 0.15em; }
 .forkhead button.link { flex: none; }
+/* To-do controls: 2.75rem targets; the dialog's "Who does it" list is a capped, scrolling set of checkbox rows. */
+.todoadd, .todoedit { min-height: 2.75rem; min-width: 2.75rem; font-size: 0.875rem; }
+.todoshead .todoadd { margin-left: auto; white-space: nowrap; }
+ul.todolist li .todoedit { flex: none; align-self: center; }
+.checks { display: grid; gap: 0.375rem; max-height: 14rem; overflow: auto; }
+.checkopt { display: flex; align-items: center; gap: 0.625rem; min-height: 2.75rem; padding: 0.25rem 0.75rem; border: 1px solid var(--border); border-radius: 0.75rem; font-weight: 400; overflow-wrap: anywhere; }
+.checkopt input { flex: none; width: 1.375rem; height: 1.375rem; margin: 0; accent-color: var(--accent); }
 /* The choice dialog's checkbox rows. */
 .choiceopts { display: grid; gap: 0.25rem; }
 .choiceopt { display: flex; align-items: center; gap: 0.625rem; min-height: 2.75rem; font-weight: 400; overflow-wrap: anywhere; }
@@ -327,6 +334,40 @@ section.anytime ul.ideas { grid-template-columns: repeat(auto-fill, minmax(15rem
 section.anytime .idea { margin-left: 0; }
 section.anytime .idea::before { display: none; }
 section.anytime .hint { margin: 0.25rem 0 0; }
+/* Still to book strip and plan-card to-do lines: jump buttons in 2.75rem targets; overdue is a word in --error. */
+section.tobook { background: var(--surface); border: 2px solid var(--accent-soft); border-radius: 1rem; padding: 0.5rem 0.75rem 0.625rem; margin: 0 0 1rem; }
+section.tobook h3 { font-size: 1rem; margin: 0.125rem 0 0.125rem 0.25rem; }
+ul.booklist { list-style: none; margin: 0; padding: 0; display: flex; flex-wrap: wrap; gap: 0.25rem 0.5rem; }
+ul.booklist li { min-width: 0; max-width: 100%; }
+ul.booklist button { max-width: 100%; min-height: 2.75rem; background: var(--surface-2); border: 1px solid var(--border); color: var(--text); font-weight: 700; border-radius: 1.375rem; padding: 0.25rem 0.875rem; text-align: left; overflow-wrap: anywhere; }
+ul.booklist button .when { font-weight: 400; color: var(--muted); }
+ul.booklist .overdue, .todoline .overdue { color: var(--error); font-weight: 800; }
+.todolines { margin-top: 0.375rem; }
+button.todoline { display: block; width: 100%; min-height: 2.75rem; background: var(--surface-2); border: 1px dashed var(--border); color: var(--text); border-radius: 0.625rem; margin-top: 0.375rem; padding: 0.25rem 0.625rem; font-size: 0.875rem; text-align: left; overflow-wrap: anywhere; }
+.todolines button.todoline:first-child { margin-top: 0; }
+button.todoline b { font-weight: 800; }
+button.todoline .when { color: var(--muted); }
+button.todoline.isdone { color: var(--muted); }
+/* To-dos section: rows with a real checkbox in a 2.75rem target; overdue is a word in --error on --surface. */
+section.todos { margin-top: 1.25rem; background: var(--surface); box-shadow: var(--shadow); border-radius: 1rem; padding: 0.75rem 1rem; }
+.todoshead { display: flex; align-items: center; gap: 0.5rem; flex-wrap: wrap; }
+section.todos h3 { margin: 0; font-size: 1.25rem; font-weight: 800; scroll-margin-top: 4.5rem; }
+section.todos h3:focus-visible { outline: 3px solid var(--focus); outline-offset: 2px; }
+section.todos .hint { margin: 0.25rem 0 0; }
+ul.todolist { list-style: none; margin: 0.5rem 0 0; padding: 0; }
+ul.todolist li { display: flex; align-items: flex-start; gap: 0.25rem; border-top: 1px solid var(--border); padding: 0.25rem 0; }
+ul.todolist li:first-child { border-top: 0; }
+label.todobox { display: grid; place-items: center; flex: none; min-width: 2.75rem; min-height: 2.75rem; cursor: pointer; }
+label.todobox input { width: 1.375rem; height: 1.375rem; accent-color: var(--accent); margin: 0; }
+.todobody { flex: 1 1 auto; min-width: 0; padding-top: 0.5rem; }
+.todobody .t { font-weight: 700; overflow-wrap: anywhere; }
+.todobody .meta { margin: 0; font-size: 0.875rem; color: var(--muted); overflow-wrap: anywhere; }
+.todobody .meta span + span::before { content: " · "; }
+.todobody .overdue { color: var(--error); font-weight: 800; }
+.donelist .t { color: var(--muted); }
+details.donebox { margin-top: 0.5rem; border-top: 2px solid var(--border); }
+details.donebox summary { min-height: 2.75rem; display: list-item; line-height: 2.75rem; font-weight: 800; cursor: pointer; }
+details.donebox summary:focus-visible { outline: 3px solid var(--focus); outline-offset: 2px; }
 @media (max-width: 47.99rem) {
   .r { grid-template-columns: 1.625rem 2.75rem minmax(0, 1fr); }
   .r.hasideas .rail, .r.hasideas .band { grid-row: 1 / span 2; }
