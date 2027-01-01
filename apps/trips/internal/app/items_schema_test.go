@@ -16,10 +16,10 @@ import (
 	"github.com/gpropersi/apps/apps/trips/migrations"
 )
 
-// checkList reads the quoted values of `<constraint> CHECK (<column> IN (...))` from migration 00004.
-func checkList(t *testing.T, constraint, column string) []string {
+// checkList reads the quoted values of `<constraint> CHECK (<column> IN (...))` from the named migration file.
+func checkList(t *testing.T, file, constraint, column string) []string {
 	t.Helper()
-	sql, err := fs.ReadFile(migrations.FS, "00004_items.sql")
+	sql, err := fs.ReadFile(migrations.FS, file)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -35,14 +35,20 @@ func checkList(t *testing.T, constraint, column string) []string {
 }
 
 func TestTypeIconsMatchTheMigrationCheck(t *testing.T) {
-	if got := checkList(t, "custom_types_icon_check", "icon"); !reflect.DeepEqual(got, typeIcons) {
+	if got := checkList(t, "00004_items.sql", "custom_types_icon_check", "icon"); !reflect.DeepEqual(got, typeIcons) {
 		t.Fatalf("migration CHECK %v != typeIcons %v", got, typeIcons)
 	}
 }
 
 func TestItemTypesMatchTheMigrationCheck(t *testing.T) {
-	if got := checkList(t, "items_type_check", "type"); !reflect.DeepEqual(got, itemTypes) {
+	if got := checkList(t, "00004_items.sql", "items_type_check", "type"); !reflect.DeepEqual(got, itemTypes) {
 		t.Fatalf("migration CHECK %v != itemTypes %v", got, itemTypes)
+	}
+}
+
+func TestTodoCadencesMatchTheMigrationCheck(t *testing.T) {
+	if got := checkList(t, "00007_todos.sql", "todos_cadence_check", "cadence"); !reflect.DeepEqual(got, todoCadences) {
+		t.Fatalf("migration CHECK %v != todoCadences %v", got, todoCadences)
 	}
 }
 
