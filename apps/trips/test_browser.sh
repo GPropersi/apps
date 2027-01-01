@@ -5,16 +5,17 @@
 # SPA into a work dir (never into internal/app/static), (3) start the Go harness (TestBrowserHarness in internal/app: the
 # real Server over the in-memory fake store, serving that build on a loopback TLS port; identity is the X-Test-Email
 # header), (4) install the pinned playwright-core from the lockfile, (5) one container per engine runs
-# every browser/*.test.mjs in turn (choices.test.mjs, editor.test.mjs, ideas.test.mjs, sharing.test.mjs, timeline.test.mjs;
-# kit.mjs is the shared helper, never run), each as its own node run with its own watchdog (choices 60 s, editor 120 s,
-# ideas 120 s, sharing 120 s and timeline 90 s), so the five sum (510 s) below the 540 s engine container timeout. Measured
-# warm on chromium: choices 7 s, editor 17 s, sharing 13 s, ideas 10 s, timeline 6 s (the whole engine run 54 s).
+# every browser/*.test.mjs in turn (choices.test.mjs, editor.test.mjs, ideas.test.mjs, sharing.test.mjs, timeline.test.mjs,
+# todos.test.mjs; kit.mjs is the shared helper, never run), each as its own node run with its own watchdog (choices 60 s,
+# editor 120 s, ideas 120 s, sharing 120 s, timeline 90 s and todos 60 s), so the six sum (570 s) below the 600 s engine
+# container timeout. Measured warm on chromium: choices 7 s, editor 17 s, sharing 13 s, ideas 10 s, timeline 6 s (todos: see
+# its SUMMARY line).
 #
-# Time budget against the 1800 s TEST_FILE_TIMEOUT, worst case: 2 x 240 pull (two images) + 240 web build + 240 harness
-# ready wait + 240 install + 540 engine = 1740 s (the 540 s engine container covers all five specs; the harness itself
+# Time budget against the 1800 s TEST_FILE_TIMEOUT, worst case: 2 x 210 pull (two images) + 240 web build + 240 harness
+# ready wait + 240 install + 600 engine = 1740 s (the 600 s engine container covers all six specs; the harness itself
 # runs under go test -timeout 1450s inside timeout -k 5 1500 in the background, and ends cleanly at its own 24 minute
-# (1440 s) deadline first); the pull budget was cut from 300 to 240 s each to make room for the third spec (it was 1680 s
-# with a 360 s engine container and 2 x 300 s pulls). The 240 + 240 + 240 + 240 + 540 = 1500 s figure holds when one image
+# (1440 s) deadline first); the pull budget was cut from 240 to 210 s each to make room for the sixth spec (it was 1740 s
+# with a 540 s engine container and 2 x 240 s pulls). The 210 + 240 + 240 + 240 + 600 = 1530 s figure holds when one image
 # is already pulled. Both figures assume one engine. Expected 3-4 minutes warm; the cold image pull is the main cost on the
 # deploy-gate runner.
 #
@@ -92,7 +93,7 @@ for img in "$image" "$node_image"; do
     say "phase pull: pulling $img"
     start=$SECONDS
     rc=0
-    timeout 240 docker pull --quiet "$img" > "$log" 2>&1 || rc=$?
+    timeout 210 docker pull --quiet "$img" > "$log" 2>&1 || rc=$?
     say "phase pull: rc=$rc in $((SECONDS - start))s"
     [ "$rc" -eq 0 ] || skip "cannot pull $img (rc=$rc; 124 = timeout): $(tail -n 3 "$log" | tr '\n' ' ')"
   fi
@@ -178,7 +179,7 @@ for engine in $engines; do
   rc=0
   name="trips-browser-$engine-$$"
   names+=("$name")
-  timeout -k 10 540 docker run --name "$name" "${common[@]}" -w "$work/app" --network host --shm-size 512m \
+  timeout -k 10 600 docker run --name "$name" "${common[@]}" -w "$work/app" --network host --shm-size 512m \
     -e ENGINE="$engine" -e READY="$ready" "$image" sh -c "$run_specs" sh "${specs[@]}" > "$work/$engine.txt" 2>&1 || rc=$?
   say "phase $engine: rc=$rc in $((SECONDS - start))s"
   cat "$work/$engine.txt"
