@@ -1,6 +1,7 @@
 // Plain-text descriptions of an item (or of what the form would send) for the conflict comparison table.
 import type { CustomType, ItemInput } from "./api";
-import { formatRange, shortLabel, timeLabel, zoneLabel } from "./dates";
+import { formatRange, shortLabel, timeLabel } from "./dates";
+import { zoneLabel } from "./zones";
 import type { CompareRow } from "./editing";
 import { builtinInfo } from "./typeInfo";
 

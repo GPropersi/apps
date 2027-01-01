@@ -44,7 +44,7 @@ describe("itemCompareRows", () => {
   it("describes a travel item with two zones as A to B", () => {
     const mine: ItemInput = { ...BASE, type: "travel", start_time: "09:00", time_zone: "Europe/Paris", end_time_zone: "America/New_York" };
     const rows = itemCompareRows(mine, BASE, NO_TYPES);
-    expect(row(rows, "Time zone")?.yours).toBe("Europe/Paris to America/New York");
+    expect(row(rows, "Time zone")?.yours).toBe("Central European Time (Paris) to Eastern Time (New York)");
   });
 
   it("describes an end-time-only item as until HH:MM", () => {

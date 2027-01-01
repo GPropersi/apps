@@ -5,7 +5,6 @@ import { AccessReason, reasonFor, writeProps } from "./accessUi";
 import { asItem, SLOTS } from "./api";
 import type { CustomType, Failure, Item, ItemInput, Slot, Trip, TripView } from "./api";
 import { choiceOfItem, dissolveWarning, otherTitles } from "./choices";
-import { zoneLabel } from "./dates";
 import { Dialog } from "./Dialog";
 import {
   CONFLICT_HEADING,
@@ -54,6 +53,8 @@ import { TypeIcon } from "./TypeIcon";
 import { isAccessChanged, useTripAccess } from "./tripAccess";
 import type { AccessChanged } from "./tripAccess";
 import { zoneOptions } from "./zones";
+import type { ZoneLists } from "./zones";
+import { ZoneOptions } from "./ZoneOptions";
 
 // What the dialog asks the screen to do. The screen owns every item write. `reload` is the null-`current` lookup: the
 // screen fetches the trip and answers with the item that has this id, or "gone" when it is no longer there.
@@ -208,18 +209,14 @@ function ZoneSelect({
   id: string;
   errs: ItemErrors;
   value: string;
-  zones: string[];
+  zones: ZoneLists;
   onChange: (v: string) => void;
 }) {
   return (
     <div className="field">
       <label htmlFor={id}>{label}</label>
       <select {...fieldCtl(errs, field, id)} value={value} onChange={(e) => onChange(e.target.value)}>
-        {zones.map((z) => (
-          <option key={z} value={z}>
-            {zoneLabel(z)}
-          </option>
-        ))}
+        <ZoneOptions zones={zones} />
       </select>
       <FieldError errs={errs} field={field} id={id} />
     </div>

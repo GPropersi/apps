@@ -13,7 +13,6 @@ import {
   tripDays,
   tripPhase,
   zonedInstant,
-  zoneLabel,
 } from "./dates";
 
 const TODAY = "2026-12-27";
@@ -91,12 +90,9 @@ describe("relativeChip", () => {
   });
 });
 
-describe("localISO and zoneLabel", () => {
+describe("localISO", () => {
   it("uses the local calendar date", () => {
     expect(localISO(new Date(2026, 11, 7, 23, 59))).toBe("2026-12-07");
-  });
-  it("replaces underscores", () => {
-    expect(zoneLabel("America/Los_Angeles")).toBe("America/Los Angeles");
   });
 });
 
