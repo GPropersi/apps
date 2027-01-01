@@ -253,6 +253,18 @@ option); the view treats it as plain items, still returns it, and editors can un
 marks of a person it removes from a trip, so every mark listing and count returns only marks whose email is a current member
 of the trip.
 
+## Private details
+
+`internal/app/private.go` names six private categories: `confirmation_numbers`, `costs`, `exact_addresses`, `notes`,
+`todos` (no fields yet) and `peoples_names`. Two profiles choose what an export leaves out by default: `download` leaves
+out all six (a caller may tick categories back on); `copy` leaves out confirmation numbers and costs and keeps people's
+names, which the caller may optionally leave out too. Every stored trip field has a class in `dbFieldClasses`
+(`content`, `structural`, `never` or a category), and a test fails on any unclassified or stale field. Item links are kept as content, so a link that carries a code or
+token in its URL is exported as is.
+
+Rule, in the same PR: every new table needs a `tripStructs` or `nonTripStructs` entry, and every new trip field a
+`dbFieldClasses` entry.
+
 ## Development
 
 Run tests with `make test-app APP=trips`; regenerate sqlc with `make app-sqlc APP=trips` after changing
