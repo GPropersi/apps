@@ -146,6 +146,10 @@ const heading = () => screen.getByRole("heading", { name: "Where reminders go" }
 const own = () => screen.getByTestId("this-device");
 const trigger = (name: string) => document.querySelector<HTMLElement>(`[data-trigger="${name}"]`);
 const triggerName = () => (document.activeElement as HTMLElement | null)?.getAttribute("data-trigger") ?? "";
+// Runs pending passive effects (focus rescues) to completion, however late the scheduler would have run them.
+async function flushEffects() {
+  await act(async () => {});
+}
 async function settled() {
   await waitFor(() => expect(screen.queryByText(WP_CHECKING)).toBeNull());
 }
@@ -599,7 +603,10 @@ describe("Settings: device ops, reconcile and focus", () => {
     await waitFor(() => expect(reconcileCalls(wp)).toBeGreaterThan(before));
     await waitFor(() => expect(trigger("webpush-test")).toBeNull());
     await waitFor(() => expect(trigger("webpush-turn-on")).not.toBeNull());
-    await waitFor(() => expect(triggerName()).toBe("webpush-turn-on"));
+    // The rescue is a passive effect of the render above; waitFor polls outside act, so under load that effect can be
+    // scheduled later than its timeout. Flushing effects inside act makes the rescue deterministic.
+    await flushEffects();
+    expect(triggerName()).toBe("webpush-turn-on");
   });
 
   it("keeps the focus rescue when a second reconcile result lands after the first render but before its focus effect", async () => {
@@ -636,6 +643,10 @@ describe("Settings: device ops, reconcile and focus", () => {
       expect(gate.late).not.toBeNull();
       gate.late?.(NONE);
       await waitFor(() => expect(trigger("webpush-test")).toBeNull());
+      await waitFor(() => expect(trigger("webpush-turn-on")).not.toBeNull());
+      // Two task turns let React's render task and then its passive focus effect run, however loaded the worker is.
+      await new Promise<void>((res) => nextTask(res));
+      await new Promise<void>((res) => nextTask(res));
       await waitFor(() => expect(triggerName()).toBe("webpush-turn-on"));
     } finally {
       env.IS_REACT_ACT_ENVIRONMENT = true;
@@ -1098,7 +1109,8 @@ describe("Settings: focus fallbacks and the denied state", () => {
     // focus is asserted, so the focus check below measures only the rescue, not the async refresh.
     await waitFor(() => expect(trigger("webpush-test")).toBeNull());
     await waitFor(() => expect(document.querySelector('[data-remove="101"]')).not.toBeNull());
-    await waitFor(() => expect(document.querySelector('[data-remove="101"]')).toHaveFocus());
+    await flushEffects();
+    expect(document.querySelector('[data-remove="101"]') === document.activeElement).toBe(true);
   });
 
   it("rescues focus to the heading when neither Turn on nor Remove exists (relay unavailable)", async () => {
@@ -1115,7 +1127,8 @@ describe("Settings: focus fallbacks and the denied state", () => {
     // Readiness: the focus-triggered reconcile has landed and re-rendered (Send test gone) before focus is asserted,
     // so the focus check below measures only the rescue, not the async refresh.
     await waitFor(() => expect(trigger("webpush-test")).toBeNull());
-    await waitFor(() => expect(heading()).toHaveFocus());
+    await flushEffects();
+    expect(heading() === document.activeElement).toBe(true);
   });
 
   it("a denied state with a Remove confirm open: activating Turn on calls turnOn zero more times", async () => {
