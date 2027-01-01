@@ -73,20 +73,38 @@ type fakeStore struct {
 	failDeleteMemberOps  error          // DeleteMemberAppliedOps returns this when set
 	failDeleteItem       error          // DeleteItem returns this when set
 
-	failGetLog          error // GetLog returns this when set (fakes_logs_test.go)
-	failSetLog          error // SetLog returns this when set
-	failDeleteLog       error // DeleteLog returns this when set
-	failSumItemCount    error // SumItemCount returns this when set
-	failListDayCounts   error // ListDayCounts returns this when set
-	failGetAppliedOp    error // GetAppliedOp returns this when set
-	failInsertAppliedOp error // InsertAppliedOp returns this when set
-	failPruneAppliedOps error // PruneAppliedOps returns this when set
-	pruneCalls          int   // PruneAppliedOps calls (storeCalls counts reads too, so it cannot prove "no writes")
-	pruneBatchLimit     int   // batch size of the last PruneAppliedOps call
+	failGetLog            error // GetLog returns this when set (fakes_logs_test.go)
+	failSetLog            error // SetLog returns this when set
+	failDeleteLog         error // DeleteLog returns this when set
+	failSumItemCount      error // SumItemCount returns this when set
+	failCountItemDoneDays error // CountItemDoneDays returns this when set
+	failListDayCounts     error // ListDayCounts returns this when set
+	failGetAppliedOp      error // GetAppliedOp returns this when set
+	failInsertAppliedOp   error // InsertAppliedOp returns this when set
+	failPruneAppliedOps   error // PruneAppliedOps returns this when set
+	pruneCalls            int   // PruneAppliedOps calls (storeCalls counts reads too, so it cannot prove "no writes")
+	pruneBatchLimit       int   // batch size of the last PruneAppliedOps call
 
 	failListItemMembers  error // ListItemMembers returns this when set
 	failCountItemMembers error // CountItemMembers returns this when set
 	failIsItemMember     error // IsItemMember returns this when set
+
+	failListViewerItemMembers error // ListViewerItemMembers returns this when set (fakes_stats_test.go)
+	failListViewerTodayLogs   error // ListViewerTodayLogs returns this when set
+	failListViewerWeekTotals  error // ListViewerWeekTotals returns this when set
+
+	failItemWindowTallies error // ItemWindowTallies returns this when set (fakes_stats_test.go)
+	failListWeekdayDone   error // ListWeekdayDoneDays returns this when set
+	failListRecentNotes   error // ListRecentNotes returns this when set
+	failListMemberTallies error // ListMemberTallies returns this when set
+
+	failListItemMonthLogs      error // ListItemMonthLogs returns this when set (fakes_calendar_test.go)
+	failListViewerCalendarDays error // ListViewerCalendarDays returns this when set
+
+	failListExportLogs error                                       // ListExportLogs returns this from call failExportFromCall on (fakes_export_test.go)
+	failExportFromCall int                                         // 1-based ListExportLogs call number the failure starts at; 0 means every call
+	exportCalls        int                                         // ListExportLogs calls
+	onListExportLogs   func(call int, arg db.ListExportLogsParams) // runs at the start of each ListExportLogs call (no lock held), so a test can record ordering and the cursor
 }
 
 func newFakeStore() *fakeStore {

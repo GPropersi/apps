@@ -9,6 +9,8 @@ import (
 )
 
 type Querier interface {
+	// Number of days whose scope total is above 0; a NULL email covers every member's rows. A note-only day is not done.
+	CountItemDoneDays(ctx context.Context, arg CountItemDoneDaysParams) (int64, error)
 	// Membership rows of one item, pending and archived included.
 	CountItemMembers(ctx context.Context, itemID int64) (int64, error)
 	// Memberships of one viewer, archived included.
@@ -43,14 +45,53 @@ type Querier interface {
 	IsItemMember(ctx context.Context, arg IsItemMemberParams) (bool, error)
 	// True when any logs row exists for the item, note-only rows included (the mode lock).
 	ItemHasLogs(ctx context.Context, itemID int64) (bool, error)
+	// ===== Done read queries (item stats) =====
+	// The week, 30-day and year windows of one item in one pass over the scope's per-day totals (a NULL email covers every
+	// member's rows; only counted rows). Each window gives the sum of counts and the number of done days, so the caller
+	// picks the tally unit by item mode. The 30-day and year windows end at to_day (the viewer's today); the week window
+	// may run past it.
+	ItemWindowTallies(ctx context.Context, arg ItemWindowTalliesParams) (ItemWindowTalliesRow, error)
 	// Per-day totals over an inclusive day range; a NULL email covers every member's rows. A note-only row adds 0.
 	ListDayCounts(ctx context.Context, arg ListDayCountsParams) ([]ListDayCountsRow, error)
+	// ===== Done export =====
+	// The viewer's own rows of every item they are a member of (archived items included, note-only rows included), one
+	// keyset batch after (after_item_id, after_day) in (item_id, day) order. The item_members join is the visibility rule
+	// and lets the query use item_members_email_idx and the logs primary key.
+	ListExportLogs(ctx context.Context, arg ListExportLogsParams) ([]ListExportLogsRow, error)
 	// Members of an item with their join time and whether they are still pending (no members row). A viewer who is not
 	// a member of the item gets no rows.
 	ListItemMembers(ctx context.Context, arg ListItemMembersParams) ([]ListItemMembersRow, error)
+	// ===== Done read queries (month calendars) =====
+	// One item's rows over an inclusive day range, for the month calendar: every member's counted rows (count > 0) and the
+	// viewer's own rows of any kind. A note is returned only for the viewer's own row (empty otherwise; has_note tells a
+	// real note from none), and another member's note-only row is not returned at all, so the result never carries
+	// another member's note.
+	ListItemMonthLogs(ctx context.Context, arg ListItemMonthLogsParams) ([]ListItemMonthLogsRow, error)
+	// Each member's own counted rows of an item: the sum of counts and the number of done days, this week (inclusive range)
+	// and all time. A member with no counted row has no row here.
+	ListMemberTallies(ctx context.Context, arg ListMemberTalliesParams) ([]ListMemberTalliesRow, error)
+	// The newest notes of an item from every member (note-only rows included), newest day first, then most recently
+	// updated, then email so the order is total.
+	ListRecentNotes(ctx context.Context, itemID int64) ([]ListRecentNotesRow, error)
+	// The days of an inclusive range on which each of the viewer's non-archived items was done in its scope: a counted row
+	// (count > 0) of any member for a Together item, of the viewer only otherwise. One query for every item, so the cost of
+	// a month does not grow with the item count. Note-only rows add no dot.
+	ListViewerCalendarDays(ctx context.Context, arg ListViewerCalendarDaysParams) ([]ListViewerCalendarDaysRow, error)
+	// ===== Done read queries (home) =====
+	// Every member of every item the viewer belongs to, with whether they are still pending (no members row); one query
+	// for the whole home screen, bounded by the viewer's item count.
+	ListViewerItemMembers(ctx context.Context, viewerEmail string) ([]ListViewerItemMembersRow, error)
 	ListViewerItems(ctx context.Context, viewerEmail string) ([]ListViewerItemsRow, error)
 	// The person's item ids in their order, archived included. Read after LockViewerPositions.
 	ListViewerPositions(ctx context.Context, email string) ([]int64, error)
+	// Counted rows (count > 0) of one day for every item the viewer belongs to, every member's rows included.
+	ListViewerTodayLogs(ctx context.Context, arg ListViewerTodayLogsParams) ([]ListViewerTodayLogsRow, error)
+	// Per-item, per-day totals over an inclusive range for the items the viewer belongs to. The scope is chosen per item
+	// here: a Together item sums every member's counted rows, any other sharing mode only the viewer's own.
+	ListViewerWeekTotals(ctx context.Context, arg ListViewerWeekTotalsParams) ([]ListViewerWeekTotalsRow, error)
+	// Done days of one item per ISO weekday (1 Monday .. 7 Sunday) over all time, future-dated rows included; a NULL email
+	// covers every member's rows. A day is done when its scope total is above 0, so a note-only day adds nothing.
+	ListWeekdayDoneDays(ctx context.Context, arg ListWeekdayDoneDaysParams) ([]ListWeekdayDoneDaysRow, error)
 	// Row lock that serialises concurrent writers of one item; take it before reading membership.
 	LockItem(ctx context.Context, id int64) (int64, error)
 	// Locks every membership row of one person in a fixed item_id order; nothing is read from the result. Take it before

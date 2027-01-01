@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"sort"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgtype"
@@ -107,6 +108,29 @@ func (s *fakeStore) SumItemCount(_ context.Context, arg db.SumItemCountParams) (
 		}
 	}
 	return total, nil
+}
+
+// CountItemDoneDays mirrors the SQL: days whose scope sum of counts is above 0; a NULL email covers every row.
+func (s *fakeStore) CountItemDoneDays(_ context.Context, arg db.CountItemDoneDaysParams) (int64, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.storeCalls++
+	if s.failCountItemDoneDays != nil {
+		return 0, s.failCountItemDoneDays
+	}
+	sums := map[time.Time]int64{}
+	for _, l := range s.logs {
+		if l.ItemID == arg.ItemID && (!arg.Email.Valid || l.Email == arg.Email.String) {
+			sums[l.Day.Time] += int64(l.Count)
+		}
+	}
+	var n int64
+	for _, v := range sums {
+		if v > 0 {
+			n++
+		}
+	}
+	return n, nil
 }
 
 // ListDayCounts mirrors the SQL: per-day sums over the inclusive range, ordered by day; a note-only row sums 0.
