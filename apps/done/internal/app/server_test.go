@@ -55,6 +55,7 @@ func TestEveryAPIRouteIs401WithoutIdentity(t *testing.T) {
 		{"GET", "/api/unknown"}, {"GET", "/api"}, {"GET", "/api/settings"}, {"PATCH", "/api/settings"},
 		{"GET", "/api/home"}, {"POST", "/api/home"}, {"GET", "/api/items/1/stats"}, {"POST", "/api/items/1/stats"},
 		{"GET", "/api/items/1/month"}, {"POST", "/api/items/1/month"}, {"GET", "/api/calendar"}, {"POST", "/api/calendar"},
+		{"GET", "/api/export.csv"}, {"POST", "/api/export.csv"},
 	} {
 		rec := hn.do(req{method: c.method, path: c.path, noAuth: true, json: true, body: `{"text":"x"}`})
 		if rec.Code != 401 {
@@ -135,6 +136,7 @@ func TestAPIUnknownAndWrongMethod(t *testing.T) {
 		{"POST", "/api/items/1/stats"}, {"PUT", "/api/items/1/stats"}, {"DELETE", "/api/items/1/stats"}, {"PATCH", "/api/items/1/stats"},
 		{"POST", "/api/items/1/month"}, {"PUT", "/api/items/1/month"}, {"DELETE", "/api/items/1/month"}, {"PATCH", "/api/items/1/month"},
 		{"POST", "/api/calendar"}, {"PUT", "/api/calendar"}, {"DELETE", "/api/calendar"}, {"PATCH", "/api/calendar"},
+		{"POST", "/api/export.csv"}, {"PUT", "/api/export.csv"}, {"DELETE", "/api/export.csv"}, {"PATCH", "/api/export.csv"},
 		{"DELETE", "/api/settings"}, {"DELETE", "/api/items"}, {"PATCH", "/api/items/1"},
 		{"PATCH", "/api/items/1/members"}, {"GET", "/api/items/1/sharing"}, {"GET", "/api/items/1/logs"}, {"PUT", "/api/items/1/logs"}, {"DELETE", "/api/items/1/logs"}, {"PATCH", "/api/items/1/logs"}, {"POST", "/api/items/1/sharing"}, {"GET", "/api/items/1/archive"}, {"POST", "/api/items/1/archive"}, {"GET", "/api/items/1/position"}, {"POST", "/api/items/1/position"},
 	} {
