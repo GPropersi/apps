@@ -27,6 +27,17 @@ export type RoutingInfo = {
   addDest: (d: Destination) => void;
   removeDest: (id: number) => void;
   replaceDest: (d: Destination) => void;
+  // A saved device name: replaces the row and drops every destinations load still in flight, so an older load cannot
+  // bring the old name back.
+  renameDest: (d: Destination) => void;
+  // The pending Turn on marker. Set by beginTurnOn right after the module succeeds; cleared only when a destinations
+  // load that started after settleTurnOn is applied (a failed load leaves it set).
+  turnOnPending: boolean;
+  turnOnPendingNow: () => boolean;
+  // True while the Turn on name PATCH is in flight.
+  turnOnPatchingNow: () => boolean;
+  beginTurnOn: (patching: boolean) => void;
+  settleTurnOn: () => void;
   isRemoved: (id: number) => boolean;
   refetch: () => Promise<void>;
   // Reloads only the routing rules (not the destinations): for a caller that reloads the destinations itself.
@@ -55,6 +66,7 @@ export function useRouting(enabled: boolean, onSessionFailure: SessionFail): Rou
   const destsRef = useRef<Destination[] | null>(null);
   const routingSeq = useRef(0);
   const destsSeq = useRef(0);
+  const inflightLoads = useRef(0);
   const settleCount = useRef(0);
   // The routing load started by the most recent last-settle endWrite; only its completion clears `settling`.
   const settleLoad = useRef<number | null>(null);
@@ -70,6 +82,12 @@ export function useRouting(enabled: boolean, onSessionFailure: SessionFail): Rou
   const sessionRef = useRef(onSessionFailure);
   sessionRef.current = onSessionFailure;
   const started = useRef(false);
+  // The pending Turn on marker: `pendingRef` is the truth for async readers, `turnOnPending` mirrors it for rendering.
+  const [turnOnPending, setTurnOnPending] = useState(false);
+  const pendingRef = useRef(false);
+  const patchingRef = useRef(false);
+  // The destinations load sequence number when the Turn on settled; null while it has not settled.
+  const settledSeqRef = useRef<number | null>(null);
 
   const commitRouting = useCallback((next: Routing) => {
     routingRef.current = next;
@@ -88,7 +106,10 @@ export function useRouting(enabled: boolean, onSessionFailure: SessionFail): Rou
     if (destsRef.current === null) {
       setDestsStatus("loading");
     }
-    const res = await getDestinations();
+    inflightLoads.current += 1;
+    const res = await getDestinations().finally(() => {
+      inflightLoads.current -= 1;
+    });
     if (seq !== destsSeq.current) {
       return false;
     }
@@ -96,6 +117,12 @@ export function useRouting(enabled: boolean, onSessionFailure: SessionFail): Rou
       const rows = res.data.filter((d) => !removedRef.current.has(d.id));
       const extra = addedRef.current.filter((a) => !removedRef.current.has(a.id) && !rows.some((d) => d.id === a.id));
       commitDests([...rows, ...extra]);
+      if (pendingRef.current && settledSeqRef.current !== null && seq > settledSeqRef.current) {
+        // Same step as the list: a reconcile reading the marker sees the new rows.
+        pendingRef.current = false;
+        settledSeqRef.current = null;
+        setTurnOnPending(false);
+      }
       // The server has caught up with an add this load started after: stop re-appending it, so a later delete elsewhere sticks.
       addedRef.current = addedRef.current.filter(
         (a) => !(seq > (addedAt.current.get(a.id) ?? 0) && res.data.some((d) => d.id === a.id)),
@@ -197,6 +224,32 @@ export function useRouting(enabled: boolean, onSessionFailure: SessionFail): Rou
     },
     [commitDests],
   );
+
+  const renameDest = useCallback(
+    (d: Destination) => {
+      replaceDest(d);
+      // Loads started before this save settled must not apply: they carry the old name.
+      destsSeq.current += 1;
+      // A dropped load is replaced, so the list (and a pending Turn on marker) still gets a load that applies.
+      if (inflightLoads.current > 0) {
+        void reloadDests();
+      }
+    },
+    [replaceDest, reloadDests],
+  );
+
+  const turnOnPendingNow = useCallback(() => pendingRef.current, []);
+  const turnOnPatchingNow = useCallback(() => patchingRef.current, []);
+  const beginTurnOn = useCallback((patching: boolean) => {
+    pendingRef.current = true;
+    patchingRef.current = patching;
+    settledSeqRef.current = null;
+    setTurnOnPending(true);
+  }, []);
+  const settleTurnOn = useCallback(() => {
+    patchingRef.current = false;
+    settledSeqRef.current = destsSeq.current;
+  }, []);
 
   const isRemoved = useCallback((id: number) => removedRef.current.has(id), []);
 
@@ -316,6 +369,12 @@ export function useRouting(enabled: boolean, onSessionFailure: SessionFail): Rou
       addDest,
       removeDest,
       replaceDest,
+      renameDest,
+      turnOnPending,
+      turnOnPendingNow,
+      turnOnPatchingNow,
+      beginTurnOn,
+      settleTurnOn,
       isRemoved,
       refetch,
       reloadRouting,
@@ -337,6 +396,12 @@ export function useRouting(enabled: boolean, onSessionFailure: SessionFail): Rou
       addDest,
       removeDest,
       replaceDest,
+      renameDest,
+      turnOnPending,
+      turnOnPendingNow,
+      turnOnPatchingNow,
+      beginTurnOn,
+      settleTurnOn,
       isRemoved,
       refetch,
       reloadRouting,

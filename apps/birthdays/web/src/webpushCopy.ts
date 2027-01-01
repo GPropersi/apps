@@ -16,6 +16,8 @@ export const WP_RETRY = "Could not reach the notification service. Try again.";
 export const WP_DENIED =
   "Notifications are blocked for Dates in this browser. Allow them in your browser settings, then tap Turn on.";
 export const WP_SUBSCRIPTION_GONE = "This browser stopped notifications for Dates. Tap Turn on to start them again.";
+export const WP_NAME_NOT_SAVED = "Notifications are on, but the name was not saved. Tap Rename to try again.";
+export const WP_NAME_SAVED = "Name saved.";
 export const WP_TURN_OFF_FAILED = "Turning this device off didn't finish. Tap Turn off to try again.";
 export const WP_RECONNECT_FAILED = "Dates couldn't reconnect this device by itself. Tap Turn on to reconnect it.";
 export const WP_UNSUBSCRIBE_FAILED = "Could not turn off this browser. Tap Try again to finish.";

@@ -821,7 +821,7 @@ describe("Settings: the previous state is kept and the reload rules", () => {
     await waitFor(() => expect(triggerName()).toBe("webpush-test"));
   });
 
-  it("a failed reload keeps the previous state, clears the marker at once and never reconciles on the old list", async () => {
+  it("a failed reload after Turn on keeps the previous state, holds the Turn on marker and never reconciles on the old list", async () => {
     list = [OWN];
     const { wp } = makeModule({ v: NONE });
     const user = userEvent.setup();
@@ -832,7 +832,11 @@ describe("Settings: the previous state is kept and the reload rules", () => {
     const getsBefore = getCount();
     await user.click(trigger("webpush-turn-on") as HTMLElement);
     await waitFor(() => expect(getCount() - getsBefore).toBe(1));
-    await waitFor(() => expect(isBusy("webpush-turn-on")).toBe(false));
+    await act(async () => {
+      await Promise.resolve();
+    });
+    // The Turn on marker clears only when a load that started after the Turn on is applied, so a failed one keeps it.
+    expect(isBusy("webpush-turn-on")).toBe(true);
     expect(reconcileCalls(wp)).toBe(before);
     expect(trigger("webpush-turn-on")).not.toBeNull();
     expect(screen.queryByText(WP_CHECKING)).toBeNull();

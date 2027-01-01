@@ -7,10 +7,21 @@ export function hour12(h: number): number {
   return h % 12 === 0 ? 12 : h % 12;
 }
 
-// "Discord: label", "Webhook: label" or "Browser: label (hint)"; the hint keeps same-label devices apart.
-export function destLabel(d: Destination): string {
+// The name of a push device in text: the name, plus " (code)" only when another push device in `all` has the same name
+// (ignoring case). Discord and webhook rows keep their plain label.
+export function rowName(d: Destination, all: Destination[]): string {
+  if (d.kind !== "webpush") {
+    return d.label;
+  }
+  const lower = d.label.toLowerCase();
+  const clash = all.some((o) => o.id !== d.id && o.kind === "webpush" && o.label.toLowerCase() === lower);
+  return clash ? `${d.label} (${d.hint})` : d.label;
+}
+
+// "Discord: label", "Webhook: label" or "Device: name" (with the code only when another push device has the same name).
+export function destLabel(d: Destination, all: Destination[]): string {
   if (d.kind === "webpush") {
-    return `Browser: ${d.label} (${d.hint})`;
+    return `Device: ${rowName(d, all)}`;
   }
   return `${d.kind === "discord" ? "Discord" : "Webhook"}: ${d.label}`;
 }

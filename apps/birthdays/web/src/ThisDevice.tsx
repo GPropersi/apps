@@ -1,5 +1,11 @@
 import { useEffect, useId, useMemo, useRef, useState } from "react";
 import type { Destination } from "./api";
+import { DeviceDetails } from "./DeviceDetails";
+import { DeviceNameField, RenameButton, RenameForm } from "./DeviceNameField";
+import type { RenameControl } from "./DeviceNameField";
+import { checkDeviceName, defaultName, liveAppleRows } from "./deviceText";
+import { rowName } from "./format";
+import { DEVICE_NAME_ERROR } from "./messages";
 import { TapTrail } from "./TapTrail";
 import { clearTrail, defaultTrail } from "./taptrail";
 import type { TrailAccess } from "./taptrail";
@@ -9,6 +15,7 @@ import {
   WP_DENIED,
   WP_IDLE_META,
   WP_IOS_TAB_META,
+  WP_NAME_NOT_SAVED,
   WP_NOT_AVAILABLE,
   WP_NOT_CHECKED,
   WP_RELAY_DISABLED,
@@ -34,7 +41,9 @@ export interface DeviceRowActions {
   sendTest(d: Destination): void;
   checkAgain(d: Destination): void;
   remove(d: Destination): void;
-  turnOn(rows: Destination[]): Promise<TurnOnResult>;
+  // `name` is passed only when the person edited the device name; the result says when notifications are on but the
+  // name could not be saved.
+  turnOn(rows: Destination[], name?: string): Promise<TurnOnResult & { nameNotSaved?: boolean }>;
   turnOff(): Promise<TurnOffResult>;
   retryUnsubscribe(): Promise<TurnOffResult>;
 }
@@ -171,11 +180,48 @@ type Props = {
   onSessionEnded?: () => void;
   // The tap trail (reader + clear), an interface, never a callback; the real Cache Storage one when omitted.
   trail?: TrailAccess;
+  // The rename controller (Settings builds it); without it the own row has no Rename button.
+  rename?: RenameControl;
+  // This browser's system ("iPhone", "iPad", ...) for the Safari tab note; derived from the user agent when omitted.
+  system?: string;
 };
+
+// The note above the Safari tab steps: which Home Screen devices of this system are already registered. Null when none.
+function IosTabNote({ rows, system }: { rows: Destination[]; system: string }) {
+  const matches = liveAppleRows(rows, system);
+  if (matches.length === 0) {
+    return null;
+  }
+  if (matches.length > 1) {
+    return (
+      <p className="offnote" data-testid="ios-tab-note">
+        <strong>{`Dates is already on the Home Screen of ${matches.length} ${system}s.`}</strong>
+        {` Reminders go to them. If one is this ${system}, you are all set: open Dates from the Home Screen to manage it.`}
+      </p>
+    );
+  }
+  const name = matches[0].label;
+  const custom = name.toLowerCase() !== system.toLowerCase();
+  return (
+    <p className="offnote" data-testid="ios-tab-note">
+      <strong>{`Dates is already on an ${system}’s Home Screen.`}</strong>
+      {` Reminders go to that ${system}${custom ? `, which you called “${name}”` : ""}. If it is this one, you are all set: open Dates from the Home Screen to manage it.`}
+    </p>
+  );
+}
 
 export function ThisDevice(props: Props) {
   const { webPush, actions, rows, relay: relayProp, state, loadFailed, postOpPending, locked, confirmOpen } = props;
-  const { onRelay, onSessionEnded } = props;
+  const { onRelay, onSessionEnded, rename } = props;
+  // The Turn on name: the field is prefilled with the default name and only an edited value is sent.
+  const defaultDeviceName = useMemo(
+    () => defaultName(navigator.userAgent, navigator.maxTouchPoints),
+    [],
+  );
+  const system = props.system ?? defaultDeviceName;
+  const [turnOnName, setTurnOnName] = useState(defaultDeviceName);
+  const [turnOnNameErr, setTurnOnNameErr] = useState("");
+  const turnOnNameRef = useRef<HTMLInputElement>(null);
   // Diagnostic for the iPhone tap investigation, reviewed in the follow-up fix plan (see TapTrail.tsx). Turn on, Turn
   // off and the unsubscribe retry clear it; Remove of the own row clears it in Settings.
   const defaultTrailAccess = useMemo(() => defaultTrail(), []);
@@ -243,15 +289,21 @@ export function ThisDevice(props: Props) {
     return <CheckingRow text={WP_CHECKING} />;
   }
   if (view.tier === "ios_tab") {
+    const device = system === "iPad" ? "iPad" : "iPhone";
+    const note = <IosTabNote rows={rows} system={device} />;
+    const hasNote = liveAppleRows(rows, device).length > 0;
     return (
       <li data-testid="this-device">
         <div className="pinfo">
           <strong>This device</strong>
           <div className="meta">{WP_IOS_TAB_META}</div>
         </div>
+        {note}
         <div className="ntfysetup" role="group" aria-labelledby={`${statusId}-ios`}>
-          <h3 id={`${statusId}-ios`}>Add Dates to your Home Screen first</h3>
-          <p className="hint">iPhone only shows notifications for web apps on the Home Screen (iOS 16.4 or later).</p>
+          <h3 id={`${statusId}-ios`}>
+            {hasNote ? `On a different ${device}? Add Dates to its Home Screen` : "Add Dates to your Home Screen first"}
+          </h3>
+          <p className="hint">{`${device} only shows notifications for web apps on the Home Screen (iOS 16.4 or later).`}</p>
           <ol className="hint">
             <li>Tap the Share button.</li>
             <li>
@@ -280,11 +332,12 @@ export function ThisDevice(props: Props) {
   const wantsTurnOff = base.tier === "on" || (base.tier === "needs_attention" && base.reason === "turn_off_failed");
   const reasonDenied = base.tier === "needs_attention" && base.reason === "denied";
 
-  async function settle(op: Op, run: Promise<TurnOnResult | TurnOffResult>) {
+  type OpOutcome = (TurnOnResult | TurnOffResult) & { nameNotSaved?: boolean };
+  async function settle(op: Op, run: Promise<OpOutcome>) {
     flight.current = true;
     setLastOp(op);
     setBusy(op);
-    let res: TurnOnResult | TurnOffResult;
+    let res: OpOutcome;
     try {
       res = await run;
     } catch {
@@ -308,11 +361,11 @@ export function ThisDevice(props: Props) {
     }
   }
 
-  function showTurnOn(res: TurnOnResult | TurnOffResult) {
+  function showTurnOn(res: OpOutcome) {
     if (res.ok) {
       setBlocked(false);
       setUnsubFailed(false);
-      announce({ text: WP_TURNED_ON, tone: "ok" });
+      announce(res.nameNotSaved === true ? { text: WP_NAME_NOT_SAVED, tone: "err" } : { text: WP_TURNED_ON, tone: "ok" });
       return;
     }
     if (res.kind === "denied") {
@@ -342,8 +395,19 @@ export function ThisDevice(props: Props) {
     if (flight.current || postOpPending || confirmOpen || locked) {
       return;
     }
-    // First statement that does work: the module's turnOn is reached before any await, keeping the user gesture.
-    const run = actions.turnOn(rows);
+    // The name is checked synchronously, so the module's turnOn is still reached before any await (the user gesture).
+    let edited: string | undefined;
+    if (showNameField) {
+      const checked = checkDeviceName(turnOnName);
+      if (!checked.ok) {
+        setTurnOnNameErr(DEVICE_NAME_ERROR);
+        turnOnNameRef.current?.focus();
+        return;
+      }
+      setTurnOnNameErr("");
+      edited = checked.name !== defaultDeviceName ? checked.name : undefined;
+    }
+    const run = edited === undefined ? actions.turnOn(rows) : actions.turnOn(rows, edited);
     void settle("on", run);
   }
 
@@ -411,6 +475,11 @@ export function ThisDevice(props: Props) {
   const unsubShowsBusy = busy === "unsub" || (postOpPending && lastOp === "unsub");
   const testing = own !== undefined && actions.testing === String(own.id);
   const turnOnDisabled = turnOnBusy || confirmOpen || locked || base.tier === "denied" || reasonDenied;
+  // The name field shows only when this device has no row yet (an expired device being reconnected has one).
+  const showNameField = ownId === null && wantsTurnOn && relayTier === "ok";
+  const renameControl: RenameControl | undefined =
+    rename === undefined ? undefined : { ...rename, blocked: rename.blocked || busy !== null || postOpPending };
+  const renaming = renameControl !== undefined && own !== undefined && renameControl.openId === own.id;
 
   let status: Msg = msg;
   if (status.text === "" && relayTier === "unavailable") {
@@ -433,8 +502,24 @@ export function ThisDevice(props: Props) {
       <div className="pinfo">
         <strong>{title}</strong>
         <div className="meta">{metaFor(base)}</div>
+        {own !== undefined && <DeviceDetails d={own} />}
       </div>
-      <div className="actions">
+      {showNameField && (
+        <DeviceNameField
+          value={turnOnName}
+          onChange={(next) => {
+            setTurnOnName(next);
+            setTurnOnNameErr("");
+          }}
+          error={turnOnNameErr}
+          inputRef={turnOnNameRef}
+          onEnter={onTurnOn}
+        />
+      )}
+      {renaming && own !== undefined && renameControl !== undefined && (
+        <RenameForm key={own.id} id={own.id} initial={own.label} control={renameControl} />
+      )}
+      <div className="actions" hidden={renaming ? true : undefined}>
         {wantsTurnOn && relayTier === "ok" && (
           <button
             className="primary"
@@ -494,11 +579,14 @@ export function ThisDevice(props: Props) {
             type="button"
             data-check={own.id}
             aria-disabled={locked ? "true" : undefined}
-            aria-label={`Check again: ${own.label}`}
+            aria-label={`Check again: ${rowName(own, rows)}`}
             onClick={() => actions.checkAgain(own)}
           >
             Check again
           </button>
+        )}
+        {renameControl !== undefined && own !== undefined && (
+          <RenameButton id={own.id} name="this device" control={renameControl} />
         )}
         {wantsTurnOff && (
           <button
@@ -518,7 +606,7 @@ export function ThisDevice(props: Props) {
             className="secondary"
             type="button"
             data-remove={own.id}
-            aria-label={`Remove destination ${own.label}`}
+            aria-label={`Remove destination ${rowName(own, rows)}`}
             onClick={() => actions.remove(own)}
           >
             Remove

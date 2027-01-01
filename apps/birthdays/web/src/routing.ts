@@ -68,7 +68,7 @@ export function ruleSummary(rule: Rule, dests: Destination[], hasNtfy: boolean, 
   const live = new Set(liveIds(rule, dests));
   for (const d of dests) {
     if (live.has(d.id)) {
-      parts.push(destLabel(d));
+      parts.push(destLabel(d, dests));
     }
   }
   if (parts.length === 0) {
