@@ -135,19 +135,11 @@ func applyLogTx(ctx context.Context, q db.Querier, viewer string, itemID int64, 
 	if outcome := checkTappedAt(op, now); outcome != 0 {
 		return logWriteJSON{}, outcome, 0, nil
 	}
-	settings, _, err := loadSettings(ctx, q, viewer)
+	clock, err := viewerDay(ctx, q, viewer, now)
 	if err != nil {
 		return logWriteJSON{}, 0, 0, err
 	}
-	loc, err := loadZone(settings.TimeZone)
-	if err != nil {
-		return logWriteJSON{}, 0, 0, fmt.Errorf("stored time zone: %w", err)
-	}
-	weekStart, err := parseWeekStart(settings.WeekStart)
-	if err != nil {
-		return logWriteJSON{}, 0, 0, fmt.Errorf("stored week start: %w", err)
-	}
-	today := LogicalDay(now, loc, int(settings.DayEndsAt))
+	today, weekStart := clock.today, clock.weekStart
 	if op.Day.utc().After(today.AddDays(futureToleranceDays).utc()) {
 		return logWriteJSON{}, logFutureDay, 0, nil
 	}
@@ -250,11 +242,23 @@ func (w *logWrite) snapshot(ctx context.Context, q db.Querier) (logSnapshot, err
 		counts[d] = r.Total
 	}
 	s.dayTotal = counts[w.op.Day]
+	if w.item.Mode == "once" && s.dayTotal > 0 {
+		s.dayTotal = 1 // a once item's done day is 1, however many members logged it
+	}
 	if w.hasWeek {
 		s.progress = weekProgress(w.item.TargetKind, w.goal, counts)
 	}
-	s.allTime, err = q.SumItemCount(ctx, db.SumItemCountParams{ItemID: w.itemID, Email: w.scope})
+	s.allTime, err = allTimeTally(ctx, q, w.item, w.scope)
 	return s, err
+}
+
+// allTimeTally is the all-time tally unit of an item in a scope: the number of done days for a once item (so a
+// Together once item counts a day once however many members logged it), else the sum of counts.
+func allTimeTally(ctx context.Context, q db.Querier, item db.GetViewerItemRow, scope pgtype.Text) (int64, error) {
+	if item.Mode == "once" {
+		return q.CountItemDoneDays(ctx, db.CountItemDoneDaysParams{ItemID: item.ID, Email: scope})
+	}
+	return q.SumItemCount(ctx, db.SumItemCountParams{ItemID: item.ID, Email: scope})
 }
 
 // nextLog is the count and note a write leaves on the viewer's row.

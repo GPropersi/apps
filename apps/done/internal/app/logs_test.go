@@ -454,16 +454,18 @@ func TestLogWriteFailuresRollBack(t *testing.T) {
 		set    func(*fakeStore)
 		seeded bool // an "add" is applied first, so the failing request is a remove that deletes the row
 		body   string
+		item   int // the item posted to: 1 is a once item, 2 a counts item
 	}{
-		"insert op":       {func(s *fakeStore) { s.failInsertAppliedOp = errBoom }, false, add},
-		"prune":           {func(s *fakeStore) { s.failPruneAppliedOps = errBoom }, false, add},
-		"set log":         {func(s *fakeStore) { s.failSetLog = errBoom }, false, add},
-		"get op":          {func(s *fakeStore) { s.failGetAppliedOp = errBoom }, false, add},
-		"get log":         {func(s *fakeStore) { s.failGetLog = errBoom }, false, add},
-		"list day counts": {func(s *fakeStore) { s.failListDayCounts = errBoom }, false, add},
-		"sum item count":  {func(s *fakeStore) { s.failSumItemCount = errBoom }, false, add},
-		"get viewer item": {func(s *fakeStore) { s.failGetViewerItem = errBoom }, false, add},
-		"delete log":      {func(s *fakeStore) { s.failDeleteLog = errBoom }, true, lb("r2", "remove", logToday, "")},
+		"insert op":       {func(s *fakeStore) { s.failInsertAppliedOp = errBoom }, false, add, 1},
+		"prune":           {func(s *fakeStore) { s.failPruneAppliedOps = errBoom }, false, add, 1},
+		"set log":         {func(s *fakeStore) { s.failSetLog = errBoom }, false, add, 1},
+		"get op":          {func(s *fakeStore) { s.failGetAppliedOp = errBoom }, false, add, 1},
+		"get log":         {func(s *fakeStore) { s.failGetLog = errBoom }, false, add, 1},
+		"list day counts": {func(s *fakeStore) { s.failListDayCounts = errBoom }, false, add, 1},
+		"sum item count":  {func(s *fakeStore) { s.failSumItemCount = errBoom }, false, lb("r3", "delta", logToday, `,"delta":1`), 2},
+		"count done days": {func(s *fakeStore) { s.failCountItemDoneDays = errBoom }, false, add, 1},
+		"get viewer item": {func(s *fakeStore) { s.failGetViewerItem = errBoom }, false, add, 1},
+		"delete log":      {func(s *fakeStore) { s.failDeleteLog = errBoom }, true, lb("r2", "remove", logToday, ""), 1},
 	} {
 		hn, _ := logHarness(t)
 		if c.seeded {
@@ -471,7 +473,7 @@ func TestLogWriteFailuresRollBack(t *testing.T) {
 		}
 		c.set(hn.store)
 		before := snapState(hn.store)
-		wantBody(t, name, postLog(hn, 1, c.body), 500, `{"error":"internal"}`)
+		wantBody(t, name, postLog(hn, c.item, c.body), 500, `{"error":"internal"}`)
 		wantUnchanged(t, name, hn, before)
 	}
 }

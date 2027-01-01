@@ -76,6 +76,7 @@ func (s *Server) Handler() http.Handler {
 		api.Get("/members", s.handleSearchMembers)
 		api.Get("/settings", s.handleGetSettings)
 		write.Patch("/settings", s.handlePatchSettings)
+		api.Get("/home", s.handleHome)
 		api.Get("/items", s.handleListItems)
 		write.Post("/items", s.handleCreateItem)
 		api.Get("/items/{id}", s.handleGetItem)
