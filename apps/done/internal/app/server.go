@@ -81,6 +81,8 @@ func (s *Server) Handler() http.Handler {
 		write.Post("/items", s.handleCreateItem)
 		api.Get("/items/{id}", s.handleGetItem)
 		api.Get("/items/{id}/stats", s.handleItemStats)
+		api.Get("/items/{id}/month", s.handleItemMonth)
+		api.Get("/calendar", s.handleCalendar)
 		write.Put("/items/{id}", s.handleUpdateItem)
 		write.Delete("/items/{id}", s.handleLeaveItem)
 		write.Put("/items/{id}/archive", s.handleArchiveItem)
