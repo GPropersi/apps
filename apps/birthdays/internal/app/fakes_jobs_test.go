@@ -91,7 +91,7 @@ func (s *fakeStore) GetReminderContext(_ context.Context, a db.GetReminderContex
 	ek := s.effectiveKind(b, u.ID)
 	return db.GetReminderContextRow{Name: b.Name, Month: b.Month, Day: b.Day, Year: b.Year, Yearly: !b.OneOff,
 		KindID: ek.ID, KindName: ek.Name, Email: u.Email,
-		NtfyUserID: u.NtfyUserID, Offsets: offsets, HasAccess: s.canSee(b, u.ID, u.Email),
+		NtfyUserID: u.NtfyUserID, Offsets: offsets, HasAccess: s.canSee(b, u.ID),
 		TimeZone: u.TimeZone, SendHour: s.effectiveSendHour(u, b.ID), DefaultNtfy: u.DefaultNtfy}, nil
 }
 

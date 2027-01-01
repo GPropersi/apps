@@ -40,7 +40,6 @@ type fakeStore struct {
 	nextID                   int64 // shared id counter for birthdays and gifts
 	birthdays                []fBirthday
 	forceOneOffViolation     bool // InsertBirthday / UpdateOwnedBirthday fail as the CHECK would after a concurrent flag flip
-	shares                   []fShare
 	reminders                []fReminder
 	gifts                    []fGift
 	notes                    []fNote
@@ -84,8 +83,8 @@ type fakeStore struct {
 	sendItems                []fSendItem
 	linkGroups               []int64 // link_groups ids
 	linkCuts                 []fLinkCut
-	lockLog                  *[]string  // "lock-user:<id>", "lock-shared:<id>", "lock-batch:<id>", "lock-user-nokey:<id>", "lock-owned:<id>" in call order (nil = not recording)
-	onLockShared             *lockHook  // one-shot: runs in LockBirthdayShared before its existence check
+	lockLog                  *[]string  // "lock-user:<id>", "lock-row:<id>", "lock-batch:<id>", "lock-user-nokey:<id>", "lock-owned:<id>" in call order (nil = not recording)
+	onLockRow                *lockHook  // one-shot: runs in LockBirthdayRow before its existence check
 	onLockOwned              *lockHook  // one-shot: runs in LockOwnedBirthdaysForSend before it locks (id = the owner)
 	onLockUserNoKey          *userHook  // one-shot: runs in LockUserNoKey for its user, before the existence check
 	failInsertSendBatch      error      // InsertSendBatch returns this when set
@@ -162,7 +161,7 @@ func (s *fakeStore) InTx(_ context.Context, fn func(db.Querier) error) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	cp := &fakeStore{users: map[string]db.User{}, jobRuns: map[string]string{}, failJob: s.failJob, nextID: s.nextID,
-		birthdays: slices.Clone(s.birthdays), shares: slices.Clone(s.shares), reminders: slices.Clone(s.reminders),
+		birthdays: slices.Clone(s.birthdays), reminders: slices.Clone(s.reminders),
 		gifts: slices.Clone(s.gifts), notes: slices.Clone(s.notes), dests: slices.Clone(s.dests), failSetNtfy: s.failSetNtfy, failInsertDest: s.failInsertDest,
 		failStaleDest: s.failStaleDest, failDeleteDest: s.failDeleteDest, deleteReportsZero: s.deleteReportsZero,
 		failUpsertRem: s.failUpsertRem, failUpdSettings: s.failUpdSettings, failAfterUpdSettings: s.failAfterUpdSettings,
@@ -175,7 +174,7 @@ func (s *fakeStore) InTx(_ context.Context, fn func(db.Querier) error) error {
 		sendHours: slices.Clone(s.sendHours), failUpsertSendHour: s.failUpsertSendHour, failDeleteSendHour: s.failDeleteSendHour,
 		sendBatches: slices.Clone(s.sendBatches), sendItems: slices.Clone(s.sendItems),
 		linkGroups: slices.Clone(s.linkGroups), linkCuts: slices.Clone(s.linkCuts),
-		lockLog: s.lockLog, onLockShared: s.onLockShared,
+		lockLog: s.lockLog, onLockRow: s.onLockRow,
 		onLockOwned: s.onLockOwned, onLockUserNoKey: s.onLockUserNoKey,
 		failInsertSendBatch: s.failInsertSendBatch, failInsertSendItems: s.failInsertSendItems,
 		failListIncoming: s.failListIncoming, failDeleteIncoming: s.failDeleteIncoming,
@@ -205,7 +204,7 @@ func (s *fakeStore) InTx(_ context.Context, fn func(db.Querier) error) error {
 		return err
 	}
 	s.users, s.jobRuns, s.nextID = cp.users, cp.jobRuns, cp.nextID
-	s.birthdays, s.shares, s.reminders, s.gifts, s.dests = cp.birthdays, cp.shares, cp.reminders, cp.gifts, cp.dests
+	s.birthdays, s.reminders, s.gifts, s.dests = cp.birthdays, cp.reminders, cp.gifts, cp.dests
 	s.remSent = cp.remSent
 	s.notes = cp.notes
 	s.kinds, s.nextKindID = cp.kinds, cp.nextKindID

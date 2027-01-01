@@ -388,18 +388,16 @@ const deleteViewerReminder = `-- name: DeleteViewerReminder :execrows
 DELETE FROM reminder_settings rs
 USING birthdays b
 WHERE rs.birthday_id = b.id AND b.id = $1 AND rs.user_id = $2
-  AND (b.owner_id = $2
-       OR EXISTS (SELECT 1 FROM birthday_shares s WHERE s.birthday_id = b.id AND s.email = $3))
+  AND b.owner_id = $2
 `
 
 type DeleteViewerReminderParams struct {
-	BirthdayID  int64
-	ViewerID    int64
-	ViewerEmail string
+	BirthdayID int64
+	ViewerID   int64
 }
 
 func (q *Queries) DeleteViewerReminder(ctx context.Context, arg DeleteViewerReminderParams) (int64, error) {
-	result, err := q.db.Exec(ctx, deleteViewerReminder, arg.BirthdayID, arg.ViewerID, arg.ViewerEmail)
+	result, err := q.db.Exec(ctx, deleteViewerReminder, arg.BirthdayID, arg.ViewerID)
 	if err != nil {
 		return 0, err
 	}
@@ -648,7 +646,7 @@ func (q *Queries) GetOwnedBirthdayLinkGroup(ctx context.Context, arg GetOwnedBir
 const getReminderContext = `-- name: GetReminderContext :one
 SELECT b.name, b.month, b.day, b.year, b.yearly, ek.id AS kind_id, ek.name AS kind_name, u.email, u.ntfy_user_id,
        COALESCE(rs.offsets, ARRAY[]::smallint[])::smallint[] AS offsets,
-       (b.owner_id = u.id OR EXISTS (SELECT 1 FROM birthday_shares s WHERE s.birthday_id = b.id AND s.email = u.email))::boolean AS has_access,
+       (b.owner_id = u.id)::boolean AS has_access,
        u.time_zone, COALESCE(dh.send_hour, u.send_hour)::smallint AS send_hour, u.default_ntfy
 FROM birthdays b
 JOIN users u ON u.id = $1
@@ -750,14 +748,12 @@ LEFT JOIN kind_settings ks ON ks.user_id = $1::bigint AND ks.kind_id = ek.id
 LEFT JOIN reminder_settings rs ON rs.birthday_id = b.id AND rs.user_id = $1
 LEFT JOIN date_send_hours dh ON dh.birthday_id = b.id AND dh.user_id = $1
 WHERE b.id = $2
-  AND (b.owner_id = $1
-       OR EXISTS (SELECT 1 FROM birthday_shares s WHERE s.birthday_id = b.id AND s.email = $3))
+  AND b.owner_id = $1
 `
 
 type GetViewerBirthdayParams struct {
-	ViewerID    int64
-	BirthdayID  int64
-	ViewerEmail string
+	ViewerID   int64
+	BirthdayID int64
 }
 
 type GetViewerBirthdayRow struct {
@@ -782,7 +778,7 @@ type GetViewerBirthdayRow struct {
 }
 
 func (q *Queries) GetViewerBirthday(ctx context.Context, arg GetViewerBirthdayParams) (GetViewerBirthdayRow, error) {
-	row := q.db.QueryRow(ctx, getViewerBirthday, arg.ViewerID, arg.BirthdayID, arg.ViewerEmail)
+	row := q.db.QueryRow(ctx, getViewerBirthday, arg.ViewerID, arg.BirthdayID)
 	var i GetViewerBirthdayRow
 	err := row.Scan(
 		&i.ID,
@@ -1162,17 +1158,15 @@ INSERT INTO gift_ideas (birthday_id, author_id, text, shared)
 SELECT b.id, $1::bigint, $2::varchar, $3::boolean
 FROM birthdays b
 WHERE b.id = $4
-  AND (b.owner_id = $1
-       OR EXISTS (SELECT 1 FROM birthday_shares s WHERE s.birthday_id = b.id AND s.email = $5))
+  AND b.owner_id = $1
 RETURNING id, text, shared
 `
 
 type InsertViewerGiftParams struct {
-	ViewerID    int64
-	Text        string
-	Shared      bool
-	BirthdayID  int64
-	ViewerEmail string
+	ViewerID   int64
+	Text       string
+	Shared     bool
+	BirthdayID int64
 }
 
 type InsertViewerGiftRow struct {
@@ -1187,7 +1181,6 @@ func (q *Queries) InsertViewerGift(ctx context.Context, arg InsertViewerGiftPara
 		arg.Text,
 		arg.Shared,
 		arg.BirthdayID,
-		arg.ViewerEmail,
 	)
 	var i InsertViewerGiftRow
 	err := row.Scan(&i.ID, &i.Text, &i.Shared)
@@ -1229,15 +1222,9 @@ SELECT dr.birthday_id, dr.ntfy, dr.destination_ids
 FROM date_routes dr
 JOIN birthdays b ON b.id = dr.birthday_id
 WHERE dr.user_id = $1::bigint
-  AND (b.owner_id = $1::bigint
-       OR EXISTS (SELECT 1 FROM birthday_shares s WHERE s.birthday_id = b.id AND s.email = $2::text))
+  AND b.owner_id = $1::bigint
 ORDER BY dr.birthday_id
 `
-
-type ListDateRoutesParams struct {
-	UserID      int64
-	ViewerEmail string
-}
 
 type ListDateRoutesRow struct {
 	BirthdayID     int64
@@ -1245,9 +1232,9 @@ type ListDateRoutesRow struct {
 	DestinationIds []int64
 }
 
-// Only dates the user can still view (owner, or a share row for their email).
-func (q *Queries) ListDateRoutes(ctx context.Context, arg ListDateRoutesParams) ([]ListDateRoutesRow, error) {
-	rows, err := q.db.Query(ctx, listDateRoutes, arg.UserID, arg.ViewerEmail)
+// Only dates the user still owns.
+func (q *Queries) ListDateRoutes(ctx context.Context, userID int64) ([]ListDateRoutesRow, error) {
+	rows, err := q.db.Query(ctx, listDateRoutes, userID)
 	if err != nil {
 		return nil, err
 	}
@@ -1652,8 +1639,7 @@ WHERE EXISTS (SELECT 1 FROM kind_routes kr WHERE kr.user_id = $1::bigint AND kr.
      LEFT JOIN kinds vk ON vk.user_id = $1::bigint AND lower(vk.name) = lower(sk.name)
                        AND sk.user_id IS NOT NULL AND b.owner_id <> $1::bigint
      WHERE dr.user_id = $1::bigint AND dr.ntfy = 'own'
-       AND (b.owner_id = $1::bigint
-            OR EXISTS (SELECT 1 FROM birthday_shares s WHERE s.birthday_id = b.id AND s.email = $2::text))
+       AND b.owner_id = $1::bigint
        AND k.id = CASE WHEN b.owner_id = $1::bigint THEN sk.id
                        WHEN ko.kind_id IS NOT NULL THEN ko.kind_id
                        WHEN sk.user_id IS NULL THEN sk.id
@@ -1661,11 +1647,6 @@ WHERE EXISTS (SELECT 1 FROM kind_routes kr WHERE kr.user_id = $1::bigint AND kr.
 ORDER BY CASE WHEN k.id IN (1, 2) THEN 0 WHEN k.id = 3 THEN 2 ELSE 1 END,
          CASE WHEN k.id IN (1, 2) THEN k.id END, lower(k.name), k.id
 `
-
-type ListOwnTopicKindsParams struct {
-	UserID      int64
-	ViewerEmail string
-}
 
 type ListOwnTopicKindsRow struct {
 	ID   int64
@@ -1675,8 +1656,8 @@ type ListOwnTopicKindsRow struct {
 // The kinds that need an own-topic channel: a kind rule with ntfy 'own', or the viewer-effective kind (same CASE as the
 // viewer queries, override first) of a viewable date with a date rule ntfy 'own'. Order: Birthday, Anniversary, the
 // caller's custom kinds by lower(name), Other kinds last.
-func (q *Queries) ListOwnTopicKinds(ctx context.Context, arg ListOwnTopicKindsParams) ([]ListOwnTopicKindsRow, error) {
-	rows, err := q.db.Query(ctx, listOwnTopicKinds, arg.UserID, arg.ViewerEmail)
+func (q *Queries) ListOwnTopicKinds(ctx context.Context, userID int64) ([]ListOwnTopicKindsRow, error) {
+	rows, err := q.db.Query(ctx, listOwnTopicKinds, userID)
 	if err != nil {
 		return nil, err
 	}
@@ -1923,15 +1904,13 @@ const listViewerAccessForIds = `-- name: ListViewerAccessForIds :many
 SELECT b.id, (b.owner_id = $1::bigint)::boolean AS is_mine
 FROM birthdays b
 WHERE b.id = ANY($2::bigint[])
-  AND (b.owner_id = $1::bigint
-       OR EXISTS (SELECT 1 FROM birthday_shares s WHERE s.birthday_id = b.id AND s.email = $3::text))
+  AND b.owner_id = $1::bigint
 ORDER BY b.id
 `
 
 type ListViewerAccessForIdsParams struct {
-	ViewerID    int64
-	Ids         []int64
-	ViewerEmail string
+	ViewerID int64
+	Ids      []int64
 }
 
 type ListViewerAccessForIdsRow struct {
@@ -1939,10 +1918,10 @@ type ListViewerAccessForIdsRow struct {
 	IsMine bool
 }
 
-// Which of the ids the viewer can see (owner, or shared with their email) and whether each is theirs. An id with no
-// access and an id that does not exist both return no row.
+// Which of the ids the viewer owns and can therefore see. An id they do not own and an id that does not exist both
+// return no row.
 func (q *Queries) ListViewerAccessForIds(ctx context.Context, arg ListViewerAccessForIdsParams) ([]ListViewerAccessForIdsRow, error) {
-	rows, err := q.db.Query(ctx, listViewerAccessForIds, arg.ViewerID, arg.Ids, arg.ViewerEmail)
+	rows, err := q.db.Query(ctx, listViewerAccessForIds, arg.ViewerID, arg.Ids)
 	if err != nil {
 		return nil, err
 	}
@@ -1987,14 +1966,8 @@ LEFT JOIN kind_settings ks ON ks.user_id = $1::bigint AND ks.kind_id = ek.id
 LEFT JOIN reminder_settings rs ON rs.birthday_id = b.id AND rs.user_id = $1
 LEFT JOIN date_send_hours dh ON dh.birthday_id = b.id AND dh.user_id = $1
 WHERE b.owner_id = $1
-   OR EXISTS (SELECT 1 FROM birthday_shares s WHERE s.birthday_id = b.id AND s.email = $2)
 ORDER BY b.id
 `
-
-type ListViewerBirthdaysParams struct {
-	ViewerID    int64
-	ViewerEmail string
-}
 
 type ListViewerBirthdaysRow struct {
 	ID               int64
@@ -2023,8 +1996,8 @@ type ListViewerBirthdaysRow struct {
 // same name (case-insensitive, vk), else Other kinds (3). A non-owner's kind_overrides row (ko) wins over all of that.
 // owner_kind_name is the stored kind's name (the handler blanks it for the owner). kind_source is 'owner', 'refiled'
 // (an override row exists) or 'default'.
-func (q *Queries) ListViewerBirthdays(ctx context.Context, arg ListViewerBirthdaysParams) ([]ListViewerBirthdaysRow, error) {
-	rows, err := q.db.Query(ctx, listViewerBirthdays, arg.ViewerID, arg.ViewerEmail)
+func (q *Queries) ListViewerBirthdays(ctx context.Context, viewerID int64) ([]ListViewerBirthdaysRow, error) {
+	rows, err := q.db.Query(ctx, listViewerBirthdays, viewerID)
 	if err != nil {
 		return nil, err
 	}
@@ -2069,16 +2042,14 @@ FROM gift_ideas g
 JOIN users a ON a.id = g.author_id
 JOIN birthdays b ON b.id = g.birthday_id
 WHERE b.id = $2
-  AND (b.owner_id = $1
-       OR EXISTS (SELECT 1 FROM birthday_shares s WHERE s.birthday_id = b.id AND s.email = $3))
+  AND b.owner_id = $1
   AND (g.author_id = $1 OR g.shared)
 ORDER BY g.id
 `
 
 type ListViewerGiftsParams struct {
-	ViewerID    int64
-	BirthdayID  int64
-	ViewerEmail string
+	ViewerID   int64
+	BirthdayID int64
 }
 
 type ListViewerGiftsRow struct {
@@ -2092,7 +2063,7 @@ type ListViewerGiftsRow struct {
 // ---------------------------------------------------------------- gift ideas (viewer-scoped)
 // The viewer's own ideas plus the shared ideas of other people, on a birthday the viewer can see.
 func (q *Queries) ListViewerGifts(ctx context.Context, arg ListViewerGiftsParams) ([]ListViewerGiftsRow, error) {
-	rows, err := q.db.Query(ctx, listViewerGifts, arg.ViewerID, arg.BirthdayID, arg.ViewerEmail)
+	rows, err := q.db.Query(ctx, listViewerGifts, arg.ViewerID, arg.BirthdayID)
 	if err != nil {
 		return nil, err
 	}
@@ -2123,16 +2094,14 @@ FROM date_notes n
 JOIN users a ON a.id = n.author_id
 JOIN birthdays b ON b.id = n.birthday_id
 WHERE b.id = $2
-  AND (b.owner_id = $1
-       OR EXISTS (SELECT 1 FROM birthday_shares s WHERE s.birthday_id = b.id AND s.email = $3))
+  AND b.owner_id = $1
   AND (n.author_id = $1 OR n.shared)
 ORDER BY (n.author_id = $1) DESC, a.email
 `
 
 type ListViewerNotesParams struct {
-	ViewerID    int64
-	BirthdayID  int64
-	ViewerEmail string
+	ViewerID   int64
+	BirthdayID int64
 }
 
 type ListViewerNotesRow struct {
@@ -2146,7 +2115,7 @@ type ListViewerNotesRow struct {
 // The viewer's own note first, then the shared notes of other people ordered by author email, on a birthday the viewer
 // can see.
 func (q *Queries) ListViewerNotes(ctx context.Context, arg ListViewerNotesParams) ([]ListViewerNotesRow, error) {
-	rows, err := q.db.Query(ctx, listViewerNotes, arg.ViewerID, arg.BirthdayID, arg.ViewerEmail)
+	rows, err := q.db.Query(ctx, listViewerNotes, arg.ViewerID, arg.BirthdayID)
 	if err != nil {
 		return nil, err
 	}
@@ -2171,14 +2140,15 @@ func (q *Queries) ListViewerNotes(ctx context.Context, arg ListViewerNotesParams
 	return items, nil
 }
 
-const lockBirthdayShared = `-- name: LockBirthdayShared :one
+const lockBirthdayRow = `-- name: LockBirthdayRow :one
 SELECT id FROM birthdays WHERE id = $1 FOR SHARE
 `
 
-// A recipient's write takes this lock, so it waits for a concurrent owner delete (which removes the row) and then
-// fails its own access check instead of leaving an orphan row.
-func (q *Queries) LockBirthdayShared(ctx context.Context, birthdayID int64) (int64, error) {
-	row := q.db.QueryRow(ctx, lockBirthdayShared, birthdayID)
+// The locked existence check an owner write runs after LockUser: a date deleted since the handler's first check returns
+// no row, so the write answers 404 instead of failing on the foreign key (the owner delete already serializes on the
+// user row through LockUserNoKey).
+func (q *Queries) LockBirthdayRow(ctx context.Context, birthdayID int64) (int64, error) {
+	row := q.db.QueryRow(ctx, lockBirthdayRow, birthdayID)
 	var id int64
 	err := row.Scan(&id)
 	return id, err
@@ -2887,9 +2857,9 @@ ON CONFLICT (email) DO UPDATE SET email = EXCLUDED.email
 RETURNING id, email, auto_remind, default_offsets, ntfy_user_id, start_tab, list_view, calendar_zoom, color_scheme, created_at, send_hour, time_zone, default_ntfy, cutover_notice, cutover_dropped
 `
 
-// Access rule, used by every viewer-scoped query: a viewer sees birthday B iff B.owner_id = viewer id, or a
-// birthday_shares row (B.id, viewer email) exists. No query takes a birthday id without the viewer. The viewer email is
-// already trimmed and lowercased (ensureUser / EmailOf), so no query lowercases it.
+// Access rule, used by every viewer-scoped query: a viewer sees a date only when they own it. Linked-copy queries
+// (ListLinked*) add other members' shared notes and gifts to the viewer's own date. No query takes a birthday id without
+// the viewer.
 // ---------------------------------------------------------------- users and settings
 // The no-op DO UPDATE makes RETURNING work for an existing row.
 func (q *Queries) UpsertUser(ctx context.Context, email string) (User, error) {
@@ -2922,8 +2892,7 @@ WITH ins AS (
   SELECT b.id, $1::bigint, $2::varchar, COALESCE($3::boolean, false)
   FROM birthdays b
   WHERE b.id = $4
-    AND (b.owner_id = $1
-         OR EXISTS (SELECT 1 FROM birthday_shares s WHERE s.birthday_id = b.id AND s.email = $5))
+    AND b.owner_id = $1
   ON CONFLICT (birthday_id, author_id) DO UPDATE
   SET text = EXCLUDED.text, shared = COALESCE($3::boolean, date_notes.shared), updated_at = now()
   RETURNING text, shared, updated_at
@@ -2932,11 +2901,10 @@ SELECT text, shared, updated_at FROM ins
 `
 
 type UpsertViewerNoteParams struct {
-	ViewerID    int64
-	Text        string
-	Shared      pgtype.Bool
-	BirthdayID  int64
-	ViewerEmail string
+	ViewerID   int64
+	Text       string
+	Shared     pgtype.Bool
+	BirthdayID int64
 }
 
 type UpsertViewerNoteRow struct {
@@ -2954,7 +2922,6 @@ func (q *Queries) UpsertViewerNote(ctx context.Context, arg UpsertViewerNotePara
 		arg.Text,
 		arg.Shared,
 		arg.BirthdayID,
-		arg.ViewerEmail,
 	)
 	var i UpsertViewerNoteRow
 	err := row.Scan(&i.Text, &i.Shared, &i.UpdatedAt)
@@ -2967,26 +2934,19 @@ INSERT INTO reminder_settings (birthday_id, user_id, offsets)
 SELECT b.id, $1::bigint, $2::smallint[]
 FROM birthdays b
 WHERE b.id = $3
-  AND (b.owner_id = $1
-       OR EXISTS (SELECT 1 FROM birthday_shares s WHERE s.birthday_id = b.id AND s.email = $4))
+  AND b.owner_id = $1
 ON CONFLICT (birthday_id, user_id) DO UPDATE SET offsets = EXCLUDED.offsets
 `
 
 type UpsertViewerReminderParams struct {
-	ViewerID    int64
-	Offsets     []int16
-	BirthdayID  int64
-	ViewerEmail string
+	ViewerID   int64
+	Offsets    []int16
+	BirthdayID int64
 }
 
 // ---------------------------------------------------------------- reminder settings (viewer-scoped)
 func (q *Queries) UpsertViewerReminder(ctx context.Context, arg UpsertViewerReminderParams) (int64, error) {
-	result, err := q.db.Exec(ctx, upsertViewerReminder,
-		arg.ViewerID,
-		arg.Offsets,
-		arg.BirthdayID,
-		arg.ViewerEmail,
-	)
+	result, err := q.db.Exec(ctx, upsertViewerReminder, arg.ViewerID, arg.Offsets, arg.BirthdayID)
 	if err != nil {
 		return 0, err
 	}
@@ -2998,28 +2958,21 @@ INSERT INTO date_send_hours (user_id, birthday_id, send_hour)
 SELECT $1::bigint, b.id, $2::smallint
 FROM birthdays b
 WHERE b.id = $3
-  AND (b.owner_id = $1
-       OR EXISTS (SELECT 1 FROM birthday_shares s WHERE s.birthday_id = b.id AND s.email = $4))
+  AND b.owner_id = $1
 ON CONFLICT (user_id, birthday_id) DO UPDATE
 SET send_hour = EXCLUDED.send_hour, updated_at = now()
 RETURNING send_hour
 `
 
 type UpsertViewerSendHourParams struct {
-	UserID      int64
-	SendHour    int16
-	BirthdayID  int64
-	ViewerEmail string
+	UserID     int64
+	SendHour   int16
+	BirthdayID int64
 }
 
 // Creates or replaces the viewer's send-hour override on a birthday the viewer can see; no row (ErrNoRows) otherwise.
 func (q *Queries) UpsertViewerSendHour(ctx context.Context, arg UpsertViewerSendHourParams) (int16, error) {
-	row := q.db.QueryRow(ctx, upsertViewerSendHour,
-		arg.UserID,
-		arg.SendHour,
-		arg.BirthdayID,
-		arg.ViewerEmail,
-	)
+	row := q.db.QueryRow(ctx, upsertViewerSendHour, arg.UserID, arg.SendHour, arg.BirthdayID)
 	var send_hour int16
 	err := row.Scan(&send_hour)
 	return send_hour, err

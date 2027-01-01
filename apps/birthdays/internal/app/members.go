@@ -89,9 +89,3 @@ func (s *Server) handleSearchRecipients(w http.ResponseWriter, r *http.Request) 
 	}
 	writeJSON(w, http.StatusOK, map[string][]string{"members": members})
 }
-
-// handleGone answers every method on a retired route (the old share and member-suggestion addresses) with 410 and
-// never reads the body, so a stale browser tab learns the endpoint is gone. Auth and no-store come from the api group.
-func (s *Server) handleGone(w http.ResponseWriter, _ *http.Request) {
-	writeError(w, http.StatusGone, "gone")
-}

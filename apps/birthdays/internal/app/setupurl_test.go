@@ -50,7 +50,7 @@ func TestOwnTopicsCapAndOrder(t *testing.T) {
 		hn.wantStatus(hn.as(alice, "PUT", kindRoutingPath(k.ID), ruleBodyJSON("own")), 200, "")
 	}
 	hn.wantStatus(hn.as(alice, "PUT", kindRoutingPath(kindOtherID), ruleBodyJSON("own")), 200, "")
-	got, err := ownTopics(t.Context(), hn.store, uid, alice)
+	got, err := ownTopics(t.Context(), hn.store, uid)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -65,12 +65,12 @@ func TestOwnTopicsCapAndOrder(t *testing.T) {
 func TestOwnTopicsOtherKindsLabelAndNone(t *testing.T) {
 	hn := newHarness(t)
 	uid := hn.seedUser(alice)
-	got, err := ownTopics(t.Context(), hn.store, uid, alice)
+	got, err := ownTopics(t.Context(), hn.store, uid)
 	if err != nil || len(got) != 0 {
 		t.Fatalf("no rules: %v %v", got, err)
 	}
 	hn.wantStatus(hn.as(alice, "PUT", kindRoutingPath(kindOtherID), ruleBodyJSON("own")), 200, "")
-	got, err = ownTopics(t.Context(), hn.store, uid, alice)
+	got, err = ownTopics(t.Context(), hn.store, uid)
 	if err != nil || len(got) != 1 || got[0].Label != "Other kinds" || got[0].KindID != kindOtherID {
 		t.Fatalf("other kinds: %v %v", got, err)
 	}

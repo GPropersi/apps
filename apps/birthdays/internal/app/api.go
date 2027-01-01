@@ -72,8 +72,8 @@ type birthdayJSON struct {
 	IsMine          bool    `json:"is_mine"`
 	OwnerEmail      string  `json:"owner_email"`
 	ReminderOffsets []int16 `json:"reminder_offsets"`
-	// Kind is the viewer-effective kind (never null or absent). OwnerKindName is the owner's stored kind name for a
-	// recipient and empty for the owner: the only owner-derived kind field a recipient sees.
+	// Kind is the viewer-effective kind (never null or absent). OwnerKindName is always empty now (kept so tabs open on
+	// the previous release still validate).
 	Kind          dateKindJSON `json:"kind"`
 	OwnerKindName string       `json:"owner_kind_name"`
 	// KindSource says where Kind came from: "owner" (the viewer owns the date), "refiled" (the viewer re-filed it) or
@@ -554,7 +554,7 @@ func (s *Server) handleListBirthdays(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	rows, err := s.Store.ListViewerBirthdays(r.Context(), db.ListViewerBirthdaysParams{ViewerID: v.user.ID, ViewerEmail: v.email})
+	rows, err := s.Store.ListViewerBirthdays(r.Context(), v.user.ID)
 	if err != nil {
 		s.internal(w, r, "list birthdays", err)
 		return
@@ -567,8 +567,8 @@ func (s *Server) handleListBirthdays(w http.ResponseWriter, r *http.Request) {
 				ID: b.KindID, Name: b.KindName, BuiltIn: b.KindBuiltIn, Tint: b.KindTint,
 				GiftIdeas: b.KindGiftIdeas, Notes: b.KindNotes,
 			},
-			OwnerKindName: ownerKindName(b.IsMine, b.OwnerKindName), KindSource: b.KindSource,
-			SendHour: sendHourPtr(b.SendHourOverride)})
+			KindSource: b.KindSource,
+			SendHour:   sendHourPtr(b.SendHourOverride)})
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"birthdays": out})
 }
@@ -647,7 +647,7 @@ func (s *Server) handleCreateBirthday(w http.ResponseWriter, r *http.Request) {
 				offsets = custom
 			}
 			if _, err := q.UpsertViewerReminder(r.Context(), db.UpsertViewerReminderParams{
-				ViewerID: v.user.ID, Offsets: offsets, BirthdayID: row.ID, ViewerEmail: v.email}); err != nil {
+				ViewerID: v.user.ID, Offsets: offsets, BirthdayID: row.ID}); err != nil {
 				return err
 			}
 			if hasOffsets { // the last selection becomes the default, in the same transaction
@@ -660,7 +660,7 @@ func (s *Server) handleCreateBirthday(w http.ResponseWriter, r *http.Request) {
 		var storedHour *int16
 		if sendHour != nil { // stored whether or not reminders are on: the row outlives reminders being off
 			if _, err := q.UpsertViewerSendHour(r.Context(), db.UpsertViewerSendHourParams{UserID: v.user.ID,
-				SendHour: *sendHour, BirthdayID: row.ID, ViewerEmail: v.email}); err != nil {
+				SendHour: *sendHour, BirthdayID: row.ID}); err != nil {
 				return err
 			}
 			storedHour = sendHour
@@ -693,7 +693,7 @@ func (s *Server) handleCreateBirthday(w http.ResponseWriter, r *http.Request) {
 // and 500 on a database error, returning ok=false.
 func (s *Server) viewerBirthday(w http.ResponseWriter, r *http.Request, v viewer, id int64) (birthdayJSON, bool) {
 	row, err := s.Store.GetViewerBirthday(r.Context(), db.GetViewerBirthdayParams{
-		ViewerID: v.user.ID, BirthdayID: id, ViewerEmail: v.email})
+		ViewerID: v.user.ID, BirthdayID: id})
 	if errors.Is(err, pgx.ErrNoRows) {
 		writeError(w, http.StatusNotFound, "not_found")
 		return birthdayJSON{}, false
@@ -714,33 +714,12 @@ func birthdayFromViewerRow(row db.GetViewerBirthdayRow) birthdayJSON {
 			ID: row.KindID, Name: row.KindName, BuiltIn: row.KindBuiltIn, Tint: row.KindTint,
 			GiftIdeas: row.KindGiftIdeas, Notes: row.KindNotes,
 		},
-		OwnerKindName: ownerKindName(row.IsMine, row.OwnerKindName), KindSource: row.KindSource,
-		SendHour: sendHourPtr(row.SendHourOverride)}
-}
-
-// ownerKindName is the owner's stored kind name for a recipient, empty for the owner.
-func ownerKindName(isMine bool, name string) string {
-	if isMine {
-		return ""
-	}
-	return name
-}
-
-// ownedBirthday is viewerBirthday plus the owner-only rule: a recipient gets 403 not_owner.
-func (s *Server) ownedBirthday(w http.ResponseWriter, r *http.Request, v viewer, id int64) (birthdayJSON, bool) {
-	b, ok := s.viewerBirthday(w, r, v, id)
-	if !ok {
-		return b, false
-	}
-	if !b.IsMine {
-		writeError(w, http.StatusForbidden, "not_owner")
-		return b, false
-	}
-	return b, true
+		KindSource: row.KindSource,
+		SendHour:   sendHourPtr(row.SendHourOverride)}
 }
 
 func (s *Server) giftsFor(ctx context.Context, v viewer, birthdayID int64) ([]giftJSON, error) {
-	rows, err := s.Store.ListViewerGifts(ctx, db.ListViewerGiftsParams{ViewerID: v.user.ID, BirthdayID: birthdayID, ViewerEmail: v.email})
+	rows, err := s.Store.ListViewerGifts(ctx, db.ListViewerGiftsParams{ViewerID: v.user.ID, BirthdayID: birthdayID})
 	if err != nil {
 		return nil, err
 	}
@@ -752,7 +731,7 @@ func (s *Server) giftsFor(ctx context.Context, v viewer, birthdayID int64) ([]gi
 }
 
 func (s *Server) notesFor(ctx context.Context, v viewer, birthdayID int64) ([]noteJSON, error) {
-	rows, err := s.Store.ListViewerNotes(ctx, db.ListViewerNotesParams{ViewerID: v.user.ID, BirthdayID: birthdayID, ViewerEmail: v.email})
+	rows, err := s.Store.ListViewerNotes(ctx, db.ListViewerNotesParams{ViewerID: v.user.ID, BirthdayID: birthdayID})
 	if err != nil {
 		return nil, err
 	}
@@ -778,14 +757,10 @@ func (s *Server) handleGetBirthday(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	resp := map[string]any{"birthday": b}
-	linkedWith := []linkedWithJSON{}
-	if b.IsMine {
-		var err error
-		linkedWith, err = s.linkedWithFor(r.Context(), v, id)
-		if err != nil {
-			s.internal(w, r, "list linked with", err)
-			return
-		}
+	linkedWith, err := s.linkedWithFor(r.Context(), v, id)
+	if err != nil {
+		s.internal(w, r, "list linked with", err)
+		return
 	}
 	resp["linked_with"] = linkedWith
 	// Hidden sections keep their data: Gift ideas off gives gifts: [] (the deployed web needs the array), Notes off
@@ -831,7 +806,7 @@ func (s *Server) handlePutBirthday(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusNotFound, "not_found")
 		return
 	}
-	cur, ok := s.ownedBirthday(w, r, v, id)
+	cur, ok := s.viewerBirthday(w, r, v, id)
 	if !ok {
 		return
 	}
@@ -913,7 +888,7 @@ func (s *Server) handleDeleteBirthday(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusNotFound, "not_found")
 		return
 	}
-	if _, ok := s.ownedBirthday(w, r, v, id); !ok {
+	if _, ok := s.viewerBirthday(w, r, v, id); !ok {
 		return
 	}
 	err := s.Tx.InTx(r.Context(), func(q db.Querier) error {
@@ -955,7 +930,7 @@ func (s *Server) handlePutReminders(w http.ResponseWriter, r *http.Request) {
 	}
 	if len(offs) == 0 {
 		if _, err := s.Store.DeleteViewerReminder(r.Context(), db.DeleteViewerReminderParams{
-			BirthdayID: id, ViewerID: v.user.ID, ViewerEmail: v.email}); err != nil {
+			BirthdayID: id, ViewerID: v.user.ID}); err != nil {
 			s.internal(w, r, "delete reminder", err)
 			return
 		}
@@ -963,7 +938,7 @@ func (s *Server) handlePutReminders(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	n, err := s.Store.UpsertViewerReminder(r.Context(), db.UpsertViewerReminderParams{
-		ViewerID: v.user.ID, Offsets: offs, BirthdayID: id, ViewerEmail: v.email})
+		ViewerID: v.user.ID, Offsets: offs, BirthdayID: id})
 	if err != nil {
 		s.internal(w, r, "upsert reminder", err)
 		return
@@ -1009,14 +984,14 @@ func (s *Server) dateWriteTarget(w http.ResponseWriter, r *http.Request) (viewer
 
 // inDateLock runs fn in a transaction holding the lock pair for a per-date write, in the global order user -> date
 // (user rows first, then date rows, on every path). The user lock serializes the viewer's own caps and upserts; the
-// birthday lock waits for a concurrent unshare (gone is true when the date no longer exists). An error from fn rolls
-// the transaction back.
+// date-row lock is the locked existence check (gone is true when the date was deleted since the handler's first
+// check). An error from fn rolls the transaction back.
 func (s *Server) inDateLock(ctx context.Context, v viewer, id int64, fn func(q db.Querier) error) (gone bool, err error) {
 	err = s.Tx.InTx(ctx, func(q db.Querier) error {
 		if _, err := q.LockUser(ctx, v.user.ID); err != nil {
 			return err
 		}
-		if _, err := q.LockBirthdayShared(ctx, id); err != nil {
+		if _, err := q.LockBirthdayRow(ctx, id); err != nil {
 			if errors.Is(err, pgx.ErrNoRows) {
 				gone = true
 				return nil
@@ -1061,7 +1036,7 @@ func (s *Server) handlePostGift(w http.ResponseWriter, r *http.Request) {
 			return nil
 		}
 		row, err := q.InsertViewerGift(r.Context(), db.InsertViewerGiftParams{ViewerID: v.user.ID, Text: text,
-			Shared: shared, BirthdayID: id, ViewerEmail: v.email})
+			Shared: shared, BirthdayID: id})
 		if errors.Is(err, pgx.ErrNoRows) {
 			lost = true
 			return nil
@@ -1123,9 +1098,9 @@ func (s *Server) handlePutNote(w http.ResponseWriter, r *http.Request) {
 	lost := false
 	gone, err := s.inDateLock(r.Context(), v, id, func(q db.Querier) error {
 		row, err := q.UpsertViewerNote(r.Context(), db.UpsertViewerNoteParams{ViewerID: v.user.ID, Text: text,
-			Shared: shared, BirthdayID: id, ViewerEmail: v.email})
+			Shared: shared, BirthdayID: id})
 		if errors.Is(err, pgx.ErrNoRows) {
-			lost = true // access lost (unshared) while this request waited
+			lost = true // date gone while this request waited
 			return nil
 		}
 		if err != nil {
@@ -1185,7 +1160,7 @@ func (s *Server) handlePutBirthdaySendHour(w http.ResponseWriter, r *http.Reques
 	lost := false
 	gone, err := s.inDateLock(r.Context(), v, id, func(q db.Querier) error {
 		h, err := q.UpsertViewerSendHour(r.Context(), db.UpsertViewerSendHourParams{UserID: v.user.ID,
-			SendHour: int16(*body.SendHour), BirthdayID: id, ViewerEmail: v.email})
+			SendHour: int16(*body.SendHour), BirthdayID: id})
 		if errors.Is(err, pgx.ErrNoRows) {
 			lost = true
 			return nil

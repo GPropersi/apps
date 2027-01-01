@@ -16,16 +16,15 @@ func TestFakeSendHours(t *testing.T) {
 	ctx := context.Background()
 	s := newFakeStore()
 	s.seedUsers("o@example.test", "f@example.test")
-	s.birthdays = []fBirthday{{ID: 1, OwnerID: 1, Name: "A", Month: 1, Day: 2}, {ID: 2, OwnerID: 1, Name: "B", Month: 3, Day: 4}}
-	s.shares = []fShare{{BirthdayID: 1, Email: "f@example.test"}}
+	s.birthdays = []fBirthday{{ID: 1, OwnerID: 1, Name: "A", Month: 1, Day: 2}, {ID: 2, OwnerID: 2, Name: "B", Month: 3, Day: 4}}
 
-	if _, err := s.UpsertViewerSendHour(ctx, db.UpsertViewerSendHourParams{UserID: 2, SendHour: 5, BirthdayID: 2, ViewerEmail: "f@example.test"}); !errors.Is(err, pgx.ErrNoRows) {
-		t.Fatalf("invisible date: err = %v, want ErrNoRows", err)
+	if _, err := s.UpsertViewerSendHour(ctx, db.UpsertViewerSendHourParams{UserID: 1, SendHour: 5, BirthdayID: 2}); !errors.Is(err, pgx.ErrNoRows) {
+		t.Fatalf("a date another user owns: err = %v, want ErrNoRows", err)
 	}
 	for _, p := range []db.UpsertViewerSendHourParams{
-		{UserID: 1, SendHour: 5, BirthdayID: 1, ViewerEmail: "o@example.test"},
-		{UserID: 2, SendHour: 20, BirthdayID: 1, ViewerEmail: "f@example.test"},
-		{UserID: 1, SendHour: 6, BirthdayID: 1, ViewerEmail: "o@example.test"},
+		{UserID: 1, SendHour: 5, BirthdayID: 1},
+		{UserID: 2, SendHour: 20, BirthdayID: 2},
+		{UserID: 1, SendHour: 6, BirthdayID: 1},
 	} {
 		if _, err := s.UpsertViewerSendHour(ctx, p); err != nil {
 			t.Fatalf("upsert %+v: %v", p, err)
@@ -35,19 +34,19 @@ func TestFakeSendHours(t *testing.T) {
 		t.Fatalf("rows = %d, want 2 (a second upsert replaces)", len(s.sendHours))
 	}
 	o := s.viewerRow(s.birthdays[0], 1).SendHourOverride
-	f := s.viewerRow(s.birthdays[0], 2).SendHourOverride
+	f := s.viewerRow(s.birthdays[1], 2).SendHourOverride
 	if !o.Valid || o.Int16 != 6 || !f.Valid || f.Int16 != 20 {
 		t.Fatalf("viewer overrides = %+v / %+v, want 6 / 20", o, f)
 	}
 	if err := s.InTx(ctx, func(q db.Querier) error {
-		if err := q.DeleteViewerSendHour(ctx, db.DeleteViewerSendHourParams{UserID: 2, BirthdayID: 1}); err != nil {
+		if err := q.DeleteViewerSendHour(ctx, db.DeleteViewerSendHourParams{UserID: 2, BirthdayID: 2}); err != nil {
 			return err
 		}
 		return errors.New("rollback")
 	}); err == nil || len(s.sendHours) != 2 {
 		t.Fatalf("a failed transaction must keep both rows, got %d", len(s.sendHours))
 	}
-	if err := s.DeleteViewerSendHour(ctx, db.DeleteViewerSendHourParams{UserID: 2, BirthdayID: 1}); err != nil {
+	if err := s.DeleteViewerSendHour(ctx, db.DeleteViewerSendHourParams{UserID: 2, BirthdayID: 2}); err != nil {
 		t.Fatal(err)
 	}
 	if len(s.sendHours) != 1 || s.sendHours[0].UserID != 1 {

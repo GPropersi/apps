@@ -53,7 +53,7 @@ func (s *fakeStore) UpsertViewerSendHour(_ context.Context, a db.UpsertViewerSen
 		return 0, s.failUpsertSendHour
 	}
 	b, ok := s.birthdayByID(a.BirthdayID)
-	if !ok || !s.canSee(b, a.UserID, a.ViewerEmail) {
+	if !ok || !s.canSee(b, a.UserID) {
 		return 0, pgx.ErrNoRows
 	}
 	for i, h := range s.sendHours {

@@ -1,6 +1,6 @@
--- Access rule, used by every viewer-scoped query: a viewer sees birthday B iff B.owner_id = viewer id, or a
--- birthday_shares row (B.id, viewer email) exists. No query takes a birthday id without the viewer. The viewer email is
--- already trimmed and lowercased (ensureUser / EmailOf), so no query lowercases it.
+-- Access rule, used by every viewer-scoped query: a viewer sees a date only when they own it. Linked-copy queries
+-- (ListLinked*) add other members' shared notes and gifts to the viewer's own date. No query takes a birthday id without
+-- the viewer.
 
 -- ---------------------------------------------------------------- users and settings
 
@@ -76,7 +76,6 @@ LEFT JOIN kind_settings ks ON ks.user_id = sqlc.arg(viewer_id)::bigint AND ks.ki
 LEFT JOIN reminder_settings rs ON rs.birthday_id = b.id AND rs.user_id = sqlc.arg(viewer_id)
 LEFT JOIN date_send_hours dh ON dh.birthday_id = b.id AND dh.user_id = sqlc.arg(viewer_id)
 WHERE b.owner_id = sqlc.arg(viewer_id)
-   OR EXISTS (SELECT 1 FROM birthday_shares s WHERE s.birthday_id = b.id AND s.email = sqlc.arg(viewer_email))
 ORDER BY b.id;
 
 -- name: GetViewerBirthday :one
@@ -104,8 +103,7 @@ LEFT JOIN kind_settings ks ON ks.user_id = sqlc.arg(viewer_id)::bigint AND ks.ki
 LEFT JOIN reminder_settings rs ON rs.birthday_id = b.id AND rs.user_id = sqlc.arg(viewer_id)
 LEFT JOIN date_send_hours dh ON dh.birthday_id = b.id AND dh.user_id = sqlc.arg(viewer_id)
 WHERE b.id = sqlc.arg(birthday_id)
-  AND (b.owner_id = sqlc.arg(viewer_id)
-       OR EXISTS (SELECT 1 FROM birthday_shares s WHERE s.birthday_id = b.id AND s.email = sqlc.arg(viewer_email)));
+  AND b.owner_id = sqlc.arg(viewer_id);
 
 -- name: CountOwnedBirthdays :one
 SELECT count(*)::bigint FROM birthdays WHERE owner_id = sqlc.arg(owner_id);
@@ -138,9 +136,10 @@ SELECT id FROM users WHERE id = sqlc.arg(user_id) FOR UPDATE;
 -- FOR UPDATE (LockUser) but not with FOR NO KEY UPDATE. Send locks sender and recipient with this, in ascending id order.
 SELECT id FROM users WHERE id = sqlc.arg(user_id) FOR NO KEY UPDATE;
 
--- name: LockBirthdayShared :one
--- A recipient's write takes this lock, so it waits for a concurrent owner delete (which removes the row) and then
--- fails its own access check instead of leaving an orphan row.
+-- name: LockBirthdayRow :one
+-- The locked existence check an owner write runs after LockUser: a date deleted since the handler's first check returns
+-- no row, so the write answers 404 instead of failing on the foreign key (the owner delete already serializes on the
+-- user row through LockUserNoKey).
 SELECT id FROM birthdays WHERE id = sqlc.arg(birthday_id) FOR SHARE;
 
 -- ---------------------------------------------------------------- reminder settings (viewer-scoped)
@@ -150,16 +149,14 @@ INSERT INTO reminder_settings (birthday_id, user_id, offsets)
 SELECT b.id, sqlc.arg(viewer_id)::bigint, sqlc.arg(offsets)::smallint[]
 FROM birthdays b
 WHERE b.id = sqlc.arg(birthday_id)
-  AND (b.owner_id = sqlc.arg(viewer_id)
-       OR EXISTS (SELECT 1 FROM birthday_shares s WHERE s.birthday_id = b.id AND s.email = sqlc.arg(viewer_email)))
+  AND b.owner_id = sqlc.arg(viewer_id)
 ON CONFLICT (birthday_id, user_id) DO UPDATE SET offsets = EXCLUDED.offsets;
 
 -- name: DeleteViewerReminder :execrows
 DELETE FROM reminder_settings rs
 USING birthdays b
 WHERE rs.birthday_id = b.id AND b.id = sqlc.arg(birthday_id) AND rs.user_id = sqlc.arg(viewer_id)
-  AND (b.owner_id = sqlc.arg(viewer_id)
-       OR EXISTS (SELECT 1 FROM birthday_shares s WHERE s.birthday_id = b.id AND s.email = sqlc.arg(viewer_email)));
+  AND b.owner_id = sqlc.arg(viewer_id);
 
 -- ---------------------------------------------------------------- gift ideas (viewer-scoped)
 
@@ -170,8 +167,7 @@ FROM gift_ideas g
 JOIN users a ON a.id = g.author_id
 JOIN birthdays b ON b.id = g.birthday_id
 WHERE b.id = sqlc.arg(birthday_id)
-  AND (b.owner_id = sqlc.arg(viewer_id)
-       OR EXISTS (SELECT 1 FROM birthday_shares s WHERE s.birthday_id = b.id AND s.email = sqlc.arg(viewer_email)))
+  AND b.owner_id = sqlc.arg(viewer_id)
   AND (g.author_id = sqlc.arg(viewer_id) OR g.shared)
 ORDER BY g.id;
 
@@ -184,8 +180,7 @@ INSERT INTO gift_ideas (birthday_id, author_id, text, shared)
 SELECT b.id, sqlc.arg(viewer_id)::bigint, sqlc.arg(text)::varchar, sqlc.arg(shared)::boolean
 FROM birthdays b
 WHERE b.id = sqlc.arg(birthday_id)
-  AND (b.owner_id = sqlc.arg(viewer_id)
-       OR EXISTS (SELECT 1 FROM birthday_shares s WHERE s.birthday_id = b.id AND s.email = sqlc.arg(viewer_email)))
+  AND b.owner_id = sqlc.arg(viewer_id)
 RETURNING id, text, shared;
 
 -- name: GetOwnGiftBirthday :one
@@ -212,8 +207,7 @@ WITH ins AS (
   SELECT b.id, sqlc.arg(viewer_id)::bigint, sqlc.arg(text)::varchar, COALESCE(sqlc.narg(shared)::boolean, false)
   FROM birthdays b
   WHERE b.id = sqlc.arg(birthday_id)
-    AND (b.owner_id = sqlc.arg(viewer_id)
-         OR EXISTS (SELECT 1 FROM birthday_shares s WHERE s.birthday_id = b.id AND s.email = sqlc.arg(viewer_email)))
+    AND b.owner_id = sqlc.arg(viewer_id)
   ON CONFLICT (birthday_id, author_id) DO UPDATE
   SET text = EXCLUDED.text, shared = COALESCE(sqlc.narg(shared)::boolean, date_notes.shared), updated_at = now()
   RETURNING text, shared, updated_at
@@ -228,8 +222,7 @@ FROM date_notes n
 JOIN users a ON a.id = n.author_id
 JOIN birthdays b ON b.id = n.birthday_id
 WHERE b.id = sqlc.arg(birthday_id)
-  AND (b.owner_id = sqlc.arg(viewer_id)
-       OR EXISTS (SELECT 1 FROM birthday_shares s WHERE s.birthday_id = b.id AND s.email = sqlc.arg(viewer_email)))
+  AND b.owner_id = sqlc.arg(viewer_id)
   AND (n.author_id = sqlc.arg(viewer_id) OR n.shared)
 ORDER BY (n.author_id = sqlc.arg(viewer_id)) DESC, a.email;
 
@@ -239,8 +232,7 @@ INSERT INTO date_send_hours (user_id, birthday_id, send_hour)
 SELECT sqlc.arg(user_id)::bigint, b.id, sqlc.arg(send_hour)::smallint
 FROM birthdays b
 WHERE b.id = sqlc.arg(birthday_id)
-  AND (b.owner_id = sqlc.arg(user_id)
-       OR EXISTS (SELECT 1 FROM birthday_shares s WHERE s.birthday_id = b.id AND s.email = sqlc.arg(viewer_email)))
+  AND b.owner_id = sqlc.arg(user_id)
 ON CONFLICT (user_id, birthday_id) DO UPDATE
 SET send_hour = EXCLUDED.send_hour, updated_at = now()
 RETURNING send_hour;
@@ -378,13 +370,12 @@ WHERE owner_id = sqlc.arg(owner_id)::bigint AND kind_id = sqlc.arg(old_kind_id):
 SELECT count(*)::bigint FROM birthdays WHERE owner_id = sqlc.arg(owner_id)::bigint AND kind_id = sqlc.arg(kind_id)::bigint;
 
 -- name: ListViewerAccessForIds :many
--- Which of the ids the viewer can see (owner, or shared with their email) and whether each is theirs. An id with no
--- access and an id that does not exist both return no row.
+-- Which of the ids the viewer owns and can therefore see. An id they do not own and an id that does not exist both
+-- return no row.
 SELECT b.id, (b.owner_id = sqlc.arg(viewer_id)::bigint)::boolean AS is_mine
 FROM birthdays b
 WHERE b.id = ANY(sqlc.arg(ids)::bigint[])
-  AND (b.owner_id = sqlc.arg(viewer_id)::bigint
-       OR EXISTS (SELECT 1 FROM birthday_shares s WHERE s.birthday_id = b.id AND s.email = sqlc.arg(viewer_email)::text))
+  AND b.owner_id = sqlc.arg(viewer_id)::bigint
 ORDER BY b.id;
 
 -- name: SetOwnedBirthdaysKind :execrows
@@ -432,13 +423,12 @@ SET ntfy = EXCLUDED.ntfy, destination_ids = EXCLUDED.destination_ids, updated_at
 DELETE FROM date_routes WHERE user_id = sqlc.arg(user_id) AND birthday_id = sqlc.arg(birthday_id);
 
 -- name: ListDateRoutes :many
--- Only dates the user can still view (owner, or a share row for their email).
+-- Only dates the user still owns.
 SELECT dr.birthday_id, dr.ntfy, dr.destination_ids
 FROM date_routes dr
 JOIN birthdays b ON b.id = dr.birthday_id
 WHERE dr.user_id = sqlc.arg(user_id)::bigint
-  AND (b.owner_id = sqlc.arg(user_id)::bigint
-       OR EXISTS (SELECT 1 FROM birthday_shares s WHERE s.birthday_id = b.id AND s.email = sqlc.arg(viewer_email)::text))
+  AND b.owner_id = sqlc.arg(user_id)::bigint
 ORDER BY dr.birthday_id;
 
 -- name: ListReminderRules :many
@@ -472,8 +462,7 @@ WHERE EXISTS (SELECT 1 FROM kind_routes kr WHERE kr.user_id = sqlc.arg(user_id):
      LEFT JOIN kinds vk ON vk.user_id = sqlc.arg(user_id)::bigint AND lower(vk.name) = lower(sk.name)
                        AND sk.user_id IS NOT NULL AND b.owner_id <> sqlc.arg(user_id)::bigint
      WHERE dr.user_id = sqlc.arg(user_id)::bigint AND dr.ntfy = 'own'
-       AND (b.owner_id = sqlc.arg(user_id)::bigint
-            OR EXISTS (SELECT 1 FROM birthday_shares s WHERE s.birthday_id = b.id AND s.email = sqlc.arg(viewer_email)::text))
+       AND b.owner_id = sqlc.arg(user_id)::bigint
        AND k.id = CASE WHEN b.owner_id = sqlc.arg(user_id)::bigint THEN sk.id
                        WHEN ko.kind_id IS NOT NULL THEN ko.kind_id
                        WHEN sk.user_id IS NULL THEN sk.id
@@ -523,7 +512,7 @@ WHERE occurrence >= sqlc.arg(since)::date;
 -- kind_id and kind_name are the viewer-effective kind (same CASE as GetViewerBirthday), not the owner's stored kind.
 SELECT b.name, b.month, b.day, b.year, b.yearly, ek.id AS kind_id, ek.name AS kind_name, u.email, u.ntfy_user_id,
        COALESCE(rs.offsets, ARRAY[]::smallint[])::smallint[] AS offsets,
-       (b.owner_id = u.id OR EXISTS (SELECT 1 FROM birthday_shares s WHERE s.birthday_id = b.id AND s.email = u.email))::boolean AS has_access,
+       (b.owner_id = u.id)::boolean AS has_access,
        u.time_zone, COALESCE(dh.send_hour, u.send_hour)::smallint AS send_hour, u.default_ntfy
 FROM birthdays b
 JOIN users u ON u.id = sqlc.arg(user_id)

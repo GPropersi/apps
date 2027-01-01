@@ -30,7 +30,6 @@ const (
 	sendTooManyIDs       = "too_many_ids"
 	sendInvalidEmail     = "invalid_email"
 	sendSelf             = "self_send"
-	sendNotOwned         = "not_owned"
 	sendNotFound         = "not_found"
 	sendUnknownRecipient = "unknown_recipient"
 	sendPendingPair      = "too_many_pending_pair"
@@ -57,7 +56,7 @@ func sendStatus(res sendResult) int {
 			return http.StatusCreated
 		}
 		return http.StatusOK
-	case sendEmpty, sendTooManyIDs, sendInvalidEmail, sendSelf, sendNotOwned:
+	case sendEmpty, sendTooManyIDs, sendInvalidEmail, sendSelf:
 		return http.StatusBadRequest
 	case sendNotFound, sendUnknownRecipient:
 		return http.StatusNotFound
@@ -81,7 +80,7 @@ func (s *Server) sendLimit() *platform.WindowLimiter {
 }
 
 // sendCopies snapshots the viewer's dates into one pending batch for the recipient. Check order (each stops at the
-// first failure; checks 1-5 spend no budget): body shape, id count, email, self-send, visibility and ownership, the
+// first failure; checks 1-5 spend no budget): body shape, id count, email, self-send, ownership (not_found), the
 // send limiter, the recipient lookup, then one transaction that locks both users (ascending id) before any date, and
 // re-checks, applies the link skip, the pending caps and the writes. Any refusal leaves nothing behind.
 func (s *Server) sendCopies(ctx context.Context, v viewer, raw []byte) (out sendResult, _ error) {
@@ -112,15 +111,12 @@ func (s *Server) sendCopies(ctx context.Context, v viewer, raw []byte) (out send
 	link := *in.Link
 	slices.Sort(ids)
 	ids = slices.Compact(ids)
-	_, shared, missing, err := classifyBulkIDs(ctx, s.Store, v, ids)
+	_, missing, err := classifyBulkIDs(ctx, s.Store, v, ids)
 	if err != nil {
 		return sendResult{}, err
 	}
 	if len(missing) > 0 {
 		return sendResult{code: sendNotFound}, nil
-	}
-	if len(shared) > 0 {
-		return sendResult{code: sendNotOwned}, nil
 	}
 	if retry, allowed := s.sendLimit().Allow(v.email); !allowed {
 		return sendResult{code: sendRateLimited, retry: retry}, nil
@@ -158,15 +154,13 @@ func (s *Server) sendCopies(ctx context.Context, v viewer, raw []byte) (out send
 		if err != nil {
 			return err
 		}
-		_, shared, missing, err := classifyBulkIDs(ctx, q, v, ids)
+		_, missing, err := classifyBulkIDs(ctx, q, v, ids)
 		if err != nil {
 			return err
 		}
 		switch {
 		case len(missing) > 0:
 			return fail(sendNotFound)
-		case len(shared) > 0:
-			return fail(sendNotOwned)
 		case len(rows) != len(ids):
 			return fail(sendNotFound)
 		}

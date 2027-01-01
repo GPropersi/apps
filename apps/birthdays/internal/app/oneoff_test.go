@@ -127,10 +127,9 @@ func TestOneOffErrorOrdering(t *testing.T) {
 	hn := newHarness(t)
 	b := hn.create(alice, sam)
 	missing := `{` + oneOffHead + `,"yearly":false`
-	// 404 and 403 beat invalid_year.
+	// 404 (a missing date and another person's date alike) beats invalid_year.
 	hn.wantStatus(hn.putDate(alice, 9999, missing+`}`), 404, "not_found")
-	hn.share(b.ID, bob)
-	hn.wantStatus(hn.putDate(bob, b.ID, missing+`}`), 403, "not_owner")
+	hn.wantStatus(hn.putDate(bob, b.ID, missing+`}`), 404, "not_found")
 	// invalid_year beats invalid_kind_target and invalid_offsets.
 	hn.wantStatus(hn.as(alice, "POST", "/api/birthdays", missing+`,"kind_id":"x"}`), 400, "invalid_year")
 	hn.wantStatus(hn.putDate(alice, b.ID, missing+`,"kind_id":"x"}`), 400, "invalid_year")

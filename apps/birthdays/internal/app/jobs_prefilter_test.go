@@ -16,14 +16,13 @@ import (
 
 const patID = int64(2)
 
-// withPat shares birthday 1 (owned by Sam, who has an ntfy id) with Pat (id 2), who has no ntfy id and no destination,
-// and gives Pat the same reminder.
+// withPat gives Pat (id 2), who has no ntfy id and no destination, a reminder row on birthday 1 (owned by Sam, who has an
+// ntfy id). Pat has no access to it: the scan pre-filter looks only at routing, and the send job is what skips Pat.
 func withPat(t *testing.T) *scanFx {
 	t.Helper()
 	f := newScanFx(t, 2026, 11, 20, 7)
 	f.add(11, 21, 1)
 	f.store.users["pat@example.test"] = testUser(patID, "pat@example.test")
-	f.store.shares = append(f.store.shares, fShare{BirthdayID: 1, Email: "pat@example.test"})
 	f.store.reminders = append(f.store.reminders, fReminder{BirthdayID: 1, UserID: patID, Offsets: []int16{1}})
 	return f
 }
@@ -141,7 +140,6 @@ func TestScanPreFilterDropsAnUnroutableViewer(t *testing.T) {
 func TestScanPreFilterOneViewersRuleDoesNotKeepAnother(t *testing.T) {
 	f := withPat(t)
 	f.store.users["lee@example.test"] = testUser(3, "lee@example.test")
-	f.store.shares = append(f.store.shares, fShare{BirthdayID: 1, Email: "lee@example.test"})
 	f.store.reminders = append(f.store.reminders, fReminder{BirthdayID: 1, UserID: 3, Offsets: []int16{1}})
 	f.store.dateRoutes = append(f.store.dateRoutes, fDateRoute{UserID: patID, BirthdayID: 1, Ntfy: "off"})
 	f.scan(t)
@@ -162,8 +160,8 @@ func TestScanCatchUpSendsOnceADestinationExists(t *testing.T) {
 		t.Fatalf("queued = %q after a destination", got)
 	}
 	f.sendQueued(t)
-	if got := f.outcomesFor(patID); len(got) != 1 || got[0] != "sent" {
-		t.Fatalf("pat outcomes = %v, want one sent", got)
+	if got := f.outcomesFor(patID); len(got) != 1 || got[0] != "skipped" {
+		t.Fatalf("pat outcomes = %v, want one skipped (no access to Sam's date)", got)
 	}
 }
 
@@ -176,8 +174,8 @@ func TestScanCatchUpSendsOnceAnNtfyIdExists(t *testing.T) {
 		t.Fatalf("queued = %q after an ntfy id", got)
 	}
 	f.sendQueued(t)
-	if got := f.outcomesFor(patID); len(got) != 1 || got[0] != "sent" {
-		t.Fatalf("pat outcomes = %v, want one sent", got)
+	if got := f.outcomesFor(patID); len(got) != 1 || got[0] != "skipped" {
+		t.Fatalf("pat outcomes = %v, want one skipped (no access to Sam's date)", got)
 	}
 }
 

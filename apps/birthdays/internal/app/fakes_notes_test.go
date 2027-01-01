@@ -23,7 +23,7 @@ type fNote struct {
 
 func (s *fakeStore) UpsertViewerNote(_ context.Context, a db.UpsertViewerNoteParams) (db.UpsertViewerNoteRow, error) {
 	b, ok := s.birthdayByID(a.BirthdayID)
-	if !ok || !s.canSee(b, a.ViewerID, a.ViewerEmail) {
+	if !ok || !s.canSee(b, a.ViewerID) {
 		return db.UpsertViewerNoteRow{}, pgx.ErrNoRows
 	}
 	now := time.Now().UTC()
@@ -44,7 +44,7 @@ func (s *fakeStore) UpsertViewerNote(_ context.Context, a db.UpsertViewerNotePar
 
 func (s *fakeStore) ListViewerNotes(_ context.Context, a db.ListViewerNotesParams) ([]db.ListViewerNotesRow, error) {
 	b, ok := s.birthdayByID(a.BirthdayID)
-	if !ok || !s.canSee(b, a.ViewerID, a.ViewerEmail) {
+	if !ok || !s.canSee(b, a.ViewerID) {
 		return nil, nil
 	}
 	var out []db.ListViewerNotesRow
