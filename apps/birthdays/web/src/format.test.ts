@@ -4,10 +4,8 @@ import {
   chipClass,
   countLabel,
   destLabel,
-  fromText,
   heroTitle,
   isPassed,
-  kindMatch,
   metaText,
   ordinal,
   rowName,
@@ -58,35 +56,6 @@ describe("destLabel", () => {
   });
 });
 
-describe("kindMatch", () => {
-  const custom = { id: 9, name: "Wedding", built_in: false, tint: 0, gift_ideas: true, notes: true };
-  const other = { id: 3, name: "Other kinds", built_in: true, tint: 0, gift_ideas: false, notes: false };
-  const shared = (over: Partial<Birthday>) =>
-    birthday({ is_mine: false, kind_source: "default", owner_kind_name: "Wedding", ...over });
-
-  it("is none for an owner", () => {
-    expect(kindMatch(birthday({ kind: custom, owner_kind_name: "Wedding", kind_source: "default" }))).toBe("none");
-  });
-  it("is name for a same-named custom kind", () => {
-    expect(kindMatch(shared({ kind: custom }))).toBe("name");
-  });
-  it("is other for the Other kinds fallback", () => {
-    expect(kindMatch(shared({ kind: other }))).toBe("other");
-  });
-  it("is none for a date the owner filed under Other kinds", () => {
-    expect(kindMatch(shared({ kind: other, owner_kind_name: "Other kinds" }))).toBe("none");
-  });
-  it("is none for a re-filed date", () => {
-    expect(kindMatch(shared({ kind: custom, kind_source: "refiled" }))).toBe("none");
-  });
-  it("is none for a built-in owner kind", () => {
-    expect(kindMatch(shared({ owner_kind_name: "Birthday" }))).toBe("none");
-  });
-  it("is none with no owner kind name", () => {
-    expect(kindMatch(shared({ kind: custom, owner_kind_name: "" }))).toBe("none");
-  });
-});
-
 describe("sentAtText", () => {
   const at = (send_hour: number, time_zone: string) =>
     sentAtText({
@@ -125,17 +94,6 @@ describe("sentAtText", () => {
     expect(at(7, "Asia/Tokyo")).toBe("Sent at 7am Asia/Tokyo time");
     expect(sentAtText(null, null)).toBe("Sent at 7am Pacific");
     expect(sentAtText(null, 0)).toBe("Sent at 12am Pacific");
-  });
-});
-
-describe("fromText", () => {
-  it("is null for your own birthday and names the owner for a shared one", () => {
-    expect(fromText(birthday())).toBeNull();
-    const shared = birthday({ is_mine: false, owner_email: "pat@example.com" });
-    expect(fromText(shared)).toBe("from pat");
-    const dated = withDates([shared], "2026-11-16")[0];
-    expect(dated).toBeDefined();
-    expect(metaText(dated!)).not.toContain("from");
   });
 });
 

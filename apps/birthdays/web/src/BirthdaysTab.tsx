@@ -595,7 +595,6 @@ export function BirthdaysTab({
       {sendOpen !== null && (
         <SendDialog
           ids={sendOpen.ids}
-          sharedCount={sendOpen.sharedCount}
           onClose={cancelSend}
           onResult={onSendResult}
           onSessionFailure={sendSessionFailure}

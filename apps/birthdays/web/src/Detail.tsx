@@ -15,7 +15,6 @@ import { MyGifts, OthersGifts, Reminders } from "./DetailSections";
 import type { Track } from "./DetailSections";
 import { LinkedWith, UNLINK_QUESTION_AND_NOTE, applyMemberCut } from "./LinkedWith";
 import { NotesSection, noteState } from "./NotesSection";
-import { Refile } from "./Refile";
 import type { NoteDraft, NoteResult } from "./NotesSection";
 import { SendCopySection } from "./SendCopySection";
 import type { Origin } from "./route";
@@ -32,12 +31,6 @@ type Load =
   | { k: "session" }; // the App's banner owns this state; no skeleton behind it
 
 const OWNER_KEEP: (keyof Birthday)[] = ["send_hour", "reminder_offsets"];
-const REFILE_TAKE: (keyof Birthday)[] = ["kind", "kind_source", "owner_kind_name"];
-
-// Every field except the three the server decides on a re-file/Match stays as the current birthday has it.
-function refileKeep(cur: Birthday): (keyof Birthday)[] {
-  return (Object.keys(cur) as (keyof Birthday)[]).filter((k) => !REFILE_TAKE.includes(k));
-}
 
 // The answer, with the named fields kept from the current birthday.
 function mergeKept(cur: Birthday, ans: Birthday, keep: (keyof Birthday)[]): Birthday {
@@ -107,7 +100,6 @@ export function Detail({
   const [refreshFailed, setRefreshFailed] = useState(false);
   const [giftsAwaited, setGiftsAwaited] = useState(false);
   const [reloading, setReloading] = useState(false);
-  const [refetchingLink, setRefetchingLink] = useState(false); // the post re-file routing reload is pending
   // null follows the saved note; the draft lives here so no refresh, kind change or Reload can drop it.
   const [notesDraft, setNotesDraft] = useState<NoteDraft | null>(null);
   const [noteBusy, setNoteBusy] = useState<"save" | "delete" | null>(null);
@@ -115,7 +107,6 @@ export function Detail({
   const knownNotes = useRef<Note[] | undefined>(undefined);
   const focusNoteHint = useRef(false);
   const noteHintRef = useRef<HTMLParagraphElement>(null);
-  const linkHolds = useRef(0); // post re-file routing refetches in flight
   const seq = useRef(0);
   const pendingRef = useRef(0);
   const writeSeq = useRef(0);
@@ -319,11 +310,11 @@ export function Detail({
     }
   }
 
-  // The one kind-change tail (owner save, re-file, Match). The answer is a whole-date snapshot that can carry a stale
-  // `send_hour`/`reminder_offsets`, so it is merged onto the current birthday: a re-file/Match takes only the kind
-  // fields from the answer, an owner save keeps the current hour and offsets and takes the rest.
-  function applyKindChange(next: Birthday, announcement: string | undefined, mode: "owner" | "refile") {
-    const merge = (cur: Birthday): Birthday => mergeKept(cur, next, mode === "owner" ? OWNER_KEEP : refileKeep(cur));
+  // The owner's kind-change tail. The answer is a whole-date snapshot that can carry a stale
+  // `send_hour`/`reminder_offsets`, so it is merged onto the current birthday: the save keeps the current hour and
+  // offsets and takes the rest.
+  function applyKindChange(next: Birthday, announcement: string | undefined) {
+    const merge = (cur: Birthday): Birthday => mergeKept(cur, next, OWNER_KEEP);
     const was = (latest.current ?? next).kind;
     const toggled = was.gift_ideas !== next.kind.gift_ideas || was.notes !== next.kind.notes;
     if (!next.kind.gift_ideas) {
@@ -340,23 +331,11 @@ export function Detail({
     if (!alive.current) {
       return;
     }
-    if (mode === "refile") {
-      // The routing view follows the new effective kind; hold the date card's setup link until it lands (a counter,
-      // so overlapping refetches never clear the hold early).
-      linkHolds.current++;
-      setRefetchingLink(true);
-      void routing.refetch().finally(() => {
-        linkHolds.current--;
-        if (alive.current && linkHolds.current === 0) {
-          setRefetchingLink(false);
-        }
-      });
-    }
     if (toggled) {
       void refreshDetail("sections");
     }
     // Last: `say` flushes synchronously, so the pending refresh and the awaited gifts must already be recorded.
-    if (announcement !== undefined && !(mode === "refile" && passedRef.current)) {
+    if (announcement !== undefined) {
       say(announcement);
     }
   }
@@ -578,7 +557,7 @@ export function Detail({
     busyRef.current = false;
     setBusy(false);
     if (res.kind === "ok" || res.kind === "not_found") {
-      onRemoved(b.id, b.is_mine ? `Deleted ${b.name}.` : `Removed ${b.name} from your list.`);
+      onRemoved(b.id, `Deleted ${b.name}.`);
       return;
     }
     const msg = fail(res);
@@ -629,11 +608,9 @@ export function Detail({
   const feb = b === null || dated === undefined || dated === null ? null : feb29Text(b, dated.occ);
   const heading = b !== null ? b.name : load.k === "notfound" ? "Date not found" : "Date";
   const label = origin === "add" ? "Add" : "Dates";
-  const deleteQuestion =
-    b === null ? "" : b.is_mine ? `Delete ${b.name}?` : `Remove ${b.name} from your list?`;
-  const deleteHint = !b?.is_mine
-    ? "You'll stop seeing it, and your reminders and gift ideas for it are deleted."
-    : (data?.linked_with ?? []).length > 0
+  const deleteQuestion = b === null ? "" : `Delete ${b.name}?`;
+  const deleteHint =
+    (data?.linked_with ?? []).length > 0
       ? "Deletes only your copy, along with your reminders, notes and gift ideas for it. People linked with it keep their own copies, but stop seeing your shared notes and gift ideas."
       : "Deletes this date, along with your reminders, notes and gift ideas for it.";
   const allGifts: Gift[] | null = data === null ? null : data.gifts;
@@ -714,7 +691,7 @@ export function Detail({
             </button>
           </div>
         )}
-        {b !== null && b.is_mine && (
+        {b !== null && (
           <EditForm
             b={b}
             edit={edit}
@@ -726,27 +703,9 @@ export function Detail({
             refetchKinds={kinds.refetch}
             onSaved={(saved) => {
               const prev = (latest.current ?? b).kind;
-              applyKindChange(
-                saved,
-                saved.kind.id !== prev.id ? `Now filed under ${saved.kind.name}.` : undefined,
-                "owner",
-              );
+              applyKindChange(saved, saved.kind.id !== prev.id ? `Now filed under ${saved.kind.name}.` : undefined);
             }}
             fail={fail}
-          />
-        )}
-        {b !== null && !b.is_mine && (
-          <p className="meta sharedby">Shared with you by {b.owner_email}. Only they can edit it.</p>
-        )}
-        {b !== null && !b.is_mine && !passed && (
-          <Refile
-            b={b}
-            kinds={kinds}
-            disabled={disabled}
-            passedRef={passedRef}
-            track={track}
-            fail={fail}
-            apply={(next, announcement) => applyKindChange(next, announcement, "refile")}
           />
         )}
       </section>
@@ -755,7 +714,6 @@ export function Detail({
         <Reminders
           id={b.id}
           offsets={b.reminder_offsets}
-          owner={b.is_mine}
           sendHour={b.send_hour}
           passed={passed}
           settings={settings}
@@ -794,7 +752,6 @@ export function Detail({
           <DateRouting
             b={b}
             routingInfo={routing}
-            linkHeldExtra={refetchingLink}
             settings={settings}
             disabled={disabled}
             track={track}
@@ -873,7 +830,7 @@ export function Detail({
         </p>
       )}
 
-      {b !== null && b.is_mine && load.k === "ok" && (
+      {b !== null && load.k === "ok" && (
         <LinkedWith
           id={b.id}
           members={load.data.linked_with}
@@ -891,13 +848,13 @@ export function Detail({
         />
       )}
 
-      {b !== null && b.is_mine && load.k === "ok" && (
+      {b !== null && load.k === "ok" && (
         <SendCopySection id={b.id} name={b.name} disabled={disabled} say={say} fail={failSend} onNotice={onNotice} />
       )}
 
       {b !== null && (
         <section aria-labelledby="del-h">
-          <h2 id="del-h">{b.is_mine ? "Delete" : "Remove from my list"}</h2>
+          <h2 id="del-h">Delete</h2>
           <p className="hint">{deleteHint}</p>
           <div className="row">
             <button
@@ -906,14 +863,14 @@ export function Detail({
               disabled={disabled}
               onClick={(e) => open({ k: "delete" }, deleteQuestion, e.currentTarget)}
             >
-              {b.is_mine ? "Delete" : "Remove from my list"}
+              Delete
             </button>
           </div>
           {confirm !== null && confirm.k === "delete" && (
             <ConfirmPrompt
               key={`delete:${confirm.n}`}
               question={deleteQuestion}
-              confirmLabel={b.is_mine ? "Yes, delete" : "Yes, remove"}
+              confirmLabel="Yes, delete"
               busy={busy}
               onConfirm={() => void onDelete()}
               onCancel={cancel}

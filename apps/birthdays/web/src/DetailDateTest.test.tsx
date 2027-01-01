@@ -3,7 +3,7 @@ import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { App } from "./App";
 import type { Birthday, Settings } from "./api";
-import { fakeWebPush, webpushDest, withEmptyShares, withNotes } from "./test-helpers";
+import { fakeWebPush, webpushDest, withEmptyCopyLists, withNotes } from "./test-helpers";
 import type { DeviceRecord, SubscriptionSnapshot } from "./webpush";
 
 // The "Send a test" button on the date screen, through the whole <App/>: only the device state is mocked
@@ -70,7 +70,7 @@ function bd(id: number, name: string, over: Partial<Birthday> = {}): Birthday {
 
 const SAM = bd(1, "Sam Rivera", { reminder_offsets: [7, 1] });
 const ADA = bd(2, "Ada Lovelace");
-const ZED = bd(3, "Zed Young", { is_mine: false, owner_email: "pat@example.com" });
+const ZED = bd(3, "Zed Young");
 const OLD = bd(4, "Old One", { month: 3, day: 5, year: 2020, yearly: false });
 const LIST = [SAM, ADA, ZED, OLD];
 
@@ -79,7 +79,7 @@ let calls: { key: string; body: unknown }[] = [];
 function mount(routes: Routes = {}) {
   calls = [];
   const table: Routes = {
-    ...withEmptyShares({}),
+    ...withEmptyCopyLists({}),
     "GET /api/me": () => json({ email: EMAIL, settings: SETTINGS }),
     "GET /api/birthdays": () => json({ birthdays: LIST }),
     "GET /api/routing": () => json({ kind_rules: [], date_rules: [], setup_url: null }),

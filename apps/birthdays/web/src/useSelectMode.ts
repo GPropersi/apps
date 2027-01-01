@@ -32,7 +32,7 @@ type Params = {
 };
 
 // What an open Send dialog was opened for: the owned ids and shared count at open time, and the select-mode epoch.
-type SendTarget = { ids: number[]; sharedCount: number; epoch: number };
+type SendTarget = { ids: number[]; epoch: number };
 
 // Select mode. The message trio is written only through setSelectMsg; the nonce remounts the status span so an identical
 // message is announced again (no flushSync, so it is safe from effects). exitSelect is the only way out of select mode.
@@ -222,20 +222,17 @@ export function useSelectMode({
     setSendOpen(null);
   }
 
-  // Opens the Send dialog for the owned dates in the selection. With nothing selected it does nothing; with only shared
-  // dates selected it opens with an empty id list, and the dialog says so and keeps Send disabled.
+  // Opens the Send dialog for the dates in the selection. With nothing selected it does nothing.
   function openSend() {
     if (busyRef.current || sendOpenRef.current !== null || selected.size === 0) {
       return;
     }
-    const mine = new Map((list ?? []).map((b) => [b.id, b.is_mine]));
-    const chosen = shown.filter((id) => selected.has(id));
-    if (chosen.length === 0) {
+    const ids = shown.filter((id) => selected.has(id));
+    if (ids.length === 0) {
       return;
     }
-    const ids = chosen.filter((id) => mine.get(id) === true);
     afterClose.current = null;
-    const target = { ids, sharedCount: chosen.length - ids.length, epoch: selectEpoch.current };
+    const target = { ids, epoch: selectEpoch.current };
     sendOpenRef.current = target;
     setSendOpen(target);
   }

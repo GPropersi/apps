@@ -605,8 +605,12 @@ describe("Settings: device ops, reconcile and focus", () => {
     await waitFor(() => expect(trigger("webpush-turn-on")).not.toBeNull());
     // The rescue is a passive effect of the render above; waitFor polls outside act, so under load that effect can be
     // scheduled later than its timeout. Flushing effects inside act makes the rescue deterministic.
-    await flushEffects();
-    expect(triggerName()).toBe("webpush-turn-on");
+    // A late result (the mount-time reconcile settling under load) can re-run the rescue after the first flush, so
+    // flush and re-check until the focus lands instead of asserting once.
+    await waitFor(async () => {
+      await flushEffects();
+      expect(triggerName()).toBe("webpush-turn-on");
+    });
   });
 
   it("keeps the focus rescue when a second reconcile result lands after the first render but before its focus effect", async () => {

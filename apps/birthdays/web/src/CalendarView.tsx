@@ -5,7 +5,7 @@ import { effectiveSelection, indexBirthdays, monthDays, monthWeeks, periodLabel,
 import type { DayIndex } from "./calendar";
 import { tintIndex } from "./colors";
 import { MONTHS, WD, WDL, addDays, daysUntil, formatDate, parseDate, weekday } from "./dates";
-import { countLabel, feb29Text, ownerName, plural } from "./format";
+import { countLabel, feb29Text, plural } from "./format";
 import type { Dated } from "./format";
 import { Avatar, BirthdayRow, Chevron } from "./parts";
 import type { OpenDetail } from "./parts";
@@ -236,9 +236,6 @@ function WeekList({ cal, index, today, open }: { cal: Calendar; index: DayIndex;
                   const feb = feb29Text(b, date);
                   if (feb !== null) {
                     bits.push(feb);
-                  }
-                  if (!b.is_mine) {
-                    bits.push(`shared by ${ownerName(b)}`);
                   }
                   return (
                     <li key={b.id} className="wperson">

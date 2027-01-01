@@ -7,7 +7,7 @@ import { App } from "./App";
 import { BirthdaysTab } from "./BirthdaysTab";
 import { IncomingSection } from "./IncomingCard";
 import { failureText } from "./messages";
-import { routingStub, withEmptyShares } from "./test-helpers";
+import { routingStub, withEmptyCopyLists } from "./test-helpers";
 import { useCalendar } from "./useCalendar";
 import type { IncomingInfo } from "./useIncoming";
 
@@ -48,7 +48,7 @@ function deferred() {
 let calls: string[] = [];
 function stub(routes: Record<string, Handler>) {
   calls = [];
-  const table = withEmptyShares(routes);
+  const table = withEmptyCopyLists(routes);
   vi.stubGlobal(
     "fetch",
     vi.fn((path: string, init?: RequestInit) => {

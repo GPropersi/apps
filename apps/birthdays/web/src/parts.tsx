@@ -2,7 +2,7 @@ import { Fragment, useEffect, useRef } from "react";
 import type { KeyboardEvent, MouseEvent } from "react";
 import type { Kind } from "./api";
 import { initials, tintIndex } from "./colors";
-import { chipClass, fromText, isPassed, metaText, whenText } from "./format";
+import { chipClass, isPassed, metaText, whenText } from "./format";
 import type { Dated } from "./format";
 import type { Origin } from "./route";
 
@@ -82,7 +82,6 @@ export function BirthdayRow({
   open: OpenDetail;
   select?: { selected: boolean; onToggle: () => void };
 }) {
-  const from = fromText(d.b);
   const passed = isPassed(d);
   if (select !== undefined) {
     const id = d.b.id;
@@ -105,7 +104,6 @@ export function BirthdayRow({
             <span className="meta" id={`sel-meta-${id}`}>
               <KindBadge kind={d.b.kind} /> <Phrases text={metaText(d)} />
             </span>
-            {from !== null && <span className="meta">{from}</span>}
           </span>
           {passed ? <span className="chip">passed</span> : d.days >= 0 && <Chip days={d.days} />}
         </label>
@@ -122,7 +120,6 @@ export function BirthdayRow({
         <div className="meta">
           <KindBadge kind={d.b.kind} /> <Phrases text={metaText(d)} />
         </div>
-        {from !== null && <div className="meta">{from}</div>}
       </div>
       {!passed && d.b.reminder_offsets.length > 0 && <Bell />}
       {passed ? <span className="chip">passed</span> : d.days >= 0 && <Chip days={d.days} />}

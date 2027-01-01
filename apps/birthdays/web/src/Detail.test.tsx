@@ -5,7 +5,7 @@ import { App } from "./App";
 import type { Birthday, Gift, Note, Settings } from "./api";
 import { draftTag } from "./draft";
 import { MSG_GENERIC } from "./messages";
-import { withEmptyShares, withNotes } from "./test-helpers";
+import { withEmptyCopyLists, withNotes } from "./test-helpers";
 
 type Handler = (init?: RequestInit) => Response | Promise<Response>;
 type Routes = Record<string, Handler>;
@@ -81,7 +81,7 @@ const KINDS = [
 
 const SAM = bd(1, "Sam Rivera", 11, 16, { year: 1990, reminder_offsets: [7, 1] });
 const ADA = bd(2, "Ada Lovelace", 11, 17);
-const ZED = bd(3, "Zed Young", 11, 20, { is_mine: false, owner_email: "pat@example.com" });
+const ZED = bd(3, "Zed Young", 11, 20);
 const LIST = [SAM, ADA, ZED];
 
 const G_SHARED: Gift = { id: 11, text: "Ceramics class voucher", shared: true, author_email: EMAIL, mine: true };
@@ -92,7 +92,7 @@ const OWNER_DETAIL: Routes = {
   "GET /api/birthdays/1": () =>
     json({ birthday: SAM, gifts: [G_SHARED, G_PRIVATE, G_OTHER] }),
 };
-const RECIPIENT_DETAIL: Routes = {
+const ZED_DETAIL: Routes = {
   "GET /api/birthdays/3": () => json({ birthday: ZED, gifts: [] }),
 };
 
@@ -101,7 +101,7 @@ let calls: { key: string; body: unknown }[] = [];
 function mount(routes: Routes = {}, settings: Settings = SETTINGS) {
   calls = [];
   const table: Routes = {
-    ...withEmptyShares({}),
+    ...withEmptyCopyLists({}),
     "GET /api/me": () => json({ email: EMAIL, settings }),
     "GET /api/birthdays": () => json({ birthdays: LIST }),
     "GET /api/routing": () => json({ kind_rules: [], date_rules: [], setup_url: null }),
@@ -240,7 +240,7 @@ describe("date line", () => {
   });
 });
 
-describe("owner and recipient controls", () => {
+describe("owner controls", () => {
   it("shows the owner every control", async () => {
     go("#/b/1");
     mount(OWNER_DETAIL);
@@ -258,53 +258,11 @@ describe("owner and recipient controls", () => {
     expect(screen.getByText(/from partner@example.com/)).toBeInTheDocument();
   });
 
-  it("shows a recipient read-only content and no edit, delete or sharing controls", async () => {
-    go("#/b/3");
-    mount(RECIPIENT_DETAIL);
-    await screen.findByRole("heading", { level: 2, name: "Zed Young" });
-    expect(await screen.findByText("Shared with you by pat@example.com. Only they can edit it.")).toBeInTheDocument();
-    expect(screen.queryByRole("form", { name: "Edit date" })).not.toBeInTheDocument();
-    expect(screen.queryByRole("button", { name: "Save" })).not.toBeInTheDocument();
-    expect(screen.queryByRole("button", { name: "Delete" })).not.toBeInTheDocument();
-    expect(screen.queryByRole("heading", { name: "Share live (being retired)" })).not.toBeInTheDocument();
-    expect(screen.queryByRole("heading", { name: "Send a copy" })).not.toBeInTheDocument();
-    expect(screen.queryByLabelText(/^Share with \(email/)).not.toBeInTheDocument();
-    expect(screen.getByRole("heading", { name: "My reminders" })).toBeInTheDocument();
-    expect(screen.getByRole("heading", { name: "My gift ideas" })).toBeInTheDocument();
-    expect(screen.getByRole("button", { name: "Remove from my list" })).toBeInTheDocument();
-    // Empty sections: no gift ideas by anyone, so "shared by others" is hidden for a recipient too.
-    expect(screen.getByText("No gift ideas yet.")).toBeInTheDocument();
-    expect(screen.queryByRole("heading", { name: "Gift ideas shared by others" })).not.toBeInTheDocument();
-  });
-
   it("hides ideas shared by others when there are none", async () => {
     go("#/b/2");
     mount({ "GET /api/birthdays/2": () => json({ birthday: ADA, gifts: [] }) });
     expect(await screen.findByRole("heading", { name: "Send a copy" })).toBeInTheDocument();
     expect(screen.queryByRole("heading", { name: "Gift ideas shared by others" })).not.toBeInTheDocument();
-  });
-
-  it("a recipient's Remove from my list needs a confirm that opens on Cancel", async () => {
-    go("#/b/3");
-    const { user } = mount({ ...RECIPIENT_DETAIL, "DELETE /api/birthdays/3": noContent });
-    await user.click(await trigger("Remove from my list"));
-    expect(screen.getByRole("button", { name: "Cancel" })).toHaveFocus();
-    expect(count("DELETE /api/birthdays/3")).toBe(0);
-    await user.click(screen.getByRole("button", { name: "Yes, remove" }));
-    await waitFor(() => expect(window.location.hash).toBe("#/birthdays"));
-    expect(screen.getByTestId("app-notice")).toHaveTextContent("Removed Zed Young from your list.");
-    await waitFor(() => expect(screen.queryByRole("link", { name: "Zed Young" })).not.toBeInTheDocument());
-  });
-
-  it("a Remove answered 403 not_owner shows the failure text and the page stays usable", async () => {
-    go("#/b/3");
-    const { user } = mount({ ...RECIPIENT_DETAIL, "DELETE /api/birthdays/3": () => json({ error: "not_owner" }, 403) });
-    await user.click(await trigger("Remove from my list"));
-    await user.click(screen.getByRole("button", { name: "Yes, remove" }));
-    expect(await screen.findByText("Only the person who added this date can change it.")).toBeInTheDocument();
-    expect(window.location.hash).toBe("#/b/3");
-    expect(screen.getByRole("heading", { level: 2, name: "Zed Young" })).toBeInTheDocument();
-    expect(screen.getByRole("button", { name: "Remove from my list" })).toBeEnabled();
   });
 });
 
@@ -670,13 +628,6 @@ describe("owner edit form: kind and repeats", () => {
   const STALE = "That kind is no longer available. The kind is now Birthday; pick the one you want and save again.";
   const ONE_OFF_MSG = "A one-off date needs its year.";
   const PAST = bd(31, "Old Concert", 3, 12, { year: 2026, yearly: false, kind: RENEWAL, reminder_offsets: [1] });
-  const PAST_SHARED = bd(32, "Their Concert", 3, 12, {
-    year: 2026,
-    yearly: false,
-    is_mine: false,
-    owner_email: "pat@example.com",
-    kind: RENEWAL,
-  });
   const kindSelect = () => screen.getByRole("combobox", { name: "Kind" });
   const repeats = () => screen.getByRole("checkbox", { name: "Repeats every year" });
   const optionNames = () => within(kindSelect()).getAllByRole("option").map((o) => o.textContent);
@@ -729,6 +680,63 @@ describe("owner edit form: kind and repeats", () => {
     expect(document.querySelector(".dhead .chip.kind")?.textContent).toBe("Renewal");
   });
 
+  describe("kind changes answered by the owner's save", () => {
+    const FAMILY = { id: 9, name: "Family", built_in: false, tint: 4, gift_ideas: true, notes: true };
+    const FAMILY_KINDS = [...KINDS, { ...FAMILY, date_count: 0 }];
+    const hourSelect = () => screen.getByRole("combobox", { name: "Send hour for this date" }) as HTMLSelectElement;
+    // The detail, a kinds list that has Family, and a PUT answering with the date filed under Family plus `over`.
+    const routes = (start: Birthday, over: Partial<Birthday>): Routes => ({
+      "GET /api/birthdays/1": () => json({ birthday: start, gifts: [] }),
+      "GET /api/kinds": () => json({ kinds: FAMILY_KINDS }),
+      "PUT /api/birthdays/1": () => json({ ...start, kind: FAMILY, ...over }),
+    });
+    const pickFamilyAndSave = async (user: ReturnType<typeof userEvent.setup>) => {
+      await nameField();
+      await waitFor(() => expect(optionNames()).toContain("Family"));
+      await user.selectOptions(kindSelect(), "Family");
+      await user.click(screen.getByRole("button", { name: "Save" }));
+    };
+
+    it("announces 'Now filed under {kind}.' in the live status region and shows the new kind", async () => {
+      go("#/b/1");
+      const { user } = mount(routes(SAM, {}));
+      await pickFamilyAndSave(user);
+      await waitFor(() => expect(live().textContent).toBe("Now filed under Family."));
+      expect(live().getAttribute("role")).toBe("status");
+      expect(document.querySelector(".dhead .chip.kind")?.textContent).toBe("Family");
+    });
+
+    it("keeps the newer send_hour when the save answer carries a stale one", async () => {
+      go("#/b/1");
+      const { user } = mount(routes({ ...SAM, send_hour: 9 }, { send_hour: 3 }));
+      await pickFamilyAndSave(user);
+      await waitFor(() => expect(live().textContent).toBe("Now filed under Family."));
+      expect(hourSelect().value).toBe("9");
+    });
+
+    it("keeps the newer reminder_offsets when the save answer carries stale ones", async () => {
+      go("#/b/1");
+      const { user } = mount(routes({ ...SAM, reminder_offsets: [1] }, { reminder_offsets: [] }));
+      await pickFamilyAndSave(user);
+      await waitFor(() => expect(live().textContent).toBe("Now filed under Family."));
+      expect(screen.queryByTestId("no-offsets-hint")).toBeNull();
+    });
+
+    it("a save that keeps the same kind announces no kind change", async () => {
+      go("#/b/1");
+      const { user } = mount({
+        ...routes(SAM, {}),
+        "PUT /api/birthdays/1": () => json({ ...SAM, name: "Sammy" }),
+      });
+      const name = await nameField();
+      await user.clear(name);
+      await user.type(name, "Sammy");
+      await user.click(screen.getByRole("button", { name: "Save" }));
+      await waitFor(() => expect(screen.getByTestId("edit-status")).toHaveTextContent("Saved."));
+      expect(live().textContent).not.toContain("Now filed under");
+    });
+  });
+
   it("saving with Repeats off on a date with a year sends yearly:false", async () => {
     go("#/b/1");
     const { user } = mount({ ...OWNER_DETAIL, "PUT /api/birthdays/1": () => json({ ...SAM, yearly: false }) });
@@ -770,17 +778,6 @@ describe("owner edit form: kind and repeats", () => {
     expect(document.activeElement === repeats()).toBe(true);
   });
 
-  it("a non-owner has no select or form and the badge shows the viewer-effective kind", async () => {
-    go("#/b/3");
-    const ZED_REFILED = { ...ZED, kind: RENEWAL, kind_source: "refiled" as const };
-    mount({ "GET /api/birthdays/3": () => json({ birthday: ZED_REFILED, gifts: [] }) });
-    await screen.findByRole("heading", { level: 2, name: "Zed Young" });
-    expect(screen.queryByRole("combobox", { name: "Kind" })).not.toBeInTheDocument();
-    expect(screen.queryByRole("form", { name: "Edit date" })).not.toBeInTheDocument();
-    expect(document.querySelector(".dhead .chip.kind")?.textContent).toBe("Renewal");
-    expect(document.querySelector("p.meta.sharedby")?.textContent).toBe("Shared with you by pat@example.com. Only they can edit it.");
-  });
-
   it("keeps the date's own kind as an option when the kinds list lacks it", async () => {
     go("#/b/40");
     const OTHER = { id: 3, name: "Other kinds", built_in: true, tint: 2, gift_ideas: false, notes: true };
@@ -806,17 +803,6 @@ describe("owner edit form: kind and repeats", () => {
     ).toBeInTheDocument();
     expect(screen.queryByRole("group", { name: "My reminders" })).not.toBeInTheDocument();
     expect(document.getElementById("rm-0")).toBeNull();
-  });
-
-  it("a passed one-off shows a non-owner the shorter note", async () => {
-    go("#/b/32");
-    mount({ "GET /api/birthdays/32": () => json({ birthday: PAST_SHARED, gifts: [] }) });
-    await screen.findByRole("heading", { level: 2, name: "Their Concert" });
-    expect(document.querySelector(".dhead .push .chip")?.textContent).toBe("passed");
-    expect(screen.getByText("This date has passed, so no reminders are sent.")).toBeInTheDocument();
-    expect(screen.queryByText(/Change its date/)).not.toBeInTheDocument();
-    expect(screen.queryByRole("group", { name: "My reminders" })).not.toBeInTheDocument();
-    expect(document.querySelector("p.meta.sharedby")).not.toBeNull();
   });
 
   it("restores kindId and yearly from the edit draft", async () => {
@@ -1138,7 +1124,7 @@ describe("My reminders", () => {
   it("the list's bell follows the response", async () => {
     go("#/b/3");
     const { user } = mount({
-      ...RECIPIENT_DETAIL,
+      ...ZED_DETAIL,
       "PUT /api/birthdays/3/reminders": () => json({ offsets: [1] }),
     });
     const day = await screen.findByRole("checkbox", { name: "1 day before" });

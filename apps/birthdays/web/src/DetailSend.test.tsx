@@ -5,7 +5,7 @@ import { App } from "./App";
 import type { Birthday, Settings } from "./api";
 import { failureText } from "./messages";
 import { SendCopySection } from "./SendCopySection";
-import { withEmptyShares, withNotes } from "./test-helpers";
+import { withEmptyCopyLists, withNotes } from "./test-helpers";
 
 type Handler = (init?: RequestInit) => Response | Promise<Response>;
 type Routes = Record<string, Handler>;
@@ -70,7 +70,7 @@ function bd(id: number, name: string, over: Partial<Birthday> = {}): Birthday {
 }
 
 const SAM = bd(1, "Sam Rivera");
-const ZED = bd(3, "Zed Young", { is_mine: false, owner_email: "pat@example.com" });
+const ZED = bd(3, "Zed Young");
 
 let calls: string[] = [];
 let sendBodies: unknown[] = [];
@@ -79,7 +79,7 @@ function mount(routes: Routes = {}) {
   calls = [];
   sendBodies = [];
   const table: Routes = {
-    ...withEmptyShares({}),
+    ...withEmptyCopyLists({}),
     "GET /api/me": () => json({ email: EMAIL, settings: SETTINGS }),
     "GET /api/birthdays": () => json({ birthdays: [SAM, ZED] }),
     "GET /api/routing": () => json({ kind_rules: [], date_rules: [], setup_url: null }),
@@ -137,14 +137,6 @@ afterEach(() => {
 });
 
 describe("Send a copy on the date", () => {
-  it("is absent on a date shared with you", async () => {
-    window.history.replaceState(null, "", "#/b/3");
-    mount({ "GET /api/birthdays/3": () => json({ birthday: ZED, gifts: [] }) });
-    await screen.findByRole("heading", { level: 2, name: "Zed Young" });
-    expect(screen.queryByRole("heading", { name: "Send a copy" })).toBeNull();
-    expect(screen.queryByRole("button", { name: "Send a copy…" })).toBeNull();
-  });
-
   it("has no live-share section, share form or Stop sharing control", async () => {
     await openDetail();
     expect(screen.getByRole("heading", { name: "Send a copy" })).toBeTruthy();

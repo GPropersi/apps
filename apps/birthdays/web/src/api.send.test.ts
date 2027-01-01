@@ -110,7 +110,7 @@ describe("postSend", () => {
     expect(await postSend(BODY)).toEqual({ kind: "generic" });
   });
 
-  it.each(["self_send", "not_owned", "unknown_recipient", "too_many_pending_pair", "too_many_pending"])(
+  it.each(["self_send", "unknown_recipient", "too_many_pending_pair", "too_many_pending"])(
     "types the %s code",
     async (code) => {
       respond(JSON.stringify({ error: code }), 400, JSON_CT);

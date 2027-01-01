@@ -35,7 +35,6 @@ export function sendResultText(o: Exclude<SendOutcome, { kind: "closed_error" }>
 // A result that arrives after unmount never touches local state: it goes to the owner through the late callbacks.
 export function SendDialog({
   ids,
-  sharedCount,
   name,
   onClose,
   onResult,
@@ -44,7 +43,6 @@ export function SendDialog({
   onLateNotFound,
 }: {
   ids: number[];
-  sharedCount: number;
   name?: string;
   onClose: () => void;
   onResult: (r: SendOutcome) => void;
@@ -54,7 +52,6 @@ export function SendDialog({
 }) {
   const uid = useId();
   const titleId = `${uid}-t`;
-  const leftId = `${uid}-left`;
   const syncId = `${uid}-sync`;
   const fieldErrId = `${uid}-ferr`;
   const alertId = `${uid}-alert`;
@@ -82,17 +79,13 @@ export function SendDialog({
   const what = single ? name : plural(n, "date");
   const title = single ? `Send a copy of ${name}` : n === 0 ? "Send copies" : `Send copies of ${what}`;
   const sendLabel = single ? "Send copy" : n === 0 ? "Send" : `Send ${what}`;
-  const leftOut =
-    sharedCount > 0
-      ? `${plural(sharedCount, "shared date")} left out: only dates you own can be sent.${n === 0 ? " Select at least one of your own dates." : ""}`
-      : "";
   const lead = single ? "They get their own copy." : "They get their own copy of each date.";
   const syncText = link
     ? `${lead} Name and date changes don't sync; notes and gift ideas you mark shared stay visible to both of you.`
     : `${lead} Nothing syncs: not name or date changes, notes or gift ideas.`;
   const reviewText = single || n === 1 ? "They'll review it before it's added." : "They'll review the dates before they're added.";
   const noneOwned = n === 0;
-  const sendDescribed = alertText !== "" ? alertId : noneOwned && sharedCount > 0 ? leftId : undefined;
+  const sendDescribed = alertText !== "" ? alertId : undefined;
 
   function close() {
     if (!busyRef.current) {
@@ -169,14 +162,9 @@ export function SendDialog({
   }
 
   return (
-    <Dialog labelledBy={titleId} describedBy={sharedCount > 0 ? leftId : undefined} initialFocus={inputRef} onClose={close}>
+    <Dialog labelledBy={titleId} initialFocus={inputRef} onClose={close}>
       <h2 id={titleId}>{title}</h2>
       <form noValidate onSubmit={(e) => void submit(e)}>
-        {sharedCount > 0 && (
-          <p id={leftId} className="hint">
-            {leftOut}
-          </p>
-        )}
         <div className="field">
           <Combobox
             id="send-email"

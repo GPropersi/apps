@@ -2,7 +2,7 @@ import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { App } from "./App";
-import { withEmptyShares } from "./test-helpers";
+import { withEmptyCopyLists } from "./test-helpers";
 import type { Birthday, Destination, KindWithCount, Routing, Settings } from "./api";
 
 type Handler = (init?: RequestInit) => Response | Promise<Response>;
@@ -71,7 +71,7 @@ let calls: string[] = [];
 function mount(routes: Routes = {}, hash = "#/birthdays") {
   calls = [];
   const table: Routes = {
-    ...withEmptyShares({}),
+    ...withEmptyCopyLists({}),
     "GET /api/me": () => json({ email: EMAIL, settings: settings() }),
     "GET /api/birthdays": () => json({ birthdays: [bd(1, "Ada", 12, 25)] }),
     "GET /api/notify/destinations": () => json({ destinations: [] }),
