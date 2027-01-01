@@ -311,10 +311,6 @@ export function updateItem(id: number, input: ItemInput): Promise<CallResult<Ite
   return call(`/api/items/${id}`, { method: "PUT", body: JSON.stringify(input) }, validateItem);
 }
 
-export function getMe(): Promise<ApiResult<Me>> {
-  return request("/api/me", { method: "GET" }, validateMe);
-}
-
 export function searchMembers(q: string): Promise<ApiResult<string[]>> {
   return request("/api/members?q=" + encodeURIComponent(q), { method: "GET" }, validateMembers);
 }
