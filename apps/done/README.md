@@ -73,6 +73,7 @@ then `415 unsupported_media_type`, then `413 too_large`. Errors are `{"error":"<
 |---|---|---|---|---|
 | GET | `/api/settings` | none | `200` settings | |
 | PATCH | `/api/settings` | partial settings (no `is_default`) | `200` merged settings | `400 invalid` |
+| GET | `/api/home` | none | `200 {"today", "settings", "items"}`: the whole home screen in one call (`today` is the viewer's logical day; `settings` equals `GET /api/settings`; each item is the item answer plus `members` (join order, viewer included), `today` (`done`, `count` = yours, `day_total` = the scope's total, 1 for a done once item, `by` = `[{email, count}]` of everyone with a counted row, in join order) and `week` (`{start, progress, target}`, `null` when the target kind is `none`); viewer's order, archived included). A tile of a Together item is done when `day_total > 0`, not `done`. A Together item's `week.progress` sums every member's rows, an Each item's only yours | `500 internal` |
 | GET | `/api/items` | none | `200 {"items": [...]}` (viewer's order, archived included) | |
 | POST | `/api/items` | item input | `201` item | `400 invalid`, `409 too_many_items` |
 | GET | `/api/items/{id}` | none | `200` item | `404 not_found` |
@@ -94,6 +95,60 @@ then `415 unsupported_media_type`, then `413 too_large`. Errors are `{"error":"<
   move before (`null` = last), indexed over the full list, archived included. A non-member gets `404`, never `403`.
 - Settings `is_default` is true until a PATCH that includes `time_zone` has been stored (no row, or the zone was never
   confirmed); a PATCH of other fields leaves it true.
+
+## Stats, calendars, home and export
+
+Read-only endpoints, all on the `api` group (no state change, no `Content-Type` rule). Every number is computed in SQL
+under the viewer's visibility, the item's sharing mode and the viewer's logical day and week start.
+
+| Method | Path | Query | Success | Errors |
+|---|---|---|---|---|
+| GET | `/api/home` | none | `200 {"today", "settings", "items"}` (see the table above) | `401 unauthenticated`, `500 internal` |
+| GET | `/api/items/{id}/stats` | none | `200 {"item_id", "today", "summary", "week", "heatmap", "weekdays", "most_often", "milestones", "recent_notes", "people"}`: `summary` = `{this_week, last_30_days, year, all_time}` (tally unit); `week` = `{start, progress, target}` or `null` when the target kind is `none`; `heatmap` = `{from, to, cells: [{day, total, level 1..4}]}` (only done days up to today; `from` is the week start of today-364, `to` is today; `level` scales to the window's own maximum, a once item is always 4); `weekdays` = seven `{weekday, days}` in week order from the viewer's week start (lowercase names; all time, a row dated after today included); `most_often` = weekday name or `null` (earliest in week order on a tie); `milestones` = `{list, total, reached, next, to_go}` (`total` = all-time tally; `next` and `to_go` are `null` once all are reached); `recent_notes` = newest 10 `{day, email, note}` from every member, in both sharing modes; `people` = every member in join order `{email, pending, this_week, all_time}` | `401 unauthenticated`, `404 not_found`, `500 internal` |
+| GET | `/api/items/{id}/month` | `month=YYYY-MM` (absent or empty = the month of today) | `200 {"item_id", "month", "today", "days": [{day, state, total, count, note, by?}]}` in day order | `400 invalid` (`field` `month`), `401`, `404 not_found`, `500 internal` |
+| GET | `/api/calendar` | `month=YYYY-MM` (as above) | `200 {"month", "today", "items": [{id, name, emoji, color}], "days": [{day, items: [id]}]}`: the viewer's non-archived items in position order (legend) and per day the ids of those done that day (same order) | `400 invalid` (`field` `month`), `401`, `500 internal` |
+| GET | `/api/export.csv` | none | `200 text/csv; charset=utf-8`, `Content-Disposition: attachment; filename="done-export-<today>.csv"`, streamed | `401`, `403 cross_site`, `429 rate_limited` (`Retry-After`), `500 internal` (before the first byte only) |
+
+Shared rules:
+
+- **Scope.** Own rows only, unless the item is Together (every member's rows). An unknown sharing mode counts as own
+  rows. Only rows with `count > 0` count, except for notes and the export. A non-member, an unknown or non-canonical item
+  id is `404 not_found`. Arrays are always `[]`, never `null`. Other methods are `405 method_not_allowed`.
+- **Viewer day.** `today` comes from the viewer's settings (defaults when none); a stored zone or week start that fails
+  to parse is `500 internal`.
+- **Day total and done.** A day's `total` is the sum of counts in scope, except that for a once-a-day item it is 1 when
+  any row in scope has a count (Together: any member; Each: the viewer). That one value is the heatmap cell, `/month` `total`, `/home` `today.day_total` and the write
+  response `day_total`. A day is done when `total > 0`. On a Together item, `done` (your own row) and `day_total`
+  differ: a tile is done for the group when `day_total > 0`.
+- **Tally unit** (this week, 30 days, year, all time, `people`, milestones): the number of done days for a once item (a
+  Together day counts once however many members logged it), the sum of counts for a counts item.
+- **Windows** (inclusive): this week is the week start of today plus 6 days; 30 days is today-29..today; year is the
+  rolling 365 days ending today; all time is every row; the heatmap runs from the week start of today-364 to today. A row
+  dated after today (within the write tolerance) counts only in this week and in the all-time figures, `weekdays` and
+  `most_often`.
+- **`week.progress`** follows the write response: for a total-kind target it sums the week's per-day totals, so a
+  Together counts item sums every member's counts and a Together once item with a total target sums the raw per-member
+  rows (not the one-per-day figure); for a days-kind target it counts the days whose total reaches the daily goal.
+- **Month `days`.** A day is listed when the viewer has a row of any kind, when the scope has a counted row, or, on an
+  item with 2+ members, when any member has a counted row. `count` and `note` are the viewer's own row (`count` 0 and `note` `null`
+  when the viewer has none that day; another member's note is never returned here, only by `recent_notes`). `by` (present only with 2+
+  members, possibly empty) lists `{email, count}` of everyone with a counted row, in join order. `state`: `none` when
+  `total` is 0 (a note-only day, or on an Each item a day only other members logged, listed with `by`), `partial` for a
+  counts item with a days target and `0 < total < daily_goal`, otherwise `done`.
+- **Calendar.** Archived items are hidden; an item the viewer left is gone. `days` lists only days on which at least one
+  listed item is done, ascending; an empty month is `200` with `items`/`days` `[]`, never `404`. A member who left an
+  item gets `404` from its `/stats` and `/month`.
+- **`month`** is strict: `YYYY-MM`, year 2000-2100, month 01-12; anything else is `400 invalid` with `field` `month`.
+- **Export.** Only the viewer's own rows (counted and note-only, archived items included), ordered by item id then day, read in keyset batches of
+  500 rows so no connection is held for the download. The body starts with a UTF-8 BOM, then the header
+  `item,day,count,note,logged_at`: item name, `YYYY-MM-DD`, the count, the note (empty when none) and the row's
+  `logged_at` in UTC RFC 3339. A text cell (item name, note) starting with `=`, `+`, `-`, `@`, tab or carriage return gets a
+  leading `'`. `<today>` in the filename is the viewer's logical day and the response is `Cache-Control: no-store`. With no rows
+  the body is the BOM and the header line. Only `Sec-Fetch-Site: cross-site` is refused (`403 cross_site`, after the
+  `401` check and before the rate limit, so it spends no budget); an absent header or `same-origin`, `same-site`,
+  `none` pass. The limit is 5 exports per person per 10 minutes; `429` carries `Retry-After` in whole seconds (1..600)
+  and is decided before any read. A `500` is a plain JSON error with no CSV headers or bytes. Once the first byte is sent, any write, flush or deadline error is logged and
+  aborts the response, so the client sees a truncated download.
 
 ## Logging API
 
@@ -131,10 +186,10 @@ Check order inside the transaction (a refusal writes nothing):
 7. Apply, store the op, prune up to 100 applied-op rows older than 91 days.
 
 Response (`200`): `v`, `op_id`, `day`, `done`, `count` (your own), `applied_delta` (your own count after minus before,
-after clamping; `0` for a no-op and for `note`), `day_total` (all members in Together mode), `note` (your own, never
-another member's), `week` (`{start, progress, target}`, `null` without a target), `goal_reached`, `target_reached`,
-`milestone_reached` (10, 50, 100, 250 or 500) and `replayed`. The flags are only set when `day` is the person's today. A
-stored response shows the state at the original write; do not apply it as current.
+after clamping; `0` for a no-op and for `note`), `day_total` (all members in Together mode; for a once-a-day item a done day is 1, however many members logged it),
+`note` (your own, never another member's), `week` (`{start, progress, target}`, `null` without a target), `goal_reached`, `target_reached`,
+`milestone_reached` (10, 50, 100, 250 or 500; the all-time tally counts done days for a once-a-day item, so a Together
+once item counts a day once however many members logged it, and the sum of counts otherwise) and `replayed`. The flags are only set when `day` is the person's today. A stored response shows the state at the original write; do not apply it as current.
 
 Errors: `401 unauthenticated`, `403 cross_site`, `404 not_found`, `413 too_large`, `415 unsupported_media_type`,
 `400 invalid` / `op_expired` / `future_day` / `future_tapped_at` (all permanent). This route never answers 409 or 429.

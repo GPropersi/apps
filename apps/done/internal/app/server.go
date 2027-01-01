@@ -53,6 +53,9 @@ type Server struct {
 
 	memberLimiterOnce sync.Once
 	memberLimiter     *platform.WindowLimiter
+
+	exportLimiterOnce sync.Once
+	exportLimiter     *platform.WindowLimiter
 }
 
 // Handler builds the router. Security headers and request logging wrap every response, including 401, 404, 405 and 413.
@@ -83,6 +86,7 @@ func (s *Server) Handler() http.Handler {
 		api.Get("/items/{id}/stats", s.handleItemStats)
 		api.Get("/items/{id}/month", s.handleItemMonth)
 		api.Get("/calendar", s.handleCalendar)
+		api.Get("/export.csv", s.handleExport)
 		write.Put("/items/{id}", s.handleUpdateItem)
 		write.Delete("/items/{id}", s.handleLeaveItem)
 		write.Put("/items/{id}/archive", s.handleArchiveItem)
