@@ -93,8 +93,29 @@ export class SettingsStore {
   private isOpen = false;
   private exportBusy = false;
   private exportRefused = false;
+  private saves = 0;
 
   constructor(private readonly deps: StoreDeps) {}
+
+  // How many times a saved or re-read value was applied: a load that started earlier can tell a save landed meanwhile.
+  get saveCount(): number {
+    return this.saves;
+  }
+
+  // The confirmed time zone (null until the settings are held).
+  get zone(): string | null {
+    return this.confirmed?.time_zone ?? null;
+  }
+
+  // The time zone's save is in flight.
+  get zoneSaving(): boolean {
+    return this.keys.time_zone.busy;
+  }
+
+  // The time zone's status line is an error and no save is in flight.
+  get zoneFailed(): boolean {
+    return !this.keys.time_zone.busy && this.lines.time_zone?.err === true;
+  }
 
   setLoad(state: LoadState): void {
     this.load = state;
@@ -214,6 +235,7 @@ export class SettingsStore {
     if (c === null) {
       return;
     }
+    this.saves += 1;
     this.confirmed = { ...c, [k]: data[k], is_default: c.is_default && data.is_default };
   }
 
