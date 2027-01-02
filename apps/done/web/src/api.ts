@@ -277,7 +277,90 @@ export const validateItems: Validate<Item[]> = (b) => {
   return items;
 };
 
+// ---- home ----
+
+export type HomeSettings = Settings;
+export type HomeMember = { email: string; pending: boolean };
+export type HomeToday = { done: boolean; count: number; day_total: number; by: { email: string; count: number }[] };
+export type HomeWeek = { start: string; progress: number; target: number };
+export type HomeItem = Item & { members: HomeMember[]; today: HomeToday; week: HomeWeek | null };
+export type Home = { today: string; settings: HomeSettings; items: HomeItem[] };
+
+export const validateHomeWeek = (w: unknown): HomeWeek | null =>
+  isRecord(w) && typeof w.start === "string" && isInt(w.progress) && isInt(w.target)
+    ? { start: w.start, progress: w.progress, target: w.target }
+    : null;
+
+function validateHomeToday(t: unknown): HomeToday | null {
+  if (
+    !isRecord(t) ||
+    typeof t.done !== "boolean" ||
+    !isInt(t.count) ||
+    !isInt(t.day_total) ||
+    !Array.isArray(t.by)
+  ) {
+    return null;
+  }
+  const by: { email: string; count: number }[] = [];
+  for (const e of t.by) {
+    if (!isRecord(e) || typeof e.email !== "string" || !isInt(e.count)) {
+      return null;
+    }
+    by.push({ email: e.email, count: e.count });
+  }
+  return { done: t.done, count: t.count, day_total: t.day_total, by };
+}
+
+function validateHomeItem(raw: unknown): HomeItem | null {
+  const item = validateItem(raw);
+  if (item === null || !isRecord(raw) || !Array.isArray(raw.members)) {
+    return null;
+  }
+  const members: HomeMember[] = [];
+  for (const m of raw.members) {
+    if (!isRecord(m) || typeof m.email !== "string" || typeof m.pending !== "boolean") {
+      return null;
+    }
+    members.push({ email: m.email, pending: m.pending });
+  }
+  const today = validateHomeToday(raw.today);
+  if (today === null) {
+    return null;
+  }
+  let week: HomeWeek | null = null;
+  if (raw.week !== null) {
+    week = validateHomeWeek(raw.week);
+    if (week === null) {
+      return null;
+    }
+  }
+  return { ...item, members, today, week };
+}
+
+export const validateHome: Validate<Home> = (b) => {
+  if (!isRecord(b) || typeof b.today !== "string" || !Array.isArray(b.items)) {
+    return null;
+  }
+  const settings = validateSettings(b.settings);
+  if (settings === null) {
+    return null;
+  }
+  const items: HomeItem[] = [];
+  for (const raw of b.items) {
+    const item = validateHomeItem(raw);
+    if (item === null) {
+      return null;
+    }
+    items.push(item);
+  }
+  return { today: b.today, settings, items };
+};
+
 // ---- endpoints ----
+
+export function getHome(): Promise<CallResult<Home>> {
+  return call("/api/home", { method: "GET" }, validateHome);
+}
 
 export function readMe(): Promise<CallResult<Me>> {
   return call("/api/me", { method: "GET" }, validateMe);

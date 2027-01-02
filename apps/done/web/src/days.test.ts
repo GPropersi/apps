@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { addDays, logicalDay, weekStart } from "./days";
+import { addDays, logicalDay, nextDayBoundary, weekStart } from "./days";
 import { loadVectors } from "./test-vectors";
 
 const vectors = loadVectors();
@@ -34,6 +34,34 @@ describe("addDays", () => {
   it("throws when the offset leaves the date range", () => {
     expect(() => addDays("2026-12-24", 1e12)).toThrow();
     expect(() => addDays("9999-12-31", 1)).toThrow();
+  });
+});
+
+describe("nextDayBoundary", () => {
+  const LA = "America/Los_Angeles";
+  it.each([
+    ["ordinary day, dayEndsAt 0", "2026-06-10T12:00:00Z", LA, 0, "2026-06-11T07:00:00.000Z"],
+    ["ordinary day, dayEndsAt 3", "2026-06-10T12:00:00Z", LA, 3, "2026-06-11T10:00:00.000Z"],
+    ["UTC, dayEndsAt 0", "2026-06-10T12:00:00Z", "UTC", 0, "2026-06-11T00:00:00.000Z"],
+    ["before spring-forward, dayEndsAt 0", "2026-03-07T20:00:00Z", LA, 0, "2026-03-08T08:00:00.000Z"],
+    ["across spring-forward day, dayEndsAt 0", "2026-03-08T12:00:00Z", LA, 0, "2026-03-09T07:00:00.000Z"],
+    ["spring-forward skipped hour, dayEndsAt 2", "2026-03-08T08:00:00Z", LA, 2, "2026-03-08T10:00:00.000Z"],
+    ["fall-back day, dayEndsAt 0", "2026-11-01T12:00:00Z", LA, 0, "2026-11-02T08:00:00.000Z"],
+    ["fall-back repeated hour, dayEndsAt 2", "2026-11-01T08:00:00Z", LA, 2, "2026-11-01T10:00:00.000Z"],
+    ["instant exactly on the boundary", "2026-06-11T07:00:00Z", LA, 0, "2026-06-12T07:00:00.000Z"],
+  ])("%s", (_name, at, zone, ends, want) => {
+    const instant = new Date(at);
+    const got = nextDayBoundary(instant, zone, ends);
+    expect(got.toISOString()).toBe(want);
+    // exactly one logical day later, and the millisecond before is still the old day
+    expect(logicalDay(got, zone, ends)).toBe(addDays(logicalDay(instant, zone, ends), 1));
+    expect(logicalDay(new Date(got.getTime() - 1), zone, ends)).toBe(logicalDay(instant, zone, ends));
+  });
+  it("throws where logicalDay throws", () => {
+    const at = new Date("2026-06-10T12:00:00Z");
+    expect(() => nextDayBoundary(at, "Not/AZone", 0)).toThrow();
+    expect(() => nextDayBoundary(at, "UTC", 7)).toThrow();
+    expect(() => nextDayBoundary(new Date("nope"), "UTC", 0)).toThrow();
   });
 });
 
