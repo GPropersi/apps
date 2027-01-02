@@ -173,6 +173,17 @@ SET count = EXCLUDED.count, note = EXCLUDED.note, updated_at = EXCLUDED.updated_
 -- name: DeleteLog :exec
 DELETE FROM logs WHERE item_id = sqlc.arg(item_id) AND email = sqlc.arg(email) AND day = sqlc.arg(day);
 
+-- name: DeleteDayLogsWithoutNote :exec
+-- Clearing a shared check, step 1: every member's row of the day that holds no note. Call it under the item lock,
+-- before ZeroDayCounts, so a noted row is never left breaking logs_content_check.
+DELETE FROM logs WHERE item_id = sqlc.arg(item_id) AND day = sqlc.arg(day) AND note IS NULL;
+
+-- name: ZeroDayCounts :exec
+-- Clearing a shared check, step 2: the rows of the day that remain (they hold a note) keep the note at count 0;
+-- updated_at moves only on rows whose count was above 0.
+UPDATE logs SET count = 0, updated_at = sqlc.arg(now)
+WHERE item_id = sqlc.arg(item_id) AND day = sqlc.arg(day) AND count > 0;
+
 -- name: SumItemCount :one
 -- All-time total of the item's counts; a NULL email sums every member's rows.
 SELECT COALESCE(SUM(count), 0)::bigint AS total FROM logs

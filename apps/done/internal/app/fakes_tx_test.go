@@ -172,6 +172,24 @@ func (t *txStore) DeleteLog(_ context.Context, arg db.DeleteLogParams) error {
 	return err
 }
 
+// DeleteDayLogsWithoutNote inside a transaction records its inverse.
+func (t *txStore) DeleteDayLogsWithoutNote(_ context.Context, arg db.DeleteDayLogsWithoutNoteParams) error {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	u, err := t.deleteDayLogsLocked(arg)
+	t.record(u)
+	return err
+}
+
+// ZeroDayCounts inside a transaction records its inverse.
+func (t *txStore) ZeroDayCounts(_ context.Context, arg db.ZeroDayCountsParams) error {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	u, err := t.zeroDayCountsLocked(arg)
+	t.record(u)
+	return err
+}
+
 // InsertAppliedOp inside a transaction records its inverse.
 func (t *txStore) InsertAppliedOp(_ context.Context, arg db.InsertAppliedOpParams) error {
 	t.mu.Lock()

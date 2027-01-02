@@ -295,14 +295,53 @@ func (w *logWrite) store(ctx context.Context, q db.Querier, old logSnapshot, cou
 		Now: pgTime(w.now)})
 }
 
+// sharedCheck reports whether the item is one shared check for the day: a once-a-day item in Together mode, where any
+// member may clear the day for everyone.
+func (w *logWrite) sharedCheck() bool {
+	return w.item.Mode == "once" && w.item.SharingMode == "together"
+}
+
+// clearsSharedDay reports whether the write is a remove on a shared check, which acts on every member's row.
+func (w *logWrite) clearsSharedDay() bool {
+	return w.sharedCheck() && w.op.Kind == logKindRemove
+}
+
+// clearSharedDay clears the day for every member: rows without a note are deleted first, then the rows that remain
+// (they hold a note) are set to count 0, so a noted row is never left breaking logs_content_check.
+func (w *logWrite) clearSharedDay(ctx context.Context, q db.Querier) error {
+	day := toPGDate(w.op.Day)
+	if err := q.DeleteDayLogsWithoutNote(ctx, db.DeleteDayLogsWithoutNoteParams{ItemID: w.itemID, Day: day}); err != nil {
+		return err
+	}
+	return q.ZeroDayCounts(ctx, db.ZeroDayCountsParams{ItemID: w.itemID, Day: day, Now: pgTime(w.now)})
+}
+
+// write applies the op to the store: a remove on a shared check clears the whole day, anything else changes the
+// viewer's own row.
+func (w *logWrite) write(ctx context.Context, q db.Querier, before logSnapshot) error {
+	if w.clearsSharedDay() {
+		return w.clearSharedDay(ctx, q)
+	}
+	count, note := nextLog(before, w.op)
+	return w.store(ctx, q, before, count, note)
+}
+
+// appliedDelta is the change the response reports for Undo: on a shared check an add or remove reports the change to
+// the shared day (1, -1 or 0), otherwise the change to the viewer's own row.
+func (w *logWrite) appliedDelta(before, after logSnapshot) int {
+	if w.sharedCheck() && (w.op.Kind == logKindAdd || w.op.Kind == logKindRemove) {
+		return int(after.dayTotal) - int(before.dayTotal)
+	}
+	return int(after.own.Count) - int(before.own.Count)
+}
+
 // apply is check-order step 7: write, compute the response from the before and after state, store the op, prune.
 func (w *logWrite) apply(ctx context.Context, q db.Querier, hash []byte) (logWriteJSON, int, error) {
 	before, err := w.snapshot(ctx, q)
 	if err != nil {
 		return logWriteJSON{}, 0, err
 	}
-	count, note := nextLog(before, w.op)
-	if err := w.store(ctx, q, before, count, note); err != nil {
+	if err := w.write(ctx, q, before); err != nil {
 		return logWriteJSON{}, 0, err
 	}
 	after, err := w.snapshot(ctx, q)
@@ -330,7 +369,7 @@ func (w *logWrite) apply(ctx context.Context, q db.Querier, hash []byte) (logWri
 func (w *logWrite) response(before, after logSnapshot) logWriteJSON {
 	res := logWriteJSON{
 		V: logOpVersion, OpID: w.op.OpID, Day: w.op.Day.String(),
-		Done: after.own.Count > 0, Count: int(after.own.Count), AppliedDelta: int(after.own.Count) - int(before.own.Count),
+		Done: after.own.Count > 0, Count: int(after.own.Count), AppliedDelta: w.appliedDelta(before, after),
 		DayTotal: int(after.dayTotal),
 	}
 	if after.hasRow && after.own.Note.Valid {

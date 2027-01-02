@@ -15,6 +15,9 @@ type Querier interface {
 	CountItemMembers(ctx context.Context, itemID int64) (int64, error)
 	// Memberships of one viewer, archived included.
 	CountViewerItems(ctx context.Context, viewerEmail string) (int64, error)
+	// Clearing a shared check, step 1: every member's row of the day that holds no note. Call it under the item lock,
+	// before ZeroDayCounts, so a noted row is never left breaking logs_content_check.
+	DeleteDayLogsWithoutNote(ctx context.Context, arg DeleteDayLogsWithoutNoteParams) error
 	// Deletes the item; logs, item_members and applied_ops rows go with it (ON DELETE CASCADE). Call it under the item lock.
 	DeleteItem(ctx context.Context, id int64) error
 	// Removes one person's membership row. Call it under the item lock (LockItem first).
@@ -119,6 +122,9 @@ type Querier interface {
 	UpdateItem(ctx context.Context, arg UpdateItemParams) (int64, error)
 	// A null narg keeps the column. time_zone_confirmed turns true only when this write supplied time_zone.
 	UpdateUserSettings(ctx context.Context, arg UpdateUserSettingsParams) (UserSetting, error)
+	// Clearing a shared check, step 2: the rows of the day that remain (they hold a note) keep the note at count 0;
+	// updated_at moves only on rows whose count was above 0.
+	ZeroDayCounts(ctx context.Context, arg ZeroDayCountsParams) error
 }
 
 var _ Querier = (*Queries)(nil)
