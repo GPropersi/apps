@@ -84,9 +84,12 @@ type fakeStore struct {
 	todos                 []db.Todo         // stored todos rows (fakes_todos_test.go)
 	todoAssignees         []db.TodoAssignee // stored todo_assignees rows
 	todoTicks             []db.TodoTick     // stored todo_ticks rows
+	todoSnoozes           []db.TodoSnooze   // stored todo_snoozes rows (fakes_reminders_test.go)
+	todoReminders         []db.TodoReminder // stored todo_reminders rows
 	nextTodoID            int64
 	nextTickID            int64
 	failTodoStore         error // every to-do, assignee and tick query returns this when set
+	failReachStore        error // only ListMemberReachability returns this when set (a reminder decoration read failing)
 	failTodoListStore     error // only ListTodos returns this when set (a to-do read failing in an export)
 	failTodoAssigneeStore error // only the assignee queries return this when set
 

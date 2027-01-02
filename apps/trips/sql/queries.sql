@@ -388,8 +388,9 @@ DELETE FROM marks WHERE trip_id = sqlc.arg(trip_id) AND email = lower(sqlc.arg(e
 -- ---------------------------------------------------------------- to-dos, assignees and ticks (every query scoped by trip_id)
 
 -- name: InsertTodo :one
-INSERT INTO todos (trip_id, item_id, title, start_date, due_date, cadence)
-VALUES (sqlc.arg(trip_id), sqlc.narg(item_id), sqlc.arg(title), sqlc.arg(start_date), sqlc.narg(due_date), sqlc.arg(cadence))
+INSERT INTO todos (trip_id, item_id, title, start_date, due_date, cadence, cadence_days)
+VALUES (sqlc.arg(trip_id), sqlc.narg(item_id), sqlc.arg(title), sqlc.arg(start_date), sqlc.narg(due_date), sqlc.arg(cadence),
+        sqlc.narg(cadence_days))
 RETURNING *;
 
 -- name: GetTodo :one
@@ -406,7 +407,7 @@ SELECT count(*)::bigint FROM todos WHERE trip_id = sqlc.arg(trip_id);
 -- through here (SetTodoDone leaves version alone).
 UPDATE todos
 SET item_id = sqlc.narg(item_id), title = sqlc.arg(title), start_date = sqlc.arg(start_date), due_date = sqlc.narg(due_date),
-    cadence = sqlc.arg(cadence), version = version + 1, updated_at = now()
+    cadence = sqlc.arg(cadence), cadence_days = sqlc.narg(cadence_days), version = version + 1, updated_at = now()
 WHERE id = sqlc.arg(id) AND trip_id = sqlc.arg(trip_id) AND version = sqlc.arg(expected_version)
 RETURNING *;
 
@@ -452,3 +453,99 @@ INSERT INTO todo_ticks (trip_id, todo_id, email, op_id, want_done, at, applied, 
 VALUES (sqlc.arg(trip_id), sqlc.arg(todo_id), sqlc.arg(email), sqlc.arg(op_id), sqlc.arg(want_done), sqlc.arg(at),
         sqlc.arg(applied), sqlc.arg(done), sqlc.narg(done_by), sqlc.narg(done_at), sqlc.arg(prev_done), sqlc.narg(prev_by),
         sqlc.narg(prev_at));
+
+-- ---------------------------------------------------------------- reminders: snoozes, sent record, scan and send reads
+
+-- name: ListReminderCandidates :many
+-- The hourly scan's rows: one per (open to-do, current assignee) the person may read (an active trip and a current member,
+-- or a draft trip and its owner). Every per-day rule (dates, hour, cadence, snooze, already sent) is decided in Go from these
+-- columns. time_zone and send_hour fall back to the person_settings defaults when the person has no row. link_start is the
+-- linked plan's start date; last_reminded is the person's latest recorded reminder date for the to-do.
+SELECT td.id AS todo_id, td.trip_id, t.name AS trip_name, tm.email, td.title, td.start_date, td.due_date, td.cadence,
+       td.cadence_days, t.end_date AS trip_end, it.start_date AS link_start,
+       coalesce(ps.time_zone, 'America/Los_Angeles')::text AS time_zone, coalesce(ps.send_hour, 7)::smallint AS send_hour,
+       sn.until AS snooze_until,
+       (SELECT max(r.local_date) FROM todo_reminders r WHERE r.todo_id = td.id AND r.email = tm.email)::date AS last_reminded,
+       EXISTS (SELECT 1 FROM notifs_users nu WHERE nu.email = tm.email) AS has_ntfy,
+       EXISTS (SELECT 1 FROM destinations d WHERE d.email = tm.email AND NOT d.stale) AS has_destination
+FROM todos td
+JOIN trips t ON t.id = td.trip_id
+JOIN todo_assignees ta ON ta.todo_id = td.id AND ta.trip_id = td.trip_id
+JOIN trip_members tm ON tm.trip_id = ta.trip_id AND tm.email = ta.email
+LEFT JOIN items it ON it.id = td.item_id AND it.trip_id = td.trip_id
+LEFT JOIN person_settings ps ON ps.email = tm.email
+LEFT JOIN todo_snoozes sn ON sn.todo_id = td.id AND sn.email = tm.email
+WHERE NOT td.done AND (t.status = 'active' OR (t.status = 'draft' AND tm.role = 'owner'))
+ORDER BY td.id, tm.email COLLATE "C";
+
+-- name: GetReminderFacts :one
+-- The send job's re-read of one (to-do, person) pair: the same columns and readability rule as ListReminderCandidates.
+-- No row means the person cannot be reminded (to-do gone, done, not assigned, not a member, or no access to the trip).
+SELECT td.id AS todo_id, td.trip_id, t.name AS trip_name, tm.email, td.title, td.start_date, td.due_date, td.cadence,
+       td.cadence_days, t.end_date AS trip_end, it.start_date AS link_start,
+       coalesce(ps.time_zone, 'America/Los_Angeles')::text AS time_zone, coalesce(ps.send_hour, 7)::smallint AS send_hour,
+       sn.until AS snooze_until,
+       (SELECT max(r.local_date) FROM todo_reminders r WHERE r.todo_id = td.id AND r.email = tm.email)::date AS last_reminded,
+       EXISTS (SELECT 1 FROM notifs_users nu WHERE nu.email = tm.email) AS has_ntfy,
+       EXISTS (SELECT 1 FROM destinations d WHERE d.email = tm.email AND NOT d.stale) AS has_destination
+FROM todos td
+JOIN trips t ON t.id = td.trip_id
+JOIN todo_assignees ta ON ta.todo_id = td.id AND ta.trip_id = td.trip_id
+JOIN trip_members tm ON tm.trip_id = ta.trip_id AND tm.email = ta.email
+LEFT JOIN items it ON it.id = td.item_id AND it.trip_id = td.trip_id
+LEFT JOIN person_settings ps ON ps.email = tm.email
+LEFT JOIN todo_snoozes sn ON sn.todo_id = td.id AND sn.email = tm.email
+WHERE td.id = sqlc.arg(todo_id) AND tm.email = sqlc.arg(email)::text
+  AND NOT td.done AND (t.status = 'active' OR (t.status = 'draft' AND tm.role = 'owner'));
+
+-- name: InsertTodoReminderIfMember :execrows
+-- Records a sent or failed reminder only while the person is still a member of the trip; a second insert for the same
+-- (to-do, person, day) or one for a non-member changes 0 rows. Run after locking the trip row (GetTripForMemberForUpdate).
+INSERT INTO todo_reminders (todo_id, trip_id, email, local_date, outcome, at)
+SELECT td.id, td.trip_id, tm.email, sqlc.arg(local_date)::date, sqlc.arg(outcome)::text, sqlc.arg(at)::timestamptz
+FROM todos td
+JOIN trip_members tm ON tm.trip_id = td.trip_id
+WHERE td.id = sqlc.arg(todo_id) AND td.trip_id = sqlc.arg(trip_id) AND tm.email = sqlc.arg(email)::text
+ON CONFLICT DO NOTHING;
+
+-- name: UpsertOwnSnooze :exec
+INSERT INTO todo_snoozes (todo_id, trip_id, email, until, updated_at)
+VALUES (sqlc.arg(todo_id), sqlc.arg(trip_id), sqlc.arg(email), sqlc.arg(until), now())
+ON CONFLICT (todo_id, email) DO UPDATE SET until = EXCLUDED.until, updated_at = now();
+
+-- name: DeleteOwnSnooze :execrows
+DELETE FROM todo_snoozes WHERE todo_id = sqlc.arg(todo_id) AND trip_id = sqlc.arg(trip_id) AND email = sqlc.arg(email);
+
+-- name: ListOwnSnoozes :many
+SELECT todo_id, until FROM todo_snoozes WHERE trip_id = sqlc.arg(trip_id) AND email = sqlc.arg(email) ORDER BY todo_id;
+
+-- name: DeleteUnassignedSnoozes :execrows
+-- After an edit rewrites a to-do's assignees: a person no longer assigned loses their snooze.
+DELETE FROM todo_snoozes s
+WHERE s.todo_id = sqlc.arg(todo_id) AND s.trip_id = sqlc.arg(trip_id)
+  AND NOT EXISTS (SELECT 1 FROM todo_assignees ta WHERE ta.todo_id = s.todo_id AND ta.email = s.email);
+
+-- name: DeleteMemberSnoozes :execrows
+-- Removing a person from a trip clears their snoozes there.
+DELETE FROM todo_snoozes WHERE trip_id = sqlc.arg(trip_id) AND email = lower(sqlc.arg(email)::text);
+
+-- name: DeleteMemberReminders :execrows
+-- Removing a person from a trip clears their reminder history there.
+DELETE FROM todo_reminders WHERE trip_id = sqlc.arg(trip_id) AND email = lower(sqlc.arg(email)::text);
+
+-- name: ListMemberReachability :many
+-- Per member of the trip: reachable is true when they have a notifs_users row or at least one non-stale destination.
+SELECT tm.email,
+       (EXISTS (SELECT 1 FROM notifs_users nu WHERE nu.email = tm.email)
+        OR EXISTS (SELECT 1 FROM destinations d WHERE d.email = tm.email AND NOT d.stale))::boolean AS reachable
+FROM trip_members tm
+WHERE tm.trip_id = sqlc.arg(trip_id)
+ORDER BY tm.email COLLATE "C";
+
+-- name: SetDestinationStaleIfNotifs :execrows
+-- Compare-and-set for the send ladder: only while the destination still has the notifs id that was rejected.
+UPDATE destinations SET stale = sqlc.arg(stale)
+WHERE id = sqlc.arg(destination_id) AND email = sqlc.arg(email) AND notifs_id = sqlc.arg(notifs_id);
+
+-- name: DeleteDestinationIfNotifs :execrows
+DELETE FROM destinations WHERE id = sqlc.arg(destination_id) AND email = sqlc.arg(email) AND notifs_id = sqlc.arg(notifs_id);

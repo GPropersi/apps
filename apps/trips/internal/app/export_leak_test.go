@@ -234,7 +234,7 @@ func TestExportCarriesNoExtraData(t *testing.T) {
 			"end_time_zone", "confirmation_number", "address", "link", "cost", "notes", "version"},
 		"ideas":   {"id", "type", "custom_type_id", "title", "note", "item_id", "day", "author_name", "version"},
 		"choices": {"id", "version", "item_ids"},
-		"todos":   {"id", "item_id", "title", "start_date", "due_date", "cadence", "assignees"},
+		"todos":   {"id", "item_id", "title", "start_date", "due_date", "cadence", "cadence_days", "assignees"},
 	}
 	sameKeys(t, "top level", top, wantKeys[""])
 	sameKeys(t, "trip", top["trip"].(map[string]any), wantKeys["trip"])

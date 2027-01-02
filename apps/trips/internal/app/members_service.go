@@ -39,6 +39,9 @@ type memberOut struct {
 	Role  string `json:"role"`
 	// Name is the display name as typed, else the email's local part (the markName rule).
 	Name string `json:"name"`
+	// Reminders is "ok" or "none", set only on the trip view by the reminder decoration (owner and editor actors, never the
+	// actor's own entry); member write answers never carry it.
+	Reminders string `json:"reminders,omitempty"`
 }
 
 // memberService is the only path to a trip's member writes: owner only, each method one transaction that returns the full
@@ -123,7 +126,7 @@ func listMembers(ctx context.Context, q db.Querier, tripID int64) ([]memberOut, 
 
 // deleteMemberData removes the data a member leaves behind when removed from a trip, inside the removal's transaction.
 // Ideas and their conversion records stay but lose the author's email (shown as "former member"); the person's marks
-// ("I'm in") are deleted; their to-do assignments are dropped; later steps (snoozes) add their deletes here. Tick history
+// ("I'm in") are deleted; their to-do assignments, snoozes and reminder history are dropped. Tick history
 // (todos.done_by and todo_ticks) and suggestions are kept and shown as "former member".
 func deleteMemberData(ctx context.Context, q db.Querier, tripID int64, email string) error {
 	if _, err := q.ClearIdeaAuthor(ctx, db.ClearIdeaAuthorParams{TripID: tripID, Email: email}); err != nil {
@@ -132,7 +135,13 @@ func deleteMemberData(ctx context.Context, q db.Querier, tripID int64, email str
 	if _, err := q.DeleteMemberMarks(ctx, db.DeleteMemberMarksParams{TripID: tripID, Email: email}); err != nil {
 		return err
 	}
-	_, err := q.DeleteMemberAssignees(ctx, db.DeleteMemberAssigneesParams{TripID: tripID, Email: email})
+	if _, err := q.DeleteMemberAssignees(ctx, db.DeleteMemberAssigneesParams{TripID: tripID, Email: email}); err != nil {
+		return err
+	}
+	if _, err := q.DeleteMemberSnoozes(ctx, db.DeleteMemberSnoozesParams{TripID: tripID, Email: email}); err != nil {
+		return err
+	}
+	_, err := q.DeleteMemberReminders(ctx, db.DeleteMemberRemindersParams{TripID: tripID, Email: email})
 	return err
 }
 

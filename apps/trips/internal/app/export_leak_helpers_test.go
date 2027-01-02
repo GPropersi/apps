@@ -7,6 +7,8 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/jackc/pgx/v5/pgtype"
+
 	"github.com/gpropersi/apps/apps/trips/internal/app/db"
 )
 
@@ -77,6 +79,8 @@ const (
 	sentinelTodoStart   = "2027-04-11"
 	sentinelTodoDue     = "2027-04-23"
 	sentinelTodoCadence = "every_few_days"
+	// The day count, as the exported JSON key and value (a bare digit is not distinctive).
+	sentinelTodoCadenceDays = `"cadence_days":4`
 )
 
 // plantTodo plants a sentinel in each private field of a to-do.
@@ -85,6 +89,8 @@ func (p *sentinelPlanter) plantTodo(t db.Todo) db.Todo {
 	t.StartDate = dateOf(p.plantTyped("Todo.StartDate", catTodos, sentinelTodoStart))
 	t.DueDate = dateOf(p.plantTyped("Todo.DueDate", catTodos, sentinelTodoDue))
 	t.Cadence = p.plantTyped("Todo.Cadence", catTodos, sentinelTodoCadence)
+	p.plantTyped("Todo.CadenceDays", catTodos, sentinelTodoCadenceDays)
+	t.CadenceDays = pgtype.Int2{Int16: 4, Valid: true}
 	return t
 }
 
@@ -303,7 +309,7 @@ func TestSeedSentinelTripPlantsEveryPrivateField(t *testing.T) {
 	if per["Idea.Note"] != 1 || per[displayNameField] != 2 {
 		t.Errorf("idea note / display name sentinels = %d / %d, want 1 / 2 (the idea author and the to-do assignee)", per["Idea.Note"], per[displayNameField])
 	}
-	for _, f := range []string{"Todo.Title", "Todo.StartDate", "Todo.DueDate", "Todo.Cadence"} {
+	for _, f := range []string{"Todo.Title", "Todo.StartDate", "Todo.DueDate", "Todo.Cadence", "Todo.CadenceDays"} {
 		if per[f] != 1 {
 			t.Errorf("%s has %d sentinels, want 1", f, per[f])
 		}

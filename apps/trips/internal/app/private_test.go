@@ -223,6 +223,7 @@ func TestPrivateCategoryAssignmentsArePinned(t *testing.T) {
 		"Todo.StartDate":          catTodos,
 		"Todo.DueDate":            catTodos,
 		"Todo.Cadence":            catTodos,
+		"Todo.CadenceDays":        catTodos,
 	}
 	got := map[string]privateCategory{}
 	for k, c := range dbFieldClasses {

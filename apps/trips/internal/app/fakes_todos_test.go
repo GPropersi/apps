@@ -18,7 +18,7 @@ import (
 // Mirrored from the schema (00007_todos.sql): the cascades (a deleted to-do takes its assignees and ticks, a deleted trip
 // all three tables), ON DELETE SET NULL (item_id) on a deleted plan (the to-do and its trip_id stay), the primary key on
 // todo_assignees(todo_id, email), the unique tick key (todo_id, email, op_id) and the CHECKs that a handler could trip
-// (title length, date order, cadence, lowercase email, op id length, the done pair). NOT mirrored (test_image.sh proves
+// (title length, date order, cadence, the 2-6 day count, lowercase email, op id length, the done pair). NOT mirrored (test_image.sh proves
 // them on real Postgres): the composite foreign key that keeps item_id inside the trip. failTodoStore fails every query of
 // the three tables; failTodoAssigneeStore only the assignee ones; failTodoListStore only ListTodos. An undo re-appends, so
 // readers sort.
@@ -46,7 +46,10 @@ var (
 func validCadence(c string) bool { return slices.Contains(todoCadences, c) }
 
 // checkTodoFields returns the CHECK violation the row would raise, or nil.
-func checkTodoFields(title string, start, due pgtype.Date, cadence string) error {
+func checkTodoFields(title string, start, due pgtype.Date, cadence string, days pgtype.Int2) error {
+	if days.Valid && (days.Int16 < minCadenceDays || days.Int16 > maxCadenceDays) {
+		return todoCheckViolation("todos_cadence_days_check")
+	}
 	if n := utf8.RuneCountInString(title); n < 1 || n > 120 {
 		return todoCheckViolation("todos_title_check")
 	}
@@ -118,12 +121,12 @@ func (s *fakeStore) insertTodoLocked(arg db.InsertTodoParams) (db.Todo, undo, er
 	if s.failTodoStore != nil {
 		return db.Todo{}, nil, s.failTodoStore
 	}
-	if err := checkTodoFields(arg.Title, arg.StartDate, arg.DueDate, arg.Cadence); err != nil {
+	if err := checkTodoFields(arg.Title, arg.StartDate, arg.DueDate, arg.Cadence, arg.CadenceDays); err != nil {
 		return db.Todo{}, nil, err
 	}
 	s.nextTodoID++
 	t := db.Todo{ID: s.nextTodoID, TripID: arg.TripID, ItemID: arg.ItemID, Title: arg.Title, StartDate: arg.StartDate,
-		DueDate: arg.DueDate, Cadence: arg.Cadence, Version: 1, CreatedAt: now(), UpdatedAt: now()}
+		DueDate: arg.DueDate, Cadence: arg.Cadence, CadenceDays: arg.CadenceDays, Version: 1, CreatedAt: now(), UpdatedAt: now()}
 	s.todos = append(s.todos, t)
 	return t, func() { s.removeTodoRowLocked(t.ID) }, nil
 }
@@ -161,11 +164,12 @@ func (s *fakeStore) updateTodoLocked(arg db.UpdateTodoVersionedParams) (db.Todo,
 		if t.ID != arg.ID || t.TripID != arg.TripID || t.Version != arg.ExpectedVersion {
 			continue
 		}
-		if err := checkTodoFields(arg.Title, arg.StartDate, arg.DueDate, arg.Cadence); err != nil {
+		if err := checkTodoFields(arg.Title, arg.StartDate, arg.DueDate, arg.Cadence, arg.CadenceDays); err != nil {
 			return db.Todo{}, nil, err
 		}
 		prev := t
 		t.ItemID, t.Title, t.StartDate, t.DueDate, t.Cadence = arg.ItemID, arg.Title, arg.StartDate, arg.DueDate, arg.Cadence
+		t.CadenceDays = arg.CadenceDays
 		t.Version++
 		t.UpdatedAt = now()
 		s.todos[i] = t
@@ -190,9 +194,12 @@ func (s *fakeStore) deleteTodoLocked(arg db.DeleteTodoParams) (int64, undo, erro
 		if t.ID != arg.ID || t.TripID != arg.TripID {
 			continue
 		}
-		goneAss, goneTicks := s.removeTodoChildrenLocked(func(tripID, todoID int64) bool { return todoID == t.ID && tripID == t.TripID })
+		match := func(tripID, todoID int64) bool { return todoID == t.ID && tripID == t.TripID }
+		goneAss, goneTicks := s.removeTodoChildrenLocked(match)
+		undoReminderRows := s.cascadeTodoReminderRowsLocked(match)
 		s.removeTodoRowLocked(t.ID)
 		return 1, func() {
+			undoReminderRows()
 			s.todos = append(s.todos, t)
 			s.todoAssignees = append(s.todoAssignees, goneAss...)
 			s.todoTicks = append(s.todoTicks, goneTicks...)
@@ -481,7 +488,9 @@ func (s *fakeStore) cascadeTripDeleteTodosLocked(tripID int64) undo {
 	}
 	s.todos = kept
 	goneAss, goneTicks := s.removeTodoChildrenLocked(func(tid, _ int64) bool { return tid == tripID })
+	undoReminderRows := s.cascadeTodoReminderRowsLocked(func(tid, _ int64) bool { return tid == tripID })
 	return func() {
+		undoReminderRows()
 		s.todos = append(s.todos, goneTodos...)
 		s.todoAssignees = append(s.todoAssignees, goneAss...)
 		s.todoTicks = append(s.todoTicks, goneTicks...)

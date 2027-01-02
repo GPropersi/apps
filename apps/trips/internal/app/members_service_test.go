@@ -327,6 +327,59 @@ func TestMemberRemoveDeletesTheirMarksOnly(t *testing.T) {
 	}
 }
 
+// Removing a person deletes their snoozes and reminder history in that trip only (any case of the email); other people's rows
+// and the same person's rows in another trip stay.
+func TestMemberRemoveDeletesTheirSnoozesAndRemindersOnly(t *testing.T) {
+	s, st := newMemberSvc(t)
+	id := seedFull(st, "active", 1)
+	other := seedFull(st, "active", 1)
+	day := dateOf("2027-03-05")
+	todo := st.seedTodo(db.Todo{TripID: id, Title: "Book", StartDate: dateOf("2027-03-01")}, pOwner, pViewer)
+	elsewhere := st.seedTodo(db.Todo{TripID: other, Title: "Book", StartDate: dateOf("2027-03-01")}, pOwner, pViewer)
+	for _, r := range []struct {
+		trip, todo int64
+		email      string
+	}{{id, todo, pViewer}, {id, todo, pOwner}, {other, elsewhere, pViewer}} {
+		st.seedSnooze(db.TodoSnooze{TodoID: r.todo, TripID: r.trip, Email: r.email, Until: day})
+		st.seedReminder(db.TodoReminder{TodoID: r.todo, TripID: r.trip, Email: r.email, LocalDate: day})
+	}
+
+	if _, err := s.Remove(context.Background(), pOwner, id, "Viewer@X.y"); err != nil {
+		t.Fatalf("Remove = %v", err)
+	}
+	snoozes, reminders := st.snoozeRows(), st.reminderRows()
+	if len(snoozes) != 2 || snoozes[0].Email != pOwner || snoozes[0].TripID != id || snoozes[1].TripID != other || snoozes[1].Email != pViewer {
+		t.Errorf("snoozes after the removal = %v, want the owner's and the other trip's", snoozes)
+	}
+	if len(reminders) != 2 || reminders[0].Email != pOwner || reminders[0].TripID != id || reminders[1].TripID != other || reminders[1].Email != pViewer {
+		t.Errorf("reminders after the removal = %v, want the owner's and the other trip's", reminders)
+	}
+}
+
+// A removal that fails after the snoozes and reminders are deleted puts them back.
+func TestMemberRemoveRestoresSnoozesAndRemindersOnLaterFailure(t *testing.T) {
+	s, st := newMemberSvc(t)
+	id := seedFull(st, "active", 1)
+	todo := st.seedTodo(db.Todo{TripID: id, Title: "Book", StartDate: dateOf("2027-03-01")}, pViewer)
+	st.seedSnooze(db.TodoSnooze{TodoID: todo, TripID: id, Email: pViewer, Until: dateOf("2027-03-05")})
+	st.seedReminder(db.TodoReminder{TodoID: todo, TripID: id, Email: pViewer, LocalDate: dateOf("2027-03-05")})
+	before := snapshot(st)
+	boom := errors.New("read failed")
+	st.mu.Lock()
+	st.failListAfterDelete = boom
+	st.mu.Unlock()
+
+	if _, err := s.Remove(context.Background(), pOwner, id, pViewer); !errors.Is(err, boom) {
+		t.Fatalf("err = %v, want the injected read failure", err)
+	}
+	if len(st.snoozeRows()) != 1 || len(st.reminderRows()) != 1 {
+		t.Errorf("rows after the rolled-back removal = %v / %v, want both back", st.snoozeRows(), st.reminderRows())
+	}
+	if after := snapshot(st); after != before {
+		t.Errorf("rollback left changes:\nbefore %s\nafter  %s", before, after)
+	}
+}
+
 // A removal that fails after the marks are deleted puts them back.
 func TestMemberRemoveRestoresMarksOnLaterFailure(t *testing.T) {
 	s, st := newMemberSvc(t)

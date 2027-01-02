@@ -129,25 +129,43 @@ type PersonSetting struct {
 }
 
 type Todo struct {
-	ID        int64
-	TripID    int64
-	ItemID    pgtype.Int8
-	Title     string
-	StartDate pgtype.Date
-	DueDate   pgtype.Date
-	Cadence   string
-	Done      bool
-	DoneBy    pgtype.Text
-	DoneAt    pgtype.Timestamptz
-	Version   int64
-	CreatedAt pgtype.Timestamptz
-	UpdatedAt pgtype.Timestamptz
+	ID          int64
+	TripID      int64
+	ItemID      pgtype.Int8
+	Title       string
+	StartDate   pgtype.Date
+	DueDate     pgtype.Date
+	Cadence     string
+	Done        bool
+	DoneBy      pgtype.Text
+	DoneAt      pgtype.Timestamptz
+	Version     int64
+	CreatedAt   pgtype.Timestamptz
+	UpdatedAt   pgtype.Timestamptz
+	CadenceDays pgtype.Int2
 }
 
 type TodoAssignee struct {
 	TodoID int64
 	TripID int64
 	Email  string
+}
+
+type TodoReminder struct {
+	TodoID    int64
+	TripID    int64
+	Email     string
+	LocalDate pgtype.Date
+	Outcome   string
+	At        pgtype.Timestamptz
+}
+
+type TodoSnooze struct {
+	TodoID    int64
+	TripID    int64
+	Email     string
+	Until     pgtype.Date
+	UpdatedAt pgtype.Timestamptz
 }
 
 type TodoTick struct {
