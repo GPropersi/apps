@@ -82,6 +82,23 @@ async function activeIs(page, want) {
   }
 }
 
+// Resolves once web fonts have loaded and the first fork's option list keeps the same box across two consecutive frames
+// (a late font swap or re-render changes label widths and the list width, which the width checks at 320 would catch mid-change).
+async function layoutSettled(page) {
+  await page.evaluate(() => document.fonts.ready.then(() => undefined));
+  await page.waitForFunction(() => {
+    const el = document.querySelector('.fork ul.opts');
+    if (!el) return false;
+    const r = el.getBoundingClientRect();
+    const key = `${Math.round(r.left)}:${Math.round(r.width)}:${Math.round(r.height)}:${document.documentElement.scrollWidth}`;
+    const prev = window.__layoutKey;
+    window.__layoutKey = key;
+    const stable = prev === key && window.__layoutKeyFrames >= 2;
+    window.__layoutKeyFrames = prev === key ? (window.__layoutKeyFrames || 0) + 1 : 0;
+    return stable;
+  }, null, { polling: 'raf' });
+}
+
 async function openAs(email, w, h = 900) {
   const ctx = await newCtx(email, { viewport: { width: w, height: h } });
   const page = await ctx.newPage();
@@ -90,6 +107,7 @@ async function openAs(email, w, h = 900) {
   await page.waitForFunction(
     () => document.styleSheets.length > 0 && [...document.querySelectorAll('link[rel="stylesheet"]')].every((l) => l.sheet),
   );
+  await layoutSettled(page);
   return { ctx, page };
 }
 
@@ -169,6 +187,7 @@ async function layout(w) {
   const { ctx, page } = await openAs('owner@x.y', w);
   try {
     await setWidth(page, w);
+    await layoutSettled(page);
     const forks = await countSel(page, '.fork');
     rec(`${w} layout: the seeded choice is one fork with two options`, forks === 1 && (await countSel(page, '.fork ul.opts > li')) === 2);
     const [a, b] = await optionBoxes(page);
