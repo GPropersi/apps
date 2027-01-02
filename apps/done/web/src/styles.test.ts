@@ -262,7 +262,7 @@ describe("base rules", () => {
 
   it("keeps a rule for every class and element App.tsx and Combobox.tsx use", () => {
     const all = declRules.flatMap((r) => r.selectors);
-    const used = [".app", ".bar", ".who", ".signout", ".alert", ".hint", ".combobox", ".combobox-list", ".combobox-option", "button.primary", "section", "h1", "h2", "nav.tabs", "a.back", "a.button", "a.button.secondary", ".skeleton", ".skeleton.w1", ".skeleton.w2", ".skeleton.w3", ".actions", ".status", ".status.err", "h3", "fieldset", "legend", ".field", ".opts", ".check-row", ".offer", ".stack", ".setting", ".banner", ".seg", ".emoji-grid", ".fielderr", ".locked", "input[type=number]"];
+    const used = [".app", ".bar", ".who", ".signout", ".alert", ".hint", ".combobox", ".combobox-list", ".combobox-option", "button.primary", "section", "h1", "h2", "nav.tabs", "a.back", "a.button", "a.button.secondary", ".skeleton", ".skeleton.w1", ".skeleton.w2", ".skeleton.w3", ".actions", ".status", ".status.err", "h3", "fieldset", "legend", ".field", ".opts", ".check-row", ".offer", ".stack", ".setting", ".banner", ".seg", ".emoji-grid", ".fielderr", ".locked", "input[type=number]", ".grid", ".tile", ".log", ".emo", ".name", ".sub", ".count", ".ring", ".check", ".more", ".menubtn", ".menu", ".msg", ".holdfill", ".holdbar", ".particle", ".tileskel"];
     for (const sel of used) {
       const before = sel.startsWith(".") ? "" : "(^|[^\\w-])";
       const re = new RegExp(`${before}${sel.replace(/[\\.[\]]/g, "\\$&")}($|[^\\w-])`);
@@ -504,6 +504,16 @@ const DERIVED: Record<string, [string, string, string?]> = {
   "strong.btn": [".tile button", "color", STRONG],
   "strong.btn.dis": [".tile button:disabled", "color", STRONG],
   "strong.btn.inert": [".tile.done [inert] button", "color", STRONG],
+  "hold.out": [".tile.holding", "outline-color"],
+  "hold.out.strong": [`${STRONG}.holding`, "outline-color"],
+  "hold.bar": [".tile .holdbar", "background"],
+  "hold.bar.strong": [`${STRONG} .holdbar`, "background"],
+  "particle": [".tile .particle", "background"],
+  "particle.strong": [`${STRONG} .particle`, "background"],
+  "msg.plain": [".tile .msg", "color", ".tile"],
+  "msg.tint": [".tile .msg", "color", ".tile.done"],
+  "msg.strong": [".tile .msg", "color", STRONG],
+  "menu.text": [".grid > li > .menu", "color"],
   "day.bg": [".cal .day", "background"],
   "day.text": [".cal .day", "color"],
   "part.bg": [".day.part", "background"],
@@ -585,6 +595,19 @@ const DERIVED_PAIRS: [string, string, number][] = [
   ["strong.ring", "strong.bg", 3],
   ["strong.check.bg", "strong.bg", 3],
   ["strong.check.fg", "strong.check.bg", 4.5],
+  ["hold.out", "tile.bg", 3],
+  ["hold.out", "tint.bg", 3],
+  ["hold.out.strong", "strong.bg", 3],
+  ["hold.bar", "tile.bg", 3],
+  ["hold.bar", "tint.bg", 3],
+  ["hold.bar.strong", "strong.bg", 3],
+  ["particle", "tile.bg", 3],
+  ["particle", "tint.bg", 3],
+  ["particle.strong", "strong.bg", 3],
+  ["msg.plain", "--surface", 4.5],
+  ["msg.tint", "tint.bg", 4.5],
+  ["msg.strong", "strong.bg", 4.5],
+  ["menu.text", "--surface", 4.5],
   ["day.text", "day.bg", 4.5],
   ["part.text", "part.bg", 4.5],
   ["has.text", "has.bg", 4.5],
@@ -843,6 +866,13 @@ describe("focus, forced colours, marker and patterns", () => {
     expect(parseFloat(seg)).toBeGreaterThanOrEqual(2.75);
   });
 
+  it("gives forced-colors users a border on the check and the hold bar", () => {
+    const blocks = scanBlocks(strippedCss).filter((b) => b.ctx.includes(norm("@media (forced-colors: active)")));
+    const hit = blocks.find((b) => b.selector.split(",").map((s) => s.trim()).includes(".tile .check") && b.selector.includes(".tile .holdbar"));
+    expect(hit, ".tile .check, .tile .holdbar").toBeDefined();
+    expect(decl(hit?.body ?? "", "border")).toBe("1px solid CanvasText");
+  });
+
   it("copies the card from the mock", () => {
     const body = bodyOf(".card");
     expect(decl(body, "background")).toBe("var(--surface)");
@@ -851,5 +881,158 @@ describe("focus, forced colours, marker and patterns", () => {
     expect(decl(body, "padding")).toBe("1.125rem");
     expect(decl(body, "box-shadow")).toBe("var(--shadow)");
     expect(decl(body, "gap")).toBe("0.75rem");
+  });
+});
+
+describe("home grid tile motion and hold styles", () => {
+  const blocks = scanBlocks(strippedCss);
+  const NO_PREF = REDUCED;
+  const REDUCE = norm("@media (prefers-reduced-motion: reduce)");
+  const forSelector = (selector: string) => blocks.filter((b) => b.selector.split(",").map(norm).includes(norm(selector)));
+  const nth = [1, 2, 3, 4, 5, 6, 7, 8].map((i) => `.tile.burst .particle:nth-child(${i})`);
+
+  it("declares each motion rule (the placement checks alone pass when a rule is absent)", () => {
+    const motion: [string, string][] = [
+      [".tile.pop .check", "animation"],
+      [".tile.pop .emo", "animation"],
+      ...nth.map((s): [string, string] => [s, "animation"]),
+      [".tile.shake", "animation"],
+      [".tile .ring-fg", "transition"],
+      [".tile.holding .holdfill circle", "animation"],
+      [".tile .log:active", "transform"],
+    ];
+    for (const [sel, prop] of motion) {
+      const hits = forSelector(sel).filter((b) => decl(b.body, prop) !== undefined);
+      expect(hits.length, `${sel} ${prop}`).toBe(1);
+      expect(hits[0]?.ctx, sel).toEqual([NO_PREF]);
+      const anim = hits[0] === undefined ? "" : norm(decl(hits[0].body, "animation") ?? "");
+      const want = sel.includes("holdfill") ? "holdfill" : sel.includes(".pop") ? (sel.endsWith(".check") ? "pop" : "bounce") : sel.includes(".burst") ? "burst" : sel.includes(".shake") ? "shake" : "";
+      if (prop === "animation") expect(anim.startsWith(want), `${sel} names @keyframes ${want}`).toBe(true);
+    }
+  });
+
+  it("keeps every animation and transition inside the no-preference block, except the stepped hold bar under reduce", () => {
+    for (const b of blocks) {
+      if (b.ctx.some((c) => c.startsWith("@keyframes"))) continue;
+      if (decl(b.body, "animation") === undefined && decl(b.body, "transition") === undefined) continue;
+      if (norm(b.selector) === norm(".tile.holding .holdbar")) {
+        expect(b.ctx, b.selector).toEqual([REDUCE]);
+      } else {
+        expect(b.ctx, b.selector).toEqual([NO_PREF]);
+      }
+    }
+  });
+
+  it("animates only transform and visibility in the new keyframes (the ring's transition is the one other property)", () => {
+    const names = ["pop", "bounce", "burst", "shake", "holdfill", "holdbar"];
+    for (const name of names) {
+      const frames = blocks.filter((b) => b.ctx.includes(`@keyframes${name}`));
+      expect(frames.length, name).toBeGreaterThan(0);
+      for (const f of frames) {
+        for (const d of f.body.split(";").map((x) => x.trim()).filter((x) => x !== "")) {
+          expect(["transform", "visibility"], `${name}: ${d}`).toContain(d.split(":")[0]?.trim());
+        }
+      }
+    }
+    expect(decl(forSelector(".tile .ring-fg").find((b) => b.ctx.length > 0)?.body ?? "", "transition")).toMatch(/^stroke-dashoffset /);
+  });
+
+  it("shows the stepped hold bar under reduce, hides the fill, and gives a done tile no fill", () => {
+    const bar = forSelector(".tile.holding .holdbar").find((b) => b.ctx.includes(REDUCE));
+    expect(decl(bar?.body ?? "", "visibility")).toBe("visible");
+    expect(norm(decl(bar?.body ?? "", "animation") ?? "")).toMatch(/^holdbar0\.65ssteps\(4,end\)$/);
+    const fill = forSelector(".tile .holdfill").find((b) => b.ctx.includes(REDUCE));
+    expect(decl(fill?.body ?? "", "display")).toBe("none");
+    expect(declOf(".tile.done .holdfill", "display")).toBe("none");
+    expect(declOf(".tile .holdbar", "visibility")).toBe("hidden");
+  });
+
+  it("gives a held tile an outline, and a held done tile the tested colour, in both looks", () => {
+    expect(declOf(".tile.holding", "outline-width")).toBe("2px");
+    expect(declOf(".tile.holding", "outline-style")).toBe("solid");
+    expect(declOf(".tile.holding", "outline-color")).toBe("var(--is)");
+    expect(declOf(":root[data-look=strong] .tile.done.holding", "outline-color")).toBe("var(--bg)");
+    expect(declOf(":root[data-look=strong] .tile.done .holdbar", "background")).toBe("var(--bg)");
+    expect(declOf(":root[data-look=strong] .tile.done .particle", "background")).toBe("var(--bg)");
+  });
+
+  it("declares the tile's touch, selection and callout behaviour", () => {
+    expect(declOf(".tile", "touch-action")).toBe("pan-y pinch-zoom");
+    expect(declOf(".tile", "user-select")).toBe("none");
+    expect(declOf(".tile", "-webkit-touch-callout")).toBe("none");
+    expect(declOf(".tile", "overflow")).toBe("hidden");
+    expect(declOf(".tile :focus-visible", "outline-offset")).toBe("-3px");
+  });
+
+  it("lays the log button out as a column, clamps the name to two lines and keeps text clear of the details button", () => {
+    expect(declOf(".tile .log", "display")).toBe("flex");
+    expect(declOf(".tile .log", "flex-direction")).toBe("column");
+    expect(declOf(".tile .name", "-webkit-line-clamp")).toBe("2");
+    expect(declOf(".tile .name", "overflow-wrap")).toBe("anywhere");
+    expect(declOf(".tile .sub", "overflow-wrap")).toBe("anywhere");
+    expect(parseFloat(declOf(".tile .sub", "padding-right") ?? "0")).toBeGreaterThanOrEqual(2.25);
+    expect(declOf(".tile .sub", "white-space")).toBe("nowrap");
+    expect(declOf(".tile .sub", "overflow")).toBe("hidden");
+    expect(declOf(".tile .sub", "text-overflow")).toBe("ellipsis");
+    expect(declOf(".tile .sub", "line-height")).toBe("1.25");
+    // Below 23rem (360px phones) the sub drops to 0.75rem so "N of M this week" fits whole; the ellipsis stays as the fallback.
+    expect(css).toContain("@media (max-width: 23rem) { .tile .sub { font-size: 0.75rem; } }");
+    expect(parseFloat(declOf(".tile .msg", "padding")?.split(" ")[1] ?? "0")).toBeGreaterThanOrEqual(3);
+    expect(declOf(".tile .more", "width")).toBe("2.75rem");
+    expect(declOf(".tile .more", "height")).toBe("2.75rem");
+    expect(declOf(".skeleton.tileskel", "margin")).toBe("0");
+  });
+
+  it("centres the check inside the ring by offsets, never by transform (the pop animates it)", () => {
+    expect(declOf(".tile .ring ~ .check", "top")).toBe("1.25rem");
+    expect(declOf(".tile .ring ~ .check", "right")).toBe("1.25rem");
+    expect(declOf(".tile .ring ~ .check", "transform")).toBeUndefined();
+    expect(declOf(".tile .check", "visibility")).toBe("hidden");
+    expect(declOf(".tile.done .check", "visibility")).toBe("visible");
+  });
+
+  it("paints the messages in the tile colour and keeps the inline confirm gone", () => {
+    expect(declOf(".tile .msg", "color")).toBe("inherit");
+    expect(css.includes(".confirm")).toBe(false);
+  });
+
+  it("gives desktop tiles room for the menu label", () => {
+    expect(css).toContain("@media (min-width: 40rem) { .grid { grid-template-columns: repeat(auto-fill, minmax(12rem, 1fr)); } }");
+  });
+
+  it("keeps the more button a 44px target in the free slot between the ring and the details button, clear of the name", () => {
+    expect(declOf(".tile .menubtn", "width")).toBe("2.75rem");
+    expect(declOf(".tile .menubtn", "height")).toBe("2.75rem");
+    expect(declOf(".tile .menubtn", "position")).toBe("absolute");
+    expect(parseFloat(declOf(".tile .menubtn", "top") ?? "0")).toBeGreaterThanOrEqual(3.5);
+    expect(parseFloat(declOf(".tile .menubtn", "top") ?? "0") + 2.75).toBeLessThanOrEqual(6.5);
+    expect(parseFloat(declOf(".tile.hasmenu .name", "padding-right") ?? "0")).toBeGreaterThanOrEqual(2.25);
+  });
+
+  it("floats the menu out of flow over the grid, above the tiles and below the tab bar, and flips it upward on request", () => {
+    const sel = ".grid > li > .menu";
+    expect(declOf(".grid > li", "position")).toBe("relative");
+    expect(declOf(sel, "position")).toBe("absolute");
+    expect(Number(declOf(sel, "z-index"))).toBeGreaterThan(2);
+    expect(Number(declOf(sel, "z-index"))).toBeLessThan(10);
+    expect(declOf(sel, "right")).toBe("0.25rem");
+    expect(declOf(`${sel}.up`, "top")).toBe("auto");
+    expect(declOf(`${sel}.up`, "bottom")).toBe("calc(100% - 3.5rem)");
+    expect(declOf(".menu button[role=menuitem]", "min-height")).toBe("2.75rem");
+    expect(declOf(".menu button[role=menuitem]", "white-space")).toBe("nowrap");
+  });
+
+  it("gives the menu no animation and a system-colour border in forced colours", () => {
+    expect(css.includes("animation: menu")).toBe(false);
+    expect(declOf(".grid > li > .menu", "animation")).toBeUndefined();
+    expect(css).toContain(".tile .check, .tile .holdbar, .grid > li > .menu { border: 1px solid CanvasText; }");
+  });
+
+  it("dashes a disabled log, details or more button, which their own border rules would otherwise outrank", () => {
+    for (const sel of [".tile .log[aria-disabled=true]", ".tile .log:disabled", ".tile .more[aria-disabled=true]", ".tile .more:disabled", ".tile .menubtn[aria-disabled=true]", ".tile .menubtn:disabled"]) {
+      expect(declOf(sel, "border"), sel).toBe("1px dashed currentColor");
+      expect(declOf(sel, "cursor"), sel).toBe("not-allowed");
+    }
+    expect(declOf(".tile .log", "border")).toBe("0");
   });
 });

@@ -6,6 +6,7 @@ import userEvent from "@testing-library/user-event";
 import type { UserEvent } from "@testing-library/user-event";
 import { vi } from "vitest";
 import { App } from "./App";
+import type { HomeItem, Settings } from "./api";
 import type { RouteTable } from "./route";
 
 export type Handler = (init?: RequestInit) => Response | Promise<Response>;
@@ -33,6 +34,45 @@ export const count = (key: string) => rec.calls.filter((c) => c === key).length;
 export const bodyOf = (key: string, n = 0) => JSON.parse(rec.bodies[key]?.[n] ?? "null") as Record<string, unknown>;
 
 export const ME = { email: "alex@example.com" };
+
+// The settings block of a GET /api/home body: a confirmed (not default) UTC zone unless a test says otherwise.
+export const HOME_SETTINGS: Settings = {
+  time_zone: "UTC",
+  day_ends_at: 0,
+  week_start: "monday",
+  tap_mode: "tap",
+  celebration: "always",
+  haptics: true,
+  tile_look: "tint",
+  scheme: "confetti",
+  is_default: false,
+};
+
+// One home item as home.go serves it: a once item, not done, no target, alone. `partial` overrides any field.
+export function homeItem(partial: Partial<HomeItem> = {}): HomeItem {
+  return {
+    id: 1,
+    name: "Run",
+    emoji: "🏃",
+    color: 1,
+    mode: "once",
+    target_kind: "none",
+    target_value: null,
+    daily_goal: null,
+    sharing_mode: "each",
+    archived: false,
+    has_logs: false,
+    members: [],
+    today: { done: false, count: 0, day_total: 0, by: [] },
+    week: null,
+    ...partial,
+  };
+}
+
+// The body of GET /api/home.
+export function homeBody(items: HomeItem[], settings: Partial<Settings> = {}, today = "2027-01-05") {
+  return { today, settings: { ...HOME_SETTINGS, ...settings }, items };
+}
 
 // A fetch that, like the real one, rejects when the request's signal aborts.
 function fakeFetch(table: Routes) {

@@ -1,7 +1,7 @@
-// The Today list (temporary, master Step 9 replaces it) and the item screen: New item and Edit item share one form and
-// one component, so a create keeps the form mounted when it moves to the new item's edit route.
+// The item screen: New item and Edit item share one form and one component, so a create keeps the form mounted when it
+// moves to the new item's edit route.
 import { useCallback, useEffect, useRef, useState } from "react";
-import type { MouseEvent, RefObject } from "react";
+import type { RefObject } from "react";
 import { createItem, getItem, listItems, updateItem } from "./api";
 import type { CallResult, Item, ItemInput } from "./api";
 import { maxItemsPerPerson } from "./caps";
@@ -41,101 +41,6 @@ function useScrolled(ref: RefObject<HTMLElement | null>, shown: boolean): void {
       el.scrollIntoView({ block: "nearest" });
     }
   }, [ref, shown]);
-}
-
-// A plain left click moves inside the app (a pushed entry, so Back returns here); anything else keeps the browser's own behaviour.
-function go(e: MouseEvent<HTMLAnchorElement>, ctx: ScreenContext, to: ItemRoute): void {
-  if (e.button !== 0 || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) {
-    return;
-  }
-  e.preventDefault();
-  ctx.navigate(to);
-}
-
-export function TodayScreen({ ctx }: { ctx: ScreenContext }) {
-  const { items, setItems, reportSession, reportLoadOk, signInCount, resetKey } = ctx;
-  const [failed, setFailed] = useState(false);
-  const headingRef = useRef<HTMLHeadingElement>(null);
-  const alertRef = useRef<HTMLDivElement>(null);
-  const seq = useRef(0);
-
-  // Loads the list behind whatever is held. A newer load, a sign-in re-run, an account change or leaving makes an older answer stale.
-  const load = useCallback(
-    async (started: boolean) => {
-      seq.current += 1;
-      const mine = seq.current;
-      setFailed(false);
-      const res = await listItems();
-      if (mine !== seq.current) {
-        return;
-      }
-      if (res.kind === "ok") {
-        setItems(res.data);
-        reportLoadOk();
-      } else if (res.kind === "session") {
-        reportSession(started);
-      } else {
-        setFailed(true);
-      }
-    },
-    [setItems, reportLoadOk, reportSession],
-  );
-
-  useEffect(() => {
-    void load(false);
-    return () => {
-      seq.current += 1;
-    };
-  }, [signInCount, resetKey, load]);
-
-  useScrolled(alertRef, failed);
-
-  function tryAgain() {
-    headingRef.current?.focus();
-    void load(true);
-  }
-
-  const visible = items === null ? null : items.filter((i) => !i.archived);
-
-  return (
-    <section aria-labelledby="screen-h">
-      <h2 id="screen-h" data-screen-h tabIndex={-1} ref={headingRef}>
-        Today
-      </h2>
-      <p className="hint">Your grid of things to tap arrives in the next update. For now you can add and edit items.</p>
-      {failed && (
-        <div className="alert" ref={alertRef}>
-          <p role="alert">Couldn't load your items.</p>
-          <div className="actions">
-            <button className="secondary" type="button" onClick={tryAgain}>
-              Try again
-            </button>
-          </div>
-        </div>
-      )}
-      {visible === null && !failed && <Skeleton />}
-      {visible !== null && visible.length === 0 && <p>No items yet.</p>}
-      {visible !== null && visible.length > 0 && (
-        <ul className="itemlist">
-          {visible.map((i) => (
-            <li key={i.id}>
-              <a className={`c${i.color}`} href={`#/items/${i.id}/edit`} onClick={(e) => go(e, ctx, { name: "item-edit", id: i.id })}>
-                <span className="emo" aria-hidden="true">
-                  {i.emoji}
-                </span>
-                {i.name}
-              </a>
-            </li>
-          ))}
-        </ul>
-      )}
-      <p>
-        <a className="button primary" href="#/items/new" onClick={(e) => go(e, ctx, { name: "item-new" })}>
-          ＋ New item
-        </a>
-      </p>
-    </section>
-  );
 }
 
 // Both item routes render this one component at the same tree position. It starts a fresh ItemBody whenever the route
