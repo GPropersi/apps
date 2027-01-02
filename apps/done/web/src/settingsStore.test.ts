@@ -66,6 +66,41 @@ describe("SettingsStore", () => {
     expect(String(last?.[1]?.body)).toBe('{"week_start":"monday"}');
   });
 
+  it("counts applied saves and exposes the zone getters", async () => {
+    const okBody = JSON.stringify({ ...S, time_zone: "Europe/Rome", is_default: false });
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(() => Promise.resolve(new Response(okBody, { status: 200, headers: { "Content-Type": "application/json" } }))),
+    );
+    const store = new SettingsStore({ emit: () => undefined, session: () => undefined, noteStarted: () => undefined });
+    expect(store.zone).toBeNull();
+    store.applyLoad({ ...S, is_default: true });
+    expect(store.zone).toBe("America/Los_Angeles");
+    expect(store.saveCount).toBe(0);
+    store.applyLoad({ ...S, is_default: true });
+    expect(store.saveCount).toBe(0);
+    store.pick("time_zone", "Europe/Rome", true);
+    expect(store.zoneSaving).toBe(true);
+    expect(store.zoneFailed).toBe(false);
+    await vi.waitFor(() => expect(store.saveCount).toBe(1));
+    await vi.waitFor(() => expect(store.zoneSaving).toBe(false));
+    expect(store.zone).toBe("Europe/Rome");
+    expect(store.zoneFailed).toBe(false);
+  });
+
+  it("reports a failed zone save as zoneFailed once no save is busy", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(() => Promise.resolve(new Response(JSON.stringify({ error: "invalid" }), { status: 400, headers: { "Content-Type": "application/json" } }))),
+    );
+    const store = new SettingsStore({ emit: () => undefined, session: () => undefined, noteStarted: () => undefined });
+    store.applyLoad({ ...S, is_default: true });
+    store.pick("time_zone", "Europe/Rome", true);
+    await vi.waitFor(() => expect(store.zoneFailed).toBe(true));
+    expect(store.zoneSaving).toBe(false);
+    expect(store.saveCount).toBe(0);
+  });
+
   it("names the export wait, rounded up and at least a minute", () => {
     expect(rateLimitedText(420)).toBe("You can download 5 times every 10 minutes. Try again in 7 minutes.");
     expect(rateLimitedText(421)).toBe("You can download 5 times every 10 minutes. Try again in 8 minutes.");
