@@ -98,3 +98,33 @@ export function logicalDay(instant: Date, zone: string, dayEndsAt: number): stri
   const local = `${String(get("year")).padStart(4, "0")}-${String(get("month")).padStart(2, "0")}-${String(get("day")).padStart(2, "0")}`;
   return get("hour") < dayEndsAt ? addDays(local, -1) : local;
 }
+
+const HOUR_MS = 3_600_000;
+const BOUNDARY_SEARCH_HOURS = 72; // a logical day is at most ~25 h long, so a boundary is always inside this window
+
+// nextDayBoundary: the first instant after `instant` whose logical day differs from the instant's own. Steps by the
+// hour to bracket the change, then bisects to the millisecond, so DST skips and repeats need no special case.
+// Throws on the inputs logicalDay throws on.
+export function nextDayBoundary(instant: Date, zone: string, dayEndsAt: number): Date {
+  const current = logicalDay(instant, zone, dayEndsAt);
+  const start = instant.getTime();
+  let lo = start; // logicalDay(lo) === current
+  for (let h = 1; h <= BOUNDARY_SEARCH_HOURS; h++) {
+    const t = start + h * HOUR_MS;
+    if (logicalDay(new Date(t), zone, dayEndsAt) === current) {
+      lo = t;
+      continue;
+    }
+    let hi = t; // logicalDay(hi) !== current
+    while (hi - lo > 1) {
+      const mid = lo + Math.floor((hi - lo) / 2);
+      if (logicalDay(new Date(mid), zone, dayEndsAt) === current) {
+        lo = mid;
+      } else {
+        hi = mid;
+      }
+    }
+    return new Date(hi);
+  }
+  throw new Error("no day boundary found");
+}

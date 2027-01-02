@@ -2,6 +2,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   call,
   createItem,
+  getHome,
   getItem,
   getSettings,
   listItems,
@@ -207,6 +208,53 @@ describe("call() classification", () => {
     const result = callJson();
     await vi.advanceTimersByTimeAsync(15_000);
     expect(await result).toEqual({ kind: "unavailable", status: null, retryAfter: null });
+  });
+});
+
+const HOME_ITEM = {
+  ...ITEM,
+  members: [{ email: "a@b.c", pending: false }],
+  today: { done: true, count: 1, day_total: 1, by: [{ email: "a@b.c", count: 1 }] },
+  week: { start: "2026-12-28", progress: 2, target: 4 },
+};
+const HOME = { today: "2026-12-30", settings: SETTINGS, items: [HOME_ITEM] };
+
+describe("getHome", () => {
+  it("reads /api/home and validates a full body (week null allowed)", async () => {
+    const fetchMock = respond(JSON.stringify(HOME), 200, JSON_CT);
+    expect(await getHome()).toEqual({ kind: "ok", status: 200, data: HOME });
+    expect(String(fetchMock.mock.calls[0]?.[0])).toBe("/api/home");
+    respond(JSON.stringify({ ...HOME, items: [{ ...HOME_ITEM, week: null }] }), 200, JSON_CT);
+    const r = await getHome();
+    expect(r.kind === "ok" && r.data.items[0]?.week === null).toBe(true);
+    respond(JSON.stringify({ ...HOME, items: [] }), 200, JSON_CT);
+    expect(await getHome()).toEqual({ kind: "ok", status: 200, data: { ...HOME, items: [] } });
+  });
+
+  it.each([
+    ["missing today", { ...HOME, today: undefined }],
+    ["wrong-typed today", { ...HOME, today: 5 }],
+    ["missing settings", { ...HOME, settings: undefined }],
+    ["bad settings", { ...HOME, settings: { ...SETTINGS, tap_mode: "x" } }],
+    ["items not an array", { ...HOME, items: {} }],
+    ["bad item", { ...HOME, items: [{ ...HOME_ITEM, id: "7" }] }],
+    ["missing members", { ...HOME, items: [{ ...HOME_ITEM, members: undefined }] }],
+    ["bad member", { ...HOME, items: [{ ...HOME_ITEM, members: [{ email: "a" }] }] }],
+    ["missing today block", { ...HOME, items: [{ ...HOME_ITEM, today: undefined }] }],
+    ["today.done wrong type", { ...HOME, items: [{ ...HOME_ITEM, today: { ...HOME_ITEM.today, done: 1 } }] }],
+    ["today.by not an array", { ...HOME, items: [{ ...HOME_ITEM, today: { ...HOME_ITEM.today, by: null } }] }],
+    ["today.by entry bad", { ...HOME, items: [{ ...HOME_ITEM, today: { ...HOME_ITEM.today, by: [{ email: "a" }] } }] }],
+    ["week missing", { ...HOME, items: [{ ...HOME_ITEM, week: undefined }] }],
+    ["week missing target", { ...HOME, items: [{ ...HOME_ITEM, week: { start: "2026-12-28", progress: 1 } }] }],
+    ["not an object", []],
+  ])("%s gives error with code null", async (_name, body) => {
+    respond(JSON.stringify(body), 200, JSON_CT);
+    expect(await getHome()).toEqual({ kind: "error", status: 200, code: null, field: null, retryAfter: null });
+  });
+
+  it("a 401 unauthenticated answers session", async () => {
+    respond('{"error":"unauthenticated"}', 401, JSON_CT);
+    expect(await getHome()).toEqual({ kind: "session", reason: "unauthenticated" });
   });
 });
 
