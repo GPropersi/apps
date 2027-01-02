@@ -570,7 +570,7 @@ func TestExportedTodosEqualTheStoredOnes(t *testing.T) {
 	td := stored[0]
 	want := map[string]any{"id": float64(td.ID), "item_id": float64(td.ItemID.Int64), "title": td.Title,
 		"start_date": td.StartDate.Time.Format(dateLayout), "due_date": td.DueDate.Time.Format(dateLayout), "cadence": td.Cadence,
-		"assignees": []any{st.personSettings[pOwner].DisplayName}}
+		"cadence_days": float64(td.CadenceDays.Int16), "assignees": []any{st.personSettings[pOwner].DisplayName}}
 	sameMap(t, "todo", asMap(t, full.Todos[0]), want)
 	if len(dflt.Todos) != 0 {
 		t.Errorf("the download default exported %d to-dos, want none", len(dflt.Todos))

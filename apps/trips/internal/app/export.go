@@ -82,13 +82,15 @@ type exportChoice struct {
 // part, for current members only; an assignee's email is never exported. The slice is [] (never null) when empty, whether
 // the names are excluded or there are none (finishTodoExport).
 type exportTodo struct {
-	ID        int64    `json:"id" class:"structural"`
-	ItemID    *int64   `json:"item_id" class:"structural"`
-	Title     string   `json:"title" class:"todos"`
-	StartDate string   `json:"start_date" class:"todos"`
-	DueDate   *string  `json:"due_date" class:"todos"`
-	Cadence   string   `json:"cadence" class:"todos"`
-	Assignees []string `json:"assignees" class:"peoples_names"`
+	ID        int64   `json:"id" class:"structural"`
+	ItemID    *int64  `json:"item_id" class:"structural"`
+	Title     string  `json:"title" class:"todos"`
+	StartDate string  `json:"start_date" class:"todos"`
+	DueDate   *string `json:"due_date" class:"todos"`
+	Cadence   string  `json:"cadence" class:"todos"`
+	// CadenceDays is the day count of every_few_days (2-6, 3 when unset); absent for any other cadence.
+	CadenceDays *int16   `json:"cadence_days,omitempty" class:"todos"`
+	Assignees   []string `json:"assignees" class:"peoples_names"`
 }
 
 // tripExport is the export of one trip. Profile and Excluded are metadata outside redaction; every other field is
@@ -219,6 +221,13 @@ func buildExportTodos(todos []db.Todo, assignees []db.ListTodoAssigneesRow) []ex
 		}
 		e := exportTodo{ID: t.ID, Title: t.Title, StartDate: t.StartDate.Time.Format(dateLayout), DueDate: dateString(t.DueDate),
 			Cadence: t.Cadence, Assignees: names}
+		if t.Cadence == cadenceEveryFewDays {
+			days := defaultCadenceDays
+			if t.CadenceDays.Valid {
+				days = t.CadenceDays.Int16
+			}
+			e.CadenceDays = &days
+		}
 		if t.ItemID.Valid {
 			id := t.ItemID.Int64
 			e.ItemID = &id

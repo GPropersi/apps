@@ -10,8 +10,17 @@ import (
 )
 
 // todoCadences is the set of cadences a to-do may store. It equals the todos_cadence_check list in 00007_todos.sql (a
-// test compares them). The cadence is stored and sent but not yet displayed.
+// test compares them).
 var todoCadences = []string{"daily", "every_few_days", "weekly"}
+
+// cadenceEveryFewDays is the cadence that carries a day count; the count is 2-6 (the todos_cadence_days_check CHECK) and
+// reads as defaultCadenceDays when NULL (a rolled-back image may write the cadence without a count).
+const (
+	cadenceEveryFewDays       = "every_few_days"
+	minCadenceDays            = 2
+	maxCadenceDays            = 6
+	defaultCadenceDays  int16 = 3
+)
 
 // formerMember is what a person who left the trip is called where a to-do names them (the finisher of a tick).
 const formerMember = "former member"
@@ -23,6 +32,8 @@ type todoAssigneeOut struct {
 	Email string `json:"email"`
 	Name  string `json:"name"`
 	Mine  bool   `json:"mine"`
+	// Reminders is "ok" or "none", set only by the reminder decoration (owner and editor actors, never the actor's own row).
+	Reminders string `json:"reminders,omitempty"`
 }
 
 // todoDoneByOut is who last ticked a to-do; name is "former member" once they left the trip.
@@ -33,18 +44,22 @@ type todoDoneByOut struct {
 
 // todoOut is the one rendering of a to-do (view and write answers). Optional fields are null; assignees is never null.
 type todoOut struct {
-	ID        int64             `json:"id"`
-	Version   int64             `json:"version"`
-	Title     string            `json:"title"`
-	StartDate string            `json:"start_date"`
-	DueDate   *string           `json:"due_date"`
-	Cadence   string            `json:"cadence"`
-	ItemID    *int64            `json:"item_id"`
-	EndDate   string            `json:"end_date"`
-	Assignees []todoAssigneeOut `json:"assignees"`
-	Done      bool              `json:"done"`
-	DoneBy    *todoDoneByOut    `json:"done_by"`
-	DoneAt    *string           `json:"done_at"`
+	ID        int64   `json:"id"`
+	Version   int64   `json:"version"`
+	Title     string  `json:"title"`
+	StartDate string  `json:"start_date"`
+	DueDate   *string `json:"due_date"`
+	Cadence   string  `json:"cadence"`
+	// CadenceDays is present only for every_few_days (3 when the stored count is NULL).
+	CadenceDays *int16            `json:"cadence_days,omitempty"`
+	ItemID      *int64            `json:"item_id"`
+	EndDate     string            `json:"end_date"`
+	Assignees   []todoAssigneeOut `json:"assignees"`
+	Done        bool              `json:"done"`
+	DoneBy      *todoDoneByOut    `json:"done_by"`
+	DoneAt      *string           `json:"done_at"`
+	// SnoozedUntil is the actor's own snooze date, set only by the reminder decoration; omitted when none or past.
+	SnoozedUntil *string `json:"snoozed_until,omitempty"`
 }
 
 // todoEndDate is the one rule for when a to-do is due: the linked plan's start date (you book before it starts), else the
@@ -88,6 +103,13 @@ func todoJSON(todo db.Todo, linked *db.Item, trip db.Trip, assignees []db.ListTo
 	if todo.ItemID.Valid {
 		id := todo.ItemID.Int64
 		out.ItemID = &id
+	}
+	if todo.Cadence == cadenceEveryFewDays {
+		days := defaultCadenceDays
+		if todo.CadenceDays.Valid {
+			days = todo.CadenceDays.Int16
+		}
+		out.CadenceDays = &days
 	}
 	for _, a := range assignees {
 		out.Assignees = append(out.Assignees, todoAssigneeOut{Email: a.Email, Name: markName(a.Name, a.Email), Mine: a.Email == actor})

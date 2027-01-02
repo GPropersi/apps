@@ -34,7 +34,7 @@ func (hn *harness) as(email string, r req) *httptest.ResponseRecorder {
 func tripURL(id int64) string { return fmt.Sprintf("/api/trips/%d", id) }
 
 func snapshot(st *fakeStore) string {
-	return fmt.Sprintf("%v|%v|%v|%v|%v|%v|%v|%v|%v|%v|%v|%v", st.tripRows(), st.tripMemberRows(), st.customTypeRows(), st.itemRows(), st.ideaRows(), st.conversionRows(), st.choiceRows(), st.optionRows(), st.markRows(), st.todoRows(), st.todoAssigneeRows(), st.todoTickRows())
+	return fmt.Sprintf("%v|%v|%v|%v|%v|%v|%v|%v|%v|%v|%v|%v|%v|%v", st.tripRows(), st.tripMemberRows(), st.customTypeRows(), st.itemRows(), st.ideaRows(), st.conversionRows(), st.choiceRows(), st.optionRows(), st.markRows(), st.todoRows(), st.todoAssigneeRows(), st.todoTickRows(), st.snoozeRows(), st.reminderRows())
 }
 
 func wantCode(t *testing.T, label string, rec *httptest.ResponseRecorder, status int, code string) {

@@ -184,6 +184,24 @@ func (q *Queries) DeleteCustomType(ctx context.Context, arg DeleteCustomTypePara
 	return result.RowsAffected(), nil
 }
 
+const deleteDestinationIfNotifs = `-- name: DeleteDestinationIfNotifs :execrows
+DELETE FROM destinations WHERE id = $1 AND email = $2 AND notifs_id = $3
+`
+
+type DeleteDestinationIfNotifsParams struct {
+	DestinationID int64
+	Email         string
+	NotifsID      int64
+}
+
+func (q *Queries) DeleteDestinationIfNotifs(ctx context.Context, arg DeleteDestinationIfNotifsParams) (int64, error) {
+	result, err := q.db.Exec(ctx, deleteDestinationIfNotifs, arg.DestinationID, arg.Email, arg.NotifsID)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
 const deleteIdea = `-- name: DeleteIdea :execrows
 DELETE FROM ideas WHERE id = $1 AND trip_id = $2
 `
@@ -297,6 +315,42 @@ func (q *Queries) DeleteMemberMarks(ctx context.Context, arg DeleteMemberMarksPa
 	return result.RowsAffected(), nil
 }
 
+const deleteMemberReminders = `-- name: DeleteMemberReminders :execrows
+DELETE FROM todo_reminders WHERE trip_id = $1 AND email = lower($2::text)
+`
+
+type DeleteMemberRemindersParams struct {
+	TripID int64
+	Email  string
+}
+
+// Removing a person from a trip clears their reminder history there.
+func (q *Queries) DeleteMemberReminders(ctx context.Context, arg DeleteMemberRemindersParams) (int64, error) {
+	result, err := q.db.Exec(ctx, deleteMemberReminders, arg.TripID, arg.Email)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
+const deleteMemberSnoozes = `-- name: DeleteMemberSnoozes :execrows
+DELETE FROM todo_snoozes WHERE trip_id = $1 AND email = lower($2::text)
+`
+
+type DeleteMemberSnoozesParams struct {
+	TripID int64
+	Email  string
+}
+
+// Removing a person from a trip clears their snoozes there.
+func (q *Queries) DeleteMemberSnoozes(ctx context.Context, arg DeleteMemberSnoozesParams) (int64, error) {
+	result, err := q.db.Exec(ctx, deleteMemberSnoozes, arg.TripID, arg.Email)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
 const deleteOwnDestination = `-- name: DeleteOwnDestination :execrows
 DELETE FROM destinations WHERE id = $1 AND email = $2
 `
@@ -308,6 +362,24 @@ type DeleteOwnDestinationParams struct {
 
 func (q *Queries) DeleteOwnDestination(ctx context.Context, arg DeleteOwnDestinationParams) (int64, error) {
 	result, err := q.db.Exec(ctx, deleteOwnDestination, arg.DestinationID, arg.Email)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
+const deleteOwnSnooze = `-- name: DeleteOwnSnooze :execrows
+DELETE FROM todo_snoozes WHERE todo_id = $1 AND trip_id = $2 AND email = $3
+`
+
+type DeleteOwnSnoozeParams struct {
+	TodoID int64
+	TripID int64
+	Email  string
+}
+
+func (q *Queries) DeleteOwnSnooze(ctx context.Context, arg DeleteOwnSnoozeParams) (int64, error) {
+	result, err := q.db.Exec(ctx, deleteOwnSnooze, arg.TodoID, arg.TripID, arg.Email)
 	if err != nil {
 		return 0, err
 	}
@@ -373,6 +445,26 @@ type DeleteTripMemberParams struct {
 // The owner row is never deleted here (only the trip's own delete cascades it).
 func (q *Queries) DeleteTripMember(ctx context.Context, arg DeleteTripMemberParams) (int64, error) {
 	result, err := q.db.Exec(ctx, deleteTripMember, arg.TripID, arg.Email)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
+const deleteUnassignedSnoozes = `-- name: DeleteUnassignedSnoozes :execrows
+DELETE FROM todo_snoozes s
+WHERE s.todo_id = $1 AND s.trip_id = $2
+  AND NOT EXISTS (SELECT 1 FROM todo_assignees ta WHERE ta.todo_id = s.todo_id AND ta.email = s.email)
+`
+
+type DeleteUnassignedSnoozesParams struct {
+	TodoID int64
+	TripID int64
+}
+
+// After an edit rewrites a to-do's assignees: a person no longer assigned loses their snooze.
+func (q *Queries) DeleteUnassignedSnoozes(ctx context.Context, arg DeleteUnassignedSnoozesParams) (int64, error) {
+	result, err := q.db.Exec(ctx, deleteUnassignedSnoozes, arg.TodoID, arg.TripID)
 	if err != nil {
 		return 0, err
 	}
@@ -620,8 +712,79 @@ func (q *Queries) GetPersonSettings(ctx context.Context, email string) (PersonSe
 	return i, err
 }
 
+const getReminderFacts = `-- name: GetReminderFacts :one
+SELECT td.id AS todo_id, td.trip_id, t.name AS trip_name, tm.email, td.title, td.start_date, td.due_date, td.cadence,
+       td.cadence_days, t.end_date AS trip_end, it.start_date AS link_start,
+       coalesce(ps.time_zone, 'America/Los_Angeles')::text AS time_zone, coalesce(ps.send_hour, 7)::smallint AS send_hour,
+       sn.until AS snooze_until,
+       (SELECT max(r.local_date) FROM todo_reminders r WHERE r.todo_id = td.id AND r.email = tm.email)::date AS last_reminded,
+       EXISTS (SELECT 1 FROM notifs_users nu WHERE nu.email = tm.email) AS has_ntfy,
+       EXISTS (SELECT 1 FROM destinations d WHERE d.email = tm.email AND NOT d.stale) AS has_destination
+FROM todos td
+JOIN trips t ON t.id = td.trip_id
+JOIN todo_assignees ta ON ta.todo_id = td.id AND ta.trip_id = td.trip_id
+JOIN trip_members tm ON tm.trip_id = ta.trip_id AND tm.email = ta.email
+LEFT JOIN items it ON it.id = td.item_id AND it.trip_id = td.trip_id
+LEFT JOIN person_settings ps ON ps.email = tm.email
+LEFT JOIN todo_snoozes sn ON sn.todo_id = td.id AND sn.email = tm.email
+WHERE td.id = $1 AND tm.email = $2::text
+  AND NOT td.done AND (t.status = 'active' OR (t.status = 'draft' AND tm.role = 'owner'))
+`
+
+type GetReminderFactsParams struct {
+	TodoID int64
+	Email  string
+}
+
+type GetReminderFactsRow struct {
+	TodoID         int64
+	TripID         int64
+	TripName       string
+	Email          string
+	Title          string
+	StartDate      pgtype.Date
+	DueDate        pgtype.Date
+	Cadence        string
+	CadenceDays    pgtype.Int2
+	TripEnd        pgtype.Date
+	LinkStart      pgtype.Date
+	TimeZone       string
+	SendHour       int16
+	SnoozeUntil    pgtype.Date
+	LastReminded   pgtype.Date
+	HasNtfy        bool
+	HasDestination bool
+}
+
+// The send job's re-read of one (to-do, person) pair: the same columns and readability rule as ListReminderCandidates.
+// No row means the person cannot be reminded (to-do gone, done, not assigned, not a member, or no access to the trip).
+func (q *Queries) GetReminderFacts(ctx context.Context, arg GetReminderFactsParams) (GetReminderFactsRow, error) {
+	row := q.db.QueryRow(ctx, getReminderFacts, arg.TodoID, arg.Email)
+	var i GetReminderFactsRow
+	err := row.Scan(
+		&i.TodoID,
+		&i.TripID,
+		&i.TripName,
+		&i.Email,
+		&i.Title,
+		&i.StartDate,
+		&i.DueDate,
+		&i.Cadence,
+		&i.CadenceDays,
+		&i.TripEnd,
+		&i.LinkStart,
+		&i.TimeZone,
+		&i.SendHour,
+		&i.SnoozeUntil,
+		&i.LastReminded,
+		&i.HasNtfy,
+		&i.HasDestination,
+	)
+	return i, err
+}
+
 const getTodo = `-- name: GetTodo :one
-SELECT id, trip_id, item_id, title, start_date, due_date, cadence, done, done_by, done_at, version, created_at, updated_at FROM todos WHERE trip_id = $1 AND id = $2
+SELECT id, trip_id, item_id, title, start_date, due_date, cadence, done, done_by, done_at, version, created_at, updated_at, cadence_days FROM todos WHERE trip_id = $1 AND id = $2
 `
 
 type GetTodoParams struct {
@@ -646,6 +809,7 @@ func (q *Queries) GetTodo(ctx context.Context, arg GetTodoParams) (Todo, error) 
 		&i.Version,
 		&i.CreatedAt,
 		&i.UpdatedAt,
+		&i.CadenceDays,
 	)
 	return i, err
 }
@@ -1114,18 +1278,20 @@ func (q *Queries) InsertMark(ctx context.Context, arg InsertMarkParams) (int64, 
 
 const insertTodo = `-- name: InsertTodo :one
 
-INSERT INTO todos (trip_id, item_id, title, start_date, due_date, cadence)
-VALUES ($1, $2, $3, $4, $5, $6)
-RETURNING id, trip_id, item_id, title, start_date, due_date, cadence, done, done_by, done_at, version, created_at, updated_at
+INSERT INTO todos (trip_id, item_id, title, start_date, due_date, cadence, cadence_days)
+VALUES ($1, $2, $3, $4, $5, $6,
+        $7)
+RETURNING id, trip_id, item_id, title, start_date, due_date, cadence, done, done_by, done_at, version, created_at, updated_at, cadence_days
 `
 
 type InsertTodoParams struct {
-	TripID    int64
-	ItemID    pgtype.Int8
-	Title     string
-	StartDate pgtype.Date
-	DueDate   pgtype.Date
-	Cadence   string
+	TripID      int64
+	ItemID      pgtype.Int8
+	Title       string
+	StartDate   pgtype.Date
+	DueDate     pgtype.Date
+	Cadence     string
+	CadenceDays pgtype.Int2
 }
 
 // ---------------------------------------------------------------- to-dos, assignees and ticks (every query scoped by trip_id)
@@ -1137,6 +1303,7 @@ func (q *Queries) InsertTodo(ctx context.Context, arg InsertTodoParams) (Todo, e
 		arg.StartDate,
 		arg.DueDate,
 		arg.Cadence,
+		arg.CadenceDays,
 	)
 	var i Todo
 	err := row.Scan(
@@ -1153,6 +1320,7 @@ func (q *Queries) InsertTodo(ctx context.Context, arg InsertTodoParams) (Todo, e
 		&i.Version,
 		&i.CreatedAt,
 		&i.UpdatedAt,
+		&i.CadenceDays,
 	)
 	return i, err
 }
@@ -1171,6 +1339,41 @@ type InsertTodoAssigneeParams struct {
 func (q *Queries) InsertTodoAssignee(ctx context.Context, arg InsertTodoAssigneeParams) error {
 	_, err := q.db.Exec(ctx, insertTodoAssignee, arg.TodoID, arg.TripID, arg.Email)
 	return err
+}
+
+const insertTodoReminderIfMember = `-- name: InsertTodoReminderIfMember :execrows
+INSERT INTO todo_reminders (todo_id, trip_id, email, local_date, outcome, at)
+SELECT td.id, td.trip_id, tm.email, $1::date, $2::text, $3::timestamptz
+FROM todos td
+JOIN trip_members tm ON tm.trip_id = td.trip_id
+WHERE td.id = $4 AND td.trip_id = $5 AND tm.email = $6::text
+ON CONFLICT DO NOTHING
+`
+
+type InsertTodoReminderIfMemberParams struct {
+	LocalDate pgtype.Date
+	Outcome   string
+	At        pgtype.Timestamptz
+	TodoID    int64
+	TripID    int64
+	Email     string
+}
+
+// Records a sent or failed reminder only while the person is still a member of the trip; a second insert for the same
+// (to-do, person, day) or one for a non-member changes 0 rows. Run after locking the trip row (GetTripForMemberForUpdate).
+func (q *Queries) InsertTodoReminderIfMember(ctx context.Context, arg InsertTodoReminderIfMemberParams) (int64, error) {
+	result, err := q.db.Exec(ctx, insertTodoReminderIfMember,
+		arg.LocalDate,
+		arg.Outcome,
+		arg.At,
+		arg.TodoID,
+		arg.TripID,
+		arg.Email,
+	)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
 }
 
 const insertTodoTick = `-- name: InsertTodoTick :exec
@@ -1812,6 +2015,158 @@ func (q *Queries) ListMarks(ctx context.Context, tripID int64) ([]ListMarksRow, 
 	return items, nil
 }
 
+const listMemberReachability = `-- name: ListMemberReachability :many
+SELECT tm.email,
+       (EXISTS (SELECT 1 FROM notifs_users nu WHERE nu.email = tm.email)
+        OR EXISTS (SELECT 1 FROM destinations d WHERE d.email = tm.email AND NOT d.stale))::boolean AS reachable
+FROM trip_members tm
+WHERE tm.trip_id = $1
+ORDER BY tm.email COLLATE "C"
+`
+
+type ListMemberReachabilityRow struct {
+	Email     string
+	Reachable bool
+}
+
+// Per member of the trip: reachable is true when they have a notifs_users row or at least one non-stale destination.
+func (q *Queries) ListMemberReachability(ctx context.Context, tripID int64) ([]ListMemberReachabilityRow, error) {
+	rows, err := q.db.Query(ctx, listMemberReachability, tripID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListMemberReachabilityRow
+	for rows.Next() {
+		var i ListMemberReachabilityRow
+		if err := rows.Scan(&i.Email, &i.Reachable); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listOwnSnoozes = `-- name: ListOwnSnoozes :many
+SELECT todo_id, until FROM todo_snoozes WHERE trip_id = $1 AND email = $2 ORDER BY todo_id
+`
+
+type ListOwnSnoozesParams struct {
+	TripID int64
+	Email  string
+}
+
+type ListOwnSnoozesRow struct {
+	TodoID int64
+	Until  pgtype.Date
+}
+
+func (q *Queries) ListOwnSnoozes(ctx context.Context, arg ListOwnSnoozesParams) ([]ListOwnSnoozesRow, error) {
+	rows, err := q.db.Query(ctx, listOwnSnoozes, arg.TripID, arg.Email)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListOwnSnoozesRow
+	for rows.Next() {
+		var i ListOwnSnoozesRow
+		if err := rows.Scan(&i.TodoID, &i.Until); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listReminderCandidates = `-- name: ListReminderCandidates :many
+
+SELECT td.id AS todo_id, td.trip_id, t.name AS trip_name, tm.email, td.title, td.start_date, td.due_date, td.cadence,
+       td.cadence_days, t.end_date AS trip_end, it.start_date AS link_start,
+       coalesce(ps.time_zone, 'America/Los_Angeles')::text AS time_zone, coalesce(ps.send_hour, 7)::smallint AS send_hour,
+       sn.until AS snooze_until,
+       (SELECT max(r.local_date) FROM todo_reminders r WHERE r.todo_id = td.id AND r.email = tm.email)::date AS last_reminded,
+       EXISTS (SELECT 1 FROM notifs_users nu WHERE nu.email = tm.email) AS has_ntfy,
+       EXISTS (SELECT 1 FROM destinations d WHERE d.email = tm.email AND NOT d.stale) AS has_destination
+FROM todos td
+JOIN trips t ON t.id = td.trip_id
+JOIN todo_assignees ta ON ta.todo_id = td.id AND ta.trip_id = td.trip_id
+JOIN trip_members tm ON tm.trip_id = ta.trip_id AND tm.email = ta.email
+LEFT JOIN items it ON it.id = td.item_id AND it.trip_id = td.trip_id
+LEFT JOIN person_settings ps ON ps.email = tm.email
+LEFT JOIN todo_snoozes sn ON sn.todo_id = td.id AND sn.email = tm.email
+WHERE NOT td.done AND (t.status = 'active' OR (t.status = 'draft' AND tm.role = 'owner'))
+ORDER BY td.id, tm.email COLLATE "C"
+`
+
+type ListReminderCandidatesRow struct {
+	TodoID         int64
+	TripID         int64
+	TripName       string
+	Email          string
+	Title          string
+	StartDate      pgtype.Date
+	DueDate        pgtype.Date
+	Cadence        string
+	CadenceDays    pgtype.Int2
+	TripEnd        pgtype.Date
+	LinkStart      pgtype.Date
+	TimeZone       string
+	SendHour       int16
+	SnoozeUntil    pgtype.Date
+	LastReminded   pgtype.Date
+	HasNtfy        bool
+	HasDestination bool
+}
+
+// ---------------------------------------------------------------- reminders: snoozes, sent record, scan and send reads
+// The hourly scan's rows: one per (open to-do, current assignee) the person may read (an active trip and a current member,
+// or a draft trip and its owner). Every per-day rule (dates, hour, cadence, snooze, already sent) is decided in Go from these
+// columns. time_zone and send_hour fall back to the person_settings defaults when the person has no row. link_start is the
+// linked plan's start date; last_reminded is the person's latest recorded reminder date for the to-do.
+func (q *Queries) ListReminderCandidates(ctx context.Context) ([]ListReminderCandidatesRow, error) {
+	rows, err := q.db.Query(ctx, listReminderCandidates)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListReminderCandidatesRow
+	for rows.Next() {
+		var i ListReminderCandidatesRow
+		if err := rows.Scan(
+			&i.TodoID,
+			&i.TripID,
+			&i.TripName,
+			&i.Email,
+			&i.Title,
+			&i.StartDate,
+			&i.DueDate,
+			&i.Cadence,
+			&i.CadenceDays,
+			&i.TripEnd,
+			&i.LinkStart,
+			&i.TimeZone,
+			&i.SendHour,
+			&i.SnoozeUntil,
+			&i.LastReminded,
+			&i.HasNtfy,
+			&i.HasDestination,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const listTargetMarks = `-- name: ListTargetMarks :many
 SELECT m.id, m.email, m.item_id, m.idea_id, coalesce(ps.display_name, '')::text AS name, m.created_at
 FROM marks m
@@ -1902,7 +2257,7 @@ func (q *Queries) ListTodoAssignees(ctx context.Context, tripID int64) ([]ListTo
 }
 
 const listTodos = `-- name: ListTodos :many
-SELECT id, trip_id, item_id, title, start_date, due_date, cadence, done, done_by, done_at, version, created_at, updated_at FROM todos WHERE trip_id = $1 ORDER BY id
+SELECT id, trip_id, item_id, title, start_date, due_date, cadence, done, done_by, done_at, version, created_at, updated_at, cadence_days FROM todos WHERE trip_id = $1 ORDER BY id
 `
 
 func (q *Queries) ListTodos(ctx context.Context, tripID int64) ([]Todo, error) {
@@ -1928,6 +2283,7 @@ func (q *Queries) ListTodos(ctx context.Context, tripID int64) ([]Todo, error) {
 			&i.Version,
 			&i.CreatedAt,
 			&i.UpdatedAt,
+			&i.CadenceDays,
 		); err != nil {
 			return nil, err
 		}
@@ -2099,6 +2455,32 @@ func (q *Queries) SearchMembers(ctx context.Context, arg SearchMembersParams) ([
 		return nil, err
 	}
 	return items, nil
+}
+
+const setDestinationStaleIfNotifs = `-- name: SetDestinationStaleIfNotifs :execrows
+UPDATE destinations SET stale = $1
+WHERE id = $2 AND email = $3 AND notifs_id = $4
+`
+
+type SetDestinationStaleIfNotifsParams struct {
+	Stale         bool
+	DestinationID int64
+	Email         string
+	NotifsID      int64
+}
+
+// Compare-and-set for the send ladder: only while the destination still has the notifs id that was rejected.
+func (q *Queries) SetDestinationStaleIfNotifs(ctx context.Context, arg SetDestinationStaleIfNotifsParams) (int64, error) {
+	result, err := q.db.Exec(ctx, setDestinationStaleIfNotifs,
+		arg.Stale,
+		arg.DestinationID,
+		arg.Email,
+		arg.NotifsID,
+	)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
 }
 
 const setNtfyUserID = `-- name: SetNtfyUserID :exec
@@ -2346,9 +2728,9 @@ func (q *Queries) UpdateItemVersioned(ctx context.Context, arg UpdateItemVersion
 const updateTodoVersioned = `-- name: UpdateTodoVersioned :one
 UPDATE todos
 SET item_id = $1, title = $2, start_date = $3, due_date = $4,
-    cadence = $5, version = version + 1, updated_at = now()
-WHERE id = $6 AND trip_id = $7 AND version = $8
-RETURNING id, trip_id, item_id, title, start_date, due_date, cadence, done, done_by, done_at, version, created_at, updated_at
+    cadence = $5, cadence_days = $6, version = version + 1, updated_at = now()
+WHERE id = $7 AND trip_id = $8 AND version = $9
+RETURNING id, trip_id, item_id, title, start_date, due_date, cadence, done, done_by, done_at, version, created_at, updated_at, cadence_days
 `
 
 type UpdateTodoVersionedParams struct {
@@ -2357,6 +2739,7 @@ type UpdateTodoVersionedParams struct {
 	StartDate       pgtype.Date
 	DueDate         pgtype.Date
 	Cadence         string
+	CadenceDays     pgtype.Int2
 	ID              int64
 	TripID          int64
 	ExpectedVersion int64
@@ -2371,6 +2754,7 @@ func (q *Queries) UpdateTodoVersioned(ctx context.Context, arg UpdateTodoVersion
 		arg.StartDate,
 		arg.DueDate,
 		arg.Cadence,
+		arg.CadenceDays,
 		arg.ID,
 		arg.TripID,
 		arg.ExpectedVersion,
@@ -2390,6 +2774,7 @@ func (q *Queries) UpdateTodoVersioned(ctx context.Context, arg UpdateTodoVersion
 		&i.Version,
 		&i.CreatedAt,
 		&i.UpdatedAt,
+		&i.CadenceDays,
 	)
 	return i, err
 }
@@ -2454,6 +2839,29 @@ func (q *Queries) UpdateTripVersioned(ctx context.Context, arg UpdateTripVersion
 		&i.UpdatedAt,
 	)
 	return i, err
+}
+
+const upsertOwnSnooze = `-- name: UpsertOwnSnooze :exec
+INSERT INTO todo_snoozes (todo_id, trip_id, email, until, updated_at)
+VALUES ($1, $2, $3, $4, now())
+ON CONFLICT (todo_id, email) DO UPDATE SET until = EXCLUDED.until, updated_at = now()
+`
+
+type UpsertOwnSnoozeParams struct {
+	TodoID int64
+	TripID int64
+	Email  string
+	Until  pgtype.Date
+}
+
+func (q *Queries) UpsertOwnSnooze(ctx context.Context, arg UpsertOwnSnoozeParams) error {
+	_, err := q.db.Exec(ctx, upsertOwnSnooze,
+		arg.TodoID,
+		arg.TripID,
+		arg.Email,
+		arg.Until,
+	)
+	return err
 }
 
 const upsertPersonSettings = `-- name: UpsertPersonSettings :one

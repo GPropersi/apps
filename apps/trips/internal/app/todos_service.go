@@ -39,8 +39,10 @@ type todoRequest struct {
 	DueDate   json.RawMessage `json:"due_date"`
 	ItemID    json.RawMessage `json:"item_id"`
 	Cadence   json.RawMessage `json:"cadence"`
-	Assignees json.RawMessage `json:"assignees"`
-	Version   json.RawMessage `json:"version"`
+	// CadenceDays is the day count of "every few days" (2-6); valid only when the same request sends that cadence.
+	CadenceDays json.RawMessage `json:"cadence_days"`
+	Assignees   json.RawMessage `json:"assignees"`
+	Version     json.RawMessage `json:"version"`
 }
 
 // todoInput is a validated to-do, ready to store. Cadence is "" when the request did not name one; Assignees is nil when it
@@ -51,8 +53,10 @@ type todoInput struct {
 	DueDate   pgtype.Date
 	ItemID    pgtype.Int8
 	Cadence   string
-	Assignees []string
-	HasPeople bool
+	// CadenceDays is the request's own count (2-6) when it sent one, else an invalid pgtype.Int2.
+	CadenceDays pgtype.Int2
+	Assignees   []string
+	HasPeople   bool
 }
 
 // isNullOrAbsent is true for a missing key and a JSON null.
@@ -129,6 +133,15 @@ func parseTodo(req todoRequest, needVersion bool) (todoInput, int64, error) {
 		in.Cadence = c
 	}
 
+	if !isNullOrAbsent(req.CadenceDays) {
+		raw := strings.TrimSpace(string(req.CadenceDays))
+		n, err := strconv.ParseInt(raw, 10, 16)
+		if !integerRE.MatchString(raw) || err != nil || n < minCadenceDays || n > maxCadenceDays || in.Cadence != cadenceEveryFewDays {
+			return in, 0, invalid("invalid_cadence_days")
+		}
+		in.CadenceDays = pgtype.Int2{Int16: int16(n), Valid: true}
+	}
+
 	if !isNullOrAbsent(req.Assignees) {
 		people, err := parseAssignees(req.Assignees)
 		if err != nil {
@@ -142,6 +155,25 @@ func parseTodo(req todoRequest, needVersion bool) (todoInput, int64, error) {
 	}
 	v, err := parseVersion(req.Version)
 	return in, v, err
+}
+
+// resolveCadence is the cadence and day count to store: cur is the stored to-do (on create, a zero to-do with the default
+// cadence). A request with no cadence keeps both stored values. every_few_days keeps the request's count, else the stored
+// count, else the default. Any other cadence stores no count.
+func resolveCadence(in todoInput, cur db.Todo) (string, pgtype.Int2) {
+	switch in.Cadence {
+	case "":
+		return cur.Cadence, cur.CadenceDays
+	case cadenceEveryFewDays:
+		switch {
+		case in.CadenceDays.Valid:
+			return in.Cadence, in.CadenceDays
+		case cur.CadenceDays.Valid:
+			return in.Cadence, cur.CadenceDays
+		}
+		return in.Cadence, pgtype.Int2{Int16: defaultCadenceDays, Valid: true}
+	}
+	return in.Cadence, pgtype.Int2{}
 }
 
 // todoService is the only path to to-do writes. clock stamps ticks; production is time.Now.
@@ -295,12 +327,9 @@ func (s *todoService) CreateTodo(ctx context.Context, actor string, tripID int64
 			s.logger().Info("todo cap reached", "trip_id", tripID, "count", maxTodosPerTrip)
 			return errTooManyTodos
 		}
-		cadence := in.Cadence
-		if cadence == "" {
-			cadence = todoCadences[0]
-		}
+		cadence, days := resolveCadence(in, db.Todo{Cadence: todoCadences[0]})
 		todo, err := q.InsertTodo(ctx, db.InsertTodoParams{TripID: tripID, ItemID: in.ItemID, Title: in.Title,
-			StartDate: in.StartDate, DueDate: in.DueDate, Cadence: cadence})
+			StartDate: in.StartDate, DueDate: in.DueDate, Cadence: cadence, CadenceDays: days})
 		if err != nil {
 			return err
 		}
@@ -353,12 +382,9 @@ func (s *todoService) UpdateTodo(ctx context.Context, actor string, tripID, todo
 		if err := requireMembers(ctx, q, tripID, in.Assignees); err != nil {
 			return err
 		}
-		cadence := in.Cadence
-		if cadence == "" {
-			cadence = cur.Cadence
-		}
+		cadence, days := resolveCadence(in, cur)
 		todo, err := q.UpdateTodoVersioned(ctx, db.UpdateTodoVersionedParams{ItemID: in.ItemID, Title: in.Title,
-			StartDate: in.StartDate, DueDate: in.DueDate, Cadence: cadence, ID: todoID, TripID: tripID, ExpectedVersion: expected})
+			StartDate: in.StartDate, DueDate: in.DueDate, Cadence: cadence, CadenceDays: days, ID: todoID, TripID: tripID, ExpectedVersion: expected})
 		if errors.Is(err, pgx.ErrNoRows) { // unreachable under the trip lock: the row was just read at this version
 			return errItemGone
 		}
@@ -366,6 +392,9 @@ func (s *todoService) UpdateTodo(ctx context.Context, actor string, tripID, todo
 			return err
 		}
 		if err := replaceAssignees(ctx, q, tripID, todoID, in.Assignees); err != nil {
+			return err
+		}
+		if _, err := q.DeleteUnassignedSnoozes(ctx, db.DeleteUnassignedSnoozesParams{TodoID: todoID, TripID: tripID}); err != nil {
 			return err
 		}
 		out, err = renderTodo(ctx, q, actor, acc.trip, todo)

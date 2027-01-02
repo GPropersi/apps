@@ -24,6 +24,7 @@ type Querier interface {
 	DeleteChoice(ctx context.Context, arg DeleteChoiceParams) (int64, error)
 	DeleteChoiceOption(ctx context.Context, arg DeleteChoiceOptionParams) (int64, error)
 	DeleteCustomType(ctx context.Context, arg DeleteCustomTypeParams) (int64, error)
+	DeleteDestinationIfNotifs(ctx context.Context, arg DeleteDestinationIfNotifsParams) (int64, error)
 	DeleteIdea(ctx context.Context, arg DeleteIdeaParams) (int64, error)
 	DeleteItem(ctx context.Context, arg DeleteItemParams) (int64, error)
 	DeleteItemMarks(ctx context.Context, arg DeleteItemMarksParams) (int64, error)
@@ -32,12 +33,19 @@ type Querier interface {
 	DeleteMemberAssignees(ctx context.Context, arg DeleteMemberAssigneesParams) (int64, error)
 	// Removing a person from a trip clears their marks there.
 	DeleteMemberMarks(ctx context.Context, arg DeleteMemberMarksParams) (int64, error)
+	// Removing a person from a trip clears their reminder history there.
+	DeleteMemberReminders(ctx context.Context, arg DeleteMemberRemindersParams) (int64, error)
+	// Removing a person from a trip clears their snoozes there.
+	DeleteMemberSnoozes(ctx context.Context, arg DeleteMemberSnoozesParams) (int64, error)
 	DeleteOwnDestination(ctx context.Context, arg DeleteOwnDestinationParams) (int64, error)
+	DeleteOwnSnooze(ctx context.Context, arg DeleteOwnSnoozeParams) (int64, error)
 	DeleteTodo(ctx context.Context, arg DeleteTodoParams) (int64, error)
 	DeleteTodoAssignees(ctx context.Context, arg DeleteTodoAssigneesParams) (int64, error)
 	DeleteTrip(ctx context.Context, id int64) (int64, error)
 	// The owner row is never deleted here (only the trip's own delete cascades it).
 	DeleteTripMember(ctx context.Context, arg DeleteTripMemberParams) (int64, error)
+	// After an edit rewrites a to-do's assignees: a person no longer assigned loses their snooze.
+	DeleteUnassignedSnoozes(ctx context.Context, arg DeleteUnassignedSnoozesParams) (int64, error)
 	GetChoice(ctx context.Context, arg GetChoiceParams) (Choice, error)
 	GetChoiceOfItem(ctx context.Context, arg GetChoiceOfItemParams) (int64, error)
 	GetCustomType(ctx context.Context, arg GetCustomTypeParams) (CustomType, error)
@@ -48,6 +56,9 @@ type Querier interface {
 	GetNtfyUserID(ctx context.Context, email string) (string, error)
 	GetOwnDestination(ctx context.Context, arg GetOwnDestinationParams) (GetOwnDestinationRow, error)
 	GetPersonSettings(ctx context.Context, email string) (PersonSetting, error)
+	// The send job's re-read of one (to-do, person) pair: the same columns and readability rule as ListReminderCandidates.
+	// No row means the person cannot be reminded (to-do gone, done, not assigned, not a member, or no access to the trip).
+	GetReminderFacts(ctx context.Context, arg GetReminderFactsParams) (GetReminderFactsRow, error)
 	GetTodo(ctx context.Context, arg GetTodoParams) (Todo, error)
 	GetTodoTick(ctx context.Context, arg GetTodoTickParams) (TodoTick, error)
 	GetTripForMember(ctx context.Context, arg GetTripForMemberParams) (GetTripForMemberRow, error)
@@ -69,6 +80,9 @@ type Querier interface {
 	// ---------------------------------------------------------------- to-dos, assignees and ticks (every query scoped by trip_id)
 	InsertTodo(ctx context.Context, arg InsertTodoParams) (Todo, error)
 	InsertTodoAssignee(ctx context.Context, arg InsertTodoAssigneeParams) error
+	// Records a sent or failed reminder only while the person is still a member of the trip; a second insert for the same
+	// (to-do, person, day) or one for a non-member changes 0 rows. Run after locking the trip row (GetTripForMemberForUpdate).
+	InsertTodoReminderIfMember(ctx context.Context, arg InsertTodoReminderIfMemberParams) (int64, error)
 	InsertTodoTick(ctx context.Context, arg InsertTodoTickParams) error
 	// ---------------------------------------------------------------- trips, trip members and person settings
 	InsertTrip(ctx context.Context, arg InsertTripParams) (Trip, error)
@@ -93,6 +107,15 @@ type Querier interface {
 	ListItemsUsingType(ctx context.Context, arg ListItemsUsingTypeParams) ([]ListItemsUsingTypeRow, error)
 	// Only marks of current members of the trip; name is the person's display name, '' when none.
 	ListMarks(ctx context.Context, tripID int64) ([]ListMarksRow, error)
+	// Per member of the trip: reachable is true when they have a notifs_users row or at least one non-stale destination.
+	ListMemberReachability(ctx context.Context, tripID int64) ([]ListMemberReachabilityRow, error)
+	ListOwnSnoozes(ctx context.Context, arg ListOwnSnoozesParams) ([]ListOwnSnoozesRow, error)
+	// ---------------------------------------------------------------- reminders: snoozes, sent record, scan and send reads
+	// The hourly scan's rows: one per (open to-do, current assignee) the person may read (an active trip and a current member,
+	// or a draft trip and its owner). Every per-day rule (dates, hour, cadence, snooze, already sent) is decided in Go from these
+	// columns. time_zone and send_hour fall back to the person_settings defaults when the person has no row. link_start is the
+	// linked plan's start date; last_reminded is the person's latest recorded reminder date for the to-do.
+	ListReminderCandidates(ctx context.Context) ([]ListReminderCandidatesRow, error)
 	// One target's marks (an item or an idea), same rules as ListMarks.
 	ListTargetMarks(ctx context.Context, arg ListTargetMarksParams) ([]ListTargetMarksRow, error)
 	// Only current members of the trip; name is the person's display name, '' when none.
@@ -115,6 +138,8 @@ type Querier interface {
 	// Prefix search as a range (the ~>=~ / ~<~ operators use the text_pattern_ops index under any collation; there is no
 	// LIKE, so no escaping). COLLATE "C" keeps that index in the plan and gives byte order.
 	SearchMembers(ctx context.Context, arg SearchMembersParams) ([]string, error)
+	// Compare-and-set for the send ladder: only while the destination still has the notifs id that was rejected.
+	SetDestinationStaleIfNotifs(ctx context.Context, arg SetDestinationStaleIfNotifsParams) (int64, error)
 	SetNtfyUserID(ctx context.Context, arg SetNtfyUserIDParams) error
 	SetOwnDestinationStale(ctx context.Context, arg SetOwnDestinationStaleParams) (int64, error)
 	// A tick: done, done_by and done_at only, never version. The timestamp comes from the caller's clock.
@@ -135,6 +160,7 @@ type Querier interface {
 	UpdateTripMemberRole(ctx context.Context, arg UpdateTripMemberRoleParams) (int64, error)
 	// Optimistic concurrency: no row back means the expected version is stale. Status is never written here.
 	UpdateTripVersioned(ctx context.Context, arg UpdateTripVersionedParams) (Trip, error)
+	UpsertOwnSnooze(ctx context.Context, arg UpsertOwnSnoozeParams) error
 	// A NULL narg keeps the stored value; on a new email it inserts the default instead of NULL.
 	UpsertPersonSettings(ctx context.Context, arg UpsertPersonSettingsParams) (PersonSetting, error)
 }
