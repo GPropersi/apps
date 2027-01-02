@@ -1,13 +1,13 @@
-// The Today list and the New item / Edit item routes, end to end through the real App and a fake server.
+// The Today grid and the New item / Edit item routes, end to end through the real App and a fake server.
 // RULE: assert on strings, booleans and lengths, never on DOM nodes.
 import { act, screen, waitFor } from "@testing-library/react";
 import type { UserEvent } from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import type { Item } from "./api";
-import { bodyOf, count, deferred, focusName, goTo, html, json, mountDone, rec } from "./doneTestKit";
+import type { HomeItem, Item, Settings } from "./api";
+import { bodyOf, count, deferred, focusName, goTo, homeBody, homeItem, html, json, mountDone, rec } from "./doneTestKit";
 import type { Routes } from "./doneTestKit";
 
-const SETTINGS = {
+const SETTINGS: Settings = {
   time_zone: "America/Los_Angeles",
   day_ends_at: 3,
   week_start: "monday",
@@ -34,12 +34,18 @@ const item = (o: Partial<Item> = {}): Item => ({
   ...o,
 });
 
+// A home item named like `item`, for the grid.
+const tile = (o: Partial<HomeItem> = {}): HomeItem => homeItem({ id: 1, name: "Gym", emoji: "🏋️", color: 2, sharing_mode: "private", ...o });
+const home = (items: HomeItem[]) => json(homeBody(items, SETTINGS));
+const logBtn = (name: string) => ({ name: `${name}, not done today, log` });
+const gridNames = () => Array.from(document.querySelectorAll("ul.grid[aria-label='Your items'] .log")).map((b) => b.getAttribute("aria-label") ?? "");
+
 const base = (extra: Routes = {}): Routes => ({ "GET /api/settings": () => json(SETTINGS), ...extra });
 const list = (items: Item[]) => json({ items });
 const heading = () => screen.getByRole("heading", { level: 2 }).textContent ?? "";
 const name = () => screen.getByLabelText("Name") as HTMLInputElement;
 const status = () => Array.from(document.querySelectorAll("form p.status")).map((p) => p.textContent ?? "");
-const alerts = () => Array.from(document.querySelectorAll("[role=alert]")).map((a) => a.textContent ?? "");
+const alerts = () => Array.from(document.querySelectorAll("[role=alert]:not([data-announcer])")).map((a) => a.textContent ?? "");
 const saveBtn = () => screen.getByRole("button", { name: "Save" });
 
 async function fillNew(user: UserEvent, n = "Walk") {
@@ -53,61 +59,61 @@ afterEach(() => {
   document.title = "";
 });
 
+
 describe("Today", () => {
-  it("lists non-archived items in server order with links and full names", async () => {
+  it("lists non-archived items in server order with full names and a details button each", async () => {
     const long = "Read twenty pages before bed every single night without fail ok";
-    mountDone(base({ "GET /api/items": () => list([item({ id: 3, name: "Water", color: 3 }), item({ id: 2, name: "Old", archived: true }), item({ id: 1, name: long })]) }));
-    await screen.findByRole("link", { name: "Water" });
-    const links = Array.from(document.querySelectorAll("ul.itemlist a"));
-    expect(links.length).toBe(2);
-    expect(links.map((a) => a.getAttribute("href")).join(",")).toBe("#/items/3/edit,#/items/1/edit");
-    expect(links[0].className).toBe("c3");
-    expect(links[1].textContent).toBe("🏋️" + long);
-    expect(screen.getByRole("link", { name: long }).getAttribute("href")).toBe("#/items/1/edit");
+    mountDone(base({ "GET /api/home": () => home([tile({ id: 3, name: "Water", color: 3 }), tile({ id: 2, name: "Old", archived: true }), tile({ id: 1, name: long })]) }));
+    await screen.findByRole("button", logBtn("Water"));
+    expect(gridNames().join("|")).toBe(`Water, not done today, log|${long}, not done today, log`);
+    expect(screen.getAllByRole("button", { name: /, details$/ }).length).toBe(2);
+    expect(screen.getByRole("button", { name: `${long}, details` }).textContent).toBe("›");
     expect(screen.getByRole("link", { name: "＋ New item" }).getAttribute("href")).toBe("#/items/new");
   });
 
-  it("shows a skeleton first, then the empty state", async () => {
+  it("shows tile skeletons first, then the empty state", async () => {
     const d = deferred();
-    mountDone(base({ "GET /api/items": () => d.promise }));
-    expect(document.querySelectorAll(".skeleton").length).toBeGreaterThan(0);
-    d.resolve(list([]));
-    await screen.findByText("No items yet.");
+    mountDone(base({ "GET /api/home": () => d.promise }));
+    expect(document.querySelectorAll("ul.grid[aria-label='Loading'] .skeleton.tileskel").length).toBe(4);
+    d.resolve(home([]));
+    await screen.findByText("Nothing to tap yet. Add the first thing you want to keep track of.");
     expect(document.querySelectorAll(".skeleton").length).toBe(0);
   });
 
-  it("announces a load failure, Try again moves focus to the heading and removes the alert while retrying", async () => {
+  it("announces a load failure, Try again moves focus to the heading and the alert stays until a load succeeds", async () => {
     const retry = deferred();
     let n = 0;
-    const { user } = mountDone(base({ "GET /api/items": () => (++n === 1 ? json({ error: "x" }, 500) : n === 2 ? retry.promise : list([item()])) }));
+    const { user } = mountDone(base({ "GET /api/home": () => (++n === 1 ? json({ error: "x" }, 500) : n === 2 ? retry.promise : home([tile()])) }));
     await screen.findByText("Couldn't load your items.");
     expect(alerts().join("|")).toContain("Couldn't load your items.");
     await user.click(screen.getByRole("button", { name: "Try again" }));
     expect(focusName()).toBe("Today");
-    expect(alerts().join("|")).not.toContain("Couldn't load your items.");
+    expect(alerts().join("|")).toContain("Couldn't load your items.");
     retry.resolve(json({ error: "x" }, 500));
+    await waitFor(() => expect(count("GET /api/home")).toBe(2));
     await screen.findByText("Couldn't load your items.");
     await user.click(screen.getByRole("button", { name: "Try again" }));
-    await screen.findByRole("link", { name: "Gym" });
+    await screen.findByRole("button", logBtn("Gym"));
+    expect(alerts().join("|")).not.toContain("Couldn't load your items.");
   });
 
-  it("renders the held list at once on return and refreshes behind it", async () => {
+  it("renders the held grid at once on return and refreshes behind it", async () => {
     let n = 0;
     const second = deferred();
-    const { user } = mountDone(base({ "GET /api/items": () => (++n === 1 ? list([item()]) : second.promise) }));
-    await screen.findByRole("link", { name: "Gym" });
+    const { user } = mountDone(base({ "GET /api/home": () => (++n === 1 ? home([tile()]) : second.promise) }));
+    await screen.findByRole("button", logBtn("Gym"));
     await user.click(screen.getByRole("link", { name: "Settings" }));
     await screen.findByRole("heading", { name: "Settings" });
     await user.click(screen.getByRole("link", { name: "Today" }));
-    expect(screen.getByRole("link", { name: "Gym" }).getAttribute("href")).toBe("#/items/1/edit");
+    expect(screen.getByRole("button", logBtn("Gym")).getAttribute("aria-label")).toBe("Gym, not done today, log");
     expect(document.querySelectorAll(".skeleton").length).toBe(0);
-    second.resolve(list([item(), item({ id: 2, name: "Water" })]));
-    await screen.findByRole("link", { name: "Water" });
+    second.resolve(home([tile(), tile({ id: 2, name: "Water" })]));
+    await screen.findByRole("button", logBtn("Water"));
   });
 
-  it("opens an item's edit form by a pushed entry", async () => {
-    const { user } = mountDone(base({ "GET /api/items": () => list([item()]), "GET /api/items/1": () => json(item()) }));
-    await user.click(await screen.findByRole("link", { name: "Gym" }));
+  it("opens an item's edit form through the details button, by a pushed entry", async () => {
+    const { user } = mountDone(base({ "GET /api/home": () => home([tile()]), "GET /api/items/1": () => json(item()) }));
+    await user.click(await screen.findByRole("button", { name: "Gym, details" }));
     await waitFor(() => expect(heading()).toBe("Edit Gym"));
     expect(window.location.hash).toBe("#/items/1/edit");
   });
@@ -282,7 +288,7 @@ describe("New item", () => {
   });
 
   it("Cancel goes back one entry after an in-app push", async () => {
-    const { user } = mountDone(base({ "GET /api/items": () => list([]) }));
+    const { user } = mountDone(base({ "GET /api/home": () => home([]), "GET /api/items": () => list([]) }));
     await user.click(await screen.findByRole("link", { name: "＋ New item" }));
     await screen.findByRole("heading", { name: "New item" });
     const back = vi.spyOn(window.history, "back");
@@ -525,7 +531,7 @@ describe("Alerts are scrolled into view", () => {
 
   it("the Today load failure", async () => {
     await scrolled(async () => {
-      mountDone(base({ "GET /api/items": () => json({ error: "x" }, 500) }));
+      mountDone(base({ "GET /api/home": () => json({ error: "x" }, 500) }));
       await screen.findByText("Couldn't load your items.");
     });
   });
@@ -559,39 +565,41 @@ describe("Alerts are scrolled into view", () => {
   });
 });
 
+
 describe("Today, more", () => {
-  it("two failed refreshes behind a held list each announce, and Try again removes the alert while the retry is held", async () => {
+  it("a failed refresh behind a held grid shows the alert, Try again keeps it mounted while the retry is held, and the grid stays", async () => {
     let n = 0;
     const retry = deferred();
-    const { user } = mountDone(base({ "GET /api/items": () => (++n === 1 ? list([item()]) : n === 2 ? json({ error: "x" }, 500) : n === 3 ? retry.promise : json({ error: "x" }, 500)) }));
-    await screen.findByRole("link", { name: "Gym" });
+    const { user } = mountDone(base({ "GET /api/home": () => (++n === 1 ? home([tile()]) : n === 2 ? json({ error: "x" }, 500) : n === 3 ? retry.promise : json({ error: "x" }, 500)) }));
+    await screen.findByRole("button", logBtn("Gym"));
     await user.click(screen.getByRole("link", { name: "Settings" }));
     await screen.findByRole("heading", { name: "Settings" });
     await user.click(screen.getByRole("link", { name: "Today" }));
     await screen.findByText("Couldn't load your items.");
-    expect(screen.getByRole("link", { name: "Gym" }).getAttribute("href")).toBe("#/items/1/edit");
+    expect(gridNames().join("|")).toBe("Gym, not done today, log");
     await user.click(screen.getByRole("button", { name: "Try again" }));
-    expect(alerts().join("|")).not.toContain("Couldn't load your items.");
-    expect(screen.getByRole("link", { name: "Gym" }).getAttribute("href")).toBe("#/items/1/edit");
+    expect(alerts().join("|")).toContain("Couldn't load your items.");
+    expect(gridNames().join("|")).toBe("Gym, not done today, log");
     retry.resolve(json({ error: "x" }, 500));
-    await screen.findByText("Couldn't load your items.");
-    expect(screen.getByRole("link", { name: "Gym" }).getAttribute("href")).toBe("#/items/1/edit");
+    await waitFor(() => expect(count("GET /api/home")).toBe(3));
+    expect(alerts().join("|")).toContain("Couldn't load your items.");
+    expect(gridNames().join("|")).toBe("Gym, not done today, log");
   });
 
-  it("returning to Today renders the held list at once at the earlier scroll position", async () => {
+  it("returning to Today renders the held grid at once at the earlier scroll position", async () => {
     const setY = (y: number) => Object.defineProperty(window, "scrollY", { value: y, configurable: true });
     const second = deferred();
     let n = 0;
     try {
-      mountDone(base({ "GET /api/items": () => (++n === 1 ? list([item()]) : second.promise) }));
-      await screen.findByRole("link", { name: "Gym" });
+      mountDone(base({ "GET /api/home": () => (++n === 1 ? home([tile()]) : second.promise) }));
+      await screen.findByRole("button", logBtn("Gym"));
       setY(240);
       goTo("#/settings");
       await screen.findByRole("heading", { name: "Settings" });
       setY(0);
       goTo("#/");
       expect(window.scrollTo).toHaveBeenLastCalledWith(0, 240);
-      expect(screen.getByRole("link", { name: "Gym" }).getAttribute("href")).toBe("#/items/1/edit");
+      expect(gridNames().join("|")).toBe("Gym, not done today, log");
       expect(document.querySelectorAll(".skeleton").length).toBe(0);
     } finally {
       setY(0);
@@ -600,15 +608,15 @@ describe("Today, more", () => {
 
   it("a load refused for sign-in runs again by itself after signing in, for the same account", async () => {
     let signedIn = false;
-    const { user } = mountDone(base({ "GET /api/items": () => (signedIn ? list([item()]) : html(401)) }));
+    const { user } = mountDone(base({ "GET /api/home": () => (signedIn ? home([tile()]) : html(401)) }));
     await screen.findByRole("button", SIGN_IN);
     signedIn = true;
     await user.click(screen.getByRole("button", SIGN_IN));
-    await screen.findByRole("link", { name: "Gym" });
-    expect(count("GET /api/items")).toBe(2);
+    await screen.findByRole("button", logBtn("Gym"));
+    expect(count("GET /api/home")).toBe(2);
   });
 
-  it("a different account drops the held list at once and lists the new account's items", async () => {
+  it("a different account drops the held grid at once and loads the new account's items", async () => {
     let who = "alex@example.com";
     let signedIn = true;
     let n = 0;
@@ -616,24 +624,24 @@ describe("Today, more", () => {
     const { user } = mountDone(
       base({
         "GET /api/me": () => (signedIn ? json({ email: who }) : html(401)),
-        "GET /api/items": () => (++n === 1 ? list([item()]) : n === 2 ? html(401) : second.promise),
+        "GET /api/home": () => (++n === 1 ? home([tile()]) : n === 2 ? html(401) : second.promise),
       }),
     );
-    await screen.findByRole("link", { name: "Gym" });
+    await screen.findByRole("button", logBtn("Gym"));
     await user.click(screen.getByRole("link", { name: "Settings" }));
     await screen.findByRole("heading", { name: "Settings" });
     signedIn = false;
     await user.click(screen.getByRole("link", { name: "Today" }));
     await screen.findByRole("button", SIGN_IN);
-    expect(screen.getByRole("link", { name: "Gym" }).getAttribute("href")).toBe("#/items/1/edit");
+    expect(gridNames().join("|")).toBe("Gym, not done today, log");
     signedIn = true;
     who = "bo@example.com";
     await user.click(screen.getByRole("button", SIGN_IN));
-    await waitFor(() => expect(count("GET /api/items")).toBe(3));
-    expect(screen.queryByRole("link", { name: "Gym" })).toBeNull();
+    await waitFor(() => expect(count("GET /api/home")).toBe(3));
+    expect(gridNames().length).toBe(0);
     expect(document.querySelectorAll(".skeleton").length).toBeGreaterThan(0);
-    second.resolve(list([item({ id: 2, name: "Other" })]));
-    await screen.findByRole("link", { name: "Other" });
+    second.resolve(home([tile({ id: 2, name: "Other" })]));
+    await screen.findByRole("button", logBtn("Other"));
     expect(focusName()).toBe("Today");
   });
 });

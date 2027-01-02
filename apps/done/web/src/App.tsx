@@ -1,12 +1,16 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import type { MouseEvent } from "react";
 import { getSettings, readMe } from "./api";
-import type { Item } from "./api";
+import { Announcer, systemAnnouncer } from "./announcer";
 import { APP_NAME } from "./appName";
+import { HomeStore, systemHomeLoader } from "./homeStore";
 import { applyLook, cacheLook, readCachedLook } from "./palette";
 import { SettingsStore } from "./settingsStore";
 import { ROUTES, currentTab, entryFor, hrefFor, readRoute, routeKey } from "./route";
-import type { AnyRoute, RouteTable, ScreenContext } from "./route";
+import type { AnyRoute, RouteTable, ScreenContext, ZoneOfferState } from "./route";
+import { defaultLogSender } from "./writeClient";
+import { WriteQueue, navigatorConnectivity, systemClock, systemTimers, uuidIds } from "./writeQueue";
+import { browserZone } from "./zones";
 
 type Me = { s: "loading" } | { s: "ok"; email: string } | { s: "unavailable" } | { s: "none" };
 type SignIn = "ok" | "needed";
@@ -36,8 +40,6 @@ export function App({ routes = ROUTES }: { routes?: RouteTable }) {
   const [signInCount, setSignInCount] = useState(0);
   const [resetKey, setResetKey] = useState(0);
   const [tick, setTick] = useState(0);
-  // The last loaded item list: Today shows it at once and refreshes it behind.
-  const [items, setItems] = useState<Item[] | null>(null);
   const promptRef = useRef<HTMLDivElement>(null);
   const signInRef = useRef<SignIn>("ok");
   // Counts every time the prompt opens: an answer that started before it opened is stale.
@@ -58,6 +60,41 @@ export function App({ routes = ROUTES }: { routes?: RouteTable }) {
     });
   }
   const store = storeRef.current;
+  const loadOkRef = useRef<() => void>(() => undefined);
+  // The write queue and the home store live as long as App, so pending writes and home data survive a visit to Settings.
+  const queueRef = useRef<WriteQueue | null>(null);
+  if (queueRef.current === null) {
+    queueRef.current = new WriteQueue({
+      sender: defaultLogSender,
+      clock: systemClock,
+      ids: uuidIds,
+      timers: systemTimers,
+      connectivity: navigatorConnectivity,
+      session: { paused: (started) => sessionRef.current(started) },
+    });
+  }
+  const queue = queueRef.current;
+  const homeRef = useRef<HomeStore | null>(null);
+  if (homeRef.current === null) {
+    homeRef.current = new HomeStore({
+      loader: systemHomeLoader,
+      settings: { applyLoad: (d) => store.applyLoad(d), confirmed: () => store.confirmed, saveCount: () => store.saveCount },
+      clock: systemClock,
+      timers: systemTimers,
+      session: {
+        reportSession: (started) => sessionRef.current(started),
+        reportLoadOk: () => loadOkRef.current(),
+        signedOut: () => signInRef.current === "needed",
+      },
+      viewer: { email: () => confirmedRef.current?.toLowerCase() ?? null },
+      announcer: systemAnnouncer,
+      queue,
+      emit: () => setTick((t) => t + 1),
+    });
+  }
+  const home = homeRef.current;
+  // The first-run time zone offer was answered "Not now" (page lifetime; an account switch clears it).
+  const [declined, setDeclined] = useState(false);
   const meInFlight = useRef(false);
   const rememberedRef = useRef<HTMLElement | null>(null);
   const restoreRef = useRef<Restore>(null);
@@ -84,6 +121,8 @@ export function App({ routes = ROUTES }: { routes?: RouteTable }) {
   // `started` is true when the person started that request; it pulls focus to a prompt that is already up.
   const reportSession = useCallback(
     (started: boolean) => {
+      // Whatever opened (or re-asked for) the sign-in prompt, no write goes out while the session is in doubt.
+      queue.pause();
       setMe((m) => (m.s === "loading" ? { s: "none" } : m));
       if (signInRef.current === "ok") {
         rememberedRef.current = null;
@@ -98,7 +137,7 @@ export function App({ routes = ROUTES }: { routes?: RouteTable }) {
         setPromptFocusTick((t) => t + 1);
       }
     },
-    [remember],
+    [remember, queue],
   );
 
   // While no email was ever confirmed, a successful load asks /api/me again (one at a time). An answer that started
@@ -124,6 +163,7 @@ export function App({ routes = ROUTES }: { routes?: RouteTable }) {
   }, [reportSession]);
 
   sessionRef.current = reportSession;
+  loadOkRef.current = reportLoadOk;
 
   const noteStarted = useCallback(() => setNotice(""), []);
 
@@ -164,13 +204,20 @@ export function App({ routes = ROUTES }: { routes?: RouteTable }) {
       loadSeq.current += 1;
       const seq = loadSeq.current;
       const gen = store.gen;
+      const saves = store.saveCount;
       store.setLoad("loading");
       const res = await getSettings();
       if (seq !== loadSeq.current || gen !== store.gen) {
         return;
       }
       if (res.kind === "ok") {
-        store.applyLoad(res.data);
+        // A value saved while this load ran is newer than its answer (a zone accepted from Today, say).
+        if (store.saveCount === saves) {
+          store.applyLoad(res.data);
+        } else {
+          // Values are held (a save landed), so the load is settled without replacing them.
+          store.setLoad("ok");
+        }
         reportLoadOk();
       } else if (res.kind === "session") {
         reportSession(started);
@@ -191,6 +238,37 @@ export function App({ routes = ROUTES }: { routes?: RouteTable }) {
       loadSeq.current += 1;
     };
   }, [signInCount, resetKey, store, runLoad]);
+
+  // The home store listens to the queue and the page; StrictMode runs this effect's cleanup and start again.
+  useEffect(() => {
+    home.start();
+    return () => {
+      home.dispose();
+      queue.dispose();
+    };
+  }, [home, queue]);
+
+  // Connectivity returning retries offline and backoff writes (never lifts the sign-in pause).
+  useEffect(() => {
+    const onOnline = () => queue.kick();
+    window.addEventListener("online", onOnline);
+    return () => window.removeEventListener("online", onOnline);
+  }, [queue]);
+
+  // A sign-in lifts the queue's pause and its held writes go out.
+  useEffect(() => {
+    if (signInCount > 0) {
+      queue.resume();
+    }
+  }, [signInCount, queue]);
+
+  // A confirmed change of zone, day end or week start reloads home once and moves its day timer.
+  const settingsZone = store.confirmed?.time_zone;
+  const settingsDayEnd = store.confirmed?.day_ends_at;
+  const settingsWeekStart = store.confirmed?.week_start;
+  useEffect(() => {
+    home.settingsChanged();
+  }, [home, settingsZone, settingsDayEnd, settingsWeekStart]);
 
   // After a same-account sign-in, each unsent settings change is sent once (a different account reset the store).
   useEffect(() => {
@@ -276,7 +354,9 @@ export function App({ routes = ROUTES }: { routes?: RouteTable }) {
       // A different account: nothing held or unsent for the old one survives.
       genRef.current += 1;
       store.reset();
-      setItems(null);
+      // Synchronously, before signInCount changes: no held write of the old account can be sent.
+      home.reset();
+      setDeclined(false);
       setResetKey((k) => k + 1);
       setNotice(`You're now signed in as ${email}. Nothing was sent.`);
       restoreRef.current = "heading";
@@ -286,7 +366,7 @@ export function App({ routes = ROUTES }: { routes?: RouteTable }) {
     signInRef.current = "ok";
     setSignIn("ok");
     setSignInCount((c) => c + 1);
-  }, [store]);
+  }, [store, home]);
 
   useEffect(() => {
     if (signIn !== "needed") {
@@ -419,24 +499,43 @@ export function App({ routes = ROUTES }: { routes?: RouteTable }) {
   const signInNeeded = signIn === "needed";
   const retrySettings = useCallback(() => void runLoad(true), [runLoad]);
   // The store is mutated in place, so `tick` (bumped by its emit) is what makes this rebuild.
-  const ctx = useMemo<ScreenContext>(
-    () => ({
+  const viewer = me.s === "ok" ? me.email.toLowerCase() : null;
+  const ctx = useMemo<ScreenContext>(() => {
+    const settingsUi = store.view(retrySettings);
+    const zone = browserZone();
+    const useDeviceZone = () => {
+      if (zone !== null) {
+        settingsUi.useZone(zone);
+      }
+    };
+    const zoneOffer: ZoneOfferState = {
+      show: confirmed?.is_default === true && zone !== null && !declined,
+      declined,
+      zone,
+      saving: store.zoneSaving,
+      failed: store.zoneFailed,
+      accept: useDeviceZone,
+      decline: () => setDeclined(true),
+      retry: useDeviceZone,
+    };
+    return {
       navigate,
       back,
       goBack,
       replaceRoute,
-      items,
-      setItems,
       scheme: shownScheme ?? readCachedLook()?.scheme ?? "confetti",
       reportSession,
       reportLoadOk,
       noteStarted,
       signInCount,
       resetKey,
-      settingsUi: store.view(retrySettings),
-    }),
-    [navigate, back, goBack, replaceRoute, items, shownScheme, reportSession, reportLoadOk, noteStarted, signInCount, resetKey, store, retrySettings, tick],
-  );
+      settingsUi,
+      home: home.view(viewer),
+      queue,
+      viewer,
+      zoneOffer,
+    };
+  }, [navigate, back, goBack, replaceRoute, shownScheme, reportSession, reportLoadOk, noteStarted, signInCount, resetKey, store, retrySettings, tick, home, queue, viewer, declined, confirmed]);
 
   const loading = me.s === "loading" && !signInNeeded;
   const current = currentTab(route, routes);
@@ -471,6 +570,7 @@ export function App({ routes = ROUTES }: { routes?: RouteTable }) {
 
   return (
     <div className="app">
+      <Announcer />
       <header>
         <div className="bar">
           <h1>{APP_NAME}</h1>

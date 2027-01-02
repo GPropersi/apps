@@ -1,9 +1,18 @@
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+import { StrictMode } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { App } from "./App";
-import { count, focusName, goTo, mountDone } from "./doneTestKit";
+import { bodyOf, count, focusName, goTo, homeBody, homeItem, mountDone } from "./doneTestKit";
 import { ROUTES } from "./route";
 import type { RouteEntry, RouteTable } from "./route";
+
+// The device zone: null means the real one.
+const device = vi.hoisted(() => ({ zone: null as string | null }));
+vi.mock("./zones", async (importOriginal) => {
+  const real = await importOriginal<typeof import("./zones")>();
+  return { ...real, browserZone: () => device.zone ?? real.browserZone() };
+});
 
 type Handler = () => Response | Promise<Response>;
 
@@ -29,7 +38,7 @@ const ME: Handler = () => json({ email: "alex@example.com", notifs: true });
 function mount(me: Handler = ME) {
   vi.stubGlobal(
     "fetch",
-    vi.fn((path: string) => Promise.resolve(path === "/api/me" ? me() : path === "/api/items" ? json({ items: [] }) : html(404))),
+    vi.fn((path: string) => Promise.resolve(path === "/api/me" ? me() : path === "/api/home" ? json(homeBody([])) : html(404))),
   );
   return render(<App />);
 }
@@ -46,7 +55,7 @@ afterEach(() => {
 });
 
 describe("shell", () => {
-  it("shows the single h1, the email, Sign out and the placeholder when signed in", async () => {
+  it("shows the single h1, the email, Sign out and the empty Today when signed in", async () => {
     vi.stubEnv("DEV", false);
     mount();
     await loaded();
@@ -56,8 +65,8 @@ describe("shell", () => {
     expect(screen.getByRole("link", { name: "Sign out" }).getAttribute("href")).toBe("/cdn-cgi/access/logout");
     expect(screen.getByText("Signs you out of all family apps").textContent).toBe("Signs you out of all family apps");
     expect(screen.getByRole("heading", { level: 2, name: "Today" }).textContent).toBe("Today");
-    expect(screen.getByText("Your grid of things to tap arrives in the next update.", { exact: false }).textContent).toBe(
-      "Your grid of things to tap arrives in the next update. For now you can add and edit items.",
+    expect((await screen.findByText("Nothing to tap yet.", { exact: false })).textContent).toBe(
+      "Nothing to tap yet. Add the first thing you want to keep track of.",
     );
     expect(screen.queryByText("Notes")).toBeNull();
     expect(screen.queryByText("Background task")).toBeNull();
@@ -122,7 +131,8 @@ describe("persistent status region", () => {
     await screen.findByText("Sign-in status unavailable");
     expect(screen.queryByText("Signed in as", { exact: false })).toBeNull();
     expect(screen.queryByRole("link", { name: "Sign out" })).toBeNull();
-    expect(screen.queryByRole("alert")).toBeNull();
+    // The always-mounted announcer region is not a screen alert.
+    expect(document.querySelector("[role=alert]:not([data-announcer])") === null).toBe(true);
     expect(screen.getByRole("heading", { level: 2, name: "Today" }).textContent).toBe("Today");
   });
 });
@@ -583,5 +593,330 @@ describe("screen frame", () => {
       resize(window.innerHeight - 400, 2);
       expect(open()).toBeNull();
     });
+  });
+});
+
+// ---------- home wiring: the queue, the home store and the zone offer held by App ----------
+const LOG_BODY = {
+  v: 1,
+  op_id: "x",
+  day: "2027-01-05",
+  done: true,
+  count: 1,
+  applied_delta: 1,
+  day_total: 1,
+  note: null,
+  week: null,
+  goal_reached: false,
+  target_reached: false,
+  milestone_reached: null,
+  replayed: false,
+};
+const WIRE: RouteEntry<{ name: "wire" }> = {
+  name: "wire",
+  parse: (hash) => (hash === "#/wire" ? { name: "wire" } : null),
+  href: () => "#/wire",
+  tab: "today",
+  root: true,
+  render: (_route, ctx) => (
+    <section>
+      <h2 data-screen-h tabIndex={-1}>
+        Wire
+      </h2>
+      <p>{`offer show:${ctx.zoneOffer.show} declined:${ctx.zoneOffer.declined}`}</p>
+      <button type="button" onClick={() => ctx.zoneOffer.decline()}>
+        Decline
+      </button>
+      <button type="button" onClick={() => ctx.reportSession(true)}>
+        Refuse
+      </button>
+      <button type="button" onClick={() => void ctx.queue.enqueue({ item_id: 1, kind: "add", day: "2027-01-05" })}>
+        Write
+      </button>
+    </section>
+  ),
+};
+const WITH_WIRE: RouteTable = [...ROUTES, WIRE];
+
+// Drives the boot settings load against a home load and a zone accept.
+const LOADSTATE: RouteEntry<{ name: "loadstate" }> = {
+  name: "loadstate",
+  parse: (hash) => (hash === "#/loadstate" ? { name: "loadstate" } : null),
+  href: () => "#/loadstate",
+  tab: "today",
+  root: true,
+  render: (_route, ctx) => (
+    <section>
+      <h2 data-screen-h tabIndex={-1}>
+        LoadState
+      </h2>
+      <p>{`settings load:${ctx.settingsUi.load} default:${ctx.settingsUi.isDefault}`}</p>
+      <button type="button" onClick={() => ctx.home.refresh("mount")}>
+        HomeLoad
+      </button>
+      <button type="button" onClick={() => ctx.settingsUi.retry()}>
+        RetrySettings
+      </button>
+      <button type="button" onClick={() => ctx.zoneOffer.accept()}>
+        Accept
+      </button>
+    </section>
+  ),
+};
+const POST_LOG = "POST /api/items/1/logs";
+const settle = () => act(async () => void (await new Promise((r) => setTimeout(r, 20))));
+
+describe("home wiring", () => {
+  afterEach(() => {
+    device.zone = null;
+  });
+
+  function wired(who: { email: string | null }) {
+    return { ...account(who), [POST_LOG]: () => json(LOG_BODY) };
+  }
+
+  it("holds a write made while the sign-in prompt is open and sends it after the same account signs in", async () => {
+    const who = { email: "alex@example.com" as string | null };
+    const { user } = mountDone(wired(who), "#/wire", WITH_WIRE);
+    await screen.findByText("alex@example.com");
+    await user.click(screen.getByRole("button", { name: "Refuse" }));
+    await screen.findByRole("group", { name: /Your sign-in has expired/ });
+    await user.click(screen.getByRole("button", { name: "Write" }));
+    await settle();
+    expect(count(POST_LOG)).toBe(0);
+    await user.click(screen.getByRole("button", { name: "I've signed in" }));
+    await waitFor(() => expect(count(POST_LOG)).toBe(1));
+  });
+
+  it("sends nothing of the old account after an account switch", async () => {
+    const who = { email: "alex@example.com" as string | null };
+    const { user } = mountDone(wired(who), "#/wire", WITH_WIRE);
+    await screen.findByText("alex@example.com");
+    await user.click(screen.getByRole("button", { name: "Refuse" }));
+    await user.click(screen.getByRole("button", { name: "Write" }));
+    who.email = "bo@example.com";
+    await user.click(screen.getByRole("button", { name: "I've signed in" }));
+    await screen.findByText("bo@example.com");
+    await settle();
+    expect(count(POST_LOG)).toBe(0);
+  });
+
+  it("the online event while signed out posts nothing", async () => {
+    const who = { email: "alex@example.com" as string | null };
+    const { user } = mountDone(wired(who), "#/wire", WITH_WIRE);
+    await screen.findByText("alex@example.com");
+    await user.click(screen.getByRole("button", { name: "Refuse" }));
+    await user.click(screen.getByRole("button", { name: "Write" }));
+    act(() => void window.dispatchEvent(new Event("online")));
+    await settle();
+    expect(count(POST_LOG)).toBe(0);
+  });
+
+  it("a write in backoff stays held when a load (not a write) answers session, until the sign-in resume", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    try {
+      let fail = true;
+      const who = { email: "alex@example.com" as string | null };
+      const routes = { ...wired(who), [POST_LOG]: () => (fail ? html(503) : json(LOG_BODY)) };
+      const { user } = mountDone(routes, "#/wire", WITH_WIRE);
+      await screen.findByText("alex@example.com");
+      await user.click(screen.getByRole("button", { name: "Write" }));
+      await waitFor(() => expect(count(POST_LOG)).toBe(1));
+      // a settings-style load is refused: the prompt opens and the queue pauses
+      fail = false;
+      await user.click(screen.getByRole("button", { name: "Refuse" }));
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(5000);
+        window.dispatchEvent(new Event("online"));
+      });
+      expect(count(POST_LOG)).toBe(1);
+      await user.click(screen.getByRole("button", { name: "I've signed in" }));
+      await waitFor(() => expect(count(POST_LOG)).toBe(2));
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("keeps Not now across a trip to Settings and clears it on an account change", async () => {
+    device.zone = "Europe/Rome";
+    const who = { email: "alex@example.com" as string | null };
+    const { user } = mountDone(wired(who), "#/wire", WITH_WIRE);
+    await screen.findByText("offer show:true declined:false");
+    await user.click(screen.getByRole("button", { name: "Decline" }));
+    await screen.findByText("offer show:false declined:true");
+    goTo("#/settings");
+    await screen.findByLabelText("Time zone");
+    expect(screen.queryByRole("button", { name: "Not now" })).toBeNull();
+    goTo("#/wire");
+    await screen.findByText("offer show:false declined:true");
+    await user.click(screen.getByRole("button", { name: "Refuse" }));
+    who.email = "bo@example.com";
+    await user.click(screen.getByRole("button", { name: "I've signed in" }));
+    await screen.findByText("offer show:true declined:false");
+  });
+
+  it("Not now pressed in Settings turns the offer off on Today", async () => {
+    device.zone = "Europe/Rome";
+    const who = { email: "alex@example.com" as string | null };
+    const { user } = mountDone(wired(who), "#/settings", WITH_WIRE);
+    await user.click(await screen.findByRole("button", { name: "Not now" }));
+    goTo("#/wire");
+    await screen.findByText("offer show:false declined:true");
+  });
+
+  it("with the sign-in prompt open a visibilitychange issues no /api/home call before the recheck answers", async () => {
+    visible();
+    const who = { email: "alex@example.com" as string | null };
+    const { user } = mountDone(wired(who), "#/wire", WITH_WIRE);
+    await screen.findByText("alex@example.com");
+    await user.click(screen.getByRole("button", { name: "Refuse" }));
+    who.email = null;
+    act(() => void document.dispatchEvent(new Event("visibilitychange")));
+    await screen.findByText("Still signed out.");
+    expect(count("GET /api/home")).toBe(0);
+  });
+
+  it("a settings load skipped because a save landed while it ran does not stay loading", async () => {
+    device.zone = "Europe/Rome";
+    const held = { ...SETTINGS_BODY, time_zone: "UTC", is_default: true };
+    const homeData = { today: "2027-01-05", settings: held, items: [] };
+    const retryGet = deferred();
+    let gets = 0;
+    let homeGets = 0;
+    const routes = {
+      "GET /api/settings": () => (++gets === 1 ? html(503) : retryGet.promise),
+      // only the first home load answers: the reload the zone change asks for must not set the load state itself
+      "GET /api/home": () => (++homeGets === 1 ? json(homeData) : html(503)),
+      "PATCH /api/settings": () => json({ ...held, time_zone: "Europe/Rome", is_default: false }),
+    };
+    const { user } = mountDone(routes, "#/loadstate", [...ROUTES, LOADSTATE]);
+    await screen.findByText("settings load:failed default:false");
+    await user.click(screen.getByRole("button", { name: "HomeLoad" }));
+    await screen.findByText("settings load:ok default:true");
+    await user.click(screen.getByRole("button", { name: "RetrySettings" }));
+    await screen.findByText("settings load:loading default:true");
+    await user.click(screen.getByRole("button", { name: "Accept" }));
+    await waitFor(() => expect(count("PATCH /api/settings")).toBe(1));
+    await waitFor(() => expect(screen.getByText(/settings load:/).textContent).toBe("settings load:loading default:false"));
+    await act(async () => {
+      retryGet.resolve(json(held));
+    });
+    await screen.findByText("settings load:ok default:false");
+  });
+
+  it("runs under StrictMode: one write is posted once", async () => {
+    const who = { email: "alex@example.com" as string | null };
+    const table = { ...wired(who) };
+    const fetchMock = vi.fn((path: string, init?: RequestInit) => {
+      const key = `${init?.method ?? "GET"} ${path}`;
+      const handler = (table as Record<string, () => Response>)[key];
+      return Promise.resolve(handler ? handler() : html(404));
+    });
+    vi.stubGlobal("fetch", fetchMock);
+    window.history.replaceState(null, "", "#/wire");
+    const user = userEvent.setup();
+    render(
+      <StrictMode>
+        <App routes={WITH_WIRE} />
+      </StrictMode>,
+    );
+    await screen.findByText("alex@example.com");
+    await user.click(screen.getByRole("button", { name: "Write" }));
+    await settle();
+    expect(fetchMock.mock.calls.filter((c) => c[0] === "/api/items/1/logs").length).toBe(1);
+  });
+});
+
+describe("Today grid wiring", () => {
+  const ALEX = "alex@example.com";
+  const LOG_NAME = "Run, not done today, log";
+  const DONE_NAME = "Run, done today";
+
+  afterEach(() => {
+    device.zone = null;
+    vi.useRealTimers();
+  });
+
+  it("a late boot settings answer never reverts a zone accepted on Today: the tap posts the accepted zone's day", async () => {
+    device.zone = "Pacific/Kiritimati";
+    // 12:00 UTC is still 2027-01-05 in UTC and already 2027-01-06 (02:00) in Kiritimati (UTC+14).
+    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.setSystemTime(new Date("2027-01-05T12:00:00Z"));
+    const boot = deferred();
+    let accepted = false;
+    const routes = {
+      "GET /api/me": () => json({ email: ALEX }),
+      "GET /api/settings": () => boot.promise,
+      "GET /api/home": () =>
+        json(
+          accepted
+            ? homeBody([homeItem()], { time_zone: "Pacific/Kiritimati", is_default: false }, "2027-01-06")
+            : homeBody([homeItem()], { time_zone: "UTC", is_default: true }, "2027-01-05"),
+        ),
+      "PATCH /api/settings": () => {
+        accepted = true;
+        return json({ ...SETTINGS_BODY, time_zone: "Pacific/Kiritimati", is_default: false });
+      },
+      [POST_LOG]: () => json({ ...LOG_BODY, day: "2027-01-06" }),
+    };
+    const { user } = mountDone(routes);
+    await user.click(await screen.findByRole("button", { name: "Use Pacific/Kiritimati" }));
+    await waitFor(() => expect(count("PATCH /api/settings")).toBe(1));
+    // the boot answer arrives last, with the old zone
+    await act(async () => {
+      boot.resolve(json(SETTINGS_BODY));
+    });
+    await settle();
+    await waitFor(() => expect(screen.getByRole("button", { name: LOG_NAME }).getAttribute("aria-disabled")).toBeNull());
+    await user.click(screen.getByRole("button", { name: LOG_NAME }));
+    await waitFor(() => expect(count(POST_LOG)).toBe(1));
+    expect(String(bodyOf(POST_LOG).day)).toBe("2027-01-06");
+  });
+
+  it("runs under StrictMode: one tap posts once, a focus refreshes once and the tile keeps its done name", async () => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.setSystemTime(new Date("2027-01-05T12:00:00Z"));
+    const post = deferred();
+    let posted = false;
+    const doneItem = homeItem({ today: { done: true, count: 1, day_total: 1, by: [{ email: ALEX, count: 1 }] } });
+    const fetchMock = vi.fn((path: string, init?: RequestInit) => {
+      const key = `${init?.method ?? "GET"} ${path}`;
+      if (key === "GET /api/me") {
+        return Promise.resolve(json({ email: ALEX }));
+      }
+      if (key === "GET /api/settings") {
+        return Promise.resolve(json({ ...SETTINGS_BODY, is_default: false }));
+      }
+      if (key === "GET /api/home") {
+        return Promise.resolve(json(homeBody([posted ? doneItem : homeItem()], {}, "2027-01-05")));
+      }
+      if (key === POST_LOG) {
+        posted = true;
+        return post.promise;
+      }
+      return Promise.resolve(html(404));
+    });
+    vi.stubGlobal("fetch", fetchMock);
+    window.history.replaceState(null, "", "#/");
+    const user = userEvent.setup();
+    render(
+      <StrictMode>
+        <App />
+      </StrictMode>,
+    );
+    const calls = (key: string) => fetchMock.mock.calls.filter((c) => `${c[1]?.method ?? "GET"} ${c[0]}` === key).length;
+    await user.click(await screen.findByRole("button", { name: LOG_NAME }));
+    await waitFor(() => expect(calls(POST_LOG)).toBe(1));
+    expect(screen.getByRole("button", { name: DONE_NAME }).getAttribute("aria-label")).toBe(DONE_NAME);
+    const homeBefore = calls("GET /api/home");
+    act(() => void window.dispatchEvent(new Event("focus")));
+    expect(calls("GET /api/home")).toBe(homeBefore + 1);
+    expect(screen.getByRole("button", { name: DONE_NAME }).getAttribute("aria-label")).toBe(DONE_NAME);
+    await act(async () => {
+      post.resolve(json({ ...LOG_BODY, day: "2027-01-05" }));
+    });
+    await settle();
+    expect(calls(POST_LOG)).toBe(1);
+    expect(screen.getByRole("button", { name: DONE_NAME }).getAttribute("aria-label")).toBe(DONE_NAME);
   });
 });

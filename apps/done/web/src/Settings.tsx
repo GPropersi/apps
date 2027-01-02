@@ -1,10 +1,12 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useRef } from "react";
 import type { ReactNode } from "react";
 import type { Settings as SettingsData } from "./api";
 import { COLOR_SCHEMES } from "./api";
+import type { ZoneOfferState } from "./route";
 import type { SettingKey, SettingsView } from "./settingsStore";
 import { Skeleton } from "./Skeleton";
 import { browserZone, zoneOptions } from "./zones";
+import { ZoneOffer } from "./ZoneOffer";
 
 const DAY_ENDS = [0, 1, 2, 3, 4, 5, 6];
 const dayEndsLabel = (n: number): string => (n === 0 ? "Midnight" : `${n}:00 AM`);
@@ -79,11 +81,10 @@ function RadioGroup<K extends SettingKey>({ ui, id, legend, name, value, choices
   );
 }
 
-export function Settings({ ui }: { ui: SettingsView }) {
+export function Settings({ ui, zoneOffer }: { ui: SettingsView; zoneOffer: ZoneOfferState }) {
   const headingRef = useRef<HTMLHeadingElement>(null);
   const zoneRef = useRef<HTMLSelectElement>(null);
   const alertRef = useRef<HTMLDivElement>(null);
-  const [dismissed, setDismissed] = useState(false);
   const { open, close } = ui;
 
   // Outcomes shown are cleared on leaving; one that arrived while this screen was closed shows now.
@@ -101,7 +102,7 @@ export function Settings({ ui }: { ui: SettingsView }) {
 
   const v = ui.values;
   const device = browserZone();
-  const offer = v !== null && ui.isDefault && device !== null && !dismissed;
+  const offer = v !== null && ui.isDefault && device !== null && !zoneOffer.declined;
 
   function tryAgain() {
     headingRef.current?.focus();
@@ -114,7 +115,7 @@ export function Settings({ ui }: { ui: SettingsView }) {
   }
 
   function notNow() {
-    setDismissed(true);
+    zoneOffer.decline();
     zoneRef.current?.focus();
   }
 
@@ -138,21 +139,7 @@ export function Settings({ ui }: { ui: SettingsView }) {
         <>
           <section className="stack" aria-labelledby="h-days">
             <h3 id="h-days">Days</h3>
-            {offer && (
-              <div className="banner offer">
-                <p>
-                  Your device is set to <strong>{device}</strong>. Use it for Done?
-                </p>
-                <div className="actions">
-                  <button className="primary" type="button" onClick={() => applyDevice(device)}>
-                    Use {device}
-                  </button>
-                  <button className="secondary" type="button" onClick={notNow}>
-                    Not now
-                  </button>
-                </div>
-              </div>
-            )}
+            {offer && <ZoneOffer zone={device} onAccept={() => applyDevice(device)} onDecline={notNow} onRetry={() => applyDevice(device)} />}
             <Setting ui={ui} id="time_zone">
               <div className="field">
                 <label htmlFor="tz">Time zone</label>

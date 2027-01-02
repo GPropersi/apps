@@ -1,4 +1,4 @@
-import { act, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, screen, waitFor } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { bodyOf, count, deferred, focusName, goTo, html, json, mountDone } from "./doneTestKit";
 import type { Handler, Routes } from "./doneTestKit";
@@ -85,6 +85,8 @@ async function openSettings(o: ServerOpts = {}) {
   return { ...s, user };
 }
 
+// The text of the one screen alert ("none" when absent); the always-mounted announcer region is not a screen alert.
+const alertText = (): string => document.querySelector("[role=alert]:not([data-announcer])")?.textContent ?? "none";
 const statusOf = (el: HTMLElement): string => el.closest(".setting")?.querySelector("[role=status]")?.textContent ?? "none";
 const statusClassOf = (el: HTMLElement): string => el.closest(".setting")?.querySelector("[role=status]")?.className ?? "none";
 const radio = (name: string) => screen.getByRole("radio", { name });
@@ -391,7 +393,7 @@ describe("time-zone offer", () => {
     expect(statusOf(screen.getByLabelText("Time zone"))).toBe("Saved.");
   });
 
-  it("Not now sends nothing, focuses the select, and the offer returns after a remount", async () => {
+  it("Not now sends nothing, focuses the select, and the offer stays away after a remount", async () => {
     const { user } = await openSettings({ initial: { is_default: true } });
     await user.click(screen.getByRole("button", { name: "Not now" }));
     expect(focusName()).toBe("tz");
@@ -400,8 +402,19 @@ describe("time-zone offer", () => {
     goTo("#/");
     await screen.findByRole("heading", { level: 2, name: "Today" });
     goTo("#/settings");
-    await screen.findByRole("button", { name: "Not now" });
+    await screen.findByLabelText("Time zone");
+    expect(screen.queryByRole("button", { name: "Not now" })).toBeNull();
     expect(count("GET /api/settings")).toBe(1);
+  });
+
+  it("the offer returns on a fresh App mount after Not now", async () => {
+    const { user, routes } = await openSettings({ initial: { is_default: true } });
+    await user.click(screen.getByRole("button", { name: "Not now" }));
+    expect(screen.queryByRole("button", { name: "Not now" })).toBeNull();
+    cleanup();
+    mountDone(routes, "#/settings");
+    await screen.findByLabelText("Time zone");
+    expect(screen.getByRole("button", { name: "Not now" }).textContent).toBe("Not now");
   });
 
   it("Use sends time_zone even when the device zone equals the saved zone", async () => {
@@ -467,27 +480,25 @@ describe("load states", () => {
   it("a failed load is an alert with no controls, and Try again focuses the heading, refetches and renders the controls", async () => {
     const s = server({ get: (n) => (n === 1 ? html(503) : json(S)) });
     const { user } = mountDone(s.routes, "#/settings");
-    const alert = await screen.findByRole("alert");
-    expect(alert.textContent).toBe("Couldn't load your settings.");
+    await waitFor(() => expect(alertText()).toBe("Couldn't load your settings."));
     expect(screen.queryByLabelText("Time zone")).toBeNull();
     await user.click(screen.getByRole("button", { name: "Try again" }));
     expect(focusName()).toBe("Settings");
     await screen.findByLabelText("Time zone");
     expect(count("GET /api/settings")).toBe(2);
-    expect(screen.queryByRole("alert")).toBeNull();
+    expect(alertText()).toBe("none");
   });
 
   it("removes the alert when a retry starts and shows it again when that fails too", async () => {
     const retry = deferred();
     const s = server({ get: (n) => (n === 1 ? html(503) : retry.promise) });
     const { user } = mountDone(s.routes, "#/settings");
-    await screen.findByRole("alert");
+    await waitFor(() => expect(alertText()).toBe("Couldn't load your settings."));
     await user.click(screen.getByRole("button", { name: "Try again" }));
-    expect(screen.queryByRole("alert")).toBeNull();
+    expect(alertText()).toBe("none");
     await screen.findByRole("region", { name: "Loading" });
     retry.resolve(html(503));
-    const again = await screen.findByRole("alert");
-    expect(again.textContent).toBe("Couldn't load your settings.");
+    await waitFor(() => expect(alertText()).toBe("Couldn't load your settings."));
   });
 
   it("keeps the skeleton under the prompt when the load is refused, and loads after sign-in", async () => {

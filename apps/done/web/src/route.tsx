@@ -2,10 +2,13 @@
 // ROUTES is the one table later steps register a route in: each entry carries its own parse, href, tab and the function
 // that renders its screen, so App has no per-route switch.
 import type { MouseEvent, ReactNode } from "react";
-import type { ColorScheme, Item } from "./api";
-import { ItemScreen, TodayScreen } from "./ItemScreens";
+import type { ColorScheme } from "./api";
+import { HomeScreen } from "./HomeScreen";
+import { ItemScreen } from "./ItemScreens";
 import { Settings as SettingsScreen } from "./Settings";
+import type { HomeView } from "./homeStore";
 import type { SettingsView } from "./settingsStore";
+import type { WriteQueue } from "./writeQueue";
 
 export type Route = { name: "today" } | { name: "settings" } | { name: "item-new" } | { name: "item-edit"; id: number };
 
@@ -35,13 +38,31 @@ export type ScreenContext = {
   // Swaps the location for another route with no new history entry, focus move or remount (a create moving to the
   // new item's edit route).
   replaceRoute: (route: AnyRoute) => void;
-  // The last loaded list of items (null until one was, and after a different account signs in).
-  items: Item[] | null;
-  setItems: (items: Item[] | null) => void;
   // The colour scheme in effect: the held settings', else the cached look's, else confetti.
   scheme: ColorScheme;
   // What the Settings screen shows and does: the held settings, their saves and the export.
   settingsUi: SettingsView;
+  // The home grid's data and actions (held by App, so they survive a visit to another screen).
+  home: HomeView;
+  // The write queue every log write goes through.
+  queue: WriteQueue;
+  // The confirmed /api/me email, lowercased; null until known.
+  viewer: string | null;
+  // The first-run time zone offer: shared by Today and Settings.
+  zoneOffer: ZoneOfferState;
+};
+
+export type ZoneOfferState = {
+  // Today shows the offer (and disables log taps): the zone is unconfirmed, the device has one and it was not declined.
+  show: boolean;
+  // "Not now" was pressed (Today or Settings) since this page loaded.
+  declined: boolean;
+  zone: string | null;
+  saving: boolean;
+  failed: boolean;
+  accept: () => void;
+  decline: () => void;
+  retry: () => void;
 };
 
 // Method syntax keeps the parameter bivariant, so an entry for a narrow route type is accepted in a RouteTable.
@@ -63,7 +84,7 @@ const TODAY: RouteEntry<Extract<Route, { name: "today" }>> = {
   href: () => "#/",
   tab: "today",
   root: true,
-  render: (_route, ctx) => <TodayScreen ctx={ctx} />,
+  render: (_route, ctx) => <HomeScreen ctx={ctx} />,
 };
 
 const SETTINGS: RouteEntry<Extract<Route, { name: "settings" }>> = {
@@ -72,7 +93,7 @@ const SETTINGS: RouteEntry<Extract<Route, { name: "settings" }>> = {
   href: () => "#/settings",
   tab: "settings",
   root: true,
-  render: (_route, ctx) => <SettingsScreen ui={ctx.settingsUi} />,
+  render: (_route, ctx) => <SettingsScreen ui={ctx.settingsUi} zoneOffer={ctx.zoneOffer} />,
 };
 
 const ITEM_NEW: RouteEntry<Extract<Route, { name: "item-new" }>> = {
