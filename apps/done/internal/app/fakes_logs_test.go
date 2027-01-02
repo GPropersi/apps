@@ -93,6 +93,64 @@ func (s *fakeStore) DeleteLog(_ context.Context, arg db.DeleteLogParams) error {
 	return err
 }
 
+// deleteDayLogsLocked mirrors DeleteDayLogsWithoutNote: every member's row of the day with no note goes. It returns an
+// undo. Caller holds s.mu.
+func (s *fakeStore) deleteDayLogsLocked(arg db.DeleteDayLogsWithoutNoteParams) (undo, error) {
+	s.storeCalls++
+	if s.failDeleteDayLogs != nil {
+		return nil, s.failDeleteDayLogs
+	}
+	old := s.logs
+	next := make([]db.Log, 0, len(old))
+	for _, l := range old {
+		if l.ItemID == arg.ItemID && l.Day.Time.Equal(arg.Day.Time) && !l.Note.Valid {
+			continue
+		}
+		next = append(next, l)
+	}
+	s.logs = next
+	return func() { s.logs = old }, nil
+}
+
+// DeleteDayLogsWithoutNote outside a transaction (no undo); inside one, txStore's override records the inverse.
+func (s *fakeStore) DeleteDayLogsWithoutNote(_ context.Context, arg db.DeleteDayLogsWithoutNoteParams) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	_, err := s.deleteDayLogsLocked(arg)
+	return err
+}
+
+// zeroDayCountsLocked mirrors ZeroDayCounts: rows of the day with count above 0 get count 0 and updated_at now. It
+// refuses what logs_content_check refuses (a row left at count 0 with no note). It returns an undo. Caller holds s.mu.
+func (s *fakeStore) zeroDayCountsLocked(arg db.ZeroDayCountsParams) (undo, error) {
+	s.storeCalls++
+	if s.failZeroDayCounts != nil {
+		return nil, s.failZeroDayCounts
+	}
+	old := s.logs
+	next := append([]db.Log(nil), old...)
+	for i := range next {
+		l := &next[i]
+		if l.ItemID != arg.ItemID || !l.Day.Time.Equal(arg.Day.Time) || l.Count <= 0 {
+			continue
+		}
+		if !l.Note.Valid {
+			return nil, errLogsContentCheck
+		}
+		l.Count, l.UpdatedAt = 0, arg.Now
+	}
+	s.logs = next
+	return func() { s.logs = old }, nil
+}
+
+// ZeroDayCounts outside a transaction (no undo); inside one, txStore's override records the inverse.
+func (s *fakeStore) ZeroDayCounts(_ context.Context, arg db.ZeroDayCountsParams) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	_, err := s.zeroDayCountsLocked(arg)
+	return err
+}
+
 // SumItemCount mirrors the SQL: a NULL email sums every row of the item.
 func (s *fakeStore) SumItemCount(_ context.Context, arg db.SumItemCountParams) (int64, error) {
 	s.mu.Lock()

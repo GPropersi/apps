@@ -183,10 +183,13 @@ Check order inside the transaction (a refusal writes nothing):
 5. `day` later than tomorrow in the person's own day (their time zone and day end): `400 future_day`. A stored time zone or
    week start that fails to parse is `500 internal` here (after steps 1-4, before any refusal of step 6).
 6. Kind not allowed for the item's mode: `400 invalid` (`field` `kind`).
-7. Apply, store the op, prune up to 100 applied-op rows older than 91 days.
+7. Apply, store the op, prune up to 100 applied-op rows older than 91 days. On a Together once-a-day item (one shared
+   check for the day) `remove` clears that day for every member, whether or not the caller ever logged it: rows
+   without a note are deleted, rows with a note keep it at count 0; other days and items are untouched.
 
 Response (`200`): `v`, `op_id`, `day`, `done`, `count` (your own), `applied_delta` (your own count after minus before,
-after clamping; `0` for a no-op and for `note`), `day_total` (all members in Together mode; for a once-a-day item a done day is 1, however many members logged it),
+after clamping; `0` for a no-op and for `note`; for `add` and `remove` on a Together once-a-day item, the change to
+the shared day's `day_total`: 1, -1 or 0), `day_total` (all members in Together mode; for a once-a-day item a done day is 1, however many members logged it),
 `note` (your own, never another member's), `week` (`{start, progress, target}`, `null` without a target), `goal_reached`, `target_reached`,
 `milestone_reached` (10, 50, 100, 250 or 500; the all-time tally counts done days for a once-a-day item, so a Together
 once item counts a day once however many members logged it, and the sum of counts otherwise) and `replayed`. The flags are only set when `day` is the person's today. A stored response shows the state at the original write; do not apply it as current.

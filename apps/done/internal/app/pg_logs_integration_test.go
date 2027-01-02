@@ -582,6 +582,28 @@ func TestPGLogFlagsAcrossMembers(t *testing.T) {
 	}
 }
 
+// TestPGLogSharedCheckRemove runs a remove on a Together once item against real Postgres: a member who never logged
+// clears the day, the un-noted row is deleted and the noted row stays at count 0 (logs_content_check holds).
+func TestPGLogSharedCheckRemove(t *testing.T) {
+	e := newLP(t)
+	const a, b, c = "a@t.test", "b@t.test", "c@t.test"
+	id := e.item("once", "together", "none", 0, 0, a, b, c)
+	e.row(id, a, logToday, 1, "")
+	e.row(id, b, logToday, 1, "kept")
+	e.row(id, b, "2026-12-26", 1, "")
+	r := e.applied(c, id, logNow, "remove", logToday, "")
+	if r.Done || r.Count != 0 || r.DayTotal != 0 || r.AppliedDelta != -1 {
+		t.Fatalf("reply = %+v, want done false, count 0, day_total 0, applied_delta -1", r)
+	}
+	want := "b@t.test|2026-12-26|1|<null>;b@t.test|2026-12-27|0|kept;"
+	if got := e.logState(id); got != want {
+		t.Fatalf("rows = %q, want %q", got, want)
+	}
+	if r = e.applied(a, id, logNow, "remove", logToday, ""); r.AppliedDelta != 0 {
+		t.Fatalf("remove on a clear day: applied_delta %d, want 0", r.AppliedDelta)
+	}
+}
+
 func TestPGLogWeekProgress(t *testing.T) {
 	e := newLP(t)
 	const b = "b@t.test"

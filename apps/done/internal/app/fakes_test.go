@@ -76,6 +76,8 @@ type fakeStore struct {
 	failGetLog            error // GetLog returns this when set (fakes_logs_test.go)
 	failSetLog            error // SetLog returns this when set
 	failDeleteLog         error // DeleteLog returns this when set
+	failDeleteDayLogs     error // DeleteDayLogsWithoutNote returns this when set
+	failZeroDayCounts     error // ZeroDayCounts returns this when set
 	failSumItemCount      error // SumItemCount returns this when set
 	failCountItemDoneDays error // CountItemDoneDays returns this when set
 	failListDayCounts     error // ListDayCounts returns this when set

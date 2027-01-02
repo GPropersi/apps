@@ -4,6 +4,7 @@ package app
 
 import (
 	"context"
+	"strings"
 	"testing"
 	"time"
 
@@ -73,7 +74,10 @@ func TestPGLogTogetherOnceCountsDaysOnce(t *testing.T) {
 		t.Fatalf("b on the done day: milestone %v day_total %d, want none 1", r.MilestoneReached, r.DayTotal)
 	}
 	r = e.applied(b, id, next, "remove", nextDay, "")
-	if r.DayTotal != 1 || r.Done {
-		t.Fatalf("b removes: day_total %d done %v, want 1 false (a's log remains)", r.DayTotal, r.Done)
+	if r.DayTotal != 0 || r.Done || r.AppliedDelta != -1 {
+		t.Fatalf("b removes: day_total %d done %v applied_delta %d, want 0 false -1 (a shared check clears for everyone)", r.DayTotal, r.Done, r.AppliedDelta)
+	}
+	if n := e.logState(id); strings.Contains(n, "a@t.test|"+nextDay) {
+		t.Fatalf("a's row of the cleared day remains: %s", n)
 	}
 }

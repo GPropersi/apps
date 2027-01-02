@@ -57,6 +57,22 @@ func (q *Queries) CountViewerItems(ctx context.Context, viewerEmail string) (int
 	return column_1, err
 }
 
+const deleteDayLogsWithoutNote = `-- name: DeleteDayLogsWithoutNote :exec
+DELETE FROM logs WHERE item_id = $1 AND day = $2 AND note IS NULL
+`
+
+type DeleteDayLogsWithoutNoteParams struct {
+	ItemID int64
+	Day    pgtype.Date
+}
+
+// Clearing a shared check, step 1: every member's row of the day that holds no note. Call it under the item lock,
+// before ZeroDayCounts, so a noted row is never left breaking logs_content_check.
+func (q *Queries) DeleteDayLogsWithoutNote(ctx context.Context, arg DeleteDayLogsWithoutNoteParams) error {
+	_, err := q.db.Exec(ctx, deleteDayLogsWithoutNote, arg.ItemID, arg.Day)
+	return err
+}
+
 const deleteItem = `-- name: DeleteItem :exec
 DELETE FROM items WHERE id = $1
 `
@@ -1355,4 +1371,22 @@ func (q *Queries) UpdateUserSettings(ctx context.Context, arg UpdateUserSettings
 		&i.TimeZoneConfirmed,
 	)
 	return i, err
+}
+
+const zeroDayCounts = `-- name: ZeroDayCounts :exec
+UPDATE logs SET count = 0, updated_at = $1
+WHERE item_id = $2 AND day = $3 AND count > 0
+`
+
+type ZeroDayCountsParams struct {
+	Now    pgtype.Timestamptz
+	ItemID int64
+	Day    pgtype.Date
+}
+
+// Clearing a shared check, step 2: the rows of the day that remain (they hold a note) keep the note at count 0;
+// updated_at moves only on rows whose count was above 0.
+func (q *Queries) ZeroDayCounts(ctx context.Context, arg ZeroDayCountsParams) error {
+	_, err := q.db.Exec(ctx, zeroDayCounts, arg.Now, arg.ItemID, arg.Day)
+	return err
 }
